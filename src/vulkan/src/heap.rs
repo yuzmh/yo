@@ -62,6 +62,7 @@ impl Block {
             map: None,
             free: BTreeMap::from([(0, size)]),
         };
+
         if let Err(e) = out.back(gpu, kind) {
             out.destroy(gpu);
             return Err(e);
@@ -74,6 +75,7 @@ impl Block {
     fn back(&mut self, gpu: &Gpu, kind: u32) -> Result<()> {
         // SAFETY: The buffer is valid.
         let needs = unsafe { gpu.device.get_buffer_memory_requirements(self.buffer) };
+
         if needs.memory_type_bits >> kind & 1 == 0 {
             return Err(Error::new("vulkan: buffers cannot use the chosen memory"));
         }
@@ -146,6 +148,7 @@ impl Block {
             .min_by_key(|&(_, &n)| n)?;
 
         self.free.remove(&start);
+
         if found > size {
             self.free.insert(start + size, found - size);
         }
@@ -158,6 +161,7 @@ impl Block {
         if let Some(next) = self.free.remove(&(start + size)) {
             size += next;
         }
+
         if let Some((&before, &n)) = self.free.range(..start).next_back()
             && before + n == start
         {
@@ -203,6 +207,7 @@ pub(crate) struct Heap {
     pub readable: bool,
 
     blocks: Vec<Option<Block>>,
+
     /// Buffers by address.
     live: BTreeMap<u64, Live>,
     serial: u64,
@@ -253,11 +258,13 @@ impl Heap {
         let (block, offset) = self.range(gpu, size)?;
         let addr = self.block(block).addr(offset);
         self.serial += 1;
+
         let mem = Mem {
             addr,
             bytes,
             key: self.serial,
         };
+
         let live = Live {
             mem,
             block,
@@ -265,6 +272,7 @@ impl Heap {
             size,
             used: 0,
         };
+
         self.live.insert(addr, live);
 
         Ok(mem)
@@ -276,6 +284,7 @@ impl Heap {
                 let Some(block) = block.as_mut().filter(|b| b.size == BLOCK) else {
                     continue;
                 };
+
                 if let Some(offset) = block.take(size) {
                     return Ok((k, offset));
                 }
@@ -285,11 +294,13 @@ impl Heap {
         let whole = if size < LARGE { BLOCK } else { size };
         let mut block = Block::new(gpu, whole, self.kind)?;
         let offset = block.take(size).expect("a new block is free");
+
         let at = self.blocks.iter().position(Option::is_none);
         let at = at.unwrap_or_else(|| {
             self.blocks.push(None);
             self.blocks.len() - 1
         });
+
         self.blocks[at] = Some(block);
 
         Ok((at, offset))
@@ -329,6 +340,7 @@ impl Heap {
     pub fn give(&mut self, gpu: &Gpu, live: &Live) {
         let block = self.blocks[live.block].as_mut().expect("it has a block");
         block.give(live.offset, live.size);
+
         if !block.is_empty() {
             return;
         }
@@ -337,6 +349,7 @@ impl Heap {
         let spare = (self.blocks.iter().enumerate())
             .any(|(k, b)| k != live.block && b.as_ref().is_some_and(|b| b.is_empty()));
         let block = self.block(live.block);
+
         if spare || block.size != BLOCK {
             block.destroy(gpu);
             self.blocks[live.block] = None;

@@ -46,10 +46,12 @@ impl Emitter<'_> {
 
         let inverse = self.strict(Spv::FDiv, &[one, y.significand]);
         let mut quotient = self.strict(Spv::FMul, &[x.significand, inverse]);
+
         for _ in 0..2 {
             let rest = self.rest(x.significand, quotient, y.significand);
             quotient = self.fused(rest, inverse, quotient);
         }
+
         quotient = self.nearer(quotient, x.significand, y.significand);
         let rest = self.rest(x.significand, quotient, y.significand);
 
@@ -60,6 +62,7 @@ impl Emitter<'_> {
         let sign = self.m.op(Spv::BitwiseXor, word, &[a, b]);
         let top = self.int(64, 1 << 63);
         let sign = self.m.op(Spv::BitwiseAnd, word, &[sign, top]);
+
         let out = self.m.op(Spv::BitwiseOr, word, &[size, sign]);
         let out = self.m.op(Spv::Bitcast, ty, &[out]);
 
@@ -72,6 +75,7 @@ impl Emitter<'_> {
     fn nearer(&mut self, quotient: Id, x: Id, y: Id) -> Id {
         let (ty, word, bool) = (self.ty(F64), self.uint(64), self.bool());
         let one = self.int(64, 1);
+
         let bits = self.m.op(Spv::Bitcast, word, &[quotient]);
         let next = self.m.op(Spv::IAdd, word, &[bits, one]);
         let next = self.m.op(Spv::Bitcast, ty, &[next]);
@@ -95,9 +99,11 @@ impl Emitter<'_> {
         let digits = self.int(64, DIGITS);
         let odd = self.m.op(Spv::BitwiseAnd, word, &[x.exponent, one]);
         let odd = self.m.op(Spv::ShiftLeftLogical, word, &[odd, digits]);
+
         let bits = self.m.op(Spv::Bitcast, word, &[x.significand]);
         let bits = self.m.op(Spv::IAdd, word, &[bits, odd]);
         let square = self.m.op(Spv::Bitcast, ty, &[bits]);
+
         let half = self
             .m
             .op(Spv::ShiftRightArithmetic, word, &[x.exponent, one]);
@@ -105,6 +111,7 @@ impl Emitter<'_> {
         let mut root = self.m.glsl(Glsl::Sqrt, ty, &[square]);
         let factor = self.real(F64, 0.5);
         let factor = self.strict(Spv::FDiv, &[factor, root]);
+
         for _ in 0..2 {
             let rest = self.rest(square, root, root);
             root = self.fused(rest, factor, root);
@@ -126,6 +133,7 @@ impl Emitter<'_> {
         let size = self.m.glsl(Glsl::FAbs, ty, &[x]);
         let least = self.real(F64, f64::MIN_POSITIVE);
         let small = self.m.op(Spv::FOrdLessThan, bool, &[size, least]);
+
         let up = self.real(F64, 2f64.powi(54));
         let scaled = self.strict(Spv::FMul, &[x, up]);
         let scaled = self.m.op(Spv::Select, ty, &[small, scaled, x]);
@@ -133,6 +141,7 @@ impl Emitter<'_> {
         let bits = self.m.op(Spv::Bitcast, word, &[scaled]);
         let digits = self.int(64, DIGITS);
         let mask = self.int(64, 0x7FF);
+
         let code = self.m.op(Spv::ShiftRightLogical, word, &[bits, digits]);
         let code = self.m.op(Spv::BitwiseAnd, word, &[code, mask]);
 
@@ -170,6 +179,7 @@ impl Emitter<'_> {
         let bits = self.m.op(Spv::Bitcast, word, &[x]);
         let code = self.m.op(Spv::ShiftRightLogical, word, &[bits, digits]);
         let code = self.m.op(Spv::IAdd, word, &[code, exponent]);
+
         let mask = self.int(64, (1 << DIGITS) - 1);
         let first = self.int(64, 1 << DIGITS);
         let whole = self.m.op(Spv::BitwiseAnd, word, &[bits, mask]);
@@ -178,6 +188,7 @@ impl Emitter<'_> {
         let below = self.m.op(Spv::ISub, word, &[code, one]);
         let shifted = self.m.op(Spv::ShiftLeftLogical, word, &[below, digits]);
         let normal = self.m.op(Spv::IAdd, word, &[shifted, whole]);
+
         let last = self.int(64, 0x7FE);
         let over = self.m.op(Spv::SLessThan, bool, &[last, code]);
         let infinite = self.int(64, 0x7FF << DIGITS);
@@ -188,23 +199,28 @@ impl Emitter<'_> {
         let all = self.int(64, DIGITS + 3);
         let count = self.m.glsl(Glsl::SMin, word, &[count, all]);
         let count = self.m.glsl(Glsl::SMax, word, &[count, one]);
+
         let kept = self.m.op(Spv::ShiftRightLogical, word, &[whole, count]);
         let back = self.m.op(Spv::ShiftLeftLogical, word, &[kept, count]);
         let lost = self.m.op(Spv::ISub, word, &[whole, back]);
+
         let before = self.m.op(Spv::ISub, word, &[count, one]);
         let half = self.m.op(Spv::ShiftLeftLogical, word, &[one, before]);
 
         let none = self.real(F64, 0.0);
         let more = self.m.op(Spv::FOrdLessThan, bool, &[none, rest]);
         let exact = self.m.op(Spv::FOrdEqual, bool, &[none, rest]);
+
         let odd = self.m.op(Spv::BitwiseAnd, word, &[kept, one]);
         let odd = self.m.op(Spv::IEqual, bool, &[odd, one]);
         let even_tie = self.m.op(Spv::LogicalAnd, bool, &[exact, odd]);
         let upward = self.m.op(Spv::LogicalOr, bool, &[more, even_tie]);
+
         let tie = self.m.op(Spv::IEqual, bool, &[lost, half]);
         let tie = self.m.op(Spv::LogicalAnd, bool, &[tie, upward]);
         let far = self.m.op(Spv::ULessThan, bool, &[half, lost]);
         let up = self.m.op(Spv::LogicalOr, bool, &[far, tie]);
+
         let up = self.m.op(Spv::Select, word, &[up, one, zero]);
         let small = self.m.op(Spv::IAdd, word, &[kept, up]);
 

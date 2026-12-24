@@ -107,6 +107,7 @@ impl Emitter<'_> {
         if bits != 1 {
             return x;
         }
+
         let (ty, one, zero) = (self.uint(32), self.word(1), self.word(0));
 
         self.m.op(Spv::Select, ty, &[x, one, zero])
@@ -117,6 +118,7 @@ impl Emitter<'_> {
         if bits != 1 {
             return x;
         }
+
         let (ty, zero) = (self.bool(), self.word(0));
 
         self.m.op(Spv::INotEqual, ty, &[x, zero])
@@ -127,6 +129,7 @@ impl Emitter<'_> {
         if bits == room(bits) {
             return x;
         }
+
         let ty = self.uint(room(bits));
         let mask = self.int(room(bits), Scalar::int(bits).mask());
 
@@ -138,7 +141,9 @@ impl Emitter<'_> {
         if bits == room(bits) {
             return x;
         }
+
         let ty = self.uint(room(bits));
+
         if bits < 32 {
             let (zero, count) = (self.word(0), self.word(bits));
             return self.m.op(Spv::BitFieldSExtract, ty, &[x, zero, count]);
@@ -151,12 +156,14 @@ impl Emitter<'_> {
     }
 
     /// Returns the bits of an element in a word.
-    pub(crate) fn to_bits(&mut self, elem: Scalar, x: Id) -> Id {
+    pub(crate) fn bits_of(&mut self, elem: Scalar, x: Id) -> Id {
         let bits = elem.bits();
         if !self.is_real(elem) {
             return self.widen(bits, x);
         }
+
         let ty = self.uint(room(bits));
+
         if bits > 16 {
             return self.m.op(Spv::Bitcast, ty, &[x]);
         }
@@ -170,12 +177,14 @@ impl Emitter<'_> {
     }
 
     /// Returns the element with the bits of a word.
-    pub(crate) fn from_bits(&mut self, elem: Scalar, x: Id) -> Id {
+    pub(crate) fn with_bits(&mut self, elem: Scalar, x: Id) -> Id {
         let bits = elem.bits();
         if !self.is_real(elem) {
             return self.narrow(bits, x);
         }
+
         let ty = self.ty(elem);
+
         if bits > 16 {
             return self.m.op(Spv::Bitcast, ty, &[x]);
         }
@@ -191,6 +200,7 @@ impl Emitter<'_> {
         if from == to {
             return x;
         }
+
         let ty = self.uint(to);
 
         self.m.op(Spv::UConvert, ty, &[x])
@@ -224,8 +234,8 @@ impl Emitter<'_> {
             }
 
             Op::Bitcast => {
-                let bits = self.to_bits(from, args[0]);
-                self.from_bits(to, bits)
+                let bits = self.bits_of(from, args[0]);
+                self.with_bits(to, bits)
             }
 
             Op::Zext | Op::Sext | Op::Trunc => self.int_cast(op, from.bits(), to.bits(), args[0]),
@@ -249,6 +259,7 @@ impl Emitter<'_> {
         let mut x = self.widen(from, x);
         if op == Op::Sext {
             x = self.sign(from, x);
+
             if room(from) != room(to) {
                 let ty = self.uint(room(to));
                 x = self.m.op(Spv::SConvert, ty, &[x]);
@@ -267,9 +278,11 @@ impl Emitter<'_> {
     fn int_to_float(&mut self, op: Op, from: u32, to: Scalar, x: Id) -> Id {
         let mut x = self.widen(from, x);
         let ty = self.ty(to);
+
         if op == Op::UToF {
             return self.m.op(Spv::ConvertUToF, ty, &[x]);
         }
+
         x = self.sign(from, x);
 
         self.m.op(Spv::ConvertSToF, ty, &[x])
@@ -281,30 +294,37 @@ impl Emitter<'_> {
         let word = room(to);
         let (bool, ty, float) = (self.bool(), self.uint(word), self.ty(from));
         let magnitude = if signed { to - 1 } else { to };
+
         let least = if signed {
             -(2f64.powi(magnitude as i32))
         } else {
             0.0
         };
+
         let ones = Scalar::int(to).mask() >> u32::from(signed);
 
         let lo = self.real(from, least);
         let hi = self.real(from, 2f64.powi(magnitude as i32));
+
         let above = self.m.op(Spv::FOrdLessThan, bool, &[lo, x]);
         let below = self.m.op(Spv::FOrdLessThan, bool, &[x, hi]);
         let fits = self.m.op(Spv::LogicalAnd, bool, &[above, below]);
+
         let zero = self.real(from, 0.0);
         let safe = self.m.op(Spv::Select, float, &[fits, x, zero]);
+
         let op = if signed {
             Spv::ConvertFToS
         } else {
             Spv::ConvertFToU
         };
+
         let mut out = self.m.op(op, ty, &[safe]);
 
         let most = self.int(word, ones);
         let over = self.m.op(Spv::FOrdLessThanEqual, bool, &[hi, x]);
         out = self.m.op(Spv::Select, ty, &[over, most, out]);
+
         if signed {
             let least = self.int(word, !ones);
             let under = self.m.op(Spv::FOrdLessThanEqual, bool, &[x, lo]);
@@ -321,6 +341,7 @@ impl Emitter<'_> {
             let x = self.bounded(x);
             return self.m.op(Spv::FConvert, ty, &[x]);
         }
+
         if self.is_real(from) && self.is_real(to) {
             return self.m.op(Spv::FConvert, ty, &[x]);
         }
@@ -328,10 +349,12 @@ impl Emitter<'_> {
         // Without half precision, only these two convert it.
         let single = self.float(32);
         let pair = self.m.ty(Spv::TypeVector, &[single, 2]);
+
         if from == Scalar::F16 {
             let both = self.m.glsl(Glsl::UnpackHalf, pair, &[x]);
             return self.m.op(Spv::CompositeExtract, ty, &[both, 0]);
         }
+
         let zero = self.real(Scalar::F32, 0.0);
         let both = self.m.op(Spv::CompositeConstruct, pair, &[x, zero]);
 
@@ -357,9 +380,11 @@ impl Emitter<'_> {
     fn compare(&mut self, op: Op, from: Scalar, args: &[Id]) -> Id {
         let ty = self.bool();
         let mut args = [args[0], args[1]];
+
         if matches!(op, Op::Slt | Op::Sle) {
             args = args.map(|x| self.sign(from.bits(), x));
         }
+
         let code = match op {
             Op::Eq => Spv::IEqual,
             Op::Ne => Spv::INotEqual,
@@ -393,6 +418,7 @@ impl Emitter<'_> {
             Op::Sle => (Spv::LogicalOr, a, self.not(b)),
 
             Op::Clz | Op::Ctz => return self.not(a),
+
             Op::MulHiU | Op::MulHiS | Op::URem | Op::SRem => {
                 return self.constant(Scalar::BOOL, 0);
             }
@@ -469,6 +495,7 @@ impl Emitter<'_> {
                 let mask = self.int(word, Scalar::int(bits).mask());
                 let left = self.m.op(Spv::BitwiseXor, ty, &[a, mask]);
                 let least = self.m.glsl(Glsl::UMin, ty, &[b, left]);
+
                 return self.m.op(Spv::IAdd, ty, &[a, least]);
             }
 
@@ -519,6 +546,7 @@ impl Emitter<'_> {
                 } else {
                     Spv::ISub
                 };
+
                 let sum = self.m.op(code, ty, &[a, b]);
                 self.saturate(op, bits, [a, b, sum])
             }
@@ -530,9 +558,11 @@ impl Emitter<'_> {
         let word = room(bits);
         let ty = self.uint(word);
         let most = self.int(word, Scalar::int(bits).mask() >> 1);
+
         if bits < word {
             let least = self.int(word, !(Scalar::int(bits).mask() >> 1));
             let low = self.m.glsl(Glsl::SMax, ty, &[sum, least]);
+
             return self.m.glsl(Glsl::SMin, ty, &[low, most]);
         }
 
@@ -540,11 +570,13 @@ impl Emitter<'_> {
         // moved it the other way.
         let (bool, zero) = (self.bool(), self.int(word, 0));
         let turned = self.m.op(Spv::BitwiseXor, ty, &[a, sum]);
+
         let toward = if op == Op::SAddSat {
             self.m.op(Spv::BitwiseXor, ty, &[b, sum])
         } else {
             self.m.op(Spv::BitwiseXor, ty, &[a, b])
         };
+
         let both = self.m.op(Spv::BitwiseAnd, ty, &[turned, toward]);
         let over = self.m.op(Spv::SLessThan, bool, &[both, zero]);
 
@@ -559,6 +591,7 @@ impl Emitter<'_> {
         let word = room(bits);
         let ty = self.uint(word);
         let (mut a, mut b) = (a, b);
+
         if signed {
             (a, b) = (self.sign(bits, a), self.sign(bits, b));
         }
@@ -566,6 +599,7 @@ impl Emitter<'_> {
         if bits <= 16 {
             let product = self.m.op(Spv::IMul, ty, &[a, b]);
             let shift = self.word(bits);
+
             return self.trimmed_shift(bits, product, shift);
         }
 
@@ -575,8 +609,10 @@ impl Emitter<'_> {
         } else {
             Spv::UMulExtended
         };
+
         let both = self.m.op(code, pair, &[a, b]);
         let high = self.m.op(Spv::CompositeExtract, ty, &[both, 1]);
+
         if bits == word {
             return high;
         }
@@ -605,12 +641,14 @@ impl Emitter<'_> {
 
         let ty = self.uint(64);
         let [low, high] = self.halves(x);
+
         if op == Op::BitRev {
             let [low, high] = [low, high].map(|x| self.m.op(Spv::BitReverse, small, &[x]));
             let pair = self.m.ty(Spv::TypeVector, &[small, 2]);
             let both = self.m.op(Spv::CompositeConstruct, pair, &[high, low]);
             let out = self.m.op(Spv::Bitcast, ty, &[both]);
             let shift = self.word(64 - bits);
+
             return self.m.op(Spv::ShiftRightLogical, ty, &[out, shift]);
         }
 
@@ -624,6 +662,7 @@ impl Emitter<'_> {
             } else {
                 (high, b, a)
             };
+
             let (bool, zero, half) = (self.bool(), self.word(0), self.word(32));
             let more = self.m.op(Spv::IAdd, small, &[far, half]);
             let empty = self.m.op(Spv::IEqual, bool, &[first, zero]);
@@ -703,6 +742,7 @@ impl Emitter<'_> {
             }
 
             Op::Pow if !flags.has(Flags::AFN) => return self.power(elem, args),
+
             Op::Exp | Op::Exp2 | Op::Log | Op::Log2 | Op::Sin | Op::Cos | Op::Tanh | Op::Pow => {
                 return self.function(op, elem, args);
             }
@@ -728,6 +768,7 @@ impl Emitter<'_> {
     pub(crate) fn arithmetic(&mut self, op: Spv, flags: Flags, elem: Scalar, args: &[Id]) -> Id {
         let ty = self.ty(elem);
         let out = self.m.op(op, ty, args);
+
         if !flags.has(Flags::CONTRACT | Flags::REASSOC) {
             self.m.decorate(&[out, NO_CONTRACTION]);
         }
@@ -790,6 +831,7 @@ impl Emitter<'_> {
         if from == to {
             return x;
         }
+
         let ty = self.ty(to);
 
         self.m.op(Spv::FConvert, ty, &[x])
@@ -798,7 +840,7 @@ impl Emitter<'_> {
     fn copy_sign(&mut self, elem: Scalar, args: &[Id]) -> Id {
         let word = room(elem.bits());
         let ty = self.uint(word);
-        let [a, b] = [args[0], args[1]].map(|x| self.to_bits(elem, x));
+        let [a, b] = [args[0], args[1]].map(|x| self.bits_of(elem, x));
         let rest = self.int(word, elem.mask() >> 1);
         let sign = self.int(word, 1 << (elem.bits() - 1));
 
@@ -806,7 +848,7 @@ impl Emitter<'_> {
         let b = self.m.op(Spv::BitwiseAnd, ty, &[b, sign]);
         let out = self.m.op(Spv::BitwiseOr, ty, &[a, b]);
 
-        self.from_bits(elem, out)
+        self.with_bits(elem, out)
     }
 
     /// Calls a function of the driver, in single precision.
@@ -826,6 +868,7 @@ impl Emitter<'_> {
             Op::Tanh => Glsl::Tanh,
             _ => Glsl::Pow,
         };
+
         let out = self.m.glsl(native, ty, &args);
 
         self.convert(Scalar::F32, elem, out)
@@ -845,10 +888,12 @@ impl Emitter<'_> {
         let log = self.m.glsl(Glsl::Log2, ty, &[base]);
         let log = self.arithmetic(Spv::FMul, Flags::NONE, F32, &[y, log]);
         let size = self.m.glsl(Glsl::Exp2, ty, &[log]);
+
         let flat = self.m.op(Spv::FOrdEqual, bool, &[y, zero]);
         let unit = self.m.op(Spv::FOrdEqual, bool, &[base, one]);
         let number = self.m.op(Spv::FOrdEqual, bool, &[y, y]);
         let same = self.m.op(Spv::FOrdEqual, bool, &[x, one]);
+
         let unit = self.m.op(Spv::LogicalAnd, bool, &[unit, number]);
         let ones = self.m.op(Spv::LogicalOr, bool, &[flat, unit]);
         let ones = self.m.op(Spv::LogicalOr, bool, &[ones, same]);
@@ -859,6 +904,7 @@ impl Emitter<'_> {
         let halved = self.arithmetic(Spv::FMul, Flags::NONE, F32, &[y, half]);
         let even = self.is_whole(halved);
         let uneven = self.not(even);
+
         let odd = self.m.op(Spv::LogicalAnd, bool, &[whole, uneven]);
         let signed = self.elem(Op::CopySign, Flags::NONE, F32, F32, &[size, x]);
         let out = self.m.op(Spv::Select, ty, &[odd, signed, size]);
@@ -866,6 +912,7 @@ impl Emitter<'_> {
         let finite = self.m.op(Spv::FOrdLessThan, bool, &[least, x]);
         let below = self.m.op(Spv::FOrdLessThan, bool, &[x, zero]);
         let below = self.m.op(Spv::LogicalAnd, bool, &[finite, below]);
+
         let broken = self.not(whole);
         let none = self.m.op(Spv::LogicalAnd, bool, &[below, broken]);
         let out = self.m.op(Spv::Select, ty, &[none, nan, out]);

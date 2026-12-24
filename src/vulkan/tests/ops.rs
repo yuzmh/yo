@@ -103,6 +103,7 @@ fn kernel(op: Op, flags: Flags, from: Scalar, to: Scalar, arity: usize) -> Func 
             } else {
                 Access::Read
             };
+
             b.param(Param::ptr("p", elem, access))
         })
         .collect();
@@ -151,12 +152,14 @@ fn cases(elem: Scalar, arity: usize) -> Vec<Vec<u64>> {
 
     match arity {
         1 => out[0].clone_from(&vals),
+
         2 => {
             for &a in &vals {
                 out[0].extend(vals.iter().map(|_| a));
                 out[1].extend(&vals);
             }
         }
+
         _ => {
             let mut rng = Rng(3);
             for _ in 0..20_000 {
@@ -204,6 +207,7 @@ fn exact(device: &Vulkan, op: Op, flags: Flags, from: Scalar, to: Scalar) {
     apply(device, (op, flags), (from, to), &mut |args, got, want| {
         if got != want && !(is_nan(to, got) && is_nan(to, want)) {
             bad += 1;
+
             if bad < 6 {
                 println!("{op:?} {from} to {to}: {args:x?} gives {got:x}, not {want:x}");
             }
@@ -271,6 +275,7 @@ fn integers() {
         for &op in INTS {
             exact(device, op, Flags::NONE, elem, elem);
         }
+
         for op in [Op::Eq, Op::Ne, Op::Ult, Op::Ule, Op::Slt, Op::Sle] {
             exact(device, op, Flags::NONE, elem, Scalar::BOOL);
         }
@@ -285,6 +290,7 @@ fn floats() {
         for &op in FLOATS {
             exact(device, op, Flags::NONE, elem, elem);
         }
+
         for op in [Op::FEq, Op::FNe, Op::FLt, Op::FLe] {
             exact(device, op, Flags::NONE, elem, Scalar::BOOL);
         }
@@ -306,6 +312,7 @@ fn conversions() {
                 exact(device, Op::Trunc, Flags::NONE, from, to);
             }
         }
+
         for to in floats {
             exact(device, Op::SToF, Flags::NONE, from, to);
             exact(device, Op::UToF, Flags::NONE, from, to);
@@ -313,6 +320,7 @@ fn conversions() {
             exact(device, Op::FToU, Flags::NONE, to, from);
         }
     }
+
     for from in floats {
         for to in floats.into_iter().filter(|&to| to != from) {
             exact(device, Op::FCast, Flags::NONE, from, to);

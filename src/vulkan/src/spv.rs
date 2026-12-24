@@ -16,8 +16,10 @@ pub(crate) type Id = u32;
 enum Form {
     /// Nothing.
     Plain,
+
     /// The id that it defines.
     Defines,
+
     /// The type, and the id of the result.
     Typed,
 }
@@ -222,21 +224,27 @@ pub(crate) struct Module {
     modes: Vec<u32>,
     decorations: Vec<u32>,
     globals: Vec<u32>,
+
     /// Variables of the function, which come before anything else in it.
     locals: Vec<u32>,
+
     /// What the kernel computes first. These values are visible everywhere.
     start: Vec<u32>,
     pub body: Vec<u32>,
+
     /// Global variables, which the entry point lists.
     interface: Vec<Id>,
+
     /// Ids of types and constants by instruction and operands.
     known: FxHashMap<[u32; 4], Id>,
 }
 
 /// The set `GLSL.std.450`.
 const GLSL: Id = 1;
+
 /// The function of the kernel.
 const MAIN: Id = 2;
+
 /// The block that the function starts with.
 pub(crate) const ENTRY: Id = 3;
 
@@ -316,6 +324,7 @@ impl Module {
         let mut all = [ty, 0, 0];
         all[1..=words.len()].copy_from_slice(words);
         let key = key(op, &all[..=words.len()]);
+
         if let Some(&id) = self.known.get(&key) {
             return id;
         }
@@ -424,9 +433,11 @@ impl Module {
 
         write(&mut out, Spv::Function, &[void, MAIN, 0, signature]);
         write(&mut out, Spv::Label, &[ENTRY]);
+
         out.extend_from_slice(&self.locals);
         out.extend_from_slice(&self.start);
         out.extend_from_slice(&self.body);
+
         write(&mut out, Spv::Return, &[]);
         write(&mut out, Spv::FunctionEnd, &[]);
 
@@ -462,10 +473,9 @@ fn text(s: &str) -> Vec<u32> {
     let mut bytes = s.as_bytes().to_vec();
     bytes.resize(s.len() / 4 * 4 + 4, 0);
 
-    bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (words, _) = bytes.as_chunks();
+
+    words.iter().map(|&w| u32::from_le_bytes(w)).collect()
 }
 
 /// Lists the instructions of a module, one in each line. Operands are numbers,
@@ -485,18 +495,23 @@ pub(crate) fn list(words: &[u32]) -> String {
             Form::Defines => 1,
             Form::Typed => 2,
         };
+
         if taken > 0 {
             write!(out, "%{} = ", args[taken - 1]).expect("strings grow");
         }
+
         write!(out, "Op{name}").expect("strings grow");
+
         if form == Form::Typed {
             write!(out, " %{}", args[0]).expect("strings grow");
         }
 
         args = &args[taken..];
+
         for arg in args {
             write!(out, " {arg}").expect("strings grow");
         }
+
         out.push('\n');
 
         rest = &rest[len..];

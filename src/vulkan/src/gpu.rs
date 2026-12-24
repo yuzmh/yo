@@ -144,6 +144,7 @@ fn find(host: &Host) -> Result<Vec<Found>> {
         .filter_map(|physical| {
             // SAFETY: The device comes from the instance.
             let properties = unsafe { instance.get_physical_device_properties(physical) };
+
             if properties.api_version < vk::API_VERSION_1_3 {
                 return None;
             }
@@ -207,9 +208,11 @@ impl Features {
             .push_next(&mut got.v11)
             .push_next(&mut got.v12)
             .push_next(&mut got.v13);
+
         if has(ext::shader_atomic_float::NAME) {
             query = query.push_next(&mut got.atomic);
         }
+
         if has(FMA) {
             query = query.push_next(&mut got.fma);
         }
@@ -285,9 +288,11 @@ impl Gpu {
     pub fn open(index: usize) -> Result<Arc<Self>> {
         let host = connect()?;
         let mut found = find(&host)?;
+
         if index >= found.len() {
             return Err(Error::new(format!("vulkan: no device {index}")));
         }
+
         let found = found.swap_remove(index);
         let mut features = Features::of(&host.instance, found.physical);
 
@@ -307,14 +312,17 @@ impl Gpu {
             .push_next(&mut features.v11)
             .push_next(&mut features.v12)
             .push_next(&mut features.v13);
+
         if atomic {
             extensions.push(ext::shader_atomic_float::NAME.as_ptr());
             info = info.push_next(&mut features.atomic);
         }
+
         if fma {
             extensions.push(FMA.as_ptr());
             info = info.push_next(&mut features.fma);
         }
+
         let info = info.enabled_extension_names(&extensions);
 
         let instance = &host.instance;

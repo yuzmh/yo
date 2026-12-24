@@ -73,6 +73,7 @@ fn check_number(param: &Param, word: u64) -> Result<()> {
 
     let shift = 64 - param.elem.bits();
     let value = (word << shift) as i64 >> shift;
+
     if (min..=max).contains(&value) {
         return Ok(());
     }
@@ -89,7 +90,7 @@ impl Device for Vulkan {
     }
 
     fn alloc(&self, bytes: usize) -> Result<Mem> {
-        self.queue()?.heap.alloc(&self.gpu, bytes)
+        self.queue()?.alloc(bytes)
     }
 
     fn free(&self, mem: Mem) {
@@ -127,12 +128,14 @@ impl Device for Vulkan {
             let want = kernel.params.len();
             return wrong(format!("takes {want} arguments, not {}", args.len()));
         }
+
         if grid.contains(&0) {
             return Ok(());
         }
 
         let (pipeline, groups) = kernel.fit(grid, &self.cache)?;
         let limits = self.gpu.limits.max_compute_work_group_count;
+
         if (0..3).any(|k| groups[k] > limits[k]) {
             return wrong(format!(
                 "the grid {grid:?} is larger than the device permits"
@@ -141,17 +144,21 @@ impl Device for Vulkan {
 
         let mut queue = self.queue()?;
         let mut uses = Vec::with_capacity(args.len());
+
         for (param, &word) in kernel.params.iter().zip(args) {
             let ParamKind::Ptr { access, align, .. } = param.kind else {
                 check_number(param, word)?;
                 continue;
             };
+
             let Some(live) = queue.heap.at(word) else {
                 return wrong(format!("{} leads to no buffer of the device", param.name));
             };
+
             if !word.is_multiple_of(u64::from(align)) {
                 return wrong(format!("{} is not aligned to {align} bytes", param.name));
             }
+
             uses.push(Use {
                 mem: live.mem,
                 reads: access != Access::Write,

@@ -32,8 +32,10 @@ const QUEUE_FAMILY: u32 = 5;
 pub(crate) enum Cell {
     /// As in registers.
     Same,
+
     /// An integer of so many bits that only memory knows.
     Small(u32),
+
     /// The bits as a word. Atomics that the device lacks need this.
     Bits,
 }
@@ -84,6 +86,7 @@ impl Emitter<'_> {
     pub(crate) fn array_ptr(&mut self, k: usize, elem: Scalar, cell: Cell) -> Id {
         let f = self.f;
         let ty = self.cell_ty(elem, cell);
+
         match (cell, elem) {
             (Cell::Small(8), _) => self.m.require(Capability::Storage8),
             (Cell::Small(_), _) | (_, Scalar::F16) => self.m.require(Capability::Storage16),
@@ -94,6 +97,7 @@ impl Emitter<'_> {
         let stride = elem.bits() / 8;
         self.m.decorate(&[array, ARRAY_STRIDE, stride]);
         let out = self.record(&[array], 0);
+
         if let ParamKind::Ptr { access, .. } = f.params[k].kind {
             match access {
                 Access::Read => self.m.decorate_member(&[out, 0, NON_WRITABLE]),
@@ -117,12 +121,15 @@ impl Emitter<'_> {
         } else {
             self.cell(elem, space, false)
         };
+
         let zero = self.word(0);
+
         let (base, at) = if index.is_short {
             (self.moved(ptr, index.id, elem, cell), zero)
         } else {
             (self.base(ptr, elem, cell), index.id)
         };
+
         let ty = self.cell_ty(elem, cell);
         let ty = self.m.pointer(Class::Physical, ty);
 
@@ -199,6 +206,7 @@ impl Emitter<'_> {
         let atomic = self.atomics.contains(&v);
         let (space, class) = self.local_space(v);
         let cell = self.cell(elem, space, atomic);
+
         match cell {
             Cell::Small(8) => self.m.require(Capability::Int8),
             Cell::Small(_) => self.m.require(Capability::Int16),
@@ -208,7 +216,16 @@ impl Emitter<'_> {
         let one = self.cell_ty(elem, cell);
         let count = self.word(inst.imm().max(1));
         let array = self.m.ty(Spv::TypeArray, &[one, count]);
+
         let var = if class == Class::Workgroup {
+            // A Boolean takes a word.
+            let bits = match cell {
+                Cell::Small(bits) => bits,
+                Cell::Same if elem == Scalar::F16 => 16,
+                Cell::Same | Cell::Bits => room(elem.bits()),
+            };
+            self.shared += u64::from(inst.imm().max(1)) * u64::from(bits / 8);
+
             self.m.variable(class, array)
         } else {
             self.m.local(array)
@@ -222,6 +239,7 @@ impl Emitter<'_> {
     fn access(&self, place: Place, elem: Scalar, words: &mut Vec<u32>) {
         let shared = place.space != Space::Private && self.ordered;
         let order = if shared { NON_PRIVATE } else { 0 };
+
         if place.space == Space::Global {
             words.extend([ALIGNED | order, elem.bits() / 8]);
         } else if shared {
@@ -237,7 +255,8 @@ impl Emitter<'_> {
 
         match place.cell {
             Cell::Same => raw,
-            Cell::Bits => self.from_bits(elem, raw),
+            Cell::Bits => self.with_bits(elem, raw),
+
             Cell::Small(_) => {
                 let word = self.uint(32);
                 self.m.op(Spv::UConvert, word, &[raw])
@@ -248,12 +267,14 @@ impl Emitter<'_> {
     fn write(&mut self, place: Place, elem: Scalar, x: Id) {
         let raw = match place.cell {
             Cell::Same => x,
-            Cell::Bits => self.to_bits(elem, x),
+            Cell::Bits => self.bits_of(elem, x),
+
             Cell::Small(bits) => {
                 let small = self.uint(bits);
                 self.m.op(Spv::UConvert, small, &[x])
             }
         };
+
         let mut words = vec![place.ptr, raw];
         self.access(place, elem, &mut words);
 
@@ -298,6 +319,7 @@ impl Emitter<'_> {
 
             let mask = self.lane(mask, k);
             let (none, one) = (self.constant(elem, 0), self.ty(elem));
+
             let before = self.block;
             let mut from = 0;
             let got = self.when(mask, |e| {
@@ -306,6 +328,7 @@ impl Emitter<'_> {
                 from = e.block;
                 vec![x]
             });
+
             out.push(self.m.op(Spv::Phi, one, &[none, before, got[0], from]));
         }
 
@@ -332,6 +355,7 @@ impl Emitter<'_> {
                     let mask = self.lane(mask, k);
                     self.when(mask, put);
                 }
+
                 None => {
                     put(self);
                 }
@@ -344,6 +368,7 @@ impl Emitter<'_> {
         let inst = f.inst(v);
         let args = f.args(v);
         let ty = f.ty(args[2]);
+
         if ty.elem().bits() > 32 {
             self.m.require(Capability::Int64Atomics);
         }
@@ -376,6 +401,7 @@ impl Emitter<'_> {
             let old = self.read(place, elem);
             let next = self.replaced(inst, elem, old, x, new);
             self.write(place, elem, next);
+
             return old;
         }
 
@@ -393,6 +419,7 @@ impl Emitter<'_> {
             );
             let place = self.place(ptr, index, elem, false);
             let ty = self.ty(elem);
+
             return self
                 .m
                 .op(Spv::AtomicFAddEXT, ty, &[place.ptr, scope, relaxed, x]);
@@ -404,12 +431,14 @@ impl Emitter<'_> {
 
         let ty = self.uint(elem.bits());
         let place = self.place(ptr, index, elem, true);
-        let bits = self.to_bits(elem, x);
+        let bits = self.bits_of(elem, x);
+
         if let Some(new) = new {
-            let new = self.to_bits(elem, new);
+            let new = self.bits_of(elem, new);
             let words = [place.ptr, scope, relaxed, relaxed, new, bits];
             let old = self.m.op(Spv::AtomicCompareExchange, ty, &words);
-            return self.from_bits(elem, old);
+
+            return self.with_bits(elem, old);
         }
 
         let native = match inst.monoid() {
@@ -422,17 +451,19 @@ impl Emitter<'_> {
             Op::UMax => Spv::AtomicUMax,
             Op::SMin => Spv::AtomicSMin,
             Op::SMax => Spv::AtomicSMax,
+
             _ => {
                 return self.replace_loop(place.ptr, elem.bits(), scope, |e, word| {
-                    let old = e.from_bits(elem, word);
+                    let old = e.with_bits(elem, word);
                     let next = e.replaced(inst, elem, old, x, None);
-                    (e.to_bits(elem, next), old)
+                    (e.bits_of(elem, next), old)
                 });
             }
         };
+
         let old = self.m.op(native, ty, &[place.ptr, scope, relaxed, bits]);
 
-        self.from_bits(elem, old)
+        self.with_bits(elem, old)
     }
 
     /// Returns what takes the place of an element.
@@ -447,7 +478,7 @@ impl Emitter<'_> {
 
         let (bool, ty) = (self.bool(), self.ty(elem));
         let [a, b] = [old, x].map(|v| {
-            let bits = self.to_bits(elem, v);
+            let bits = self.bits_of(elem, v);
             self.widen(elem.bits(), bits)
         });
         let same = self.m.op(Spv::IEqual, bool, &[a, b]);
@@ -470,17 +501,20 @@ impl Emitter<'_> {
         let word = self.uint(32);
         let bits = elem.bits();
         let global = self.f.ty(ptr).elem().space() == Some(Space::Global);
+
         let (place, shift) = if global {
             // The lowest bits of the index choose the part.
             let per = 32 / bits;
             let ty = self.uint(index.bits);
             let log = self.word(per.ilog2());
             let at = self.m.op(Spv::ShiftRightLogical, ty, &[index.id, log]);
+
             let low = if index.bits == 64 {
                 self.m.op(Spv::UConvert, word, &[index.id])
             } else {
                 index.id
             };
+
             let (mask, width) = (self.word(per - 1), self.word(bits));
             let part = self.m.op(Spv::BitwiseAnd, word, &[low, mask]);
             let shift = self.m.op(Spv::IMul, word, &[part, width]);
@@ -495,10 +529,10 @@ impl Emitter<'_> {
             let mask = e.word(elem.mask() as u32);
             let part = e.m.op(Spv::ShiftRightLogical, word, &[w, shift]);
             let part = e.m.op(Spv::BitwiseAnd, word, &[part, mask]);
-            let old = e.from_bits(elem, part);
+            let old = e.with_bits(elem, part);
             let next = e.replaced(inst, elem, old, x, new);
 
-            let next = e.to_bits(elem, next);
+            let next = e.bits_of(elem, next);
             let change = e.m.op(Spv::BitwiseXor, word, &[next, part]);
             let change = e.m.op(Spv::ShiftLeftLogical, word, &[change, shift]);
             (e.m.op(Spv::BitwiseXor, word, &[w, change]), old)
@@ -523,8 +557,10 @@ impl Emitter<'_> {
         let [header, inner, next, done] = [(); 4].map(|()| self.m.id());
         self.m.plain(Spv::Branch, &[header]);
         self.enter(header);
+
         let word = self.m.op(Spv::Phi, ty, &[first, before, 0, next]);
         let open = self.m.body.len() - 2;
+
         self.m.plain(Spv::LoopMerge, &[done, next, 0]);
         self.m.plain(Spv::Branch, &[inner]);
 
@@ -533,6 +569,7 @@ impl Emitter<'_> {
         let words = [ptr, scope, relaxed, relaxed, new, word];
         let seen = self.m.op(Spv::AtomicCompareExchange, ty, &words);
         let failed = self.m.op(Spv::INotEqual, bool, &[seen, word]);
+
         self.close(&[open], &[seen]);
         self.m.plain(Spv::Branch, &[next]);
 

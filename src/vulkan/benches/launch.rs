@@ -70,6 +70,7 @@ fn launches(device: &Vulkan, code: &dyn Code, [x, y, z]: [Mem; 3]) {
             (true, 1) => [y.addr, x.addr],
             _ => [x.addr, y.addr],
         };
+
         device.launch(code, grid, &args).unwrap();
     };
 
@@ -109,10 +110,8 @@ fn launches(device: &Vulkan, code: &dyn Code, [x, y, z]: [Mem; 3]) {
         for k in 0..n {
             let to = if k % 2 == 0 { y } else { z };
             device.launch(code, grid, &[x.addr, to.addr]).unwrap();
-            if k % 2 == 1 {
-                continue;
-            }
         }
+
         device.sync().unwrap();
     });
     println!("two outputs  launches     {:>10.2?} each", time / n);
@@ -175,6 +174,7 @@ fn main() {
         Ok(device) => device,
         Err(e) => return println!("skipped, as there is no device: {e}"),
     };
+
     let start = Instant::now();
     Vulkan::open(0).unwrap();
     println!("{}: opens in {:.2?}", device.caps().name, start.elapsed());

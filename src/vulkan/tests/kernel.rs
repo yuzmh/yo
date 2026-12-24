@@ -35,9 +35,9 @@ fn floats(vals: impl IntoIterator<Item = f32>) -> Vec<u8> {
 }
 
 fn to_floats(bytes: &[u8]) -> Vec<f32> {
-    (bytes.chunks_exact(4))
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (words, _) = bytes.as_chunks();
+
+    words.iter().map(|&w| f32::from_le_bytes(w)).collect()
 }
 
 /// The indices of a tile whose elements belong to this point of the grid.
@@ -111,6 +111,7 @@ fn numbers_of_all_types_are_arguments() {
         let params: Vec<Val> = (elems.iter())
             .map(|&e| b.param(Param::scalar("p", e)))
             .collect();
+
         for (k, (&p, e)) in params.iter().zip(&elems).enumerate() {
             let v = b.cast(Op::Bitcast, p, Scalar::int(e.bits()));
             let v = b.resize(v, false, Scalar::I64);
@@ -164,6 +165,7 @@ fn loops_count_as_the_interpreter_does() {
             let v = b.binary(Op::Mul, c[0], k);
             vec![b.binary(Op::Add, v, i), c[0]]
         });
+
         for (k, v) in out.into_iter().enumerate() {
             let at = b.int(Ty::I32, k as i64);
             b.store(x, at, v);
@@ -230,16 +232,21 @@ fn vectors_and_masks_reach_memory() {
         let near = b.load(ty, x, base);
         let lane = b.iota(index);
         let bases = b.splat(base, index);
+
         let six = b.int(index, 6);
         let back = b.binary(Op::Sub, six, lane);
         let back = b.binary(Op::Add, bases, back);
+
         let two = b.int(index, 2);
         let mask = b.binary(Op::And, back, two);
         let mask = b.binary(Op::Ne, mask, two);
+
         let far = b.load_mask(ty, x, back, mask);
         let v = b.select(mask, far, near);
+
         let first = b.push(Inst::new(Op::Extract, Ty::scalar(elem), &[near]).with_imm(3));
         let v = b.push(Inst::new(Op::Insert, ty, &[v, first]).with_imm(5));
+
         b.store_mask(y, back, v, mask);
         b.store(x, base, v);
 
@@ -307,30 +314,38 @@ fn atomics_lose_nothing() {
             if op != Op::Select && op.has(yo_yl::Class::FLOAT) != elem.is_float() {
                 continue;
             }
+
             let mut b = Builder::new("atomic");
             let mut param = Param::ptr("x", elem, Access::ReadWrite);
+
             if let ParamKind::Ptr { align, .. } = &mut param.kind {
                 *align = 8;
             }
+
             let x = b.param(param);
             let i = b.group_id(0);
             let (five, three) = (b.int(Ty::I32, 5), b.int(Ty::I32, 3));
+
             // Many threads meet at five elements, with small whole numbers.
             let at = b.binary(Op::URem, i, five);
             let v = b.binary(Op::URem, at, three);
+
             let one = b.int(Ty::I32, 1);
             let v = b.binary(Op::Add, v, one);
+
             let v = if elem.is_float() {
                 b.cast(Op::UToF, v, elem)
             } else {
                 b.resize(v, false, elem)
             };
+
             b.push(Inst::new(Op::Atomic, Ty::scalar(elem), &[x, at, v]).with_sub(op as u8));
 
             // Products of many numbers above 1 leave the range of floats.
             let n = if op == Op::FMul { 15 } else { 1000 };
             let one = yo_yl::eval(Op::UToF, I32, elem, &[1]).unwrap_or(1);
             let start = if elem.is_float() { one } else { 1 };
+
             let size = elem.bits() as usize / 8;
             let mem = [start.to_le_bytes()[..size].repeat(6)];
             direct(device, &b.finish(), [n, 1, 1], &mem, &[]);
@@ -345,14 +360,18 @@ fn exchanges_only_take_what_they_expect() {
     for elem in [Scalar::I8, I32, Scalar::I64, Scalar::F32] {
         let mut b = Builder::new("cas");
         let mut param = Param::ptr("x", elem, Access::ReadWrite);
+
         if let ParamKind::Ptr { align, .. } = &mut param.kind {
             *align = 8;
         }
+
         let (x, y) = (b.param(param), ptr(&mut b, "y", elem));
         let i = b.group_id(0);
+
         let old = b.bits(Ty::scalar(elem), 3);
         let new = b.bits(Ty::scalar(elem), 9);
         let args = [x, i, old, new];
+
         let cas = b.func_mut().make(Op::Cas, Ty::scalar(elem), &args);
         let seen = b.push(cas);
         b.store(y, i, seen);
@@ -391,11 +410,13 @@ fn groups_share_memory_across_barriers() {
         let lid = b.push(Inst::new(Op::LocalId, Ty::I32, &[]));
         let group = b.group_id(0);
         let v = b.binary(Op::Add, lid, group);
+
         let v = if elem.is_float() {
             b.cast(Op::UToF, v, elem)
         } else {
             b.resize(v, false, elem)
         };
+
         b.store(shared, lid, v);
         let zero = b.int(Ty::I32, 0);
         let first = b.binary(Op::Eq, lid, zero);
@@ -414,36 +435,44 @@ fn groups_share_memory_across_barriers() {
         let last = b.int(Ty::I32, i64::from(threads) - 1);
         let next = b.binary(Op::Add, lid, one);
         let next = b.binary(Op::And, next, last);
+
         let got = b.load(Ty::scalar(elem), shared, next);
+
         let sum = Inst::new(Op::Atomic, Ty::I32, &[count, zero, lid]);
         b.push(sum.with_sub(Op::Add as u8));
         b.push(Inst::new(Op::Barrier, Ty::VOID, &[]));
+
         let sum = b.load(Ty::I32, count, zero);
 
         let got = b.cast(Op::Bitcast, got, Scalar::int(elem.bits()));
         let got = b.resize(got, false, Scalar::I64);
         let sum = b.resize(sum, false, Scalar::I64);
         let got = b.binary(Op::Add, got, sum);
+
         let size = b.int(Ty::I32, i64::from(threads));
         let at = b.binary(Op::Mul, group, size);
         let at = b.binary(Op::Add, at, lid);
         b.store(y, at, got);
+
         let f = b.finish();
         verify(&f).unwrap();
 
         let code = compile(device, &f);
         let n = threads as usize * 3;
         let out = launch(device, &*code, [3, 1, 1], &[vec![0; n * 8]], &[]);
-        for (k, c) in out[0].chunks_exact(8).enumerate() {
+
+        for (k, c) in out[0].as_chunks().0.iter().enumerate() {
             let k = k as u32;
             let v = (k % threads + 1) % threads + k / threads;
+
             let bits = if elem.is_float() {
                 yo_yl::eval(Op::UToF, I32, elem, &[u64::from(v)]).unwrap()
             } else {
                 u64::from(v) & elem.mask()
             };
+
             let want = bits + u64::from(threads * (threads - 1) / 2);
-            assert_eq!(u64::from_le_bytes(c.try_into().unwrap()), want, "{k}\n{f}");
+            assert_eq!(u64::from_le_bytes(*c), want, "{k}\n{f}");
         }
     }
 }
@@ -470,6 +499,7 @@ fn sums_over_any_number_of_threads() {
             let v = b.load(t.with(elem), x, at);
             let out = ptrs_after(&mut b, v, &ops);
             let group = b.group_id(0);
+
             for (k, v) in out.into_iter().enumerate() {
                 // The results follow the elements.
                 let base = b.int(Ty::I32, i64::from(3 * n) + 3 * k as i64);
@@ -488,6 +518,7 @@ fn sums_over_any_number_of_threads() {
                     } else {
                         v
                     };
+
                     bits.to_le_bytes()[..size].to_vec()
                 })
                 .collect();
@@ -527,10 +558,12 @@ fn extremes_of_special_numbers() {
 
             let f = b.finish();
             let mem = [floats((0..64).map(|k| row[k * 7 % row.len()])), vec![0; 4]];
+
             let want = to_floats(&interpret(&f, [1, 1, 1], &mem, &[])[1])[0];
             let (g, _) = yo_opt::optimize(&f, device.caps(), yo_opt::Level::Full).unwrap();
             let code = compile(device, &g);
             let got = to_floats(&launch(device, &*code, [1, 1, 1], &mem, &[])[1])[0];
+
             let same = got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan();
             assert!(same, "{op:?} of {row:?} is {want}, not {got}");
         }
@@ -640,6 +673,7 @@ fn random(seed: u64) -> (Func, u32) {
 
             k => b.binary([Op::Add, Op::Mul][k - 12], v, w),
         };
+
         vals.push(new);
     }
 
@@ -662,6 +696,7 @@ fn random_kernels_on_tiles() {
                     let bytes = n as usize * 3 * 4;
                     let mem = [Rng(seed + 5).bytes(bytes), vec![7; bytes]];
                     println!("seed {seed}");
+
                     match yo_opt::distribute(&f, device.caps()) {
                         Err(e) if e.0.contains("carries") => continue,
                         _ => compare(device, &f, [3, 1, 1], &mem, &[]),
@@ -686,6 +721,7 @@ fn random_numbers(seed: u64) -> Func {
     for &v in vals.iter().rev().take(6) {
         out = b.binary(Op::Xor, out, v);
     }
+
     b.store(y, i, out);
 
     b.finish()
@@ -743,12 +779,14 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 let elem = Scalar::int(rng.pick(&[8, 32]));
                 let slots = b.alloc(Space::Private, elem, 4);
                 let three = b.int(Ty::I32, 3);
+
                 for k in 0..4 {
                     let k = b.int(Ty::I32, k);
                     let v = b.binary(Op::Add, v, k);
                     let v = b.resize(v, false, elem);
                     b.store(slots, k, v);
                 }
+
                 let at = b.binary(Op::And, w, three);
                 let out = b.load(Ty::scalar(elem), slots, at);
                 b.resize(out, true, I32)
@@ -795,6 +833,7 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 })[1]
             }
         };
+
         vals.push(new);
     }
 }
@@ -823,7 +862,9 @@ fn random_kernels_on_numbers() {
 fn functions_are_close() {
     let Some(device) = device() else { return };
     let xs: Vec<f32> = (0..4000).map(|k| (k as f32 - 2000.0) / 40.0).collect();
-    let cases: [(Op, fn(f64) -> f64); 8] = [
+    type Exact = fn(f64) -> f64;
+
+    let cases: [(Op, Exact); 8] = [
         (Op::Exp, f64::exp),
         (Op::Exp2, f64::exp2),
         (Op::Log, f64::ln),
@@ -852,6 +893,7 @@ fn functions_are_close() {
             let out = launch(device, &*code, grid, &[floats(xs.iter().copied())], &[]);
             // The error of a power grows with the logarithm.
             let share = if op == Op::Pow { 5e-6 } else { share };
+
             for (&x, y) in xs.iter().zip(to_floats(&out[0])) {
                 let want = exact(f64::from(x));
                 let error = (f64::from(y) - want).abs();
@@ -887,6 +929,7 @@ fn powers_have_the_special_cases_of_ieee() {
         floats(pairs.iter().map(|p| p.1)),
     ];
     let out = launch(device, &*code, [pairs.len() as u32, 1, 1], &mem, &[]);
+
     for (&(x, y), got) in pairs.iter().zip(to_floats(&out[0])) {
         let want = x.powf(y);
         let near = (got - want).abs() <= 1e-5 * want.abs();

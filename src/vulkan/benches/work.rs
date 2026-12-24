@@ -38,6 +38,7 @@ impl Kernel {
                 } else {
                     Access::Read
                 };
+
                 let mut param = Param::ptr("p", elem, access);
                 param.kind = ParamKind::Ptr {
                     access,
@@ -51,8 +52,10 @@ impl Kernel {
         let t = b.tile(Scalar::I32, &[tile]);
         let i = b.group_id(0);
         let size = b.int(Ty::I32, i64::from(tile));
+
         let base = b.elem(Op::Mul, &[i, size], EXACT);
         let base = b.splat(base, t);
+
         let lane = b.iota(t);
         let at = b.elem(Op::Add, &[base, lane], EXACT);
 
@@ -75,6 +78,7 @@ impl Kernel {
         } else {
             self.at
         };
+
         self.b.store(to, at, v);
 
         self.b.finish()
@@ -102,11 +106,13 @@ impl Bench<'_> {
         for level in [Level::None, Level::Full] {
             let (g, _) = match optimize(f, self.device.caps(), level) {
                 Ok(out) => out,
+
                 Err(e) => {
                     println!("{name:<20} {level:?}  {e}");
                     continue;
                 }
             };
+
             let code = self.device.compile(&g).unwrap();
             let args: Vec<u64> = (self.mem.iter().rev().take(f.params.len()).rev())
                 .map(|m| m.addr)
@@ -119,11 +125,14 @@ impl Bench<'_> {
                 for _ in 0..n {
                     self.device.launch(&*code, grid, &args).unwrap();
                 }
+
                 self.device.sync().unwrap();
                 start.elapsed().as_secs_f64() / f64::from(n)
             };
+
             let first = batch(1).min(batch(1));
             let n = ((0.02 / first) as u32).clamp(1, 60);
+
             let mut times: Vec<f64> = (0..31).map(|_| batch(n)).collect();
             times.sort_by(f64::total_cmp);
             let time = times[15];
@@ -179,6 +188,7 @@ fn main() {
         Ok(device) => device,
         Err(e) => return println!("skipped, as there is no device: {e}"),
     };
+
     println!("{}", device.caps().name);
 
     // Small numbers, as speed must not depend on infinities.
@@ -239,11 +249,13 @@ fn main() {
         let sum = k.sum(Op::FAdd, v);
         let sum = k.b.splat(sum, k.t);
         let v = k.b.elem(Op::FDiv, &[v, sum], flags);
+
         let name = if flags == Flags::NONE {
             "softmax, exact"
         } else {
             "softmax, fast"
         };
+
         bench.run(name, &k.finish(v), grid, bytes(2), "B");
     }
 

@@ -23,6 +23,7 @@ use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Class as Kind, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Val};
 
 use crate::{
+    check::check,
     mem::{ALIGNED, Cell},
     num::room,
     spv::{Capability, Class, ENTRY, Id, Module, Spv},
@@ -59,8 +60,10 @@ const SUBGROUP: u32 = 3;
 pub(crate) struct FloatControls {
     /// Numbers below the normal range stay.
     pub denorm: [bool; 3],
+
     /// Infinities, NaN and the sign of zero stay.
     pub special: [bool; 3],
+
     /// Rounds to nearest, ties to even.
     pub nearest: [bool; 3],
 }
@@ -69,13 +72,17 @@ pub(crate) struct FloatControls {
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
     pub caps: Caps,
+
     /// Products and sums that round once are an instruction.
     pub fma: bool,
+
     /// Atomics on integers of 64 bits, in buffers and shared memory.
     pub atomic_i64: bool,
     pub controls: FloatControls,
+
     /// Bytes of push constants.
     pub push_bytes: u32,
+
     /// Whether words of 32 bits count the bytes of any buffer, and those of 64 bits
     /// exist.
     pub short: bool,
@@ -84,8 +91,10 @@ pub(crate) struct Target {
 /// The module of a kernel.
 pub(crate) struct Shader {
     pub words: Vec<u32>,
+
     /// Whether grid points share workgroups.
     pub packed: bool,
+
     /// Whether the arguments come from a buffer.
     pub indirect: bool,
 }
@@ -94,20 +103,30 @@ pub(crate) struct Emitter<'a> {
     pub f: &'a Func,
     pub target: &'a Target,
     pub m: Module,
+
     /// The ids of all lanes, and where those of each value start.
     lanes: Vec<Id>,
     starts: Vec<u32>,
+
     /// The block that instructions go to.
     pub block: Id,
+
     /// The addresses in the parameters, for each type of element.
     pub bases: FxHashMap<(u32, Scalar, Cell), Id>,
     pub params: Vec<Id>,
+
     /// What is known about each value.
     pub facts: Facts,
+
     /// Memory of the group or thread.
     pub allocs: FxHashMap<Val, Id>,
+
     /// Memory that atomics change.
     pub atomics: Vec<Val>,
+
+    /// Bytes of shared memory.
+    pub shared: u64,
+
     /// Whether threads of a group see the writes of each other.
     pub ordered: bool,
 }
@@ -121,6 +140,7 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
     f.walk(Blk::ENTRY, &mut |v| {
         let op = f.inst(v).op;
         ordered |= op == Op::Barrier && f.threads > 1;
+
         if matches!(op, Op::Atomic | Op::Cas) {
             atomics.push(f.args(v)[0]);
         }
@@ -138,8 +158,10 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         facts: Facts::new(f),
         allocs: FxHashMap::default(),
         atomics,
+        shared: 0,
         ordered,
     };
+
     for c in [
         Capability::Shader,
         Capability::PhysicalStorageBufferAddresses,
@@ -152,6 +174,13 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
     e.kernel(grid);
     e.modes();
 
+    if e.shared > u64::from(target.caps.shared_bytes) {
+        let (name, bytes) = (&f.name, e.shared);
+        let text = format!("{name}: unsupported: {bytes} bytes of shared memory");
+
+        return Err(Error::new(text));
+    }
+
     Ok(Shader {
         words: e.m.finish(),
         packed: f.threads == 1,
@@ -163,123 +192,8 @@ fn is_indirect(f: &Func, target: &Target) -> bool {
     HEAD as usize + f.params.len() * 8 > target.push_bytes as usize
 }
 
-fn is_ptr(p: &Param) -> bool {
+pub(crate) fn is_ptr(p: &Param) -> bool {
     matches!(p.kind, ParamKind::Ptr { .. })
-}
-
-/// Returns an error for anything that the device or this backend lacks.
-fn check(f: &Func, target: &Target) -> Result<()> {
-    let caps = &target.caps;
-    let lacks = |what: &str| Err(Error::new(format!("{}: unsupported: {what}", f.name)));
-    let known = |elem: Scalar| match elem {
-        Scalar::F64 => caps.f64,
-        _ if elem.is_int() => elem.bits() <= 32 || caps.i64,
-        _ => true,
-    };
-
-    if f.threads > caps.max_threads {
-        return lacks(&format!("{} threads in a group", f.threads));
-    }
-    if f.subgroup != 0 && !f.threads.is_multiple_of(f.subgroup) {
-        return lacks("groups that do not consist of whole subgroups");
-    }
-    if let Some(p) = f.params.iter().find(|p| !is_ptr(p) && !known(p.elem)) {
-        return lacks(&format!("{} numbers", p.elem));
-    }
-
-    let mut out = Ok(());
-    let mut shared = 0u64;
-    f.walk(Blk::ENTRY, &mut |v| {
-        let inst = f.inst(v);
-        let args = f.args(v);
-        if inst.op == Op::Alloc && inst.ty.elem().space() == Some(Space::Shared) {
-            let bits = Scalar::from_code(inst.sub).bits().max(8);
-            shared += u64::from(inst.imm()) * u64::from(bits.next_power_of_two() / 8);
-        }
-        if out.is_ok() {
-            out = check_inst(f, target, inst, args, &known)
-                .map_err(|e| Error::new(format!("{}: unsupported: {e}", f.name)));
-        }
-    });
-    out?;
-
-    if f.threads > 1 && shared > u64::from(caps.shared_bytes) {
-        return lacks(&format!("{shared} bytes of shared memory"));
-    }
-
-    Ok(())
-}
-
-fn check_inst(
-    f: &Func,
-    target: &Target,
-    inst: &Inst,
-    args: &[Val],
-    known: &dyn Fn(Scalar) -> bool,
-) -> Result<(), String> {
-    let caps = &target.caps;
-    let op = inst.op;
-    let types = args.iter().map(|&a| f.ty(a)).chain([inst.ty]);
-    for ty in types {
-        if ty.is_tile() || ty.is_scalable() {
-            return Err(format!("{op:?} of {ty:?}"));
-        }
-        if !known(ty.elem()) {
-            return Err(format!("{} numbers", ty.elem()));
-        }
-        let moves = ty.elem() == Scalar::BF16 || ty.elem() == Scalar::F16 && !caps.f16;
-        let half = op == Op::FCast && ty.elem() == Scalar::F16;
-        let computes = op.has(Kind::ELEM) && !matches!(op, Op::Select | Op::Bitcast);
-        if moves && computes && !half {
-            return Err(format!("{op:?} of {}", ty.elem()));
-        }
-    }
-
-    let function = matches!(
-        op,
-        Op::Exp | Op::Exp2 | Op::Log | Op::Log2 | Op::Sin | Op::Cos | Op::Tanh | Op::Pow
-    );
-    if function && inst.ty.elem() == Scalar::F64 {
-        return Err(format!("{op:?} in double precision"));
-    }
-    if matches!(op, Op::SubReduce | Op::SubScan | Op::SubId) && f.subgroup == 0 {
-        return Err("subgroups of an unknown size".into());
-    }
-    if matches!(op, Op::Scan | Op::Reshape | Op::Broadcast | Op::Permute) {
-        return Err(format!("{op:?} of {:?}", inst.ty));
-    }
-
-    let data = match op {
-        Op::Load | Op::LoadMask => inst.ty.elem(),
-        Op::Store | Op::StoreMask | Op::Atomic | Op::Cas => f.ty(args[2]).elem(),
-        _ => return Ok(()),
-    };
-    let base = f.inst(args[0]).op;
-    if !matches!(base, Op::Param | Op::Alloc) {
-        return Err(format!("addresses that {base:?} gives"));
-    }
-    if base == Op::Param && !matches!(data.bits(), 8 | 16 | 32 | 64) {
-        return Err(format!("{data} in buffers"));
-    }
-    let small = matches!(data.bits(), 8 | 16);
-    if base == Op::Param && small && !caps.small_ints {
-        return Err(format!("{data} in memory"));
-    }
-    let atomic = matches!(op, Op::Atomic | Op::Cas);
-    if atomic && data.bits() > 32 && !(data.bits() == 64 && target.atomic_i64) {
-        return Err(format!("atomics on {data}"));
-    }
-    if atomic && base == Op::Param && small {
-        // The word around the element has to lie within the buffer.
-        let ParamKind::Ptr { align, .. } = f.params[args[0].idx()].kind else {
-            return Err("an address that is a number".into());
-        };
-        if align < 4 {
-            return Err(format!("atomics on {data} that is not aligned to 4 bytes"));
-        }
-    }
-
-    Ok(())
 }
 
 /// Names of values.
@@ -330,6 +244,7 @@ impl Emitter<'_> {
         let types: Vec<Id> = (0..f.params.len()).map(|k| self.param_ty(k)).collect();
         let indirect = is_indirect(f, self.target);
         let mut members = vec![triple];
+
         if indirect {
             let args = self.record(&types, 0);
             members.push(self.m.pointer(Class::Physical, args));
@@ -340,10 +255,12 @@ impl Emitter<'_> {
         let head = self.m.new_ty(Spv::TypeStruct, &members);
         self.m.decorate(&[head, BLOCK]);
         self.m.decorate_member(&[head, 0, OFFSET, 0]);
+
         for k in 1..members.len() as u32 {
             let offset = HEAD + (k - 1) * 8;
             self.m.decorate_member(&[head, k, OFFSET, offset]);
         }
+
         let push = self.m.variable(Class::PushConstant, head);
 
         let read = |e: &mut Self, ptr: Id, class: Class, k: u32, ty: Id| {
@@ -377,6 +294,7 @@ impl Emitter<'_> {
     pub fn record(&mut self, members: &[Id], start: u32) -> Id {
         let out = self.m.new_ty(Spv::TypeStruct, members);
         self.m.decorate(&[out, BLOCK]);
+
         for k in 0..members.len() as u32 {
             self.m.decorate_member(&[out, k, OFFSET, start + k * 8]);
         }
@@ -463,11 +381,13 @@ impl Emitter<'_> {
     fn kernel(&mut self, grid: Id) {
         let word = self.uint(32);
         let packed = self.f.threads == 1;
+
         let place = if packed {
             GLOBAL_INVOCATION_ID
         } else {
             WORKGROUP_ID
         };
+
         let id = self.builtin(place, true);
 
         let mut parts = [[0; 3]; 2];
@@ -477,12 +397,14 @@ impl Emitter<'_> {
                 *slot = self.m.early(Spv::CompositeExtract, word, &words);
             }
         }
+
         self.index(parts);
 
         if !packed {
             self.m
                 .mode(Spv::ExecutionMode, &[LOCAL_SIZE, self.f.threads, 1, 1]);
             self.insts(Blk::ENTRY);
+
             return;
         }
 
@@ -500,6 +422,7 @@ impl Emitter<'_> {
         let [id, grid] = parts;
         let inside = [0, 1, 2].map(|k| self.m.op(Spv::ULessThan, bool, &[id[k], grid[k]]));
         let both = self.m.op(Spv::LogicalAnd, bool, &inside[..2]);
+
         let all = self.m.op(Spv::LogicalAnd, bool, &[both, inside[2]]);
         self.when(all, |e| e.insts(Blk::ENTRY));
     }
@@ -528,6 +451,7 @@ impl Emitter<'_> {
                 _ if f.threads == 1 => self.word(0),
                 _ => *thread.get_or_insert_with(|| self.thread()),
             };
+
             self.set(v, [value]);
         }
     }
@@ -555,9 +479,11 @@ impl Emitter<'_> {
         if triple {
             ty = self.m.ty(Spv::TypeVector, &[ty, 3]);
         }
+
         if matches!(what, SUBGROUP_ID | SUBGROUP_LOCAL_INVOCATION_ID) {
             self.m.require(Capability::GroupNonUniform);
         }
+
         let var = self.m.variable(Class::Input, ty);
         self.m.decorate(&[var, BUILT_IN, what]);
 
@@ -632,6 +558,7 @@ impl Emitter<'_> {
 
         let mut open = Vec::with_capacity(init.len());
         let mut ids = Vec::with_capacity(init.len());
+
         for (&x, ty) in init.iter().zip(types) {
             ids.push(self.m.op(Spv::Phi, ty, &[x, before, 0, next]));
             open.push(self.m.body.len() - 2);
@@ -682,9 +609,11 @@ impl Emitter<'_> {
         self.m.plain(Spv::LoopMerge, &[done, next, 0]);
         self.m.plain(Spv::BranchConditional, &[go, inner, done]);
         self.enter(inner);
+
         let params: Vec<Val> = f.block(body).params().collect();
         self.set(params[0], [i]);
         self.set_all(params[1..].iter().copied(), &carried);
+
         let ends = self.insts(body);
         self.m.plain(Spv::Branch, &[next]);
 
@@ -692,12 +621,14 @@ impl Emitter<'_> {
         let after = self.m.op(Spv::IAdd, ty, &[i, step]);
         let after = self.trim(bits, after);
         self.close(&[i_open], &[after]);
+
         if !unit {
             let left = self.m.op(Spv::ISub, ty, &[hi, i]);
             let left = self.trim(bits, left);
             let more = self.m.op(Spv::ULessThan, bool, &[step, left]);
             self.close(&[go_open], &[more]);
         }
+
         self.close(&open, &ends);
         self.m.plain(Spv::Branch, &[header]);
 
@@ -713,9 +644,11 @@ impl Emitter<'_> {
         let init = self.all(args);
         let before = self.block;
         let [header, inner, next, done] = [(); 4].map(|()| self.m.id());
+
         self.m.plain(Spv::Branch, &[header]);
         self.enter(header);
         let (carried, open) = self.carry(args, &init, before, next);
+
         self.m.plain(Spv::LoopMerge, &[done, next, 0]);
         self.m.plain(Spv::Branch, &[inner]);
 
@@ -756,10 +689,12 @@ impl Emitter<'_> {
             .collect();
         let [(a, from_a), (b, from_b)] = ends;
         let mut out = Vec::with_capacity(types.len());
+
         for (k, elem) in types.into_iter().enumerate() {
             let ty = self.ty(elem);
             out.push(self.m.op(Spv::Phi, ty, &[a[k], from_a, b[k], from_b]));
         }
+
         self.set_all(f.results(v), &out);
     }
 
@@ -790,14 +725,18 @@ impl Emitter<'_> {
         if inst.op.has(Kind::ELEM) {
             let from = f.ty(args[usize::from(inst.op == Op::Select)]).elem();
             let mut out = Vec::with_capacity(lanes as usize);
+
             for k in 0..lanes {
                 let mut ids = [0; 3];
                 for (slot, &a) in ids.iter_mut().zip(args) {
                     *slot = self.lane(a, k);
                 }
+
                 out.push(self.elem(inst.op, inst.flags, from, elem, &ids[..args.len()]));
             }
+
             self.set(v, out);
+
             return;
         }
 
@@ -888,11 +827,14 @@ impl Emitter<'_> {
                     x,
                 )
             }
+
             _ if elem.is_float() => {
                 let (scope, ty) = (self.word(SUBGROUP), self.ty(elem));
                 let how = u32::from(inst.op == Op::SubScan);
+
                 return self.m.op(group_op(op), ty, &[scope, how, x]);
             }
+
             _ => {
                 let x = self.widen(bits, x);
                 let x = if signed { self.sign(bits, x) } else { x };
@@ -901,8 +843,9 @@ impl Emitter<'_> {
         };
 
         if keyed {
-            return self.from_sort_key(elem, x);
+            return self.unsort_key(elem, x);
         }
+
         let x = self.trim(bits, x);
 
         self.narrow(bits, x)
@@ -922,7 +865,7 @@ impl Emitter<'_> {
         let ty = self.uint(room(bits));
         let bool = self.bool();
 
-        let raw = self.to_bits(elem, x);
+        let raw = self.bits_of(elem, x);
         let raw = self.sign(bits, raw);
         let key = self.flip(bits, raw);
 
@@ -931,18 +874,19 @@ impl Emitter<'_> {
         } else {
             !(elem.mask() >> 1)
         };
+
         let none = self.int(room(bits), none);
         let number = self.m.op(Spv::FOrdEqual, bool, &[x, x]);
 
         self.m.op(Spv::Select, ty, &[number, key, none])
     }
 
-    fn from_sort_key(&mut self, elem: Scalar, key: Id) -> Id {
+    fn unsort_key(&mut self, elem: Scalar, key: Id) -> Id {
         let bits = elem.bits();
         let raw = self.flip(bits, key);
         let raw = self.trim(bits, raw);
 
-        self.from_bits(elem, raw)
+        self.with_bits(elem, raw)
     }
 
     /// Inverts all bits but the sign of negative numbers.

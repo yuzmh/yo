@@ -77,9 +77,11 @@ impl Cache {
         };
         // SAFETY: The cache belongs to the device.
         let data = unsafe { self.gpu.device.get_pipeline_cache_data(self.handle) };
+
         let Ok(data) = data else {
             return;
         };
+
         if data.len() == self.known {
             return;
         }
@@ -90,6 +92,7 @@ impl Cache {
         let saved = (path.parent().map_or(Ok(()), fs::create_dir_all))
             .and_then(|()| fs::write(&new, bytes))
             .and_then(|()| fs::rename(&new, path));
+
         if saved.is_err() {
             let _ = fs::remove_file(&new);
         }
@@ -118,6 +121,7 @@ fn load(path: &Path) -> Option<Vec<u8>> {
     if fs::metadata(path).ok()?.len() > CACHE_BYTES {
         return None;
     }
+
     let bytes = fs::read(path).ok()?;
     let rest = bytes.strip_prefix(MAGIC)?;
     let (sum, data) = rest.split_first_chunk::<8>()?;
@@ -200,6 +204,7 @@ impl Program {
 
         let mut required = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
             .required_subgroup_size(self.subgroup);
+
         if self.subgroup != 0 {
             stage = stage
                 .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
@@ -224,11 +229,13 @@ impl Drop for Program {
     fn drop(&mut self) {
         let device = &self.gpu.device;
         let all = (self.pipelines.get_mut()).unwrap_or_else(PoisonError::into_inner);
+
         // SAFETY: Batches hold the program until they end, so it is not in use.
         unsafe {
             for (_, pipeline) in all {
                 device.destroy_pipeline(*pipeline, None);
             }
+
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_shader_module(self.module, None);
         }

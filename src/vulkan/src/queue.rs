@@ -191,6 +191,7 @@ impl Queue {
         let Some(batch) = self.open.take() else {
             return Ok(());
         };
+
         let device = &self.gpu.device;
         let buffers = [vk::CommandBufferSubmitInfo::default().command_buffer(batch.commands)];
         let signals = [vk::SemaphoreSubmitInfo::default()
@@ -207,10 +208,12 @@ impl Queue {
             (device.end_command_buffer(batch.commands))
                 .and_then(|()| device.queue_submit2(self.gpu.queue, &info, vk::Fence::null()))
         };
+
         if let Err(e) = sent {
             // Later work relies on this batch, so nothing can go on.
             let error = self.fail("submit", e);
             self.lost = Some(error.clone());
+
             return Err(error);
         }
 
@@ -254,6 +257,7 @@ impl Queue {
             if !waits {
                 heap.give(gpu, live);
             }
+
             waits
         });
     }
@@ -283,6 +287,21 @@ impl Queue {
         self.wait(self.now - 1)
     }
 
+    /// Reserves a buffer.
+    pub fn alloc(&mut self, bytes: usize) -> Result<Mem> {
+        self.check()?;
+
+        match self.heap.alloc(&self.gpu, bytes) {
+            // Freed buffers may hold the memory until their launches end.
+            Err(_) if !self.freed.is_empty() => {
+                self.sync()?;
+                self.heap.alloc(&self.gpu, bytes)
+            }
+
+            out => out,
+        }
+    }
+
     /// Frees a buffer as soon as no batch uses it any more.
     pub fn free(&mut self, mem: Mem) {
         let Some(live) = self.heap.forget(mem) else {
@@ -303,6 +322,7 @@ impl Queue {
         let conflict = uses.iter().any(|u| {
             (self.touched.get(&u.mem.addr)).is_some_and(|&(_, written)| written || u.writes)
         });
+
         if conflict {
             let stages =
                 vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::ALL_TRANSFER;
@@ -341,6 +361,7 @@ impl Queue {
         // Every use of it has at most this alignment.
         let bytes = bytes.next_multiple_of(64);
         let mut start = self.ring.head;
+
         if start % RING + bytes > RING {
             start = start.next_multiple_of(RING);
         }
@@ -349,13 +370,16 @@ impl Queue {
         if end - self.ring.tail > RING {
             self.collect()?;
         }
+
         while end - self.ring.tail > RING {
             if self.ring.ends.is_empty() {
                 self.submit()?;
             }
+
             let oldest = self.ring.ends.front().expect("something fills the ring").0;
             self.wait(oldest)?;
         }
+
         self.ring.head = end;
 
         Ok(start % RING)
@@ -366,8 +390,10 @@ impl Queue {
         let live = *self.heap.find(mem)?;
         let (block, start) = self.heap.place(&live);
         let (buffer, start) = (block.buffer, start + offset as u64);
+
         if block.is_mapped() {
             self.collect()?;
+
             if live.used <= self.done {
                 self.heap.place(&live).0.put(start, bytes);
                 return Ok(());
@@ -378,6 +404,7 @@ impl Queue {
             if k > 0 {
                 self.submit()?;
             }
+
             let from = self.reserve(part.len() as u64)?;
             self.ring.block.put(from, part);
 
@@ -400,18 +427,22 @@ impl Queue {
         let live = *self.heap.find(mem)?;
         let (block, start) = self.heap.place(&live);
         let (buffer, start) = (block.buffer, start + offset as u64);
+
         if self.heap.readable {
             self.sync()?;
             self.heap.place(&live).0.get(start, out);
+
             return Ok(());
         }
 
         // One part is copied to the caller while the device copies the next.
         let mut parts = out.chunks_mut(CHUNK as usize).enumerate();
         let mut waiting = VecDeque::new();
+
         loop {
             let next = parts.next();
             let more = next.is_some();
+
             if let Some((k, part)) = next {
                 let to = self.fetch(mem, buffer, start + k as u64 * CHUNK, part.len() as u64)?;
                 waiting.push_back((self.now - 1, to, part));
@@ -421,6 +452,7 @@ impl Queue {
                 let Some((batch, from, part)) = waiting.pop_front() else {
                     return Ok(());
                 };
+
                 self.wait(batch)?;
                 self.ring.block.get(from, part);
             }
@@ -492,6 +524,7 @@ impl Queue {
                 batch.bound = pipeline;
                 batch.programs.push(program.clone());
             }
+
             let bytes = std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words));
             let stage = vk::ShaderStageFlags::COMPUTE;
             device.cmd_push_constants(commands, program.layout, stage, 0, bytes);
@@ -500,9 +533,11 @@ impl Queue {
 
         batch.launches += 1;
         let full = batch.launches >= BATCH;
+
         if !full {
             self.collect()?;
         }
+
         if full || self.sent.is_empty() {
             self.submit()?;
         }
@@ -517,6 +552,7 @@ impl Queue {
         if bytes.len() as u64 > CHUNK {
             return Err(Error::new("vulkan: too many arguments"));
         }
+
         let at = self.reserve(bytes.len() as u64)?;
         self.ring.block.put(at, &bytes);
 
@@ -538,6 +574,7 @@ impl Drop for Queue {
             device.destroy_semaphore(self.timeline, None);
             device.destroy_command_pool(self.pool, None);
         }
+
         self.ring.block.destroy(&self.gpu);
         self.heap.destroy(&self.gpu);
     }

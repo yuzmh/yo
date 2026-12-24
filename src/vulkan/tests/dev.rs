@@ -25,9 +25,9 @@ fn step(factor: i64) -> Func {
 }
 
 fn words(bytes: &[u8]) -> Vec<i32> {
-    (bytes.chunks_exact(4))
-        .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    let (words, _) = bytes.as_chunks();
+
+    words.iter().map(|&w| i32::from_le_bytes(w)).collect()
 }
 
 #[test]
@@ -45,6 +45,7 @@ fn launches_in_a_chain_see_each_other() {
         device
             .launch(&*codes[k % 3], [n as u32, 1, 1], &args)
             .unwrap();
+
         for (i, v) in want.iter_mut().enumerate() {
             *v = v.wrapping_mul([3, 5, -7][k % 3]).wrapping_add(i as i32);
         }
@@ -68,6 +69,7 @@ fn copies_keep_their_place_between_launches() {
         device.launch(&*code, [1, 1, 1], &[x.addr, y.addr]).unwrap();
         // Overwrites the input while the launch may still wait.
         device.write(x, 0, &(-1i32).to_le_bytes()).unwrap();
+
         if k % 3 == 0 {
             let mut out = [0; 4];
             device.read(y, 0, &mut out).unwrap();
@@ -87,6 +89,7 @@ fn large_buffers_survive_a_round_trip() {
     let n = (50 << 20) + 13;
     let mut rng = Rng(1);
     let mut bytes = vec![0; n];
+
     for part in bytes.chunks_mut(8) {
         part.copy_from_slice(&rng.next().to_le_bytes()[..part.len()]);
     }
@@ -175,6 +178,7 @@ fn threads_share_a_device() {
                 let (x, y) = (device.alloc(400).unwrap(), device.alloc(400).unwrap());
                 let input: Vec<u8> = (0..100).flat_map(|v: i32| v.to_le_bytes()).collect();
                 device.write(x, 0, &input).unwrap();
+
                 for _ in 0..100 {
                     device
                         .launch(&*code, [100, 1, 1], &[x.addr, y.addr])
@@ -184,6 +188,7 @@ fn threads_share_a_device() {
                     let want: Vec<i32> = (0..100).map(|i| i * t as i32 + i).collect();
                     assert_eq!(words(&out), want);
                 }
+
                 device.free(x);
                 device.free(y);
             });
@@ -236,6 +241,7 @@ fn kernels_beyond_the_limits_are_errors() {
         let Err(e) = device.compile(f) else {
             panic!("compiled\n{f}");
         };
+
         assert!(e.0.contains("unsupported"), "{e}");
     };
 
@@ -298,6 +304,7 @@ fn a_damaged_cache_is_ignored() {
     if device().is_none() {
         return;
     }
+
     let dir = env::temp_dir().join(format!("yo-cache-{}", std::process::id()));
     // SAFETY: No other test of this file reads the variable, as they share one device,
     // which is open by now.
@@ -335,10 +342,12 @@ fn a_damaged_cache_is_ignored() {
 
     let mut flipped = good.clone();
     flipped[good.len() / 2] ^= 1;
+
     for bad in [&[][..], &good[..7], &good[..40], &flipped, &[0xFF; 100]] {
         fs::write(&path, bad).unwrap();
         run();
     }
+
     fs::write(&path, &good).unwrap();
     run();
 

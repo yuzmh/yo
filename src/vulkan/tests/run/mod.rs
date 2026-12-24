@@ -16,6 +16,7 @@ use yo_yl::{Arg, Func, Machine, verify};
 pub fn device() -> Option<&'static Vulkan> {
     static DEVICE: LazyLock<Option<Vulkan>> = LazyLock::new(|| match Vulkan::open(0) {
         Ok(device) => Some(device),
+
         Err(e) => {
             println!("skipped, as there is no device: {e}");
             None
@@ -45,6 +46,7 @@ fn validate(code: &dyn Code, f: &Func) {
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();
+
     let Ok(mut child) = child else {
         println!("not validated, as spirv-val is not installed");
         return;
