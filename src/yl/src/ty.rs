@@ -64,8 +64,9 @@ impl Scalar {
         self.0
     }
 
-    /// Returns the type with a code that [`code`](Self::code) gave.
-    pub(crate) const fn from_code(code: u8) -> Self {
+    /// Returns the type with a code, which [`Op::Alloc`](crate::Op::Alloc) has in
+    /// [`Inst::sub`](crate::Inst::sub).
+    pub const fn from_code(code: u8) -> Self {
         Self(code)
     }
 
