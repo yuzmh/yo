@@ -1174,10 +1174,9 @@ impl<'m, 'f> Body<'m, 'f> {
     fn combine_loop(&mut self, inst: &Inst, ptr: Value<'m>, v: Value<'m>) -> Result<Value<'m>> {
         let ty = v.ty();
         let first = self.b.load(ty, ptr, "");
-        first
-            .as_inst()
-            .expect("a load")
-            .set_ordering(Ordering::Monotonic);
+        let load = first.as_inst().expect("a load");
+        load.set_ordering(Ordering::Monotonic);
+        load.set_align(inst.ty.elem().bits() / 8);
 
         let before = self.here();
         let body = self.kernel.append_block("");

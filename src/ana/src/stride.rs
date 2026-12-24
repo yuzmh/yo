@@ -55,7 +55,8 @@ fn visit(f: &Func, v: Val, fuel: &mut u32) -> Option<[i64; MAX_RANK]> {
                 (_, Some(c)) => (args[0], c),
                 (Some(c), _) if inst.op == Op::Mul => (args[1], c),
                 _ => {
-                    return (is_flat(f, args[0], fuel) && is_flat(f, args[1], fuel)).then_some(FLAT);
+                    return (is_flat(f, args[0], fuel) && is_flat(f, args[1], fuel))
+                        .then_some(FLAT);
                 }
             };
 

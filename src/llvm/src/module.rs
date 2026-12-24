@@ -310,6 +310,7 @@ fn entry<'m>(
 
         let to = type_of(ctx, Ty::scalar(param.elem));
         let word = b.load(i64, slot, "");
+        word.as_inst().expect("a load").set_align(8);
         let bits = match param.elem.bits() {
             64 => word,
             n => b.trunc(word, ctx.int(n), ""),

@@ -286,7 +286,9 @@ fn conversions_agree() {
 fn reductions_agree() {
     use Op::*;
 
-    for op in [Add, Mul, And, Or, Xor, UMin, UMax, SMin, SMax, FAdd, FMul, FMin, FMax] {
+    for op in [
+        Add, Mul, And, Or, Xor, UMin, UMax, SMin, SMax, FAdd, FMul, FMin, FMax,
+    ] {
         let types: &[Scalar] = if op.has(Class::INT) {
             &[
                 Scalar::BOOL,
