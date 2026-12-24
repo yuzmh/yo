@@ -67,6 +67,30 @@
 //! - `under reassoc.nsz { ... }` gives the flags to every operation of the patterns
 //!   that can have them.
 //!
+//! - `let NAME = 0.5;` defines a number.
+//! - Several names may follow one `let`: `let a = x + y, b = a * a, b + 1`.
+//! - `poly(x, c2, c1, c0)` is a polynomial of fused operations.
+//! - One `rules!` may have several statics, which share the abbreviations.
+//!
+//! # Types and functions
+//!
+//! A rule that takes the place of a function names types and numbers:
+//!
+//! ```text
+//! let bits(x) = bitcast.i32(x);
+//!
+//! exp2(x) if x: f32 => ... ftos.i32(round(x)) ...;
+//! pow.afn(x, y) if x: f32 => ... log2.same(x) ...;
+//! ```
+//!
+//! - `x: f32` and `root: f32` ask for the type of the elements.
+//! - A conversion names its type, as `bitcast.i32(x)`, or that of a variable, as
+//!   `ftou.y(x)`.
+//! - `same` gives an operation all flags of the matched one.
+//! - `inf` and `nan` are numbers.
+//! - `lazy(c, a, b)` is `c ? a : b`, but the host may skip `a` if no lane needs it. `a`
+//!   stands for rare and costly work.
+//!
 //! # Matching
 //!
 //! A [`Matcher`] compiles any choice of rules, so a phase or target selects its rules

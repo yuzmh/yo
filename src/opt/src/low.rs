@@ -2,22 +2,32 @@
 //!
 //! - Half precision without hardware, and always bfloat16, computes in single
 //!   precision. Backends see bfloat16 only as 16 bits that move.
-//! - Functions of single precision become the polynomials of [`math`]. Those of half
-//!   precision go through single precision. Those of double precision stay: a CPU
-//!   calls its C library for each lane, and other backends have to refuse them.
+//! - Functions of single precision become polynomials. Those of half precision go
+//!   through single precision. Those of double precision stay: a CPU calls its C
+//!   library for each lane, and other backends have to refuse them.
 //! - Quotients and remainders by constants become products on GPUs, see [`div`].
 //! - Operations on bits and lanes become simpler ones on GPUs, see [`word`].
 //! - Elements of less than a byte are read from, and combined into, larger ones.
 //!
-//! Each is a pass of its own, which only runs if it has something to do.
+//! Most of it is rules, see [`math`], [`small`] and [`div`]. A matcher has those that a kind
+//! of device needs. Each operation of a result is lowered too, before it is appended.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use yo_ana::Facts;
 use yo_device::{Caps, Kind};
+use yo_rule::{Found, Guard, Match, Matcher, Rule, Src, Type};
 use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::{copy::rebuild, div, math, word};
+use crate::{
+    copy::{Copier, rebuild},
+    div,
+    lang::{View, literal, ty},
+    math, small, word,
+};
+
+/// The functions that devices may have.
+const NATIVE: [Op; 6] = [Op::Exp, Op::Exp2, Op::Log, Op::Log2, Op::Sin, Op::Cos];
 
 /// Returns an equivalent kernel that only needs what the device has.
 pub fn lower(f: &Func, caps: &Caps) -> Func {
@@ -27,32 +37,27 @@ pub fn lower(f: &Func, caps: &Caps) -> Func {
 /// Returns what [`lower`] does, or `None` if the device has all that the kernel
 /// needs.
 pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
-    let mut soft = false;
-    let mut functions = false;
+    let low = Lower {
+        caps,
+        rules: rules(caps),
+    };
+
+    let mut replaced = false;
     let mut quotients = false;
     let mut words = false;
     let mut packed = false;
 
     f.walk(Blk::ENTRY, &mut |v| {
-        let inst = f.inst(v);
-        let elem = inst.ty.elem();
-
-        soft |= is_soft_math(f, v, caps);
-        functions |= elem != Scalar::F64 && lacks_function(inst, caps);
+        replaced |= low.is_small(f, v) || matches!(low.find(f, v), Found::Rule(_));
         quotients |= caps.kind == Kind::Gpu && div::is_by_const(f, v);
-        words |= caps.kind == Kind::Gpu && word::is_missing(inst.op);
+        words |= caps.kind == Kind::Gpu && word::is_missing(f.inst(v).op);
         packed |= packed_ty(f, v).is_some();
     });
 
     let mut out = Cow::Borrowed(f);
 
-    // Functions of small floats become functions of single precision first.
-    if soft {
-        out = Cow::Owned(widen_floats(&out, caps));
-    }
-
-    if functions {
-        out = Cow::Owned(expand_functions(&out, caps));
+    if replaced {
+        out = Cow::Owned(rebuild(&out, &mut |c, v| low.replace(c, v)));
     }
 
     if quotients {
@@ -73,254 +78,258 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
     }
 }
 
-// Functions of single precision.
+/// Returns the rules for what a device lacks. Every kind of device has one matcher,
+/// which is compiled once.
+fn rules(caps: &Caps) -> &'static Matcher<Op> {
+    static KINDS: [OnceLock<Matcher<Op>>; 8] = [const { OnceLock::new() }; 8];
 
-/// Returns whether a function has to be expanded, if it is not one of double
-/// precision. Devices define the power only for positive numbers.
-fn lacks_function(inst: &Inst, caps: &Caps) -> bool {
-    let native =
-        caps.native_math && inst.flags.has(Flags::AFN) && !matches!(inst.op, Op::Tanh | Op::Pow);
+    let is_gpu = caps.kind == Kind::Gpu;
+    let kind = [caps.f16, caps.native_math, is_gpu]
+        .iter()
+        .fold(0, |k, &has| 2 * k + usize::from(has));
 
-    math::is_function(inst.op) && !native
-}
+    KINDS[kind].get_or_init(|| {
+        let native = if caps.native_math { math::NATIVE } else { &[] };
+        let div = if is_gpu { div::DIV } else { &[] };
 
-/// Replaces the functions of single precision.
-fn expand_functions(f: &Func, caps: &Caps) -> Func {
-    rebuild(f, &mut |c, v| {
-        let inst = c.src.inst(v);
+        let is_f16 = |g: &Guard<Op>| matches!(*g, Guard::Is(_, ty::f16));
+        let lacks = |r: &&Rule<Op>| !caps.f16 || !r.guards.iter().any(is_f16);
 
-        if inst.ty.elem() != Scalar::F32 || !lacks_function(inst, caps) {
-            return None;
-        }
+        let all = native
+            .iter()
+            .chain(math::MATH)
+            .chain(small::SMALL)
+            .chain(div);
 
-        let args = c.args(v);
-
-        Some(math::expand(&mut c.b, inst, &args, caps.native_math))
+        Matcher::new::<View<'static>>(all.filter(lacks)).at_any_cost()
     })
 }
 
-// Small floats.
-
-/// Returns whether a device cannot compute with a floating-point type of 16 bits.
-fn is_soft(elem: Scalar, caps: &Caps) -> bool {
-    elem == Scalar::BF16 || elem == Scalar::F16 && !caps.f16
+/// Lowers operations for one device.
+struct Lower<'a> {
+    caps: &'a Caps,
+    rules: &'static Matcher<Op>,
 }
 
-/// Returns whether an instruction computes with a soft type, or is a function of half
-/// precision. Loads, stores and choices only move the bits.
-fn is_soft_math(f: &Func, v: Val, caps: &Caps) -> bool {
-    let inst = f.inst(v);
-    let math = inst.op.has(Class::ELEM | Class::FLOAT)
-        || matches!(inst.op, Op::SToF | Op::UToF | Op::Reduce);
+impl Lower<'_> {
+    /// Finds the rule for a value.
+    fn find(&self, f: &Func, v: Val) -> Found<'static, Op, Val> {
+        if self.has(f.inst(v)) {
+            return Found::Nothing;
+        }
 
-    if !math {
-        return false;
+        let view = View {
+            func: f,
+            facts: &[],
+            uses: &[],
+        };
+
+        self.rules.find(&view, v)
     }
 
-    if inst.ty.elem() == Scalar::F16 && lacks_function(inst, caps) {
-        return true;
+    /// Appends an operation, or what a rule makes of it.
+    fn emit(&self, b: &mut Builder, inst: Inst) -> Val {
+        let v = b.func_mut().draft(inst);
+
+        let Found::Rule(found) = self.find(b.func(), v) else {
+            let at = b.block();
+            b.func_mut().place(at, v);
+
+            return v;
+        };
+
+        let mut done = vec![Val::NONE; found.to.calls.len()];
+
+        self.source(b, &found, &mut done, found.to.root, Type::Of(0))
     }
 
-    // The operands have one type, but comparisons and casts have another result.
-    let from = f.ty(f.args(v)[0]).elem();
+    /// Returns an operand in the result of a rule. `done` has the operations that were
+    /// appended.
+    fn source(
+        &self,
+        b: &mut Builder,
+        found: &Match<'_, Op, Val>,
+        done: &mut [Val],
+        src: Src,
+        ty: Type,
+    ) -> Val {
+        let vars = found.vars();
+        let root = *b.func().inst(vars[0]);
 
-    is_soft(inst.ty.elem(), caps) || is_soft(from, caps)
-}
+        let typed = |b: &Builder, ty| {
+            root.ty.with(match ty {
+                Type::Of(v) => b.ty(vars[v as usize]).elem(),
+                Type::Truth => Scalar::BOOL,
+                Type::Is(code) => Scalar::from_code(code),
+            })
+        };
 
-/// Computes with soft types in single precision, between conversions.
-fn widen_floats(f: &Func, caps: &Caps) -> Func {
-    rebuild(f, &mut |c, v| {
-        if !is_soft_math(c.src, v, caps) {
+        let k = match src {
+            Src::Var(v) => return vars[v as usize],
+            Src::Lit(lit) => {
+                let ty = typed(b, ty);
+                return b.bits(ty, literal(lit, ty.elem()).expect("numbers fit their type"));
+            }
+            Src::Bits(v) => {
+                let (ty, of) = (typed(b, ty), typed(b, Type::Of(v)));
+                return b.bits(ty, of.elem().bits().into());
+            }
+            Src::Step(k) => k as usize,
+        };
+
+        if done[k] != Val::NONE {
+            return done[k];
+        }
+
+        let call = &found.to.calls[k];
+        let args = call.args();
+
+        // The arm that is seldom needed must not use the condition and other arm later.
+        if call.op == Op::If {
+            let cond = self.source(b, found, done, args[0], Type::Truth);
+            let other = self.source(b, found, done, args[2], call.arg);
+            let mut inner = done.to_vec();
+
+            let any = if b.ty(cond).is_tile() {
+                let rank = b.func().shape(b.ty(cond)).dims().len();
+                b.reduce(Op::Or, cond, (1 << rank) - 1)
+            } else if b.ty(cond).is_scalar() {
+                cond
+            } else {
+                b.reduce(Op::Or, cond, 1)
+            };
+
+            let out = b.branch(
+                any,
+                |b| {
+                    let then = self.source(b, found, &mut inner, args[1], call.arg);
+
+                    vec![b.select(cond, then, other)]
+                },
+                |_| vec![other],
+            );
+
+            done[k] = out[0];
+
+            return out[0];
+        }
+
+        let mut vals = [Val::NONE; 3];
+
+        for (n, &a) in args.iter().enumerate() {
+            let is_cond = call.op == Op::Select && n == 0;
+            let ty = if is_cond { Type::Truth } else { call.arg };
+
+            vals[n] = self.source(b, found, done, a, ty);
+        }
+
+        // Flags of other kinds of numbers have the same bits.
+        let same = root.op.has(Class::FLOAT) && call.op.has(Class::FLOAT);
+        let keep = if same { call.keep & root.flags.0 } else { 0 };
+
+        let inst = Inst::new(call.op, typed(b, call.ty), &vals[..args.len()])
+            .with_flags(Flags(call.flags | keep));
+
+        done[k] = self.emit(b, inst);
+
+        done[k]
+    }
+
+    /// Returns whether a device cannot compute with a floating-point type of 16 bits.
+    fn is_soft(&self, elem: Scalar) -> bool {
+        elem == Scalar::BF16 || elem == Scalar::F16 && !self.caps.f16
+    }
+
+    /// Returns whether an instruction is a function that the device has. They are
+    /// approximated, and define the power only for positive numbers.
+    fn has(&self, inst: &Inst) -> bool {
+        NATIVE.contains(&inst.op) && self.caps.native_math && inst.flags.has(Flags::AFN)
+    }
+
+    /// Returns whether an instruction computes with a soft type, or is a function of half
+    /// precision that the device lacks. Loads, stores and choices only move the bits.
+    fn is_small(&self, f: &Func, v: Val) -> bool {
+        let inst = f.inst(v);
+        let math = inst.op.has(Class::ELEM | Class::FLOAT)
+            || matches!(inst.op, Op::SToF | Op::UToF | Op::Reduce);
+
+        // The operands have one type, but comparisons and casts have another result.
+        math && (self.is_soft(inst.ty.elem())
+            || self.is_soft(f.ty(f.args(v)[0]).elem())
+            || inst.ty.elem() == Scalar::F16 && is_function(inst.op) && !self.has(inst))
+    }
+
+    /// Returns what takes the place of an instruction, or `None` if it stays. Small
+    /// floats compute in single precision, between conversions.
+    fn replace(&self, c: &mut Copier<'_>, v: Val) -> Option<Val> {
+        let small = self.is_small(c.src, v);
+        let by_rule = matches!(self.find(c.src, v), Found::Rule(_));
+
+        if !small && !by_rule {
             return None;
         }
 
         let inst = c.src.inst(v);
-        let function = math::is_function(inst.op);
-        let is_soft = |e| is_soft(e, caps) || function && e == Scalar::F16;
-
+        let to = inst.ty.elem();
         let mut args = c.args(v);
         let b = &mut c.b;
 
-        for a in &mut args {
-            if is_soft(b.ty(*a).elem()) {
-                *a = to_single(b, *a);
-            }
-        }
-
-        let to = inst.ty.elem();
-        let soft = is_soft(to);
-        let elem = if soft { Scalar::F32 } else { to };
-        let from = b.ty(args[0]).elem();
-
-        let out = if soft && rounds_twice(inst, from) {
-            round_to_odd(b, inst.op, &args)
-        } else if inst.op == Op::FCast {
-            b.cast(Op::FCast, args[0], elem)
-        } else {
-            let mut new = Inst::new(inst.op, inst.ty.with(elem), &args)
-                .with_flags(inst.flags)
-                .with_sub(inst.sub);
-
-            if function && is_cheap_enough(inst.op, to, caps) {
-                new.flags = new.flags | Flags::AFN;
-            }
-
-            if args.len() <= 2 {
-                new = new.with_imm(inst.imm());
-            }
-
-            b.push(new)
+        let is_small = |t: Scalar| matches!(t, Scalar::F16 | Scalar::BF16);
+        let cast = |b: &mut Builder, v, to| {
+            let ty = b.ty(v).with(to);
+            self.emit(b, Inst::new(Op::FCast, ty, &[v]))
         };
 
-        Some(if soft { from_single(b, out, to) } else { out })
-    })
-}
+        // What single precision does not have to stand between.
+        let direct = by_rule || inst.op == Op::FCast && to == Scalar::F32;
 
-/// Returns whether the cheap version of a function in single precision still has more
-/// digits than a small float needs.
-fn is_cheap_enough(op: Op, to: Scalar, caps: &Caps) -> bool {
-    match op {
-        Op::Pow => true,
-        // No number of half precision is too large for the cheap reduction, but the
-        // functions of devices are worse.
-        Op::Sin | Op::Cos => to == Scalar::F16 && !caps.native_math,
-        _ => false,
+        if !direct {
+            for a in &mut args {
+                if is_small(b.ty(*a).elem()) {
+                    *a = cast(b, *a, Scalar::F32);
+                }
+            }
+
+            if inst.op == Op::FCast {
+                return Some(cast(b, args[0], to));
+            }
+        }
+
+        let narrows = !direct && is_small(to);
+        let elem = if narrows { Scalar::F32 } else { to };
+
+        let mut new = b.func_mut().make(inst.op, inst.ty.with(elem), &args);
+        (new.flags, new.sub) = (inst.flags, inst.sub);
+
+        if args.len() <= 2 {
+            new = new.with_imm(inst.imm());
+        }
+
+        if narrows && self.is_cheap_enough(inst.op, to) {
+            new.flags = new.flags | Flags::AFN;
+        }
+
+        let out = self.emit(b, new);
+
+        Some(if narrows { cast(b, out, to) } else { out })
+    }
+
+    /// Returns whether the cheap version of a function in single precision still has more
+    /// digits than a small float needs.
+    fn is_cheap_enough(&self, op: Op, to: Scalar) -> bool {
+        match op {
+            Op::Pow => true,
+            // No number of half precision is too large for the cheap reduction, but the
+            // functions of devices are worse.
+            Op::Sin | Op::Cos => to == Scalar::F16 && !self.caps.native_math,
+            _ => false,
+        }
     }
 }
 
-/// Returns whether rounding to single precision first could change the small float
-/// that an operation on numbers of type `from` gives.
-///
-/// The other operations are safe: single precision has more than twice the digits of
-/// the small formats. Integers that it does not hold are infinite in half precision.
-fn rounds_twice(inst: &Inst, from: Scalar) -> bool {
-    match inst.op {
-        Op::FCast => from == Scalar::F64,
-        Op::SToF | Op::UToF => from.bits() > 24 && inst.ty.elem() == Scalar::BF16,
-        // Who permits to fuse does not count on the last digit.
-        Op::Fma => !inst.flags.has(Flags::CONTRACT),
-        _ => false,
-    }
-}
-
-/// Computes in single precision and rounds to odd: the last bit of an inexact result
-/// is one. So a small float never takes it for a number half way between two others,
-/// and rounding again gives what rounding once does.
-fn round_to_odd(b: &mut Builder, op: Op, args: &[Val]) -> Val {
-    let x = args[0];
-    let ty = b.ty(x);
-
-    let near = match op {
-        Op::Fma => b.elem(op, args, Flags::NONE),
-        op => b.cast(op, x, Scalar::F32),
-    };
-
-    let bits = b.cast(Op::Bitcast, near, Scalar::I32);
-
-    // Whether the nearest number is not the exact one, and whether that has a lesser
-    // magnitude.
-    let (inexact, less) = match op {
-        Op::FCast => {
-            let back = b.cast(Op::FCast, near, ty.elem());
-            let inexact = b.binary(Op::FNe, x, back);
-            let [size, most] = [x, back].map(|v| b.unary(Op::FAbs, v));
-
-            (inexact, b.binary(Op::FLt, size, most))
-        }
-
-        Op::UToF => {
-            let back = b.cast(Op::FToU, near, ty.elem());
-
-            (b.binary(Op::Ne, x, back), b.binary(Op::Ult, x, back))
-        }
-
-        Op::SToF => {
-            let back = b.cast(Op::FToS, near, ty.elem());
-            let rest = b.binary(Op::Sub, x, back);
-            let inexact = b.binary(Op::Ne, x, back);
-
-            (inexact, is_opposite(b, rest, x, inexact))
-        }
-
-        _ => {
-            // The sum of a product, which is exact in single precision, and a number.
-            // Its error is the sum of the errors of both.
-            let part = b.binary(Op::FSub, near, args[2]);
-            let other = b.binary(Op::FSub, near, part);
-            let error = b.binary(Op::FSub, args[2], other);
-
-            let minus = b.unary(Op::FNeg, part);
-            let lost = b.elem(Op::Fma, &[x, args[1], minus], Flags::NONE);
-            let rest = b.binary(Op::FAdd, error, lost);
-
-            // Neither zero nor the NaN that infinity gives.
-            let zero = b.real(ty, 0.0);
-            let size = b.unary(Op::FAbs, rest);
-            let inexact = b.binary(Op::FLt, zero, size);
-            let rest = b.cast(Op::Bitcast, rest, Scalar::I32);
-
-            (inexact, is_opposite(b, rest, bits, inexact))
-        }
-    };
-
-    // Rounded toward zero, the last bit takes whatever is missing.
-    let less = b.cast(Op::Zext, less, Scalar::I32);
-    let inexact = b.cast(Op::Zext, inexact, Scalar::I32);
-    let bits = b.binary(Op::Sub, bits, less);
-    let bits = b.binary(Op::Or, bits, inexact);
-
-    b.cast(Op::Bitcast, bits, Scalar::F32)
-}
-
-/// Returns whether two integers have different signs, where a condition holds.
-fn is_opposite(b: &mut Builder, x: Val, y: Val, cond: Val) -> Val {
-    let zero = b.int(b.ty(x), 0);
-    let signs = b.binary(Op::Xor, x, y);
-    let out = b.binary(Op::Slt, signs, zero);
-
-    b.binary(Op::And, out, cond)
-}
-
-/// Converts a small float to single precision, exactly.
-fn to_single(b: &mut Builder, v: Val) -> Val {
-    if b.ty(v).elem() == Scalar::F16 {
-        return b.cast(Op::FCast, v, Scalar::F32);
-    }
-
-    // The bits of bfloat16 are the upper half.
-    let bits = b.cast(Op::Bitcast, v, Scalar::I16);
-    let bits = b.cast(Op::Zext, bits, Scalar::I32);
-
-    let shift = b.int(b.ty(bits), 16);
-    let bits = b.binary(Op::Shl, bits, shift);
-
-    b.cast(Op::Bitcast, bits, Scalar::F32)
-}
-
-/// Rounds a number of single precision to a small float, ties to even.
-fn from_single(b: &mut Builder, v: Val, to: Scalar) -> Val {
-    if to == Scalar::F16 {
-        return b.cast(Op::FCast, v, Scalar::F16);
-    }
-
-    let nan = b.binary(Op::FNe, v, v);
-    let bits = b.cast(Op::Bitcast, v, Scalar::I32);
-    let ty = b.ty(bits);
-
-    // Adding just below one half rounds up; an odd result makes ties round to even.
-    let [sixteen, one, below, quiet] = [16, 1, 0x7FFF, 0x7FC0].map(|c| b.int(ty, c));
-    let odd = b.binary(Op::LShr, bits, sixteen);
-    let odd = b.binary(Op::And, odd, one);
-
-    let sum = b.binary(Op::Add, bits, below);
-    let sum = b.binary(Op::Add, sum, odd);
-    let out = b.binary(Op::LShr, sum, sixteen);
-
-    // The sum could carry a NaN into the sign.
-    let out = b.select(nan, quiet, out);
-    let out = b.cast(Op::Trunc, out, Scalar::I16);
-
-    b.cast(Op::Bitcast, out, to)
+/// Returns whether an operation is a function that only single precision has.
+fn is_function(op: Op) -> bool {
+    op == Op::Tanh || op == Op::Pow || NATIVE.contains(&op)
 }
 
 // Elements of less than a byte.
@@ -427,7 +436,8 @@ fn locate(b: &mut Builder, at: Val, elem: Scalar, unit: Scalar) -> (Val, Val) {
     let mask = b.int(ty, per - 1);
     let width = b.int(ty, i64::from(elem.bits()));
 
-    let word = b.binary(Op::LShr, at, log);
+    // A pointer may lead into the middle of a buffer, so an index has a sign.
+    let word = b.binary(Op::AShr, at, log);
     let rest = b.binary(Op::And, at, mask);
     let shift = b.binary(Op::Mul, rest, width);
 

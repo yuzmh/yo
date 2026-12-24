@@ -654,6 +654,7 @@ impl Rewriter<'_> {
         match ty {
             Type::Of(k) => self.dst.ty(found.vars()[k as usize]).elem(),
             Type::Truth => Scalar::BOOL,
+            Type::Is(code) => Scalar::from_code(code),
         }
     }
 

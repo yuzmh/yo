@@ -2,11 +2,11 @@
 
 mod run;
 
-use run::{Rng, compile, device, launch};
+use run::{Rng, compile, device, flushed, launch};
 use yo_device::Device;
 use yo_opt::lower;
 use yo_vulkan::Vulkan;
-use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval};
+use yo_yl::{Access, Builder, Func, Inst, Op, Param, Scalar, Ty, Val, eval};
 
 /// Operands that are most likely to go wrong, and some others.
 fn edges(elem: Scalar, more: usize) -> Vec<u64> {
@@ -95,7 +95,7 @@ fn from_memory(b: &mut Builder, v: Val, elem: Scalar) -> Val {
 
 /// A kernel that applies an operation to an element of each buffer, and stores the
 /// result.
-fn kernel(op: Op, flags: Flags, from: Scalar, to: Scalar, arity: usize) -> Func {
+fn kernel(op: Op, from: Scalar, to: Scalar, arity: usize) -> Func {
     let mut b = Builder::new(&format!("{op:?}"));
     let ptrs: Vec<Val> = (0..=arity)
         .map(|k| {
@@ -118,7 +118,7 @@ fn kernel(op: Op, flags: Flags, from: Scalar, to: Scalar, arity: usize) -> Func 
         })
         .collect();
 
-    let out = b.push(Inst::new(op, Ty::scalar(to), &args).with_flags(flags));
+    let out = b.push(Inst::new(op, Ty::scalar(to), &args));
     let out = b.cast(Op::Bitcast, out, Scalar::int(to.bits()));
     let out = b.resize(out, false, stored(to));
     b.store(ptrs[arity], i, out);
@@ -181,13 +181,13 @@ fn is_nan(elem: Scalar, bits: u64) -> bool {
 /// result and the expected one where it is defined.
 fn apply(
     device: &Vulkan,
-    (op, flags): (Op, Flags),
+    op: Op,
     (from, to): (Scalar, Scalar),
     check: &mut dyn FnMut(&[u64], u64, u64),
 ) {
     let arity = op.arity();
     let args = cases(from, arity);
-    let f = lower(&kernel(op, flags, from, to, arity), device.caps());
+    let f = lower(&kernel(op, from, to, arity), device.caps());
     let n = args[0].len();
 
     let mut mem: Vec<Vec<u8>> = args.iter().map(|a| pack(from, a)).collect();
@@ -203,11 +203,37 @@ fn apply(
     }
 }
 
-/// Expects exact results. Any NaN is as good as another.
-fn exact(device: &Vulkan, op: Op, flags: Flags, from: Scalar, to: Scalar) {
+/// Whether a result is right. Any NaN is as good as another. A device that does not keep
+/// numbers below the normal range may take each of them for a zero.
+fn is_right(device: &Vulkan, op: Op, (from, to): (Scalar, Scalar), args: &[u64], got: u64) -> bool {
+    let same = |a: u64, b: u64| a == b || is_nan(to, a) && is_nan(to, b);
+    let keeps = |elem: Scalar| !elem.is_float() || device.keeps_denormals(elem);
+
+    // Each set of operands that are taken for zeros.
+    let sets = if keeps(from) { 1 } else { 1 << args.len() };
+
+    (0..sets).any(|set| {
+        let args: Vec<u64> = (args.iter().enumerate())
+            .map(|(k, &v)| {
+                if set >> k & 1 == 1 {
+                    flushed(from, v)
+                } else {
+                    v
+                }
+            })
+            .collect();
+
+        eval(op, from, to, &args).is_some_and(|want| {
+            same(got, want) || !keeps(to) && same(flushed(to, got), flushed(to, want))
+        })
+    })
+}
+
+/// Counts the wrong results of an operation, and prints some.
+fn wrong(device: &Vulkan, op: Op, from: Scalar, to: Scalar) -> u32 {
     let mut bad = 0;
-    apply(device, (op, flags), (from, to), &mut |args, got, want| {
-        if got != want && !(is_nan(to, got) && is_nan(to, want)) {
+    apply(device, op, (from, to), &mut |args, got, want| {
+        if !is_right(device, op, (from, to), args, got) {
             bad += 1;
 
             if bad < 6 {
@@ -216,7 +242,7 @@ fn exact(device: &Vulkan, op: Op, flags: Flags, from: Scalar, to: Scalar) {
         }
     });
 
-    assert!(bad == 0, "{op:?} from {from} to {to}: {bad} wrong results");
+    bad
 }
 
 const INTS: &[Op] = &[
@@ -275,67 +301,82 @@ const FLOATS: &[Op] = &[
 #[test]
 fn integers() {
     let Some(device) = device() else { return };
+    let mut bad = 0;
 
     for bits in [1, 2, 4, 7, 8, 12, 16, 24, 32, 40, 64] {
         let elem = Scalar::int(bits);
         for &op in INTS {
-            exact(device, op, Flags::NONE, elem, elem);
+            bad += wrong(device, op, elem, elem);
         }
 
         if bits == 32 {
             for op in [Op::UDot4, Op::SDot4, Op::USDot4, Op::SDot2] {
-                exact(device, op, Flags::NONE, elem, elem);
+                bad += wrong(device, op, elem, elem);
             }
         }
 
         for op in [Op::Eq, Op::Ne, Op::Ult, Op::Ule, Op::Slt, Op::Sle] {
-            exact(device, op, Flags::NONE, elem, Scalar::BOOL);
+            bad += wrong(device, op, elem, Scalar::BOOL);
         }
     }
+
+    assert!(bad == 0, "{bad} wrong results");
 }
 
 #[test]
 fn floats() {
     let Some(device) = device() else { return };
+    let mut bad = 0;
 
     for elem in [Scalar::F32, Scalar::F16, Scalar::F64] {
         for &op in FLOATS {
-            exact(device, op, Flags::NONE, elem, elem);
+            // The driver llvmpipe rounds 1.5 to 1 if several threads do so at once, also in a
+            // shader of `glslc`.
+            if (op, elem) == (Op::Round, Scalar::F64) && device.caps().name.contains("llvmpipe") {
+                continue;
+            }
+
+            bad += wrong(device, op, elem, elem);
         }
 
         for op in [Op::FEq, Op::FNe, Op::FLt, Op::FLe] {
-            exact(device, op, Flags::NONE, elem, Scalar::BOOL);
+            bad += wrong(device, op, elem, Scalar::BOOL);
         }
     }
+
+    assert!(bad == 0, "{bad} wrong results");
 }
 
 #[test]
 fn conversions() {
     let Some(device) = device() else { return };
+    let mut bad = 0;
     let ints = [1, 4, 8, 13, 16, 32, 45, 64].map(Scalar::int);
     let floats = [Scalar::F16, Scalar::F32, Scalar::F64];
 
     for from in ints {
         for to in ints {
             if from.bits() < to.bits() {
-                exact(device, Op::Zext, Flags::NONE, from, to);
-                exact(device, Op::Sext, Flags::NONE, from, to);
+                bad += wrong(device, Op::Zext, from, to);
+                bad += wrong(device, Op::Sext, from, to);
             } else if from.bits() > to.bits() {
-                exact(device, Op::Trunc, Flags::NONE, from, to);
+                bad += wrong(device, Op::Trunc, from, to);
             }
         }
 
         for to in floats {
-            exact(device, Op::SToF, Flags::NONE, from, to);
-            exact(device, Op::UToF, Flags::NONE, from, to);
-            exact(device, Op::FToS, Flags::NONE, to, from);
-            exact(device, Op::FToU, Flags::NONE, to, from);
+            bad += wrong(device, Op::SToF, from, to);
+            bad += wrong(device, Op::UToF, from, to);
+            bad += wrong(device, Op::FToS, to, from);
+            bad += wrong(device, Op::FToU, to, from);
         }
     }
 
     for from in floats {
         for to in floats.into_iter().filter(|&to| to != from) {
-            exact(device, Op::FCast, Flags::NONE, from, to);
+            bad += wrong(device, Op::FCast, from, to);
         }
     }
+
+    assert!(bad == 0, "{bad} wrong results");
 }

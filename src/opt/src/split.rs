@@ -3,7 +3,10 @@
 use yo_device::{Caps, Kind, Result};
 use yo_yl::{Blk, Class, Func, Op, Scalar, Shape, Ty};
 
-use crate::tile::{touches_memory, unsupported};
+use crate::{
+    near::near,
+    tile::{touches_memory, unsupported},
+};
 
 /// The most parts of a tile that become straight code on a CPU.
 const STRAIGHT: usize = 4;
@@ -31,6 +34,10 @@ pub(crate) struct Plan {
     /// Lanes of a vector.
     pub(crate) lanes: u32,
 
+    /// The bits of the number of an element that belong to the copy, for tiles whose
+    /// threads have neighbors. See [`near`].
+    masks: Vec<(u32, u32)>,
+
     /// Numbers of elements whose tiles need a value for each part, since a loop or
     /// condition carries them.
     carried: Vec<u32>,
@@ -53,6 +60,7 @@ impl Plan {
             threads: 1,
             subgroup: 0,
             lanes: 1,
+            masks: Vec::new(),
             carried: Vec::new(),
         };
 
@@ -113,6 +121,11 @@ impl Plan {
                 let fits = 1 << largest.ilog2();
                 let threads = most.min(fits).min(caps.max_threads);
                 out.threads = threads.max(out.subgroup);
+
+                if let Some(near) = near(f, caps, out.threads, out.subgroup != 0) {
+                    out.threads = near.threads;
+                    out.masks = near.masks;
+                }
             }
         }
 
@@ -156,6 +169,12 @@ impl Plan {
         }
 
         out
+    }
+
+    /// Returns the bits of the copy in the numbers of `n` elements, if the threads have
+    /// neighbors.
+    pub(crate) fn mask(&self, n: u32) -> Option<u32> {
+        self.masks.iter().find(|m| m.0 == n).map(|m| m.1)
     }
 
     /// Returns whether two shapes have the same parts.

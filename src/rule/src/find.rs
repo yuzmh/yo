@@ -70,6 +70,9 @@ pub trait Host {
     /// Returns whether a value is the given constant.
     fn is_lit(&self, v: Self::Val, lit: Lit) -> bool;
 
+    /// Returns the number that stands for the type of a value.
+    fn ty(&self, v: Self::Val) -> u8;
+
     /// Returns the width of a value.
     fn bits(&self, v: Self::Val) -> u32;
 
@@ -102,6 +105,9 @@ enum Test<O> {
 
     /// The widths are related.
     Width(Size, Rel, Size),
+
+    /// Has the type with this number.
+    Is(u8, u8),
 
     /// The condition holds.
     Holds(Plan<O>),
@@ -434,6 +440,13 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
         &self.paths[t.paths as usize..][..t.paths_len as usize]
     }
 
+    /// Lets rules apply whatever their results cost.
+    pub fn at_any_cost(mut self) -> Self {
+        self.entries.iter_mut().for_each(|e| e.cost = 0);
+
+        self
+    }
+
     /// Returns the number of rules.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -649,6 +662,7 @@ impl<'m, H: Host> Search<'m, '_, H> {
             Test::Lit(k, lit) => self.host.is_lit(slot(k), lit),
             Test::Same(a, b) => slot(a) == slot(b),
             Test::Width(a, rel, b) => rel.holds(size(a), size(b)),
+            Test::Is(k, ty) => self.host.ty(slot(k)) == ty,
             Test::Holds(ref plan) => self.host.prove(plan, &self.slots),
         }
     }
@@ -936,6 +950,7 @@ impl<O: Copy + Eq + 'static> Draft<O> {
 
         match *guard {
             Guard::Width(a, rel, b) => Test::Width(size(a), rel, size(b)),
+            Guard::Is(v, ty) => Test::Is(vars[v as usize], ty),
 
             Guard::Holds(ref expr) => {
                 let Some(mut plan) = Plan::new::<H>(expr, false) else {
@@ -968,7 +983,7 @@ impl<O: Copy + Eq + 'static> Draft<O> {
             match test {
                 Test::Flags(s, _) | Test::Lit(s, _) => (0, level(*s), 1),
                 Test::Same(a, b) => (0, level(*a).max(level(*b)), 2),
-                Test::Width(..) => (1, 0, 0),
+                Test::Width(..) | Test::Is(..) => (1, 0, 0),
                 Test::Holds(p) => (if p.is_const { 2 } else { 3 }, p.calls.len() as u8, 0),
             }
         };

@@ -18,6 +18,9 @@ const F64: Scalar = Scalar::F64;
 const DIGITS: u64 = 52;
 const BIAS: u64 = 1023;
 
+/// The least number above zero is 2 to minus this.
+const SMALL: u64 = 1074;
+
 /// A number `significand * 2^exponent`, with a significand from 1 to below 2.
 struct Split {
     significand: Id,
@@ -25,7 +28,7 @@ struct Split {
     /// A signed word of 64 bits.
     exponent: Id,
 
-    /// The number itself, or one above the least normal number in its place.
+    /// The number itself, or a greater one of the same sign if it is below the normal range.
     scaled: Id,
 
     /// Whether the number is finite and not zero. Otherwise the parts mean nothing.
@@ -88,7 +91,7 @@ impl Emitter<'_> {
         self.m.op(Spv::Select, ty, &[better, next, quotient])
     }
 
-    /// Returns the root of a number that is not negative.
+    /// Returns the root of a number that is not minus infinity.
     pub(crate) fn exact_root(&mut self, a: Id) -> Id {
         let (ty, word) = (self.ty(F64), self.uint(64));
         let x = self.split(a);
@@ -123,29 +126,41 @@ impl Emitter<'_> {
         let bits = self.m.op(Spv::IAdd, word, &[bits, shift]);
         let out = self.m.op(Spv::Bitcast, ty, &[bits]);
 
+        // Drivers may take a small negative number for a zero, but not its bits.
+        let (bool, zero) = (self.bool(), self.int(64, 0));
+        let bits = self.m.op(Spv::Bitcast, word, &[a]);
+        let below = self.m.op(Spv::SLessThan, bool, &[bits, zero]);
+        let nan = self.real(F64, f64::NAN);
+        let out = self.m.op(Spv::Select, ty, &[below, nan, out]);
+
         self.m.op(Spv::Select, ty, &[x.regular, out, special])
     }
 
     fn split(&mut self, x: Id) -> Split {
         let (ty, word, bool) = (self.ty(F64), self.uint(64), self.bool());
 
-        // Numbers below the normal range are moved into it.
-        let size = self.m.glsl(Glsl::FAbs, ty, &[x]);
-        let least = self.real(F64, f64::MIN_POSITIVE);
-        let small = self.m.op(Spv::FOrdLessThan, bool, &[size, least]);
+        let all = self.m.op(Spv::Bitcast, word, &[x]);
+        let [top, rest] = [1 << 63, (1 << 63) - 1].map(|n| self.int(64, n));
+        let sign = self.m.op(Spv::BitwiseAnd, word, &[all, top]);
+        let size = self.m.op(Spv::BitwiseAnd, word, &[all, rest]);
 
-        let up = self.real(F64, 2f64.powi(54));
-        let scaled = self.strict(Spv::FMul, &[x, up]);
-        let scaled = self.m.op(Spv::Select, ty, &[small, scaled, x]);
+        // The bits of a number below the normal range are an integer. Drivers may take the
+        // number itself for a zero, but convert the integer exactly.
+        let least = self.int(64, 1 << DIGITS);
+        let small = self.m.op(Spv::ULessThan, bool, &[size, least]);
+        let moved = self.m.op(Spv::ConvertUToF, ty, &[size]);
+        let moved = self.m.op(Spv::Bitcast, word, &[moved]);
+        let moved = self.m.op(Spv::BitwiseOr, word, &[moved, sign]);
 
-        let bits = self.m.op(Spv::Bitcast, word, &[scaled]);
+        let bits = self.m.op(Spv::Select, word, &[small, moved, all]);
+        let scaled = self.m.op(Spv::Bitcast, ty, &[bits]);
         let digits = self.int(64, DIGITS);
         let mask = self.int(64, 0x7FF);
 
         let code = self.m.op(Spv::ShiftRightLogical, word, &[bits, digits]);
         let code = self.m.op(Spv::BitwiseAnd, word, &[code, mask]);
 
-        let [moved, normal] = [BIAS + 54, BIAS].map(|n| self.int(64, n));
+        let [moved, normal] = [BIAS + SMALL, BIAS].map(|n| self.int(64, n));
         let bias = self.m.op(Spv::Select, word, &[small, moved, normal]);
         let exponent = self.m.op(Spv::ISub, word, &[code, bias]);
 
@@ -154,9 +169,9 @@ impl Emitter<'_> {
         let significand = self.m.op(Spv::BitwiseAnd, word, &[bits, rest]);
         let significand = self.m.op(Spv::BitwiseOr, word, &[significand, unit]);
 
-        let (zero, end) = (self.real(F64, 0.0), self.real(F64, f64::INFINITY));
-        let some = self.m.op(Spv::FOrdLessThan, bool, &[zero, size]);
-        let finite = self.m.op(Spv::FOrdLessThan, bool, &[size, end]);
+        let (zero, end) = (self.int(64, 0), self.int(64, 0x7FF << DIGITS));
+        let some = self.m.op(Spv::INotEqual, bool, &[size, zero]);
+        let finite = self.m.op(Spv::ULessThan, bool, &[size, end]);
 
         Split {
             significand: self.m.op(Spv::Bitcast, ty, &[significand]),

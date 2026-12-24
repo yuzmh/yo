@@ -14,7 +14,7 @@ const FMA: &CStr = c"VK_KHR_shader_fma";
 
 /// Changes whenever the same kernel gives other code, or the layout of arguments
 /// changes.
-const REVISION: u32 = 1;
+const REVISION: u32 = 2;
 
 /// The most bytes of push constants that a kernel uses.
 const PUSH_BYTES: u32 = 256;
@@ -77,6 +77,12 @@ pub(crate) struct Gpu {
     pub limits: vk::PhysicalDeviceLimits,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub max_allocation: u64,
+
+    /// The capabilities of SPIR-V that modules may name, by number.
+    pub capabilities: Vec<u32>,
+
+    /// Nanoseconds for each tick of its clock, or 0 if the queue has none.
+    pub tick: f32,
 
     /// The digits that name the device and driver in the name of the cache.
     pub cache_id: String,
@@ -241,6 +247,8 @@ impl Features {
                 shader_buffer_int64_atomics: got.v12.shader_buffer_int64_atomics,
                 shader_shared_int64_atomics: got.v12.shader_shared_int64_atomics,
                 shader_subgroup_extended_types: got.v12.shader_subgroup_extended_types,
+                vulkan_memory_model_device_scope: got.v12.vulkan_memory_model_device_scope,
+                scalar_block_layout: got.v12.scalar_block_layout,
                 ..Default::default()
             },
             v13: vk::PhysicalDeviceVulkan13Features {
@@ -254,6 +262,8 @@ impl Features {
             atomic: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT {
                 shader_buffer_float32_atomics: got.atomic.shader_buffer_float32_atomics,
                 shader_buffer_float32_atomic_add: got.atomic.shader_buffer_float32_atomic_add,
+                shader_shared_float32_atomics: got.atomic.shader_shared_float32_atomics,
+                shader_shared_float32_atomic_add: got.atomic.shader_shared_float32_atomic_add,
                 ..Default::default()
             },
             fma: FmaFeatures {
@@ -285,6 +295,92 @@ impl Features {
     }
 }
 
+impl Features {
+    /// Returns the capabilities of SPIR-V that these features and the properties of
+    /// subgroups permit.
+    fn capabilities(&self, properties: &Properties) -> Vec<u32> {
+        use vk::SubgroupFeatureFlags as Group;
+
+        let (v11, v12) = (&properties.v11, &properties.v12);
+        let groups = v11.subgroup_supported_operations;
+        let has = |flag| groups.contains(flag);
+        let any = |flags: [vk::Bool32; 3]| flags.iter().any(|&f| f != 0);
+
+        let known = [
+            // Matrix and Shader.
+            (0, true),
+            (1, true),
+            (9, self.v12.shader_float16 != 0),
+            (10, self.base.shader_float64 != 0),
+            (11, self.base.shader_int64 != 0),
+            (12, self.v12.shader_buffer_int64_atomics != 0),
+            (22, self.base.shader_int16 != 0),
+            (39, self.v12.shader_int8 != 0),
+            // Subgroups, from basic operations to quads.
+            (61, has(Group::BASIC)),
+            (62, has(Group::VOTE)),
+            (63, has(Group::ARITHMETIC)),
+            (64, has(Group::BALLOT)),
+            (65, has(Group::SHUFFLE)),
+            (66, has(Group::SHUFFLE_RELATIVE)),
+            (67, has(Group::CLUSTERED)),
+            (68, has(Group::QUAD)),
+            // Small numbers in buffers.
+            (4433, self.v11.storage_buffer16_bit_access != 0),
+            (4448, self.v12.storage_buffer8_bit_access != 0),
+            // How floating-point numbers behave.
+            (
+                4464,
+                any([
+                    v12.shader_denorm_preserve_float16,
+                    v12.shader_denorm_preserve_float32,
+                    v12.shader_denorm_preserve_float64,
+                ]),
+            ),
+            (
+                4465,
+                any([
+                    v12.shader_denorm_flush_to_zero_float16,
+                    v12.shader_denorm_flush_to_zero_float32,
+                    v12.shader_denorm_flush_to_zero_float64,
+                ]),
+            ),
+            (
+                4466,
+                any([
+                    v12.shader_signed_zero_inf_nan_preserve_float16,
+                    v12.shader_signed_zero_inf_nan_preserve_float32,
+                    v12.shader_signed_zero_inf_nan_preserve_float64,
+                ]),
+            ),
+            (
+                4467,
+                any([
+                    v12.shader_rounding_mode_rte_float16,
+                    v12.shader_rounding_mode_rte_float32,
+                    v12.shader_rounding_mode_rte_float64,
+                ]),
+            ),
+            // The memory model, and addresses.
+            (5345, true),
+            (5346, self.v12.vulkan_memory_model_device_scope != 0),
+            (5347, true),
+            // Dot products of integers: all inputs, bytes, packed bytes, and the rest.
+            (6016, self.v13.shader_integer_dot_product != 0),
+            (6017, self.v13.shader_integer_dot_product != 0),
+            (6018, self.v13.shader_integer_dot_product != 0),
+            (6019, self.v13.shader_integer_dot_product != 0),
+            (6030, self.has_fma()),
+            (
+                6033,
+                self.has_atomic_f32() || self.atomic.shader_shared_float32_atomic_add != 0,
+            ),
+        ];
+
+        known.into_iter().filter(|k| k.1).map(|k| k.0).collect()
+    }
+}
+
 impl Gpu {
     /// Opens the device with an index in [`names`].
     pub fn open(index: usize) -> Result<Arc<Self>> {
@@ -307,7 +403,9 @@ impl Gpu {
             .queue_family_index(found.family)
             .queue_priorities(&priority)];
         let mut extensions = Vec::new();
-        let (atomic, fma) = (features.has_atomic_f32(), features.has_fma());
+        let atomic = features.atomic.shader_buffer_float32_atomics != 0;
+        let fma = features.has_fma();
+        let capabilities = features.capabilities(&properties);
         let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_features(&features.base)
@@ -337,6 +435,11 @@ impl Gpu {
         // SAFETY: The device comes from the instance.
         let memory = unsafe { instance.get_physical_device_memory_properties(found.physical) };
 
+        // SAFETY: As above.
+        let families =
+            unsafe { instance.get_physical_device_queue_family_properties(found.physical) };
+        let has_clock = families[found.family as usize].timestamp_valid_bits == 64;
+
         Ok(Arc::new(Self {
             device,
             queue,
@@ -345,6 +448,12 @@ impl Gpu {
             limits,
             memory,
             max_allocation: properties.v11.max_memory_allocation_size,
+            capabilities,
+            tick: if has_clock {
+                limits.timestamp_period
+            } else {
+                0.0
+            },
             cache_id: hex(&found.properties.pipeline_cache_uuid),
             _host: host,
         }))

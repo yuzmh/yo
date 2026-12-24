@@ -111,6 +111,7 @@ instructions! {
     BitwiseXor 198 Typed;
     BitwiseAnd 199 Typed;
     BitFieldSExtract 202 Typed;
+    BitFieldUExtract 203 Typed;
     BitReverse 204 Typed;
     BitCount 205 Typed;
     ControlBarrier 224 Plain;
@@ -243,6 +244,15 @@ pub(crate) struct Module {
     /// Ids of types and constants by instruction and operands.
     known: FxHashMap<[u32; 4], Id>,
 }
+
+/// The first word of every module.
+pub(crate) const MAGIC: u32 = 0x0723_0203;
+
+/// The version of SPIR-V that Vulkan 1.3 has.
+pub(crate) const VERSION: u32 = 0x0001_0600;
+
+/// The words in front of the instructions.
+pub(crate) const HEADER: usize = 5;
 
 /// The set `GLSL.std.450`.
 const GLSL: Id = 1;
@@ -404,14 +414,13 @@ impl Module {
 
     /// Joins the sections.
     pub fn finish(mut self) -> Vec<u32> {
-        const VERSION: u32 = 0x0001_0600;
         const COMPUTE: u32 = 5;
         const PHYSICAL_ADDRESSES: u32 = 5348;
         const VULKAN_MODEL: u32 = 3;
 
         let void = self.ty(Spv::TypeVoid, &[]);
         let signature = self.ty(Spv::TypeFunction, &[void]);
-        let mut out = vec![0x0723_0203, VERSION, 0, self.next, 0];
+        let mut out = vec![MAGIC, VERSION, 0, self.next, 0];
 
         for &c in &self.capabilities {
             write(&mut out, Spv::Capability, &[c as u32]);
@@ -483,17 +492,32 @@ fn text(s: &str) -> Vec<u32> {
     words.iter().map(|&w| u32::from_le_bytes(w)).collect()
 }
 
+/// Returns the instructions of a module: the number of each, and its operands. The words
+/// that follow a header have to be whole instructions, or the last one is cut.
+pub(crate) fn insts(words: &[u32]) -> impl Iterator<Item = (u16, &[u32])> {
+    let mut rest = words.get(HEADER..).unwrap_or_default();
+
+    std::iter::from_fn(move || {
+        let first = *rest.first()?;
+        let len = ((first >> 16) as usize).clamp(1, rest.len());
+        let (inst, after) = rest.split_at(len);
+        rest = after;
+
+        Some((first as u16, &inst[1..]))
+    })
+}
+
 /// Lists the instructions of a module, one in each line. Operands are numbers,
-/// since only the grammar of SPIR-V tells ids from other words.
+/// since only the grammar of SPIR-V tells ids from other words. Instructions that Yo does
+/// not write itself have a number in place of the name.
 pub(crate) fn list(words: &[u32]) -> String {
     let mut out = String::new();
-    let mut rest = &words[5..];
 
-    while let Some(&first) = rest.first() {
-        let (len, code) = ((first >> 16) as usize, first as u16);
-        let mut args = &rest[1..len];
-        let known = FORMS.iter().find(|f| f.0 == code);
-        let &(_, name, form) = known.expect("only known instructions are written");
+    for (code, mut args) in insts(words) {
+        let Some(&(_, name, form)) = FORMS.iter().find(|f| f.0 == code) else {
+            writeln!(out, "Op{code} {args:?}").expect("strings grow");
+            continue;
+        };
 
         let taken = match form {
             Form::Plain => 0,
@@ -518,8 +542,6 @@ pub(crate) fn list(words: &[u32]) -> String {
         }
 
         out.push('\n');
-
-        rest = &rest[len..];
     }
 
     out

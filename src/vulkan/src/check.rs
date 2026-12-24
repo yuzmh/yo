@@ -4,7 +4,7 @@
 //! kernel is compared with the capabilities before any of it is translated.
 
 use yo_device::{Error, Result};
-use yo_yl::{Blk, Class as Kind, Func, Inst, Op, ParamKind, Scalar, Val};
+use yo_yl::{Blk, Class as Kind, Func, Inst, Op, Scalar, Val};
 
 use crate::emit::{Target, is_ptr};
 
@@ -24,6 +24,13 @@ pub(crate) fn check(f: &Func, target: &Target) -> Result<()> {
 
     if f.subgroup != 0 && !f.threads.is_multiple_of(f.subgroup) {
         return lacks("groups that do not consist of whole subgroups");
+    }
+
+    let (least, most) = caps.subgroups;
+    let exists = f.subgroup.is_power_of_two() && (least..=most).contains(&f.subgroup);
+
+    if f.subgroup != 0 && !exists {
+        return lacks(&format!("subgroups of {} threads", f.subgroup));
     }
 
     if let Some(p) = f.params.iter().find(|p| !is_ptr(p) && !known(p.elem)) {
@@ -114,31 +121,30 @@ fn check_inst(
         return Err(format!("addresses that {base:?} gives"));
     }
 
-    if base == Op::Param && !matches!(data.bits(), 8 | 16 | 32 | 64) {
-        return Err(format!("{data} in buffers"));
-    }
-
-    let small = matches!(data.bits(), 8 | 16);
-
-    if base == Op::Param && small && !caps.small_ints {
-        return Err(format!("{data} in memory"));
-    }
-
     let atomic = matches!(op, Op::Atomic | Op::Cas);
+    let bits = data.bits();
 
-    if atomic && data.bits() > 32 && !(data.bits() == 64 && target.atomic_i64) {
-        return Err(format!("atomics on {data}"));
-    }
-
-    if atomic && base == Op::Param && small {
-        // The word around the element has to lie within the buffer.
-        let ParamKind::Ptr { align, .. } = f.params[args[0].idx()].kind else {
-            return Err("an address that is a number".into());
+    if base == Op::Param {
+        // Atomics replace the word around a small element, other accesses do not.
+        let fits = if atomic {
+            bits.is_power_of_two()
+        } else {
+            matches!(bits, 8 | 16 | 32 | 64)
         };
 
-        if align < 4 {
-            return Err(format!("atomics on {data} that is not aligned to 4 bytes"));
+        if !fits {
+            return Err(format!("{data} in buffers"));
         }
+
+        let lacking = if atomic { !caps.i64 } else { !caps.small_ints };
+
+        if bits < 32 && lacking {
+            return Err(format!("{data} in memory"));
+        }
+    }
+
+    if atomic && bits > 32 && !(bits == 64 && target.atomic_i64) {
+        return Err(format!("atomics on {data}"));
     }
 
     Ok(())

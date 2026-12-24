@@ -1,19 +1,22 @@
 //! Compiled kernels.
 
 use std::{
-    env, fs,
+    env,
+    ffi::CString,
+    fs,
     path::{Path, PathBuf},
     process,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use ash::vk;
-use yo_device::{Code, Result};
-use yo_yl::{Func, Param};
+use yo_device::{Code, Error, Result, Source};
+use yo_yl::{Blk, Func, Op, Param, ParamKind};
 
 use crate::{
-    emit::{Shader, emit},
+    emit::{PART_BITS, emit, is_indirect},
     gpu::{Gpu, failed},
+    load::load,
     spv,
 };
 
@@ -28,6 +31,16 @@ const SIZES: [[u32; 3]; 7] = [
     [1, 8, 8],
     [1, 1, 64],
 ];
+
+/// What a pipeline is made for.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Form {
+    /// The size of the workgroups, or zeros if the module states it itself.
+    size: [u32; 3],
+
+    /// The most workgroups of one dispatch, or zeros if a single one covers the grid.
+    most: [u32; 3],
+}
 
 /// The largest file that is loaded as a cache.
 const CACHE_BYTES: u64 = 256 << 20;
@@ -51,7 +64,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn new(gpu: Arc<Gpu>) -> Result<Self> {
         let path = cache_dir().map(|d| d.join(format!("vulkan-{}.bin", gpu.cache_id)));
-        let data = path.as_deref().and_then(load).unwrap_or_default();
+        let data = path.as_deref().and_then(stored).unwrap_or_default();
 
         let create = |data: &[u8]| {
             let info = vk::PipelineCacheCreateInfo::default().initial_data(data);
@@ -117,7 +130,7 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Reads a cache file, unless it is damaged.
-fn load(path: &Path) -> Option<Vec<u8>> {
+fn stored(path: &Path) -> Option<Vec<u8>> {
     if fs::metadata(path).ok()?.len() > CACHE_BYTES {
         return None;
     }
@@ -140,26 +153,27 @@ fn checksum(bytes: &[u8]) -> u64 {
 pub(crate) struct Program {
     gpu: Arc<Gpu>,
     module: vk::ShaderModule,
+    entry: CString,
     pub layout: vk::PipelineLayout,
 
     /// The subgroup size that the code relies on, or 0.
     subgroup: u32,
 
-    /// Pipelines by the size of the workgroups.
-    pipelines: Mutex<Vec<([u32; 3], vk::Pipeline)>>,
+    pipelines: Mutex<Vec<(Form, vk::Pipeline)>>,
 }
 
 impl Program {
-    fn new(gpu: Arc<Gpu>, shader: &Shader, subgroup: u32) -> Result<Self> {
-        let info = vk::ShaderModuleCreateInfo::default().code(&shader.words);
+    fn new(gpu: Arc<Gpu>, words: &[u32], entry: CString, subgroup: u32) -> Result<Self> {
+        let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: The structure outlives the call, and the words are a module that only
-        // uses features which are on.
+        // uses features which are on. Whoever wrote one by hand promises the rest.
         let module = unsafe { gpu.device.create_shader_module(&info, None) }
             .map_err(failed("shader module"))?;
 
         let mut out = Self {
             gpu,
             module,
+            entry,
             layout: vk::PipelineLayout::null(),
             subgroup,
             pipelines: Mutex::default(),
@@ -180,27 +194,32 @@ impl Program {
         Arc::ptr_eq(&self.gpu, gpu)
     }
 
-    /// Returns the pipeline for a size of workgroups, and compiles it if it is new.
-    fn pipeline(&self, size: [u32; 3], cache: &Cache) -> Result<vk::Pipeline> {
+    /// Returns the pipeline for a form, and compiles it if it is new.
+    fn pipeline(&self, form: Form, cache: &Cache) -> Result<vk::Pipeline> {
         let mut all = (self.pipelines.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(&(_, known)) = all.iter().find(|p| p.0 == size) {
+        if let Some(&(_, known)) = all.iter().find(|p| p.0 == form) {
             return Ok(known);
         }
 
-        let entries = [0, 1, 2].map(|k| vk::SpecializationMapEntry {
+        // Modules that somebody wrote by hand may use the same numbers for something else.
+        let words = [form.size, form.most].concat();
+        let entries = [0, 1, 2, 3, 4, 5].map(|k| vk::SpecializationMapEntry {
             constant_id: k,
             offset: k * 4,
             size: 4,
         });
-        let data: Vec<u8> = size.iter().flat_map(|n| n.to_ne_bytes()).collect();
+        let data: Vec<u8> = words.iter().flat_map(|n| n.to_ne_bytes()).collect();
         let constants = vk::SpecializationInfo::default()
             .map_entries(&entries)
             .data(&data);
         let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(self.module)
-            .name(c"main")
-            .specialization_info(&constants);
+            .name(&self.entry);
+
+        if form != Form::default() {
+            stage = stage.specialization_info(&constants);
+        }
 
         let mut required = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
             .required_subgroup_size(self.subgroup);
@@ -219,7 +238,7 @@ impl Program {
         let made =
             unsafe { (self.gpu.device).create_compute_pipelines(cache.handle, &[info], None) };
         let pipeline = made.map_err(|(_, e)| failed("pipeline")(e))?[0];
-        all.push((size, pipeline));
+        all.push((form, pipeline));
 
         Ok(pipeline)
     }
@@ -242,6 +261,31 @@ impl Drop for Program {
     }
 }
 
+/// Returns the parameters of a kernel. Each pointer is as aligned as the widest elements
+/// that the kernel accesses there, which may be words that hold smaller ones, since devices
+/// have no other accesses.
+fn aligned(f: &Func) -> Vec<Param> {
+    let mut out = f.params.clone();
+
+    f.walk(Blk::ENTRY, &mut |v| {
+        let args = f.args(v);
+
+        let elem = match f.inst(v).op {
+            Op::Load | Op::LoadMask => f.ty(v).elem(),
+            Op::Store | Op::StoreMask | Op::Atomic | Op::Cas => f.ty(args[2]).elem(),
+            _ => return,
+        };
+
+        if let Some(param) = out.get_mut(args[0].idx())
+            && let ParamKind::Ptr { align, .. } = &mut param.kind
+        {
+            *align = (*align).max(elem.bits() / 8);
+        }
+    });
+
+    out
+}
+
 /// A kernel for a [`Vulkan`](crate::Vulkan) device.
 pub struct Kernel {
     pub(crate) program: Arc<Program>,
@@ -253,21 +297,50 @@ pub struct Kernel {
 
     /// Whether points of the grid share workgroups.
     packed: bool,
+
+    /// Whether several dispatches can cover the grid.
+    splits: bool,
+
     words: Vec<u32>,
 }
 
 impl Kernel {
     pub(crate) fn new(gpu: Arc<Gpu>, f: &Func, cache: &Cache) -> Result<Self> {
         let shader = emit(f, &gpu.target)?;
+        let entry = c"main".to_owned();
         let out = Self {
-            program: Arc::new(Program::new(gpu, &shader, f.subgroup)?),
+            program: Arc::new(Program::new(gpu, &shader.words, entry, f.subgroup)?),
             name: f.name.clone(),
-            params: f.params.clone(),
+            params: aligned(f),
             indirect: shader.indirect,
             packed: shader.packed,
+            splits: true,
             words: shader.words,
         };
-        out.program.pipeline(SIZES[0], cache)?;
+        let size = if out.packed { SIZES[0] } else { [0; 3] };
+        let form = Form {
+            size,
+            ..Form::default()
+        };
+        out.program.pipeline(form, cache)?;
+
+        Ok(out)
+    }
+
+    /// Makes a kernel from code that somebody wrote by hand.
+    pub(crate) fn load(gpu: Arc<Gpu>, source: &Source<'_>, cache: &Cache) -> Result<Self> {
+        let (words, entry) = load(source, &gpu)?;
+        let indirect = is_indirect(source.params.len(), &gpu.target);
+        let out = Self {
+            program: Arc::new(Program::new(gpu, &words, entry, source.subgroup)?),
+            name: source.name.into(),
+            params: source.params.to_vec(),
+            indirect,
+            packed: false,
+            splits: false,
+            words,
+        };
+        out.program.pipeline(Form::default(), cache)?;
 
         Ok(out)
     }
@@ -277,21 +350,49 @@ impl Kernel {
         &self.words
     }
 
-    /// Returns the pipeline for a grid, and how many workgroups cover it.
-    pub(crate) fn fit(&self, grid: [u32; 3], cache: &Cache) -> Result<(vk::Pipeline, [u32; 3])> {
-        if !self.packed {
-            return Ok((self.program.pipeline(SIZES[0], cache)?, grid));
+    /// Returns the pipeline for a grid, and how many workgroups cover it. A dispatch has
+    /// up to `most` of them.
+    pub(crate) fn fit(
+        &self,
+        grid: [u32; 3],
+        most: [u32; 3],
+        cache: &Cache,
+    ) -> Result<(vk::Pipeline, [u32; 3])> {
+        let groups = |size: [u32; 3]| [0, 1, 2].map(|k| grid[k].div_ceil(size[k].max(1)));
+        let count = |size| -> u128 { groups(size).iter().map(|&n| u128::from(n)).product() };
+
+        let size = if self.packed {
+            (SIZES.into_iter())
+                .min_by_key(|&size| count(size))
+                .expect("there are sizes")
+        } else {
+            [0; 3]
+        };
+
+        let groups = groups(size);
+        let mut form = Form { size, most: [0; 3] };
+
+        if (0..3).any(|k| groups[k] > most[k]) {
+            if !self.splits {
+                return Err(self.too_large(grid));
+            }
+
+            form.most = most;
         }
 
-        let groups = |size: [u32; 3]| [0, 1, 2].map(|k| grid[k].div_ceil(size[k]));
-        let count =
-            |size: &[u32; 3]| -> u128 { groups(*size).iter().map(|&n| u128::from(n)).product() };
-        let size = SIZES
-            .into_iter()
-            .min_by_key(count)
-            .expect("there are sizes");
+        // The launch has so many bits to count dispatches.
+        if (0..3).any(|k| groups[k].div_ceil(most[k]) > 1 << PART_BITS[k]) {
+            return Err(self.too_large(grid));
+        }
 
-        Ok((self.program.pipeline(size, cache)?, groups(size)))
+        Ok((self.program.pipeline(form, cache)?, groups))
+    }
+
+    fn too_large(&self, grid: [u32; 3]) -> Error {
+        Error::new(format!(
+            "{}: the grid {grid:?} is larger than the device permits",
+            self.name
+        ))
     }
 }
 

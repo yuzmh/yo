@@ -18,9 +18,8 @@ pub fn error(error: &Error) -> TokenStream {
 }
 
 /// Returns the static of a catalog.
-pub fn catalog(c: &Catalog) -> TokenStream {
+pub fn catalog(lang: &TokenStream, c: &Catalog) -> TokenStream {
     let rules = c.rules.iter().map(rule).collect();
-    let lang = &c.lang;
 
     let mut parts = [
         c.head.clone(),
@@ -34,8 +33,8 @@ pub fn catalog(c: &Catalog) -> TokenStream {
     fill(
         "$ $: &[::yo_rule::Rule<$::Op>] = {
             #[allow(unused_imports)]
-            use $::{flag, op};
-            use ::yo_rule::{Expr, Guard, Kind, Lit, Rel, Rule, Src, Step, Var};
+            use $::{flag, op, ty};
+            use ::yo_rule::{Expr, Guard, Kind, Lit, Rel, Rule, Src, Step, Type, Var};
 
             &[$]
         };",
@@ -93,6 +92,10 @@ fn rule(r: &Rule) -> TokenStream {
             let (a, b) = (source(*a), source(*b));
             plain(&format!("Guard::Width({a}, Rel::{rel}, {b}),"))
         }
+        Guard::Is(v, name) => {
+            let name = TokenTree::from(name.clone()).into();
+            fill(&format!("Guard::Is({v}, ty::$),"), &mut [name].into_iter())
+        }
     });
 
     let mut parts = [
@@ -124,16 +127,22 @@ fn expr(e: &Expr) -> TokenStream {
             each.collect()
         };
 
+        let ty = match &s.words.ty {
+            Some(ty) => format!("Some({ty})"),
+            None => "None".into(),
+        };
+
         let mut parts = [
             TokenTree::from(s.op.clone()).into(),
             flags(&s.words.flags),
             flags(&s.words.keep),
+            plain(&ty),
             plain(&args.join(", ")),
         ]
         .into_iter();
 
         fill(
-            "Step { op: op::$, flags: 0 $, keep: 0 $, args: &[$] },",
+            "Step { op: op::$, flags: 0 $, keep: 0 $, ty: $, args: &[$] },",
             &mut parts,
         )
     });
