@@ -51,16 +51,38 @@ def build(target: str, tag: str | None, flags: list[str], out: pathlib.Path) -> 
     return next(out.glob("*.whl"))
 
 
-def profdata() -> pathlib.Path:
-    """Returns the tool of the toolchain, as profiles depend on the version of LLVM."""
-    ask = ["rustc", "+nightly", "--print", "target-libdir"]
+def tools(target: str) -> pathlib.Path:
+    """Returns the folder of a target in the toolchain."""
+    ask = ["rustc", "+nightly", "--print", "target-libdir", "--target", target]
     lib = subprocess.run(ask, capture_output=True, text=True, check=True).stdout.strip()
-    name = "llvm-profdata" + (".exe" if sys.platform == "win32" else "")
 
-    return pathlib.Path(lib).with_name("bin") / name
+    return pathlib.Path(lib).parent
 
 
-def train(wheel: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
+def record(target: str, raw: pathlib.Path) -> list[str]:
+    """Returns the flags of a module that writes a profile into a folder.
+
+    The compiler would load the runtime of profiles as a crate, and with it a second
+    library `core` next to the one that is built here. So the linker gets it instead.
+    """
+    runtime = next((tools(target) / "lib").glob("libprofiler_builtins-*.rlib"))
+
+    if target.endswith("-msvc"):
+        keep = "/INCLUDE:__llvm_profile_runtime"
+    elif target.endswith("-darwin"):
+        keep = "-Wl,-u,___llvm_profile_runtime"
+    else:
+        keep = "-Wl,-u,__llvm_profile_runtime"
+
+    return [
+        f"-Cprofile-generate={raw}",
+        "-Zno-profiler-runtime",
+        f"-Clink-arg={keep}",
+        f"-Clink-arg={runtime}",
+    ]
+
+
+def train(target: str, wheel: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
     """Runs the examples of the documentation, and returns the profile."""
     venv.create(folder / "venv", with_pip=True)
     python = folder / "venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python"
@@ -70,8 +92,10 @@ def train(wheel: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
     env = os.environ | {"LLVM_PROFILE_FILE": str(raw / "%m_%p.profraw")}
     subprocess.run([python, ROOT / "python" / "tests" / "train.py"], env=env, check=True)
 
+    # Profiles depend on the version of LLVM, so the tool is that of the toolchain.
+    merge = tools(target) / "bin" / ("llvm-profdata" + (".exe" if sys.platform == "win32" else ""))
     out = folder / "yo.profdata"
-    subprocess.run([profdata(), "merge", "-o", out, raw], check=True)
+    subprocess.run([merge, "merge", "-o", out, raw], check=True)
 
     return out
 
@@ -87,8 +111,8 @@ def main() -> None:
         folder, flags = pathlib.Path(name), []
 
         if not args.no_pgo:
-            first = build(args.target, None, [f"-Cprofile-generate={folder / 'raw'}"], folder / "first")
-            flags = [f"-Cprofile-use={train(first, folder)}"]
+            first = build(args.target, None, record(args.target, folder / "raw"), folder / "first")
+            flags = [f"-Cprofile-use={train(args.target, first, folder)}"]
 
         print(build(args.target, args.tag, flags, ROOT / "dist"))
 
