@@ -5,146 +5,140 @@
 //! whether all elements are inside, and runs a copy without masks if they are.
 
 use yo_ana::strides;
-use yo_yl::{Blk, Class, Func, Op, Ty, Val};
+use yo_yl::{Blk, Class, Func, Op, Val};
 
 use crate::rebuild::Copier;
 
 /// The largest kernel that is worth a second copy.
 const SIZE: usize = 400;
 
-/// Returns the bounds check that a mask consists of: pairs of an index tile and
-/// the extent that each element is compared with. Signed comparisons count as well,
-/// since the test makes sure that the extent is not negative.
-fn bounds(f: &Func, mask: Val, out: &mut Vec<(Val, Val)>) -> bool {
-    let args = f.args(mask);
-    match f.inst(mask).op {
-        Op::And => bounds(f, args[0], out) && bounds(f, args[1], out),
-        Op::Ult | Op::Slt => {
-            let flat = strides(f, args[1]).is_some_and(|s| s.iter().all(|&s| s == 0));
-            let ok = flat && strides(f, args[0]).is_some_and(|s| s.iter().all(|&s| s >= 0));
-            if ok && !out.contains(&(args[0], args[1])) {
-                out.push((args[0], args[1]));
-            }
-            ok
-        }
-        _ => false,
-    }
-}
+/// A tile of indices, and the extent that each of them is compared with.
+type Check = (Val, Val);
 
 /// Returns a kernel with a version for groups that are inside of all bounds, or
 /// `None` if there is nothing to gain.
 pub fn version(f: &Func) -> Option<Func> {
-    let entry = &f.block(Blk::ENTRY).insts;
     if f.len() > SIZE {
         return None;
     }
-    let mut checks = Vec::new();
+
+    // The masks that only check bounds, and all of their checks.
     let mut masks = Vec::new();
+    let mut checks = Vec::new();
+
     f.walk(Blk::ENTRY, &mut |v| {
-        if matches!(f.inst(v).op, Op::LoadMask | Op::StoreMask) {
-            let mask = *f.args(v).last().expect("a mask");
-            let mut found = Vec::new();
-            if f.ty(mask).is_tile() && bounds(f, mask, &mut found) {
-                masks.push(mask);
-                for c in found {
-                    if !checks.contains(&c) {
-                        checks.push(c);
-                    }
-                }
-            }
+        if !matches!(f.inst(v).op, Op::LoadMask | Op::StoreMask) {
+            return;
+        }
+
+        let mask = *f.args(v).last().expect("a mask");
+
+        if masks.contains(&mask) || !f.ty(mask).is_tile() {
+            return;
+        }
+
+        let old = checks.len();
+
+        if bounds(f, mask, &mut checks) {
+            masks.push(mask);
+        } else {
+            checks.truncate(old);
         }
     });
-    // The test runs first, so it may only use what the start of the kernel gives.
-    let mut ready = vec![false; f.len()];
-    for v in 0..f.len() {
-        let op = f.inst(Val(v as u32)).op;
-        ready[v] = matches!(op, Op::Const | Op::Param);
+
+    if checks.is_empty() {
+        return None;
     }
-    for &v in entry {
-        let pure = f.inst(v).op.has(Class::PURE) && !f.inst(v).op.has(Class::TRAP);
+
+    // The test runs first, so it may only use what the start of the kernel gives.
+    let mut ready: Vec<bool> = (0..f.len() as u32)
+        .map(|v| matches!(f.inst(Val(v)).op, Op::Const | Op::Param))
+        .collect();
+
+    for &v in &f.block(Blk::ENTRY).insts {
+        let op = f.inst(v).op;
+        let pure = op.has(Class::PURE) && !op.has(Class::TRAP);
+
         ready[v.idx()] = pure && f.args(v).iter().all(|a| ready[a.idx()]);
     }
-    if checks.is_empty() || !checks.iter().all(|(i, n)| ready[i.idx()] && ready[n.idx()]) {
+
+    if !checks.iter().all(|(i, n)| ready[i.idx()] && ready[n.idx()]) {
         return None;
     }
 
     let mut c = Copier::new(f);
-    let mut all: Option<Val> = None;
-    for (index, extent) in checks {
-        let first = corner(&mut c, index);
-        let n = corner(&mut c, extent);
-        let shape = f.shape(f.ty(index));
-        let steps = strides(f, index).expect("checked before");
-        let reach: i64 = (shape.dims().iter().zip(steps))
-            .map(|(&d, s)| i64::from(d - 1) * s)
-            .sum();
-        // Neither comparison can wrap: the second only matters if the first holds.
-        let ty = c.b.ty(first);
-        let reach = c.b.int(ty, reach);
-        let inside = c.b.binary(Op::Ult, first, n);
-        let room = c.b.binary(Op::Sub, n, first);
-        let fits = c.b.binary(Op::Ult, reach, room);
-        let ok = c.b.binary(Op::And, inside, fits);
-        let zero = c.b.int(ty, 0);
-        let sane = c.b.binary(Op::Sle, zero, n);
-        let ok = c.b.binary(Op::And, ok, sane);
-        all = Some(match all {
-            Some(all) => c.b.binary(Op::And, all, ok),
-            None => ok,
-        });
-    }
-    let cond = all.expect("there are checks");
+    let mut cond = inside(&mut c, checks[0]);
 
+    for &check in &checks[1..] {
+        let ok = inside(&mut c, check);
+        cond = c.b.binary(Op::And, cond, ok);
+    }
+
+    // Two copies of the kernel. In the first all masks are true.
     let func = c.b.func_mut();
     let arms = [func.add_block(&[]), func.add_block(&[])];
     let outer = c.b.block();
-    for (k, arm) in arms.into_iter().enumerate() {
+
+    for (arm, fast) in arms.into_iter().zip([true, false]) {
         c.b.enter(arm);
+
         c.block(Blk::ENTRY, &mut |c, v| {
-            (k == 0 && masks.contains(&v)).then(|| {
-                let ty = c.src.ty(v);
-                c.b.bits(ty, 1)
-            })
+            (fast && masks.contains(&v)).then(|| c.b.bits(c.src.ty(v), 1))
         });
         c.b.ret(&[]);
     }
+
     c.b.enter(outer);
     c.b.func_mut().push_flow(outer, Op::If, &[cond], &arms, &[]);
 
     Some(c.b.finish())
 }
 
-/// Returns the first element of a tile that is affine in the position.
-fn corner(c: &mut Copier<'_>, v: Val) -> Val {
-    let src = c.src;
-    let inst = src.inst(v);
-    let ty = Ty::scalar(inst.ty.elem());
-    if let Some(bits) = inst.bits() {
-        return c.b.bits(ty, bits);
-    }
-    if inst.ty.is_scalar() {
-        return scalar(c, v);
-    }
-    let args = src.args(v);
-    match inst.op {
-        Op::Iota => c.b.bits(ty, 0),
-        Op::Splat => scalar(c, args[0]),
-        Op::Broadcast | Op::Permute | Op::Reshape => corner(c, args[0]),
-        op => {
-            let args: Vec<Val> = args.iter().map(|&a| corner(c, a)).collect();
-            c.b.elem(op, &args, inst.flags)
+/// Adds the checks that a mask consists of, or returns false if it is more than
+/// that. Signed comparisons count as well, since the test makes sure that the extent
+/// is not negative.
+fn bounds(f: &Func, mask: Val, out: &mut Vec<Check>) -> bool {
+    let args = f.args(mask);
+
+    match f.inst(mask).op {
+        Op::And => bounds(f, args[0], out) && bounds(f, args[1], out),
+
+        Op::Ult | Op::Slt => {
+            let check = (args[0], args[1]);
+            let grows = strides(f, check.0).is_some_and(|s| s.iter().all(|&s| s >= 0));
+            let flat = strides(f, check.1).is_some_and(|s| s.iter().all(|&s| s == 0));
+
+            if grows && flat && !out.contains(&check) {
+                out.push(check);
+            }
+
+            grows && flat
         }
+
+        _ => false,
     }
 }
 
-/// Copies a pure scalar and what it needs.
-fn scalar(c: &mut Copier<'_>, v: Val) -> Val {
+/// Returns whether all elements of an index are inside of the extent.
+fn inside(c: &mut Copier<'_>, (index, extent): Check) -> Val {
     let src = c.src;
-    let known = matches!(src.inst(v).op, Op::Const | Op::Param);
-    if known {
-        return c.get(v);
-    }
-    let args: Vec<Val> = src.args(v).iter().map(|&a| scalar(c, a)).collect();
+    let dims = src.shape(src.ty(index)).dims();
+    let steps = strides(src, index).expect("checked before");
+    let reach = dims.iter().zip(steps).map(|(&d, s)| i64::from(d - 1) * s);
 
-    c.copy(v, &args)
+    let first = c.first(index);
+    let n = c.first(extent);
+    let ty = c.b.ty(first);
+
+    // Neither comparison can wrap: the second only matters if the first holds.
+    let reach = c.b.int(ty, reach.sum());
+    let starts = c.b.binary(Op::Ult, first, n);
+    let room = c.b.binary(Op::Sub, n, first);
+    let fits = c.b.binary(Op::Ult, reach, room);
+    let ok = c.b.binary(Op::And, starts, fits);
+
+    let zero = c.b.int(ty, 0);
+    let sane = c.b.binary(Op::Sle, zero, n);
+
+    c.b.binary(Op::And, ok, sane)
 }

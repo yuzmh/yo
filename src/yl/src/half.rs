@@ -1,6 +1,7 @@
 //! Conversions between floating-point formats, rounded to nearest, ties to even.
 
-/// Rounds `v` to a format with `exp` exponent bits and `man` mantissa bits.
+/// Rounds `v` to a format with `exp` exponent bits and `man` mantissa bits. The
+/// range has to be far smaller than that of doubles.
 fn narrow(v: f64, exp: u32, man: u32) -> u64 {
     let bits = v.to_bits();
     let sign = (bits >> 63) << (exp + man);
@@ -13,23 +14,29 @@ fn narrow(v: f64, exp: u32, man: u32) -> u64 {
     if v.is_infinite() {
         return sign | max << man;
     }
+
     let e = (bits >> 52 & 0x7FF) as i64;
+
     if e == 0 {
-        // Doubles below the normal range are far below both formats.
+        // Doubles below the normal range are far below the format.
         return sign;
     }
 
-    let full = bits & ((1 << 52) - 1) | 1 << 52;
     let e = e - 1023 + bias;
+    let full = bits & ((1 << 52) - 1) | 1 << 52;
+
     // Values below the normal range lose more bits, and have no implicit one.
     let shift = 52 - i64::from(man) + (1 - e).max(0);
+
     if shift > 54 {
         return sign;
     }
+
     let kept = full >> shift;
     let rest = full & ((1 << shift) - 1);
     let half = 1u64 << (shift - 1);
     let up = u64::from(rest > half || rest == half && kept & 1 == 1);
+
     // A carry moves into the exponent, which is the right result.
     let base = if e >= 1 { ((e - 1) as u64) << man } else { 0 };
     let out = base + kept + up;

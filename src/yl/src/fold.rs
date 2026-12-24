@@ -1,5 +1,8 @@
-//! Evaluation of operations on single elements. This is the reference for the
-//! semantics: constant folding, the interpreter and the validation of rules use it.
+//! Evaluation of operations on single elements.
+//!
+//! This is the reference for the semantics: constant folding, the interpreter and
+//! the validation of rules use it. Values are the bits of an element in a `u64`,
+//! whose upper bits are zero.
 
 use crate::{
     Op, Scalar,
@@ -29,6 +32,7 @@ pub(crate) fn to_f64(elem: Scalar, bits: u64) -> f64 {
 /// Returns the bits as a signed number.
 pub(crate) fn sext(elem: Scalar, bits: u64) -> i64 {
     let shift = 64 - elem.bits();
+
     (bits as i64) << shift >> shift
 }
 
@@ -46,9 +50,11 @@ pub fn eval(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
     if op == Op::Select {
         return Some(if args[0] & 1 == 1 { args[1] } else { args[2] });
     }
+
     if op == Op::Bitcast {
         return Some(args[0]);
     }
+
     if from.is_float() {
         return real(op, from, to, args);
     }
@@ -56,12 +62,15 @@ pub fn eval(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
     int(op, from, to, args).map(|v| v & to.mask())
 }
 
+/// Evaluates an operation on integers. The upper bits of the result are arbitrary.
 fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
     let bits = from.bits();
     let mask = from.mask();
+
     let a = args[0];
     let b = args.get(1).copied().unwrap_or(0);
     let (sa, sb) = (sext(from, a), sext(from, b));
+
     let least = i128::from(sext(from, 1 << (bits - 1)));
     let clamp = |v: i128| v.clamp(least, -least - 1) as u64;
 
@@ -69,13 +78,15 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::Add => a.wrapping_add(b),
         Op::Sub => a.wrapping_sub(b),
         Op::Mul => a.wrapping_mul(b),
+        Op::MulHiU => (u128::from(a) * u128::from(b) >> bits) as u64,
+        Op::MulHiS => (i128::from(sa) * i128::from(sb) >> bits) as u64,
+
         Op::UDiv => a.checked_div(b)?,
         Op::URem => a.checked_rem(b)?,
         Op::SDiv | Op::SRem if b == 0 || i128::from(sa) == least && sb == -1 => return None,
         Op::SDiv => (sa / sb) as u64,
         Op::SRem => (sa % sb) as u64,
-        Op::MulHiU => (u128::from(a) * u128::from(b) >> bits) as u64,
-        Op::MulHiS => (i128::from(sa) * i128::from(sb) >> bits) as u64,
+
         Op::And => a & b,
         Op::Or => a | b,
         Op::Xor => a ^ b,
@@ -83,6 +94,7 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::Shl => a << b,
         Op::LShr => a >> b,
         Op::AShr => (sa >> b) as u64,
+
         Op::UMin => a.min(b),
         Op::UMax => a.max(b),
         Op::SMin => sa.min(sb) as u64,
@@ -91,60 +103,51 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::USubSat => a.saturating_sub(b),
         Op::SAddSat => clamp(i128::from(sa) + i128::from(sb)),
         Op::SSubSat => clamp(i128::from(sa) - i128::from(sb)),
+
         Op::Popcnt => u64::from(a.count_ones()),
         Op::Clz => u64::from(a.leading_zeros() - (64 - bits)),
         Op::Ctz => u64::from(a.trailing_zeros().min(bits)),
         Op::BitRev => a.reverse_bits() >> (64 - bits),
+
         Op::Fshl => {
             let s = (args[2] % u64::from(bits)) as u32;
+
             if s == 0 { a } else { a << s | b >> (bits - s) }
         }
+
         Op::Eq => u64::from(a == b),
         Op::Ne => u64::from(a != b),
         Op::Ult => u64::from(a < b),
         Op::Ule => u64::from(a <= b),
         Op::Slt => u64::from(sa < sb),
         Op::Sle => u64::from(sa <= sb),
+
         Op::Zext | Op::Trunc => a,
         Op::Sext => sa as u64,
-        Op::SToF => match to {
-            Scalar::F32 => u64::from((sa as f32).to_bits()),
-            Scalar::F64 => (sa as f64).to_bits(),
-            _ if bits <= 53 => from_f64(to, sa as f64),
-            _ => return None,
-        },
-        Op::UToF => match to {
-            Scalar::F32 => u64::from((a as f32).to_bits()),
-            Scalar::F64 => (a as f64).to_bits(),
-            _ if bits <= 53 => from_f64(to, a as f64),
-            _ => return None,
-        },
+        Op::SToF => return int_to_float(to, bits, sa as f32, sa as f64),
+        Op::UToF => return int_to_float(to, bits, a as f32, a as f64),
+
         _ => return None,
     })
 }
 
+/// Returns the bits of an integer of `bits` bits as a number of type `to`. The
+/// caller gives it rounded to single and to double precision.
+fn int_to_float(to: Scalar, bits: u32, single: f32, double: f64) -> Option<u64> {
+    match to {
+        Scalar::F32 => Some(u64::from(single.to_bits())),
+        Scalar::F64 => Some(double.to_bits()),
+        // Double precision holds these exactly, so this rounds only once.
+        _ if bits <= 53 => Some(from_f64(to, double)),
+        _ => None,
+    }
+}
+
+/// Evaluates an operation on floating-point numbers.
 fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
     let a = to_f64(from, args[0]);
     let b = args.get(1).map_or(0.0, |&v| to_f64(from, v));
     let sign = 1u64 << (from.bits() - 1);
-
-    match op {
-        Op::FNeg => return Some(args[0] ^ sign),
-        Op::FAbs => return Some(args[0] & !sign),
-        Op::CopySign => return Some(args[0] & !sign | args[1] & sign),
-        Op::FEq => return Some(u64::from(a == b)),
-        Op::FNe => return Some(u64::from(a != b)),
-        Op::FLt => return Some(u64::from(a < b)),
-        Op::FLe => return Some(u64::from(a <= b)),
-        Op::FToS => {
-            let greatest = (to.mask() >> 1) as i64;
-            // The cast saturates at 64 bits, the clamp at the width of `to`.
-            return Some((a as i64).clamp(-greatest - 1, greatest) as u64 & to.mask());
-        }
-        Op::FToU => return Some((a as u64).min(to.mask())),
-        Op::FCast => return Some(from_f64(to, a)),
-        _ => {}
-    }
 
     // Double precision has more than twice the digits of the narrower formats, so
     // rounding twice gives the same as rounding once for the basic operations.
@@ -155,19 +158,6 @@ fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::FDiv => a / b,
         Op::FMin => min(a, b),
         Op::FMax => -min(-a, -b),
-        Op::Fma => {
-            let c = to_f64(from, args[2]);
-            match from {
-                Scalar::F64 => a.mul_add(b, c),
-                Scalar::F32 => {
-                    let v = (a as f32).mul_add(b as f32, c as f32);
-                    return Some(u64::from(v.to_bits()));
-                }
-                // The product is exact, and rounding the sum to odd keeps what the
-                // second rounding needs.
-                _ => odd_sum(a * b, c),
-            }
-        }
         Op::Sqrt => a.sqrt(),
         Op::Floor => a.floor(),
         Op::Ceil => a.ceil(),
@@ -181,42 +171,88 @@ fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::Cos => a.cos(),
         Op::Tanh => a.tanh(),
         Op::Pow => a.powf(b),
+
+        Op::Fma => {
+            let c = to_f64(from, args[2]);
+
+            match from {
+                Scalar::F64 => a.mul_add(b, c),
+
+                Scalar::F32 => {
+                    let v = (a as f32).mul_add(b as f32, c as f32);
+
+                    return Some(u64::from(v.to_bits()));
+                }
+
+                // The product is exact, and rounding the sum to odd keeps what the
+                // second rounding needs.
+                _ => odd_sum(a * b, c),
+            }
+        }
+
+        // The others give bits or integers, which need no rounding.
+        Op::FNeg => return Some(args[0] ^ sign),
+        Op::FAbs => return Some(args[0] & !sign),
+        Op::CopySign => return Some(args[0] & !sign | args[1] & sign),
+
+        Op::FEq => return Some(u64::from(a == b)),
+        Op::FNe => return Some(u64::from(a != b)),
+        Op::FLt => return Some(u64::from(a < b)),
+        Op::FLe => return Some(u64::from(a <= b)),
+
+        // The cast saturates at 64 bits, the clamp at the width of `to`.
+        Op::FToS => {
+            let greatest = (to.mask() >> 1) as i64;
+
+            return Some((a as i64).clamp(-greatest - 1, greatest) as u64 & to.mask());
+        }
+
+        Op::FToU => return Some((a as u64).min(to.mask())),
+        Op::FCast => return Some(from_f64(to, a)),
         _ => return None,
     };
 
     Some(from_f64(from, out))
 }
 
+/// Returns the lesser number, which is -0 for zeros of both signs. Ignores a NaN.
 fn min(a: f64, b: f64) -> f64 {
-    match (a.is_nan(), b.is_nan()) {
-        (true, _) => b,
-        (_, true) => a,
-        _ if a == b => {
-            if a.is_sign_negative() {
-                a
-            } else {
-                b
-            }
-        }
-        _ => a.min(b),
+    if a.is_nan() {
+        return b;
     }
+
+    if b.is_nan() {
+        return a;
+    }
+
+    if a == b {
+        return if a.is_sign_negative() { a } else { b };
+    }
+
+    a.min(b)
 }
 
 /// Returns `a + b` rounded to odd: if the sum is inexact, its last bit is one.
 fn odd_sum(a: f64, b: f64) -> f64 {
     let sum = a + b;
+
     if !sum.is_finite() {
         return sum;
     }
-    let bb = sum - a;
-    let err = (a - (sum - bb)) + (b - bb);
+
+    // The error of the rounded sum, exactly.
+    let b_part = sum - a;
+    let a_part = sum - b_part;
+    let err = (a - a_part) + (b - b_part);
+
     if err == 0.0 || sum.to_bits() & 1 == 1 {
         return sum;
     }
-    // Move toward the exact value by one place, which makes the last bit odd.
-    let up = (err > 0.0) == (sum > 0.0);
 
-    f64::from_bits(if up {
+    // Move toward the exact value by one place, which makes the last bit odd.
+    let away_from_zero = (err > 0.0) == (sum > 0.0);
+
+    f64::from_bits(if away_from_zero {
         sum.to_bits() + 1
     } else {
         sum.to_bits() - 1
