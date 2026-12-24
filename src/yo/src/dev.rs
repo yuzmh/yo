@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use rustc_hash::FxHashMap;
 use yo_device::{Caps, Error, Result};
 use yo_opt::Level;
+use yo_vulkan::Vulkan;
 use yo_yl::{Func, Scalar};
 
 use crate::{Array, Kernel, sim::Sim};
@@ -13,14 +14,12 @@ use crate::{Array, Kernel, sim::Sim};
 ///
 /// This is the only place that knows the backends.
 fn connect(name: &str) -> Result<Arc<dyn yo_device::Device>> {
-    match name {
-        "ref" => Ok(Arc::new(Sim::new())),
+    let index = name.strip_prefix("vulkan:").and_then(|n| n.parse().ok());
 
-        "cpu" => Err(Error::new("this build has no device `cpu`")),
-
-        _ if name.starts_with("vulkan:") => {
-            Err(Error::new(format!("this build has no device `{name}`")))
-        }
+    match (name, index) {
+        ("ref", _) => Ok(Arc::new(Sim::new())),
+        ("cpu", _) => Err(Error::new("this build has no device `cpu`")),
+        (_, Some(index)) => Ok(Arc::new(Vulkan::open(index)?)),
 
         _ => Err(Error::new(format!(
             "no device `{name}`: the names are `ref`, `cpu` and `vulkan:0`, `vulkan:1`, ..."

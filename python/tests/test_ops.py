@@ -1,8 +1,9 @@
 """Operations on elements, against NumPy."""
 
 import numpy as np
-from util import FLOATS, GROUPS, INTS, N, check, data, raises, two
+from util import FLOATS, GROUPS, INTS, IS_GPU, N, check, data, raises, two
 
+import yo
 import yo.lang as yl
 
 SMALL = [yl.u1, yl.u2, yl.u4]
@@ -160,17 +161,21 @@ def test_float_arithmetic():
 
 
 def test_math():
-    names = "floor ceil trunc exp exp2 sin cos tanh".split()
+    names = "exp exp2 sin cos tanh".split()
     pairs = [(getattr(yl, n), getattr(np, n)) for n in names]
-    pairs += [(yl.round, np.rint)]
 
     for t, tol in [(yl.f16, 3e-3), (yl.f32, 1e-6), (yl.f64, 1e-14)]:
+        if IS_GPU and t == yl.f64:
+            with raises(yo.Error, "in double precision"):
+                check(yl.exp, np.exp, data(t), types=[t], out=t)
+            continue
+
         x = data(t, 13) / 4
         for ours, theirs in pairs:
             check(ours, theirs, x, types=[t], out=t, tol=tol)
 
         x = np.abs(x) + 0.25
-        for name in ["sqrt", "log", "log2"]:
+        for name in ["log", "log2"]:
             check(getattr(yl, name), getattr(np, name), x, types=[t], out=t, tol=tol)
 
         y = data(t, 14) / 8
@@ -178,6 +183,20 @@ def test_math():
         check(lambda a, b: a**b, np.power, x, y, **kind)
         check(lambda a, b: yl.pow(a, b), np.power, x, y, **kind)
         check(lambda a, b: yl.pow(a, b, positive=True), np.power, x, y, **kind)
+
+
+def test_roots_and_rounding():
+    for t, tol in [(yl.f16, 2e-3), (yl.f32, 2e-7), (yl.f64, 4e-16)]:
+        x = data(t, 13) / 4
+        for ours, theirs in [
+            (yl.floor, np.floor),
+            (yl.ceil, np.ceil),
+            (yl.trunc, np.trunc),
+            (yl.round, np.rint),
+        ]:
+            check(ours, theirs, x, types=[t], out=t)
+
+        check(yl.sqrt, np.sqrt, np.abs(x), types=[t], out=t, tol=tol)
 
 
 def test_fma_rounds_once():

@@ -4,6 +4,7 @@ A grid without groups goes through everything but the device: binding and checki
 arguments, and finding the variant.
 """
 
+import sys
 import timeit
 
 import yo
@@ -21,7 +22,8 @@ def fill(y: yl.ptr(yl.f32), value: yl.f32):
     yl.store(y, yl.range(256), value, boundary=True)
 
 
-dev = yo.device("ref")
+NAME = sys.argv[1] if len(sys.argv) > 1 else "ref"
+dev = yo.device(NAME)
 a, b, y = dev.ones(1024), dev.ones(1024), dev.empty(1024)
 
 

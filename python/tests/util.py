@@ -12,6 +12,9 @@ import yo.lang as yl
 NAME = os.environ.get("YO_DEVICE", "ref")
 DEVICES = [yo.device(NAME), yo.device(NAME, optimize=False)]
 
+#: GPUs have groups of threads, but no functions of double precision.
+IS_GPU = DEVICES[0].kind == "gpu"
+
 INTS = [yl.u8, yl.u16, yl.u32, yl.u64, yl.i8, yl.i16, yl.i32, yl.i64]
 FLOATS = [yl.f16, yl.f32, yl.f64]
 

@@ -193,9 +193,34 @@ def test_threads():
         if dev.max_threads < 16:
             with raises(yo.Error, "at most 1 threads, not 16"):
                 rotate[2](x, y, T=16)
+        elif dev == DEVICES[1]:
+            with raises(yo.Error, "threads need the optimizer"):
+                rotate[2](x, y, T=16)
         else:
             rotate[2](x, y, T=16)
             assert y.tolist() == [16 * g + (t + 1) % 16 for g in range(2) for t in range(16)]
+
+
+def test_subgroups():
+    @yl.kernel
+    def sums(y: yl.ptr(yl.i32)):
+        yl.group(threads=64, subgroup=32)
+        t = yl.thread_id()
+        y[t] = yl.sub_reduce(1)
+        y[64 + t] = yl.sub_scan(1) + yl.sub_id() * 32
+        y[128 + t] = yl.sub_reduce(t, "max")
+
+    dev = DEVICES[0]
+    if dev.max_threads < 64:
+        return
+
+    y = dev.empty(192, yl.i32)
+    sums[1](y)
+    size, steps, last = y.numpy().reshape(3, 64)
+    assert (size == 32).all()
+    # A scan includes its own thread.
+    assert steps.tolist() == list(range(1, 65))
+    assert sorted(set(last.tolist())) == [31, 63]
 
 
 def test_errors_of_memory():
