@@ -11,10 +11,13 @@ categories.workspace = true
 [dependencies]
 libc.workspace = true
 llvr.workspace = true
+rustc-hash.workspace = true
 yo-device.workspace = true
 yo-llvm.workspace = true
-yo-opt.workspace = true
 yo-yl.workspace = true
+
+[dev-dependencies]
+yo-opt.workspace = true
 
 [lints]
 workspace = true
