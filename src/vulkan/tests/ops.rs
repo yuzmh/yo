@@ -3,6 +3,8 @@
 mod run;
 
 use run::{Rng, compile, device, launch};
+use yo_device::Device;
+use yo_opt::lower;
 use yo_vulkan::Vulkan;
 use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval};
 
@@ -185,7 +187,7 @@ fn apply(
 ) {
     let arity = op.arity();
     let args = cases(from, arity);
-    let f = kernel(op, flags, from, to, arity);
+    let f = lower(&kernel(op, flags, from, to, arity), device.caps());
     let n = args[0].len();
 
     let mut mem: Vec<Vec<u8>> = args.iter().map(|a| pack(from, a)).collect();
