@@ -4,11 +4,10 @@
 //! its parts their public names: `yo` has devices, arrays and tuning, and `yo.lang`
 //! the language of kernels.
 //!
-//! - A [`Kernel`](kernel::Kernel) runs its Python function to compile it. The
-//!   function gets [`Value`](val::Value)s and [`Pointer`](mem::Pointer)s, and
-//!   each operation on them adds to the [`Trace`](trace::Trace) of the thread.
-//! - Yolang has no signs, so [`DType`](dtype::DType) has them.
-//! - An [`Array`](array::Array) holds memory of a device.
+//! - A `Kernel` runs its Python function to compile it. The function gets `Value`s and
+//!   `Pointer`s, and each operation on them adds to the `Trace` of the thread.
+//! - Yolang has no signs, so `DType` has them.
+//! - An `Array` holds memory of a device.
 
 mod array;
 mod dtype;

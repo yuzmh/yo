@@ -24,6 +24,8 @@ numpy = ["numpy"]
 manifest-path = "src/py/Cargo.toml"
 module-name = "yo._yo"
 python-source = "python"
+profile = "release"
+editable-profile = "dev"
 include = [{ path = "LICENSE", format = "sdist" }]
 
 [tool.pytest.ini_options]
