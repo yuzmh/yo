@@ -1,11 +1,15 @@
 //! Yolang for the rewrite engine: names of operations, and matching.
 
-use yo_ana::Fact;
+use yo_ana::{Fact, Real};
 use yo_rule::{Expr, Host, Lit, Src};
 pub use yo_yl::Op;
-use yo_yl::{Class, Flags, Func, Scalar, Ty, Val};
+use yo_yl::{Class, Flags, Func, Scalar, Ty, Val, eval};
+
+/// The most steps of a guard or of the result of a rule.
+pub const STEPS: usize = 8;
 
 /// Lowercase names of the operations that rules use.
+// Rules write `add(x, y)`, and `Op::Add` has the documentation.
 #[allow(missing_docs, non_upper_case_globals)]
 pub mod op {
     use super::Op;
@@ -33,6 +37,7 @@ pub mod op {
 }
 
 /// Lowercase names of the flags that rules use.
+// Rules write `add.nuw(x, y)`, and `Flags::NUW` has the documentation.
 #[allow(missing_docs, non_upper_case_globals)]
 pub mod flag {
     use super::Flags;
@@ -49,8 +54,8 @@ pub mod flag {
 
 /// A kernel with facts about its values, for matching.
 pub(crate) struct View<'a> {
-    pub func: &'a Func,
-    pub facts: &'a [Fact],
+    pub(crate) func: &'a Func,
+    pub(crate) facts: &'a [Fact],
 }
 
 impl Host for View<'_> {
@@ -85,6 +90,7 @@ impl Host for View<'_> {
 
     fn is_lit(&self, v: Val, lit: Lit) -> bool {
         let bits = self.func.bits(v);
+
         bits.is_some() && bits == literal(lit, self.func.ty(v).elem())
     }
 
@@ -93,42 +99,47 @@ impl Host for View<'_> {
     }
 
     fn prove(&self, expr: &Expr<Op>, vars: &[Val]) -> bool {
+        self.evaluate(expr, vars)
+            .is_some_and(|fact| fact.known() == Some(1))
+    }
+}
+
+impl View<'_> {
+    /// Returns what is known about the result of a guard, or `None` if its types or
+    /// literals do not fit.
+    fn evaluate(&self, expr: &Expr<Op>, vars: &[Val]) -> Option<Fact> {
         // Comparisons say how wide their operands are, so the type of the root is
         // only needed for literals without a neighbor.
-        let Some(types) = infer(expr, None, |k| self.func.ty(vars[k as usize])) else {
-            return false;
-        };
-        let mut facts = [Fact::any(Scalar::BOOL); 16];
+        let types = infer(expr, None, |k| self.func.ty(vars[k as usize]))?;
+        let mut facts = [Fact::any(Scalar::BOOL); STEPS];
+
         for (k, step) in expr.steps.iter().enumerate() {
+            let (ty, arg) = (types[k].0.elem(), types[k].1.elem());
             let mut args = [Fact::any(Scalar::BOOL); 3];
+
             for (slot, &src) in args.iter_mut().zip(step.args()) {
                 *slot = match src {
                     Src::Var(v) => self.facts[vars[v as usize].idx()],
                     Src::Step(s) => facts[s as usize],
-                    Src::Lit(lit) => {
-                        let elem = types[k].1.elem();
-                        match literal(lit, elem) {
-                            Some(bits) => Fact::exact(elem, bits),
-                            None => return false,
-                        }
-                    }
-                    Src::Bits(v) => {
-                        let bits = self.func.ty(vars[v as usize]).elem().bits();
-                        Fact::exact(types[k].1.elem(), u64::from(bits))
-                    }
+                    Src::Lit(lit) => Fact::exact(arg, literal(lit, arg)?),
+                    Src::Bits(v) => Fact::exact(arg, u64::from(self.bits(vars[v as usize]))),
                 };
             }
-            let args = &args[..step.args().len()];
+
             // The same number twice says more than two equal facts.
             let same = step.op == Op::FEq && step.args()[0] == step.args()[1];
+
             facts[k] = if same {
-                Fact::truth((!args[0].real.may(yo_ana::Real::NAN)).then_some(true))
+                Fact::truth((!args[0].real.may(Real::NAN)).then_some(true))
             } else {
-                Fact::transfer(step.op, Flags::NONE, types[k].0.elem(), args)
+                Fact::transfer(step.op, Flags::NONE, ty, &args[..step.args().len()])
             };
         }
 
-        matches!(expr.root, Src::Step(k) if facts[k as usize].known() == Some(1))
+        match expr.root {
+            Src::Step(k) => Some(facts[k as usize]),
+            _ => None,
+        }
     }
 }
 
@@ -136,63 +147,90 @@ impl Host for View<'_> {
 pub(crate) fn literal(lit: Lit, elem: Scalar) -> Option<u64> {
     match lit {
         Lit::Int(v) if elem.is_int() => Some(v as u64 & elem.mask()),
-        Lit::Real(v) if elem.is_float() => {
-            yo_yl::eval(Op::FCast, Scalar::F64, elem, &[v.to_bits()]).or(Some(v.to_bits()))
-        }
+        Lit::Real(v) if elem.is_float() => eval(Op::FCast, Scalar::F64, elem, &[v.to_bits()]),
         _ => None,
     }
 }
 
-/// Returns for each step the type of its result, and that of its operands, which
-/// is also the type of literals among them.
+/// Returns for each step the type of its result, and that of its operands, which is
+/// also the type of literals among them. Entries after the last step say nothing.
 ///
-/// Conversions name the type of their result, or have that of the root.
-pub fn infer(expr: &Expr<Op>, root: Option<Ty>, var: impl Fn(u8) -> Ty) -> Option<Vec<(Ty, Ty)>> {
-    // The types of operands, from what is below each step. An operation on literals
-    // alone learns its type from its user.
-    let mut args: Vec<Option<Ty>> = Vec::with_capacity(expr.steps.len());
+/// Conversions name the type of their result, or have that of the root. Returns
+/// `None` if a type stays unknown.
+///
+/// # Panics
+///
+/// If the expression has more than [`STEPS`] steps.
+pub fn infer(
+    expr: &Expr<Op>,
+    root: Option<Ty>,
+    var: impl Fn(u8) -> Ty,
+) -> Option<[(Ty, Ty); STEPS]> {
+    let count = expr.steps.len();
+    let mut args = [None; STEPS];
+
+    // The type of the result of a step, from that of its operands.
     let result = |k: usize, arg: Option<Ty>| {
         let step = &expr.steps[k];
+
         if step.op.has(Class::CMP) {
-            arg.map(|ty| ty.with(Scalar::BOOL))
-        } else if step.op.has(Class::CAST) {
-            let last = k + 1 == expr.steps.len();
-            match step.ty {
-                Some(v) => arg.map(|ty| ty.with(var(v).elem())),
-                None => root.filter(|_| last),
-            }
-        } else {
-            arg
+            return arg.map(|ty| ty.with(Scalar::BOOL));
+        }
+
+        if !step.op.has(Class::CAST) {
+            return arg;
+        }
+
+        match step.ty {
+            Some(v) => arg.map(|ty| ty.with(var(v).elem())),
+            None => root.filter(|_| k + 1 == count),
         }
     };
+
+    // First, types go up from the variables.
     for (k, step) in expr.steps.iter().enumerate() {
         let known = |src: &Src| match *src {
             Src::Var(v) => Some(var(v)),
             Src::Step(s) => result(s as usize, args[s as usize]),
             Src::Lit(_) | Src::Bits(_) => None,
         };
-        let skip = usize::from(step.op == Op::Select);
+
         // A width says its type if nothing else does.
-        let width = step.args().iter().find_map(|a| match *a {
+        let width = |src: &Src| match *src {
             Src::Bits(v) => Some(var(v)),
             _ => None,
-        });
-        let arg = step.args()[skip..].iter().find_map(known).or(width);
-        let last = k + 1 == expr.steps.len();
-        let own = root.filter(|_| last && !step.op.has(Class::CMP) && !step.op.has(Class::CAST));
-        args.push(arg.or(own));
+        };
+
+        // The condition of a choice has another type than the choices.
+        let skip = usize::from(step.op == Op::Select);
+        let below = step.args()[skip..].iter().find_map(known);
+
+        // Only the last step gives the root, and not all have its type.
+        let like_root = !step.op.has(Class::CMP) && !step.op.has(Class::CAST);
+        let above = root.filter(|_| like_root && k + 1 == count);
+
+        args[k] = below
+            .or_else(|| step.args().iter().find_map(width))
+            .or(above);
     }
-    for k in (0..expr.steps.len()).rev() {
+
+    // Then they go down, as an operation on literals alone learns its type from its
+    // user.
+    for (k, step) in expr.steps.iter().enumerate().rev() {
         let ty = args[k]?;
-        for src in expr.steps[k].args() {
+
+        for src in step.args() {
             if let Src::Step(s) = *src {
-                let slot = &mut args[s as usize];
-                *slot = slot.or(Some(ty));
+                args[s as usize].get_or_insert(ty);
             }
         }
     }
 
-    (args.iter().enumerate())
-        .map(|(k, &arg)| Some((result(k, arg)?, arg?)))
-        .collect()
+    let mut out = [(Ty::VOID, Ty::VOID); STEPS];
+
+    for (k, slot) in out.iter_mut().enumerate().take(count) {
+        *slot = (result(k, args[k])?, args[k]?);
+    }
+
+    Some(out)
 }
