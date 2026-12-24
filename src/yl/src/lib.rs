@@ -38,6 +38,7 @@
 
 mod build;
 mod check;
+mod coef;
 mod fold;
 mod func;
 mod half;
