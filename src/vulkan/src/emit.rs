@@ -10,12 +10,17 @@
 //! - Floating-point numbers have their own type. Those that the device only moves,
 //!   like bfloat16, are words with their bits.
 //!
-//! The kernel reads a [`Head`] from push constants: the extents of the grid, then a
-//! word of 64 bits for each argument. If the arguments do not fit, the address of a
-//! buffer with them stands in their place.
+//! The kernel reads its head from push constants: the extents of the grid, the number of
+//! the dispatch, then a word of 64 bits for each argument. If the arguments do not fit,
+//! the address of a buffer with them stands in their place.
 //!
 //! Kernels of one thread share workgroups. The size of these is a specialization
 //! constant that the launch chooses, and threads beyond the grid do nothing.
+//!
+//! A device limits the workgroups of a dispatch, so that a large grid takes several. The
+//! number of the dispatch has a bit field for each dimension, and other specialization
+//! constants say how many workgroups one of them has. These are zero for usual grids, which
+//! lets the driver remove the sum.
 
 use rustc_hash::FxHashMap;
 use yo_ana::Facts;
@@ -30,7 +35,10 @@ use crate::{
 };
 
 /// Bytes in front of the arguments in push constants.
-pub(crate) const HEAD: u32 = 16;
+const HEAD: u32 = 16;
+
+/// Bits that count the dispatches of a launch in each dimension.
+pub(crate) const PART_BITS: [u32; 3] = [12, 10, 10];
 
 // Decorations.
 const SPEC_ID: u32 = 1;
@@ -170,8 +178,8 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         e.m.require(c);
     }
 
-    let grid = e.head();
-    e.kernel(grid);
+    let head = e.head();
+    e.kernel(head);
     e.modes();
 
     if e.shared > u64::from(target.caps.shared_bytes) {
@@ -184,12 +192,13 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
     Ok(Shader {
         words: e.m.finish(),
         packed: f.threads == 1,
-        indirect: is_indirect(f, target),
+        indirect: is_indirect(f.params.len(), target),
     })
 }
 
-fn is_indirect(f: &Func, target: &Target) -> bool {
-    HEAD as usize + f.params.len() * 8 > target.push_bytes as usize
+/// Returns whether so many arguments do not fit into push constants.
+pub(crate) fn is_indirect(args: usize, target: &Target) -> bool {
+    HEAD as usize + args * 8 > target.push_bytes as usize
 }
 
 pub(crate) fn is_ptr(p: &Param) -> bool {
@@ -235,15 +244,16 @@ impl Emitter<'_> {
 
 /// The start of a kernel, and what holds for all of it.
 impl Emitter<'_> {
-    /// Reads the parameters, and returns the extents of the grid.
+    /// Reads the parameters, and returns the extents of the grid with the number of the
+    /// dispatch.
     fn head(&mut self) -> Id {
         let f = self.f;
         let word = self.uint(32);
-        let triple = self.m.ty(Spv::TypeVector, &[word, 3]);
+        let quad = self.m.ty(Spv::TypeVector, &[word, 4]);
 
         let types: Vec<Id> = (0..f.params.len()).map(|k| self.param_ty(k)).collect();
-        let indirect = is_indirect(f, self.target);
-        let mut members = vec![triple];
+        let indirect = is_indirect(f.params.len(), self.target);
+        let mut members = vec![quad];
 
         if indirect {
             let args = self.record(&types, 0);
@@ -272,7 +282,7 @@ impl Emitter<'_> {
             e.m.early(Spv::Load, ty, &aligned[..words])
         };
 
-        let grid = read(self, push, Class::PushConstant, 0, triple);
+        let first_words = read(self, push, Class::PushConstant, 0, quad);
         let (from, class, first) = if indirect {
             let args = read(self, push, Class::PushConstant, 1, members[1]);
             (args, Class::Physical, 0)
@@ -287,7 +297,7 @@ impl Emitter<'_> {
             self.set(Val(k as u32), [id]);
         }
 
-        grid
+        first_words
     }
 
     /// Returns a structure with a member every 8 bytes.
@@ -378,7 +388,7 @@ impl Emitter<'_> {
     }
 
     /// Emits all blocks. Kernels of one thread run only within the grid.
-    fn kernel(&mut self, grid: Id) {
+    fn kernel(&mut self, head: Id) {
         let word = self.uint(32);
         let packed = self.f.threads == 1;
 
@@ -391,12 +401,16 @@ impl Emitter<'_> {
         let id = self.builtin(place, true);
 
         let mut parts = [[0; 3]; 2];
-        for (out, from) in parts.iter_mut().zip([id, grid]) {
+        for (out, from) in parts.iter_mut().zip([id, head]) {
             for (k, slot) in out.iter_mut().enumerate() {
                 let words = [from, k as u32];
                 *slot = self.m.early(Spv::CompositeExtract, word, &words);
             }
         }
+
+        let sizes = [0, 1, 2].map(|k| packed.then(|| self.spec(k, 1)));
+        let part = self.m.early(Spv::CompositeExtract, word, &[head, 3]);
+        self.advance(&mut parts[0], part, sizes);
 
         self.index(parts);
 
@@ -408,11 +422,7 @@ impl Emitter<'_> {
             return;
         }
 
-        let sizes = [0, 1, 2].map(|k| {
-            let id = self.m.global(Spv::SpecConstant, word, &[1]);
-            self.m.decorate(&[id, SPEC_ID, k]);
-            id
-        });
+        let sizes = sizes.map(|id| id.expect("the size is open"));
         self.m.mode(
             Spv::ExecutionModeId,
             &[&[LOCAL_SIZE_ID], &sizes[..]].concat(),
@@ -425,6 +435,37 @@ impl Emitter<'_> {
 
         let all = self.m.op(Spv::LogicalAnd, bool, &[both, inside[2]]);
         self.when(all, |e| e.insts(Blk::ENTRY));
+    }
+
+    /// Returns a number that the launch chooses.
+    fn spec(&mut self, id: u32, default: u32) -> Id {
+        let word = self.uint(32);
+        let out = self.m.global(Spv::SpecConstant, word, &[default]);
+        self.m.decorate(&[out, SPEC_ID, id]);
+
+        out
+    }
+
+    /// Adds what earlier dispatches covered to the place in the grid.
+    fn advance(&mut self, id: &mut [Id; 3], part: Id, sizes: [Option<Id>; 3]) {
+        let word = self.uint(32);
+        let mut low = 0;
+
+        for (k, id) in id.iter_mut().enumerate() {
+            let most = self.spec(3 + k as u32, 0);
+            let (from, count) = (self.word(low), self.word(PART_BITS[k]));
+            low += PART_BITS[k];
+
+            let field = [part, from, count];
+            let field = self.m.early(Spv::BitFieldUExtract, word, &field);
+            let mut ahead = self.m.early(Spv::IMul, word, &[field, most]);
+
+            if let Some(size) = sizes[k] {
+                ahead = self.m.early(Spv::IMul, word, &[ahead, size]);
+            }
+
+            *id = self.m.early(Spv::IAdd, word, &[*id, ahead]);
+        }
     }
 
     /// Names the values that follow from the place in the grid and the group.
