@@ -9,7 +9,7 @@ use yo_yl::{Blk, Class, Inst, Op, Scalar, Ty, Val};
 
 use crate::{
     cost,
-    simplify::{Frame, Rewriter},
+    simp::{Frame, Rewriter},
 };
 
 /// The most instructions that an arm may have to become part of a `select`.

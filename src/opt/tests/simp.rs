@@ -1,6 +1,6 @@
 //! The simplifier on programs: results, soundness and convergence.
 
-use yo_opt::simplify;
+use yo_opt::simp;
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Func, Machine, Op, Param, Scalar, Trap, Ty, Val,
     verify,
@@ -231,7 +231,7 @@ fn random_programs_keep_their_meaning() {
 
         verify(&f).unwrap_or_else(|e| panic!("{seed}: {e}\n{f}"));
 
-        let (g, _) = simplify(&f);
+        let (g, _) = simp(&f);
         verify(&g).unwrap_or_else(|e| panic!("{seed}: {e}\n{f}\n{g}"));
 
         before += f.len();
@@ -246,7 +246,7 @@ fn random_programs_keep_their_meaning() {
         }
 
         // Another run finds nothing that the first one missed by order.
-        let (h, _) = simplify(&g);
+        let (h, _) = simp(&g);
         assert!(h.len() <= g.len() + 2, "seed {seed} grows\n{g}\n{h}");
     }
 
@@ -265,7 +265,7 @@ fn ops(build: impl FnOnce(&mut Builder, Val, Val) -> Val) -> Vec<Op> {
     let zero = b.int(Ty::I32, 0);
     b.store(p, zero, v);
 
-    let (f, _) = simplify(&b.finish());
+    let (f, _) = simp(&b.finish());
     let list = &f.block(Blk::ENTRY).insts;
 
     list[..list.len() - 1]
@@ -353,7 +353,7 @@ fn memory_is_forwarded_and_loops_give_up_constants() {
         vec![c[0]]
     });
 
-    let (f, stats) = simplify(&b.finish());
+    let (f, stats) = simp(&b.finish());
     verify(&f).unwrap();
 
     assert_eq!(stats.loads, 1, "{f}");
@@ -387,7 +387,7 @@ fn loops_with_very_many_iterations_stay() {
         vec![]
     });
 
-    let (f, _) = simplify(&b.finish());
+    let (f, _) = simp(&b.finish());
     assert!(f.to_string().contains("loop"), "{f}");
 }
 
@@ -413,6 +413,6 @@ fn conditions_teach_their_arms() {
         |_| vec![],
     );
 
-    let (f, _) = simplify(&b.finish());
+    let (f, _) = simp(&b.finish());
     assert!(!f.to_string().contains("and"), "{f}");
 }

@@ -8,7 +8,7 @@
 use yo_ana::{Alias, alias, strides};
 use yo_yl::{Class, Inst, Op, Ty, Val};
 
-use crate::simplify::Rewriter;
+use crate::simp::Rewriter;
 
 impl Rewriter<'_> {
     /// Copies an instruction that reads or writes.

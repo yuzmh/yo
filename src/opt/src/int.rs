@@ -5,7 +5,7 @@ use yo_rule::rules;
 rules! {
     use crate::lang;
     /// Sums, products, quotients and remainders.
-    pub static ARITH;
+    pub static INT;
 
     // Neutral and absorbing operands.
     add_zero { add(x, 0) => x }

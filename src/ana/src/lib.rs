@@ -18,7 +18,7 @@ mod facts;
 mod live;
 mod real;
 mod stride;
-mod transfer;
+mod xfer;
 
 pub use alias::{Alias, alias};
 pub use fact::Fact;
