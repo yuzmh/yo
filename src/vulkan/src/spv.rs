@@ -147,6 +147,9 @@ instructions! {
     GroupOr 360 Typed;
     GroupXor 361 Typed;
     FmaKHR 4427 Typed;
+    SDot 4450 Typed;
+    UDot 4451 Typed;
+    SUDot 4452 Typed;
     AtomicFAddEXT 6035 Typed;
 }
 
@@ -201,6 +204,8 @@ pub(crate) enum Capability {
     RoundingModeRte = 4467,
     VulkanMemoryModel = 5345,
     PhysicalStorageBufferAddresses = 5347,
+    DotProductPacked = 6018,
+    DotProduct = 6019,
     Fma = 6030,
     AtomicFloat32Add = 6033,
 }

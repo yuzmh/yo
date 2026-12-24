@@ -246,6 +246,10 @@ const INTS: &[Op] = &[
     Op::Ctz,
     Op::BitRev,
     Op::Fshl,
+    Op::Pdep,
+    Op::Pext,
+    Op::ClMul,
+    Op::ClMulHi,
 ];
 
 const FLOATS: &[Op] = &[
@@ -274,6 +278,12 @@ fn integers() {
         let elem = Scalar::int(bits);
         for &op in INTS {
             exact(device, op, Flags::NONE, elem, elem);
+        }
+
+        if bits == 32 {
+            for op in [Op::UDot4, Op::SDot4, Op::USDot4] {
+                exact(device, op, Flags::NONE, elem, elem);
+            }
         }
 
         for op in [Op::Eq, Op::Ne, Op::Ult, Op::Ule, Op::Slt, Op::Sle] {

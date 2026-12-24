@@ -23,6 +23,10 @@ impl Fact {
             return out;
         }
 
+        if matches!(op, Op::UDot4 | Op::SDot4 | Op::USDot4) {
+            return dot(op, to, &args[2]);
+        }
+
         let a = &args[0];
         let b = args.get(1).unwrap_or(a);
         let is_cmp = op.has(Class::CMP);
@@ -154,6 +158,21 @@ fn compare(op: Op, a: &Fact, b: &Fact) -> Option<bool> {
         Op::Sle if a.smin > b.smax => Some(false),
         _ => None,
     }
+}
+
+/// Returns what is known about four products of any bytes, added to `sum`.
+fn dot(op: Op, to: Scalar, sum: &Fact) -> Fact {
+    let (least, most) = match op {
+        Op::UDot4 => (0, 4 * 255 * 255),
+        Op::SDot4 => (-4 * 128 * 127, 4 * 128 * 128),
+        _ => (-4 * 255 * 128, 4 * 255 * 127),
+    };
+
+    // Bytes without sign only add, so that the sum may also be a number without sign.
+    let unsigned = (least == 0).then(|| (sum.min, sum.max + most as u64));
+    let signed = Some((sum.smin + least, sum.smax + most));
+
+    ranged(to, (0, 0), unsigned, signed).tighten()
 }
 
 /// Returns what is known about an integer that `op` computes from integers. One with
@@ -347,6 +366,28 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
             let max = bits - a.zero.count_ones();
 
             Fact::range(to, u64::from(min), u64::from(max))
+        }
+
+        // Bits only appear where the mask has ones.
+        Op::Pdep => Fact::bits(to, b.zero, 0),
+
+        Op::Pext => {
+            let zeros = (b.zero & mask).count_ones();
+
+            Fact::range(to, 0, a.max.min(low(bits - zeros)))
+        }
+
+        Op::ClMul | Op::ClMulHi => {
+            // The highest and the lowest ones add their places.
+            let used = |v: &Fact| 64 - v.max.leading_zeros();
+            let top = (used(a) + used(b)).saturating_sub(1);
+            let zeros = low((a.trailing() + b.trailing()).min(bits));
+
+            if op == Op::ClMul {
+                Fact::bits(to, zeros | !low(top), 0)
+            } else {
+                Fact::bits(to, !low(top.saturating_sub(bits)), 0)
+            }
         }
 
         Op::Clz => {

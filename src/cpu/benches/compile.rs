@@ -53,7 +53,7 @@ fn main() {
         cpu.compile(&g).unwrap();
 
         let yo = best(|| optimize(&f, cpu.caps(), Level::Full).unwrap());
-        let ir = best(|| yo_llvm::translate(&ctx, &g).unwrap());
+        let ir = best(|| yo_llvm::translate(&ctx, &g, &Target::host_features()).unwrap());
         let cold = best(|| plain.compile(&g).unwrap());
         let hit = best(|| cpu.compile(&g).unwrap());
         println!("{name:<16} {yo:>9.0} {ir:>12.0} {cold:>10.0} {hit:>12.0}");
@@ -85,7 +85,7 @@ fn pipelines(cpu: &Cpu) {
 
                 for _ in 0..5 {
                     let ctx = Context::new();
-                    let mut module = yo_llvm::translate(&ctx, &g).unwrap();
+                    let mut module = yo_llvm::translate(&ctx, &g, &Target::host_features()).unwrap();
                     module.set_triple(&machine.triple());
                     machine.layout().apply(&mut module);
 

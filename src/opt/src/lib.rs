@@ -25,6 +25,7 @@ mod split;
 mod sum;
 mod tile;
 mod ver;
+mod word;
 
 pub use cost::cost;
 pub use low::lower;

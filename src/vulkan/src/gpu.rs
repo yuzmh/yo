@@ -248,6 +248,7 @@ impl Features {
                 maintenance4: got.v13.maintenance4,
                 subgroup_size_control: got.v13.subgroup_size_control,
                 compute_full_subgroups: got.v13.compute_full_subgroups,
+                shader_integer_dot_product: got.v13.shader_integer_dot_product,
                 ..Default::default()
             },
             atomic: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT {
@@ -269,6 +270,7 @@ impl Features {
             && self.v12.vulkan_memory_model != 0
             && self.v13.synchronization2 != 0
             && self.v13.maintenance4 != 0
+            && self.v13.shader_integer_dot_product != 0
     }
 
     fn has_atomic_f32(&self) -> bool {

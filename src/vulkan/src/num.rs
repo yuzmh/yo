@@ -485,6 +485,8 @@ impl Emitter<'_> {
             Op::Popcnt | Op::Clz | Op::Ctz | Op::BitRev => return self.bit_op(op, bits, a),
             Op::Fshl => return self.funnel(bits, a, b, args[2]),
 
+            Op::UDot4 | Op::SDot4 | Op::USDot4 => return self.dot(op, a, b, args[2]),
+
             Op::USubSat => {
                 let least = self.m.glsl(Glsl::UMin, ty, &[a, b]);
                 return self.m.op(Spv::ISub, ty, &[a, least]);
@@ -623,6 +625,26 @@ impl Emitter<'_> {
         let low = self.m.op(Spv::ShiftRightLogical, ty, &[low, right]);
 
         self.m.op(Spv::BitwiseOr, ty, &[high, low])
+    }
+
+    /// Returns the sum of four products of bytes and a word.
+    fn dot(&mut self, op: Op, a: Id, b: Id, sum: Id) -> Id {
+        self.m.require(Capability::DotProduct);
+        self.m.require(Capability::DotProductPacked);
+
+        let code = match op {
+            Op::UDot4 => Spv::UDot,
+            Op::SDot4 => Spv::SDot,
+            // The first operand has the sign.
+            _ => Spv::SUDot,
+        };
+        let [a, b] = if op == Op::USDot4 { [b, a] } else { [a, b] };
+
+        // The last operand tells that a word has four bytes.
+        let ty = self.uint(32);
+        let out = self.m.op(code, ty, &[a, b, 0]);
+
+        self.m.op(Spv::IAdd, ty, &[out, sum])
     }
 
     fn trimmed_shift(&mut self, bits: u32, x: Id, shift: Id) -> Id {
