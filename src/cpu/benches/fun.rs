@@ -27,6 +27,10 @@ const TILE: usize = 256;
 /// A function of `yo_yl::math`.
 type Yo = fn(&mut Builder, Val, Flags) -> Val;
 
+/// The same function of the library, in both precisions.
+type Single = fn(f32) -> f32;
+type Double = fn(f64) -> f64;
+
 fn main() {
     if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
         println!("the loops in Rust need AVX2 and FMA");
@@ -95,18 +99,12 @@ unsafe fn slices<'a, T>(mem: &[Mem; 3]) -> (&'a [T], &'a [T], &'a mut [T]) {
 }
 
 fn functions(cpu: &Cpu, mem: &[Mem; 3]) {
-    let list: [(&str, Yo, fn(f32) -> f32, fn(f64) -> f64); 5] = [
+    let list: [(&str, Yo, Single, Double); 5] = [
         ("atan", math::atan, f32::atan, f64::atan),
         ("expm1", math::expm1, f32::exp_m1, f64::exp_m1),
         ("log1p", math::log1p, f32::ln_1p, f64::ln_1p),
         ("erf", math::erf, |x| erff(x), |x| erf(x)),
         ("cbrt", math::cbrt, f32::cbrt, f64::cbrt),
-        (
-            "rsqrt",
-            math::rsqrt,
-            |x| x.sqrt().recip(),
-            |x| x.sqrt().recip(),
-        ),
     ];
 
     for (name, yo, single, double) in list {
@@ -177,10 +175,10 @@ fn dot(x: &[i32], y: &[i32], z: &mut [i32]) {
     for ((z, x), y) in z.iter_mut().zip(x.chunks(TILE)).zip(y.chunks(TILE)) {
         let mut sums = [_mm256_setzero_si256(); 4];
 
-        for (x, y) in x.chunks_exact(32).zip(y.chunks_exact(32)) {
+        for (x, y) in x.as_chunks::<32>().0.iter().zip(y.as_chunks::<32>().0) {
             for (sum, (x, y)) in sums
                 .iter_mut()
-                .zip(x.chunks_exact(8).zip(y.chunks_exact(8)))
+                .zip(x.as_chunks::<8>().0.iter().zip(y.as_chunks::<8>().0))
             {
                 let (x, y) = (load(x), load(y));
                 let odd = _mm256_madd_epi16(_mm256_srai_epi16::<8>(x), _mm256_srai_epi16::<8>(y));

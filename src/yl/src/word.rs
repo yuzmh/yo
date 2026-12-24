@@ -1,6 +1,6 @@
 //! Functions of integers and lanes, made of operations.
 //!
-//! As in [`math`](crate::math), each appends operations that every device has. The
+//! As in [`math`], each appends operations that every device has. The
 //! forms are those that LLVM and the drivers of GPUs turn into one instruction where
 //! the processor has it, so there is no operation for them.
 

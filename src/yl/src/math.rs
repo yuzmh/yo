@@ -209,7 +209,7 @@ impl Math<'_> {
     }
 
     /// Returns the number with the given bits.
-    fn from_bits(&mut self, x: Val) -> Val {
+    fn with_bits(&mut self, x: Val) -> Val {
         let to = self.ty.elem();
 
         self.b.cast(Op::Bitcast, x, to)
@@ -286,7 +286,7 @@ impl Math<'_> {
         let digits = self.digits();
         let bits = self.with_int(Op::Shl, e, digits);
 
-        self.from_bits(bits)
+        self.with_bits(bits)
     }
 
     fn expm1(&mut self, x: Val) -> Val {
@@ -381,7 +381,7 @@ impl Math<'_> {
         // `f = x * 2^-k + (2^-k - 1)` is rounded once.
         let unit = self.int(self.bias() << digits);
         let s = self.op(Op::Sub, unit, upper);
-        let s = self.from_bits(s);
+        let s = self.with_bits(s);
         let less = self.op(Op::FSub, s, one);
         let f = self.fma(y, s, less);
 
@@ -406,7 +406,7 @@ impl Math<'_> {
         let e = self.with_int(Op::Add, upper, up << digits);
         let e = self.with_int(Op::LShr, e, digits);
         let e = self.with_int(Op::Or, e, (self.bias() + digits) << digits);
-        let e = self.from_bits(e);
+        let e = self.with_bits(e);
 
         self.with(Op::FSub, e, size + up as f64)
     }
@@ -415,7 +415,7 @@ impl Math<'_> {
     fn log_sum(&mut self, k: Val, f: Val) -> Val {
         // The upper part has few digits, so that its product with `k` is exact.
         let (hi, lo) = self.pick(
-            (0.693_138_122_558_593_8, 9.058_000_614_459_161e-6),
+            (0.693_138_122_558_593_8, 9.058_000_614_459_16e-6),
             (0.693_147_180_369_123_8, 1.908_214_929_270_587_7e-10),
         );
 
@@ -655,7 +655,7 @@ impl Math<'_> {
         let bits = self.bits(out);
         let bits = self.op(Op::Xor, bits, sign);
 
-        self.from_bits(bits)
+        self.with_bits(bits)
     }
 
     fn sinpi(&mut self, x: Val) -> Val {
@@ -714,7 +714,7 @@ impl Math<'_> {
 
             self.op(Op::Sub, first, third)
         };
-        let y = self.from_bits(y);
+        let y = self.with_bits(y);
 
         // The polynomial corrects it by the error of its cube.
         let one = self.real(1.0);
