@@ -31,7 +31,7 @@
 mod array;
 mod device;
 mod kernel;
-mod reference;
+mod sim;
 
 pub use array::Array;
 pub use device::{Device, open};

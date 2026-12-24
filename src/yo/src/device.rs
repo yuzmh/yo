@@ -7,14 +7,14 @@ use yo_device::{Caps, Error, Result};
 use yo_opt::Level;
 use yo_yl::{Func, Scalar};
 
-use crate::{Array, Kernel, reference::Reference};
+use crate::{Array, Kernel, sim::Sim};
 
 /// Connects to the backend with a name such as `cpu` or `vulkan:0`.
 ///
 /// This is the only place that knows the backends.
 fn connect(name: &str) -> Result<Arc<dyn yo_device::Device>> {
     match name {
-        "ref" => Ok(Arc::new(Reference::new())),
+        "ref" => Ok(Arc::new(Sim::new())),
 
         "cpu" => Err(Error::new("this build has no device `cpu`")),
 

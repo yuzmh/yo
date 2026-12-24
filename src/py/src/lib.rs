@@ -1,1 +1,54 @@
 //! The Python interface of Yo.
+//!
+//! This is the module `yo._yo`. The package `yo` next to it, in `python/yo`, gives
+//! its parts their public names: `yo` has devices, arrays and tuning, and `yo.lang`
+//! the language of kernels.
+//!
+//! - A [`Kernel`](kernel::Kernel) runs its Python function to compile it. The
+//!   function gets [`Value`](value::Value)s and [`Pointer`](mem::Pointer)s, and
+//!   each operation on them adds to the [`Trace`](trace::Trace) of the thread.
+//! - Yolang has no signs, so [`DType`](dtype::DType) has them.
+//! - An [`Array`](array::Array) holds memory of a device.
+
+mod array;
+mod dtype;
+mod flow;
+mod kernel;
+mod lang;
+mod mem;
+mod trace;
+mod value;
+
+#[pyo3::pymodule]
+mod _yo {
+    use pyo3::prelude::*;
+
+    #[pymodule_export]
+    use crate::{
+        array::{Array, Device, Error, device},
+        dtype::DType,
+        flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
+        kernel::{Compiled, Contract, Kernel, Launcher, Stats, kernel, ptr, scalar},
+        lang::{
+            abs, add_sat, assume, atomic_add, atomic_and, atomic_cas, atomic_exchange, atomic_max,
+            atomic_min, atomic_or, atomic_xor, barrier, bitcast, bitreverse, broadcast_to, cast,
+            ceil, clz, copysign, cos, ctz, exp, exp2, floor, fma, fshl, grid, group, group_id,
+            iota, load, log, log2, loop_, maximum, minimum, mulhi, popcount, pow, private, quot,
+            range, reduce, rem, rotl, round, scan, select, shared, sin, splat, sqrt, store, sub_id,
+            sub_reduce, sub_sat, sub_scan, tanh, thread_id, thread_range, trunc, vector,
+        },
+        mem::Pointer,
+        trace::Untraceable,
+        value::Value,
+    };
+
+    #[pymodule_init]
+    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        module.add("const", Contract::Const {})?;
+        for (name, dtype) in DType::ALL {
+            module.add(name, dtype)?;
+        }
+
+        Ok(())
+    }
+}

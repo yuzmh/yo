@@ -23,7 +23,7 @@ struct Heap {
 }
 
 /// A device whose memory is that of the process.
-pub(crate) struct Reference {
+pub(crate) struct Sim {
     caps: Caps,
     heap: Mutex<Heap>,
 }
@@ -41,7 +41,7 @@ impl Code for Program {
     }
 }
 
-impl Reference {
+impl Sim {
     pub(crate) fn new() -> Self {
         let caps = Caps {
             name: "reference interpreter".into(),
@@ -94,7 +94,7 @@ impl Heap {
     }
 }
 
-impl Device for Reference {
+impl Device for Sim {
     fn caps(&self) -> &Caps {
         &self.caps
     }

@@ -1,0 +1,382 @@
+"""Rewrites control flow that runs with a kernel.
+
+Python runs the body of a kernel once to compile it, so an ``if`` on a traced value
+cannot work: both sides have to become part of the kernel. This module turns the
+statements into calls of native functions, which get the blocks as functions. For
+
+    for k in yl.loop(n):
+        s = s + a[k]
+
+the kernel runs
+
+    def _yo_body(k, s):
+        s = s + a[k]
+        return (k, s)
+
+    (k, s) = _yo._for(yl.loop(n), _yo_body, ("k", "s"), 1, (...))
+
+A block takes the variables that it assigns, and returns them. Everything else it sees
+as a closure. Statements that leave a block with ``return``, ``break`` or ``continue``
+stay as they are: they work for constants, and are an error on traced values.
+
+The compiler does all this only if a kernel needs it. Line numbers stay the same.
+"""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import types
+from collections.abc import Callable, Iterable
+
+from yo import _yo
+
+#: The name of the native module in rewritten code.
+_NATIVE = "_yo_flow"
+
+_SCOPES = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+def rewrite(func: Callable) -> Callable:
+    """Returns a function whose control flow works on traced values.
+
+    Without anything to rewrite, or without source code, it is the same function.
+    """
+    try:
+        lines, first = inspect.getsourcelines(func)
+        tree = ast.parse(_dedent(lines))
+    except (OSError, SyntaxError, TypeError):
+        return func
+
+    node = tree.body[0] if len(tree.body) == 1 else None
+    if not isinstance(node, ast.FunctionDef):
+        return func
+
+    rewriter = _Rewriter()
+    node.body = rewriter.block(node.body)
+    if not rewriter.used:
+        return func
+
+    node.decorator_list = []
+    node.args.defaults = []
+    node.args.kw_defaults = [None] * len(node.args.kwonlyargs)
+    _forget_annotations(node)
+    code = _compile(node, func, max(first, 1) - 1)
+
+    # The variables around the original keep their cells, so that later changes show.
+    cells = dict(zip(func.__code__.co_freevars, func.__closure__ or ()))
+    cells[_NATIVE] = types.CellType(_yo)
+    closure = tuple(cells[name] for name in code.co_freevars)
+
+    new = types.FunctionType(code, func.__globals__, func.__name__, None, closure)
+    new.__defaults__ = func.__defaults__
+    new.__kwdefaults__ = func.__kwdefaults__
+    new.__qualname__ = func.__qualname__
+
+    return new
+
+
+def func(function: Callable) -> Callable:
+    """Lets the control flow of a helper work on traced values.
+
+    A kernel calls its helpers like any Python function, and their operations become
+    part of it. Only those with an ``if``, ``while`` or ``yl.loop`` on traced values
+    need this decorator.
+    """
+    return rewrite(function)
+
+
+def _dedent(lines: list[str]) -> str:
+    """Removes the indentation of the first line from all."""
+    width = len(lines[0]) - len(lines[0].lstrip())
+
+    return "".join(
+        line[width:] if line[:width].isspace() else line for line in lines
+    )
+
+
+def _forget_annotations(node: ast.FunctionDef) -> None:
+    """Removes what would be evaluated again when the function is defined."""
+    node.returns = None
+    args = node.args
+
+    for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
+        if arg is not None:
+            arg.annotation = None
+
+
+def _compile(node: ast.FunctionDef, func: Callable, shift: int) -> types.CodeType:
+    """Compiles a function so that it finds the same variables around it."""
+    # A function around it makes closures of the variables that were some before.
+    names = [*func.__code__.co_freevars, _NATIVE]
+    outer = ast.FunctionDef(
+        name="_yo_outer",
+        args=_arguments(names),
+        body=[node],
+        decorator_list=[],
+        returns=None,
+    )
+    if hasattr(outer, "type_params"):
+        outer.type_params = []
+
+    module = ast.Module(body=[outer], type_ignores=[])
+    ast.increment_lineno(node, shift)
+    ast.copy_location(outer, node)
+    ast.fix_missing_locations(module)
+
+    code = compile(module, func.__code__.co_filename, "exec", dont_inherit=True)
+
+    return _child(_child(code, "_yo_outer"), node.name)
+
+
+def _child(code: types.CodeType, name: str) -> types.CodeType:
+    """Returns the code of a function that is defined in other code."""
+    found = (c for c in code.co_consts if isinstance(c, types.CodeType) and c.co_name == name)
+
+    return next(found)
+
+
+def _arguments(names: Iterable[str]) -> ast.arguments:
+    return ast.arguments(
+        posonlyargs=[],
+        args=[ast.arg(arg=name) for name in names],
+        vararg=None,
+        kwonlyargs=[],
+        kw_defaults=[],
+        kwarg=None,
+        defaults=[],
+    )
+
+
+def _assigned(nodes: Iterable[ast.AST]) -> list[str]:
+    """Returns the variables that statements assign, in the order of the source."""
+    out: dict[str, None] = {}
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[node.name] = None
+        if isinstance(node, _SCOPES):
+            return
+
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            out[node.id] = None
+        if isinstance(node, ast.alias):
+            out[(node.asname or node.name).split(".")[0]] = None
+
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for node in nodes:
+        visit(node)
+
+    return list(out)
+
+
+def _leaves(nodes: Iterable[ast.AST], in_loop: bool = False) -> bool:
+    """Returns whether statements jump out of the block that they are in."""
+    for node in nodes:
+        if isinstance(node, (ast.Return, ast.Global, ast.Nonlocal)):
+            return True
+        if isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await)):
+            return True
+        if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
+            return True
+        if isinstance(node, _SCOPES):
+            continue
+
+        inner = in_loop or isinstance(node, (ast.For, ast.While))
+        if _leaves(ast.iter_child_nodes(node), inner):
+            return True
+
+    return False
+
+
+def _name(name: str) -> ast.Name:
+    return ast.Name(id=name, ctx=ast.Load())
+
+
+def _lambda(value: ast.expr) -> ast.Lambda:
+    return ast.Lambda(args=_arguments([]), body=value)
+
+
+def _names(names: list[str]) -> ast.Tuple:
+    return ast.Tuple(elts=[ast.Constant(value=n) for n in names], ctx=ast.Load())
+
+
+class _Rewriter(ast.NodeTransformer):
+    """Replaces control flow, from the inside to the outside."""
+
+    def __init__(self) -> None:
+        #: Whether anything was replaced.
+        self.used = False
+
+    def block(self, body: list[ast.stmt]) -> list[ast.stmt]:
+        """Rewrites statements that follow each other."""
+        out: list[ast.stmt] = []
+
+        for node in body:
+            new = self.visit(node)
+            out.extend(new if isinstance(new, list) else [new])
+
+        return out
+
+    def visit_If(self, node: ast.If) -> ast.stmt | list[ast.stmt]:
+        names = _assigned([*node.body, *node.orelse])
+        leaves = _leaves([*node.body, *node.orelse])
+        self.generic_visit(node)
+        if leaves:
+            return node
+
+        arms = [
+            self._function("_yo_then", names, node.body, node),
+            self._function("_yo_else", names, node.orelse, node),
+        ]
+        call = self._call(
+            "_if", [node.test, _name("_yo_then"), _name("_yo_else"), _names(names)], names, node
+        )
+
+        return [*arms, call]
+
+    def visit_While(self, node: ast.While) -> ast.stmt | list[ast.stmt]:
+        names = _assigned([node.test, *node.body])
+        leaves = _leaves(node.body) or node.orelse
+        self.generic_visit(node)
+        if leaves:
+            return node
+
+        test = self._function("_yo_test", names, [], node)
+        test.body = [ast.copy_location(ast.Return(value=node.test), node.test)]
+        body = self._function("_yo_body", names, node.body, node)
+        call = self._call("_while", [_name("_yo_test"), _name("_yo_body"), _names(names)], names, node)
+
+        return [test, body, call]
+
+    def visit_For(self, node: ast.For) -> ast.stmt | list[ast.stmt]:
+        targets = _assigned([node.target])
+        names = targets + [n for n in _assigned(node.body) if n not in targets]
+        # An element of a list as the target would hide what the loop assigns.
+        plain = all(
+            isinstance(n, (ast.Name, ast.Tuple, ast.List, ast.expr_context))
+            for n in ast.walk(node.target)
+        )
+        leaves = _leaves(node.body) or node.orelse or not plain
+        self.generic_visit(node)
+        if leaves:
+            return node
+
+        item = ast.Assign(targets=[node.target], value=_name("_yo_item"))
+        ast.copy_location(item, node.target)
+        body = self._function("_yo_body", names, [item, *node.body], node)
+        body.args.args.insert(0, ast.arg(arg="_yo_item"))
+
+        count = ast.Constant(value=len(targets))
+        call = self._call("_for", [node.iter, _name("_yo_body"), _names(names), count], names, node)
+
+        return [body, call]
+
+    def visit_IfExp(self, node: ast.IfExp) -> ast.expr:
+        self.generic_visit(node)
+        if self._binds(node.body, node.orelse):
+            return node
+
+        return self._native("_choose", [node.test, _lambda(node.body), _lambda(node.orelse)], node)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> ast.expr:
+        self.generic_visit(node)
+        if self._binds(*node.values):
+            return node
+        name = "_and" if isinstance(node.op, ast.And) else "_or"
+
+        # From the right, so that each side is computed only if it is needed.
+        out = node.values[-1]
+        for value in reversed(node.values[:-1]):
+            out = self._native(name, [_lambda(value), _lambda(out)], node)
+
+        return out
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.expr:
+        self.generic_visit(node)
+        if not isinstance(node.op, ast.Not):
+            return node
+
+        return self._native("_not", [node.operand], node)
+
+    def visit_Compare(self, node: ast.Compare) -> ast.expr:
+        """Turns ``a < b < c`` into ``a < b and b < c``, with each computed once."""
+        self.generic_visit(node)
+        if len(node.ops) == 1:
+            return node
+
+        operands = [node.left, *node.comparators]
+        names = [f"_yo_{k}" for k in range(len(operands))]
+        pairs: list[ast.expr] = [
+            ast.Compare(left=_name(a), ops=[op], comparators=[_name(b)])
+            for a, op, b in zip(names, node.ops, names[1:])
+        ]
+
+        out = pairs[-1]
+        for pair in reversed(pairs[:-1]):
+            out = self._native("_and", [_lambda(pair), _lambda(out)], node)
+
+        chain = ast.Lambda(args=_arguments(names), body=out)
+        call = ast.Call(func=chain, args=operands, keywords=[])
+
+        return ast.fix_missing_locations(ast.copy_location(call, node))
+
+    def _function(
+        self, name: str, names: list[str], body: list[ast.stmt], at: ast.stmt
+    ) -> ast.FunctionDef:
+        """Returns a function that takes variables, runs a block and returns them."""
+        values = ast.Tuple(elts=[_name(n) for n in names], ctx=ast.Load())
+        end = ast.copy_location(ast.Return(value=values), body[-1] if body else at)
+        out = ast.FunctionDef(
+            name=name,
+            args=_arguments(names),
+            body=[*body, end],
+            decorator_list=[],
+            returns=None,
+        )
+        if hasattr(out, "type_params"):
+            out.type_params = []
+
+        return ast.copy_location(out, at)
+
+    def _call(self, name: str, args: list[ast.expr], names: list[str], at: ast.stmt) -> ast.stmt:
+        """Returns ``names = name(*args, state)``."""
+        state = ast.Tuple(
+            elts=[
+                self._native("_get", [_lambda(_name(n)), ast.Constant(value=n)], at) for n in names
+            ],
+            ctx=ast.Load(),
+        )
+        call = self._native(name, [*args, state], at)
+
+        if names:
+            stores: list[ast.expr] = [ast.Name(id=n, ctx=ast.Store()) for n in names]
+            out: ast.stmt = ast.Assign(targets=[ast.Tuple(elts=stores, ctx=ast.Store())], value=call)
+        else:
+            out = ast.Expr(value=call)
+
+        return ast.fix_missing_locations(ast.copy_location(out, at))
+
+    def _native(self, name: str, args: list[ast.expr], at: ast.AST) -> ast.Call:
+        """Returns a call of a native function."""
+        self.used = True
+        func = ast.Attribute(value=_name(_NATIVE), attr=name, ctx=ast.Load())
+        call = ast.Call(func=func, args=args, keywords=[])
+
+        return ast.fix_missing_locations(ast.copy_location(call, at))
+
+    @staticmethod
+    def _binds(*nodes: ast.expr) -> bool:
+        """Returns whether expressions assign variables, which a lambda would hide."""
+        return bool(_assigned(nodes))

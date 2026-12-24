@@ -8,10 +8,17 @@ license.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[lib]
+crate-type = ["cdylib"]
+# Python code tests the module, as Rust code cannot load it.
+test = false
+doctest = false
+
 [dependencies]
 pyo3.workspace = true
 rustc-hash.workspace = true
 yo.workspace = true
+yo-yl.workspace = true
 
 [lints]
 workspace = true
