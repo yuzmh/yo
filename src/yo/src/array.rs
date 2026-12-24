@@ -233,7 +233,7 @@ impl Array {
     }
 
     /// Returns whether [`expose`](Self::expose) gave the address to the host.
-    pub(crate) fn is_exposed(&self) -> bool {
+    pub fn is_exposed(&self) -> bool {
         self.memory.exposed.load(Ordering::Acquire)
     }
 

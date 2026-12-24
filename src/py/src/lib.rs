@@ -10,13 +10,17 @@
 //! - An `Array` holds memory of a device.
 
 mod array;
+mod dev;
 mod dtype;
 mod flow;
+mod host;
 mod kernel;
 mod lang;
+mod math;
 mod mem;
 mod param;
 mod trace;
+mod tune;
 mod val;
 
 #[pyo3::pymodule]
@@ -25,7 +29,8 @@ mod _yo {
 
     #[pymodule_export]
     use crate::{
-        array::{Array, Device, Error, device},
+        array::Array,
+        dev::{Device, Error, device},
         dtype::DType,
         flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
         kernel::{Compiled, Kernel, Launcher, Stats, kernel},
@@ -37,9 +42,11 @@ mod _yo {
             range, reduce, rem, rotl, round, scan, select, shared, sin, splat, sqrt, store, sub_id,
             sub_reduce, sub_sat, sub_scan, tanh, thread_id, thread_range, trunc, vector,
         },
+        math::{_concatenate, _stack},
         mem::Pointer,
         param::{Contract, ptr, scalar},
         trace::Untraceable,
+        tune::{Tuned, tune},
         val::Value,
     };
 

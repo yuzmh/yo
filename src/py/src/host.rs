@@ -1,0 +1,173 @@
+//! Numbers of the host: lists, and objects with memory such as arrays of NumPy.
+
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+    types::{PyBytes, PyList, PySequence, PyString},
+};
+use yo::unpack;
+
+use crate::{
+    array::Array,
+    dtype::{DType, Num},
+};
+
+/// Numbers that came from Python.
+pub struct Host {
+    pub shape: Vec<usize>,
+    pub dtype: DType,
+    pub data: Data,
+}
+
+pub enum Data {
+    /// Elements as `dtype` has them, but Booleans take a byte each.
+    Bytes(Vec<u8>),
+    Numbers(Vec<Num>),
+}
+
+impl Host {
+    /// Reads an object that `Device.array` accepts.
+    pub fn read(data: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(array) = data.cast::<Array>() {
+            return array.get().host(data.py());
+        }
+
+        let view = data.py().import("builtins")?.getattr("memoryview")?;
+        if let Ok(view) = view.call1((data,)) {
+            return Self::buffer(&view);
+        }
+
+        let mut shape = Vec::new();
+        let mut numbers = Vec::new();
+        flatten(data, 0, &mut shape, &mut numbers)?;
+
+        // The first type that has the others: Booleans, then integers, then floats.
+        let rank = |n: &Num| match n {
+            Num::Bool(_) => 0,
+            Num::Int(_) => 1,
+            Num::Real(_) => 2,
+        };
+        let widest = numbers.iter().max_by_key(|n| rank(n));
+
+        Ok(Self {
+            shape,
+            dtype: widest.map_or(DType::F32, |n| n.dtype()),
+            data: Data::Numbers(numbers),
+        })
+    }
+
+    /// Reads an object with the buffer protocol.
+    fn buffer(view: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let format: String = view.getattr("format")?.extract()?;
+        let size: u32 = view.getattr("itemsize")?.extract()?;
+        let kind = format.trim_start_matches(['@', '=', '<']);
+
+        let dtype = match (kind, size) {
+            ("?", 1) => Some(DType::U1),
+            ("e", _) => DType::named("f16"),
+            ("f", _) => DType::named("f32"),
+            ("d", _) => DType::named("f64"),
+            ("b" | "h" | "i" | "l" | "q", _) => DType::named(&format!("i{}", 8 * size)),
+            ("B" | "H" | "I" | "L" | "Q", _) => DType::named(&format!("u{}", 8 * size)),
+            _ => None,
+        };
+        let dtype = dtype.ok_or_else(|| {
+            PyTypeError::new_err(format!(
+                "there is no type for elements of the format {format:?}"
+            ))
+        })?;
+        let bytes = view.call_method0("tobytes")?;
+
+        Ok(Self {
+            shape: view.getattr("shape")?.extract()?,
+            dtype,
+            data: Data::Bytes(bytes.cast::<PyBytes>()?.as_bytes().to_vec()),
+        })
+    }
+
+    /// Returns the elements in the layout of a device.
+    pub fn convert(&self, py: Python<'_>, to: DType) -> PyResult<Vec<u8>> {
+        let bits = to.elem.bits();
+        let from = self.dtype;
+
+        let out: Result<Vec<u8>, String> = py.detach(|| match &self.data {
+            Data::Bytes(bytes) if from == to && bits >= 8 => Ok(bytes.clone()),
+
+            Data::Bytes(bytes) => {
+                let items = unpack(bytes, from.elem.bits().max(8));
+                let items: Result<Vec<u64>, _> =
+                    items.map(|v| to.bits(from.number(v))).collect();
+
+                Ok(yo::pack(items?.into_iter(), bits))
+            }
+
+            Data::Numbers(numbers) => {
+                let items: Result<Vec<u64>, _> = numbers.iter().map(|&n| to.bits(n)).collect();
+
+                Ok(yo::pack(items?.into_iter(), bits))
+            }
+        });
+
+        out.map_err(PyValueError::new_err)
+    }
+}
+
+/// Adds the numbers of nested lists to `out`, and their extents to `shape`.
+fn flatten(
+    data: &Bound<'_, PyAny>,
+    depth: usize,
+    shape: &mut Vec<usize>,
+    out: &mut Vec<Num>,
+) -> PyResult<()> {
+    let uneven = || PyValueError::new_err("the nested lists have different lengths");
+
+    if let Some(num) = Num::read(data)? {
+        // A number where another list has more lists.
+        if depth < shape.len() {
+            return Err(uneven());
+        }
+
+        out.push(num);
+        return Ok(());
+    }
+
+    let list = (data.cast::<PySequence>().ok()).filter(|d| !d.is_instance_of::<PyString>());
+    let Some(list) = list else {
+        return Err(PyTypeError::new_err(format!(
+            "{} holds no numbers",
+            data.get_type()
+        )));
+    };
+
+    let len = list.len()?;
+    match shape.get(depth) {
+        None if out.is_empty() => shape.push(len),
+        Some(&n) if n == len => {}
+        _ => return Err(uneven()),
+    }
+
+    for item in list.try_iter()? {
+        flatten(&item?, depth + 1, shape, out)?;
+    }
+
+    Ok(())
+}
+
+/// Returns nested lists of the next numbers.
+pub fn nest<'py>(
+    py: Python<'py>,
+    shape: &[usize],
+    items: &mut dyn Iterator<Item = Num>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Some((&n, rest)) = shape.split_first() else {
+        let num = items.next().expect("the shape has as many elements");
+        return num.into_pyobject(py);
+    };
+
+    let list = PyList::empty(py);
+    for _ in 0..n {
+        list.append(nest(py, rest, items)?)?;
+    }
+
+    Ok(list.into_any())
+}

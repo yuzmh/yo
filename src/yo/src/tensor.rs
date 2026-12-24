@@ -28,6 +28,7 @@ use yo_device::{Error, Result};
 use crate::{
     Array, DType, Device, Element, Fun, Num, Operand,
     fuse::{self, Cache},
+    ops::axis,
 };
 
 /// The most operations of a pending tensor. Its operands are computed if it would have
@@ -457,6 +458,14 @@ impl Tensor {
         })
     }
 
+    /// Returns the memory that the elements are in, the position of the first one, and the
+    /// distance of neighbors along each axis, both in elements.
+    pub fn memory(&self) -> Result<(Array, usize, Vec<isize>)> {
+        let place = self.place()?;
+
+        Ok((place.array, place.offset, place.strides))
+    }
+
     /// Returns the elements as an array, which is a copy if they have gaps.
     pub fn flat(&self) -> Result<Array> {
         match self.place()?.array(self.shape()) {
@@ -684,6 +693,35 @@ impl Tensor {
         };
 
         self.view(place, order.iter().map(|&k| self.shape()[k]).collect())
+    }
+
+    /// Adds an axis of extent 1, whose number `k` counts from the end if it is negative.
+    pub fn expand(&self, k: isize) -> Result<Self> {
+        let k = axis(k, self.shape().len() + 1)?;
+        let mut at = vec![At::All; k];
+        at.push(At::New);
+
+        self.index(&at)
+    }
+
+    /// Removes an axis of extent 1, or all of them.
+    pub fn squeeze(&self, k: Option<isize>) -> Result<Self> {
+        let k = k.map(|k| axis(k, self.shape().len())).transpose()?;
+        if let Some(k) = k
+            && self.shape()[k] != 1
+        {
+            return Err(Error::new(format!(
+                "the axis {k} of {:?} has more than one element",
+                self.shape()
+            )));
+        }
+
+        let goes = |(i, &d): (usize, &usize)| d == 1 && k.is_none_or(|k| k == i);
+        let at: Vec<At> = (self.shape().iter().enumerate())
+            .map(|x| if goes(x) { At::One(0) } else { At::All })
+            .collect();
+
+        self.index(&at)
     }
 
     /// Returns the elements whose indices along two axes are the same. The second axis goes
