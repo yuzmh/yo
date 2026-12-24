@@ -544,6 +544,10 @@ impl Tensor {
     /// Combines each element with all before it along an axis.
     fn scan(&self, fun: Fun, k: isize) -> Result<Self> {
         let k = axis(k, self.shape().len())?;
+        if self.shape()[k] < 2 {
+            return Ok(self.clone());
+        }
+
         let expr = Expr::Scan(fun, k, self.clone());
 
         Self::lazy(self.device(), self.dtype(), self.shape().to_vec(), expr)
@@ -817,7 +821,7 @@ impl Tensor {
     }
 }
 
-/// Products of matrices, and sums over names.
+/// Products of matrices.
 impl Tensor {
     /// Returns the product of matrices, by the rules of NumPy: the last two axes are rows
     /// and columns, those before broadcast, and a tensor with one axis is a row on the
@@ -899,80 +903,6 @@ impl Tensor {
 
         Self::lazy(self.device(), dtype, shape, Expr::Dot(pair))
     }
-
-    /// Returns sums of products over named axes, such as `ij,jk->ik`. Without an arrow,
-    /// the names that appear once stay, in the order of the alphabet.
-    pub fn einsum(text: &str, args: &[Self]) -> Result<Self> {
-        let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        let (inputs, output) = match text.split_once("->") {
-            Some((inputs, output)) => (inputs, Some(output.to_owned())),
-            None => (&text[..], None),
-        };
-
-        let names: Vec<Vec<char>> = inputs.split(',').map(|s| s.chars().collect()).collect();
-        let is_known = |c: &char| c.is_ascii_alphabetic();
-        if !names.iter().flatten().all(is_known) {
-            return Err(Error::new(format!(
-                "`{text}` has other names than letters, which name the axes"
-            )));
-        }
-        if names.len() != args.len() || args.is_empty() {
-            return Err(Error::new(format!(
-                "`{text}` names {} tensors, not {}",
-                names.len(),
-                args.len()
-            )));
-        }
-
-        let output: Vec<char> = match output {
-            Some(output) => output.chars().collect(),
-            None => {
-                let mut once: Vec<char> = names.concat();
-                once.sort_unstable();
-                let all = once.clone();
-                once.retain(|c| all.iter().filter(|x| *x == c).count() == 1);
-                once
-            }
-        };
-        let is_new = |(k, c): (usize, &char)| {
-            !output[..k].contains(c) && names.iter().any(|names| names.contains(c))
-        };
-        if !output.iter().enumerate().all(is_new) {
-            return Err(Error::new(format!(
-                "the result of `{text}` has to name axes of the tensors, each once"
-            )));
-        }
-
-        // From the left, each pair keeps what the result or a later tensor needs.
-        let mut left = diagonal(&args[0], names[0].clone())?;
-
-        for (k, arg) in args.iter().enumerate().skip(1) {
-            let right = diagonal(arg, names[k].clone())?;
-            let later = names[k + 1..].concat();
-            let keep = |c: &char| output.contains(c) || later.contains(c);
-
-            left = pair(left, right, &keep)?;
-        }
-
-        let (t, names) = left;
-        let gone: Vec<isize> = (0..names.len())
-            .filter(|&k| !output.contains(&names[k]))
-            .map(|k| k as isize)
-            .collect();
-        let t = if gone.is_empty() {
-            t
-        } else {
-            t.sum(Some(&gone), false)?
-        };
-
-        let names: Vec<char> = names.into_iter().filter(|c| output.contains(c)).collect();
-        let order = find(&output, &names);
-        if order.is_sorted() {
-            return Ok(t);
-        }
-
-        t.permute(&order)
-    }
 }
 
 /// Splits a shape of at least two axes before the last two.
@@ -980,113 +910,4 @@ fn matrix(shape: &[usize]) -> (&[usize], [usize; 2]) {
     let (outer, inner) = shape.split_at(shape.len() - 2);
 
     (outer, [inner[0], inner[1]])
-}
-
-/// A tensor with a name for each axis.
-type Named = (Tensor, Vec<char>);
-
-/// Returns the place of each name among others.
-fn find(names: &[char], among: &[char]) -> Vec<usize> {
-    let find = |c: &char| among.iter().position(|x| x == c);
-
-    names.iter().filter_map(find).collect()
-}
-
-/// Returns a tensor whose names differ. Of axes with one name, the diagonal is left.
-fn diagonal(t: &Tensor, mut names: Vec<char>) -> Result<Named> {
-    if names.len() != t.shape().len() {
-        return Err(Error::new(format!(
-            "{names:?} name another number of axes than {:?} has",
-            t.shape()
-        )));
-    }
-
-    let mut t = t.clone();
-    while let Some(k) = (0..names.len()).find(|&k| names[..k].contains(&names[k])) {
-        let first = find(&names[k..=k], &names)[0];
-        t = t.join(first, k)?;
-        names.remove(k);
-    }
-
-    Ok((t, names))
-}
-
-/// Returns the sums of products of two tensors over the names that `keep` refuses.
-fn pair((a, left): Named, (b, right): Named, keep: &dyn Fn(&char) -> bool) -> Result<Named> {
-    let mut extents = Vec::new();
-    for (&c, &d) in (left.iter().zip(a.shape())).chain(right.iter().zip(b.shape())) {
-        match extents.iter_mut().find(|(x, _)| *x == c) {
-            None => extents.push((c, d)),
-            Some((_, old)) if *old == 1 => *old = d,
-            Some((_, old)) if *old == d || d == 1 => {}
-            Some((_, old)) => {
-                return Err(Error::new(format!(
-                    "the axis {c} has the extents {old} and {d}"
-                )));
-            }
-        }
-    }
-
-    // What only one has and nobody needs goes first.
-    let alone = |t: Tensor, names: Vec<char>, other: &[char]| -> Result<Named> {
-        let gone = |c: &char| !keep(c) && !other.contains(c);
-        let axes: Vec<isize> = (0..names.len())
-            .filter(|&k| gone(&names[k]))
-            .map(|k| k as isize)
-            .collect();
-        if axes.is_empty() {
-            return Ok((t, names));
-        }
-
-        let rest = names.iter().copied().filter(|c| !gone(c)).collect();
-
-        Ok((t.sum(Some(&axes), false)?, rest))
-    };
-    let (a, left) = alone(a, left, &right)?;
-    let (b, right) = alone(b, right, &left)?;
-
-    let some = |names: &[char], f: &dyn Fn(&char) -> bool| -> Vec<char> {
-        names.iter().copied().filter(|c| f(c)).collect()
-    };
-    let both = some(&left, &|c| right.contains(c) && keep(c));
-    let gone = some(&left, &|c| right.contains(c) && !keep(c));
-    let rows = some(&left, &|c| !right.contains(c));
-    let columns = some(&right, &|c| !left.contains(c));
-
-    let size = |names: &[char]| -> Vec<usize> {
-        let extent = |c: &char| extents.iter().find(|(x, _)| x == c).map_or(1, |e| e.1);
-        names.iter().map(extent).collect()
-    };
-    let group = |t: &Tensor, names: &[char], parts: [&[char]; 3]| -> Result<Tensor> {
-        let order = parts.concat();
-        let t = t
-            .permute(&find(&order, names))?
-            .broadcast_to(&size(&order))?;
-
-        let mut dims: Vec<isize> = size(parts[0]).iter().map(|&d| d as isize).collect();
-        dims.extend(
-            parts[1..]
-                .iter()
-                .map(|p| size(p).iter().product::<usize>() as isize),
-        );
-
-        t.reshape(&dims)
-    };
-
-    let x = group(&a, &left, [&both, &rows, &gone])?;
-    let y = group(&b, &right, [&both, &gone, &columns])?;
-    let out = x.matmul(&y)?;
-    let names = [both, rows, columns].concat();
-    let shape: Vec<isize> = size(&names).iter().map(|&d| d as isize).collect();
-
-    if out
-        .shape()
-        .iter()
-        .map(|&d| d as isize)
-        .eq(shape.iter().copied())
-    {
-        return Ok((out, names));
-    }
-
-    Ok((out.reshape(&shape)?, names))
 }

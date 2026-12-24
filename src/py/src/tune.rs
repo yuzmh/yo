@@ -76,7 +76,10 @@ impl Tuned {
 ///     add[n // best.constants["B"]](a, b, y, **best.constants)
 #[pyfunction]
 #[pyo3(signature = (kernel, grid, args, *, repeat=5, seconds=10.0, only=None, remember=true, **constants))]
-#[expect(clippy::too_many_arguments, reason = "all but three are options by name")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all but three are options by name"
+)]
 pub fn tune(
     py: Python<'_>,
     kernel: PyRef<'_, Kernel>,
@@ -106,9 +109,8 @@ pub fn tune(
         }
     }
 
-    let device = device.ok_or_else(|| {
-        PyTypeError::new_err("a launch needs an array, which tells the device")
-    })?;
+    let device = device
+        .ok_or_else(|| PyTypeError::new_err("a launch needs an array, which tells the device"))?;
     let args = PyTuple::new(py, args)?;
 
     // An error of Python ends the search, if it is no property of one combination.
@@ -116,7 +118,11 @@ pub fn tune(
     let first: RefCell<Option<PyErr>> = RefCell::new(None);
     let fail = |e: PyErr| {
         let text = e.value(py).to_string();
-        let slot = if e.is_instance_of::<PyException>(py) { &first } else { &stop };
+        let slot = if e.is_instance_of::<PyException>(py) {
+            &first
+        } else {
+            &stop
+        };
         slot.borrow_mut().get_or_insert(e);
 
         yo::Error(text)

@@ -10,7 +10,7 @@ use pyo3::{
 };
 use yo_yl::Scalar;
 
-use crate::{trace, val::Value};
+use crate::{array::Array, trace, val::Value};
 
 /// The type of an element, such as `yl.f32`.
 ///
@@ -222,6 +222,11 @@ impl From<yo::Num> for Num {
 impl Num {
     /// Reads a number. Returns `None` for other objects.
     pub fn read(obj: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
+        // An array with one element converts to a number, but only if it is asked to.
+        if obj.is_instance_of::<Array>() {
+            return Ok(None);
+        }
+
         if let Ok(v) = obj.cast::<PyBool>() {
             return Ok(Some(Self::Bool(v.is_true())));
         }

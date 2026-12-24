@@ -333,9 +333,10 @@ fn cut(
 
     // What a loop carries stays in registers, so there is not much of it. One subgroup of a
     // GPU combines a row, with a few elements in each thread.
-    let (sums, long) = match caps.kind {
-        Kind::Gpu => (256, LONG.min(16 * caps.subgroups.1.max(1))),
-        Kind::Cpu => (64, LONG),
+    // Two axes together stay within its shared memory, for elements of 8 bytes too.
+    let (sums, long, most) = match caps.kind {
+        Kind::Gpu => (256, LONG.min(16 * caps.subgroups.1.max(1)), 1024),
+        Kind::Cpu => (64, LONG, 4096),
     };
     let n = extents[last];
 
@@ -390,10 +391,14 @@ fn cut(
 
         (true, n) => {
             let row = short(n);
-            vec![tile(k, sums.min(4096 / row)), tile(r, row)]
+            vec![tile(k, sums.min(most / row)), tile(r, row)]
         }
 
-        (false, n) if n <= SHORT => vec![tile(r, sums), tile(k, short(n))],
+        (false, n) if n <= SHORT => {
+            let row = short(n);
+            vec![tile(r, sums.min(most / row)), tile(k, row)]
+        }
+
         (false, _) => vec![tile(k, sums)],
     }
 }

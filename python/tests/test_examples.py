@@ -20,3 +20,4 @@ def test_examples():
     assert "[2.0, 4.0, 6.0, 8.0]" in output("matmul.py")
     assert "True Stats(" in output("blur.py")
     assert "[168]" in output("primes.py")
+    assert "[(0, 0), (0, 8), (8, 0)]" in output("kmeans.py")

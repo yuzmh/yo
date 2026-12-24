@@ -155,15 +155,12 @@ fn products_of_matrices() {
             let a = line(&device, &[m, k]).cast(DType::I32).unwrap();
             let b = line(&device, &[k, n]).cast(DType::I32).unwrap();
             let got = a.matmul(&b).unwrap().to_vec::<i32>().unwrap();
-            let other = Tensor::einsum("ab,bc->ca", &[a.clone(), b.clone()]).unwrap();
-            let other = other.permute(&[1, 0]).unwrap().to_vec::<i32>().unwrap();
 
             for i in 0..m {
                 for j in 0..n {
                     let each = |l: usize| ((i * k + l) * (l * n + j)) as i32;
                     let want = (0..k).map(each).fold(0, i32::wrapping_add);
                     assert_eq!(got[i * n + j], want, "{m} {k} {n}: {i} {j}");
-                    assert_eq!(other[i * n + j], want);
                 }
             }
         }

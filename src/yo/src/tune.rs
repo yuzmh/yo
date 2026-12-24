@@ -119,14 +119,14 @@ type Test<'a, T> = Box<dyn Fn(&Pick<T>) -> bool + 'a>;
 ///
 /// ```
 /// use yo::{Level, Tuner, open};
-/// use yo_yl::{Access, Builder, Param, Scalar, Ty};
+/// use yo_yl::{Access, Builder, Op, Param, Scalar, Ty};
 ///
 /// let device = open("ref", Level::Full)?;
 /// let data = device.array(Scalar::F32, 1024)?;
 ///
 /// // Clears an array in tiles of B elements.
 /// let best = Tuner::new("clear")
-///     .axis("B", [16, 64, 256])
+///     .axis("B", [4, 8, 16])
 ///     .only(|pick| 1024 % pick["B"] == 0)
 ///     .seconds(0.1)
 ///     .remember(false)
@@ -136,8 +136,8 @@ type Test<'a, T> = Box<dyn Fn(&Pick<T>) -> bool + 'a>;
 ///         let y = b.param(Param::ptr("y", Scalar::F32, Access::Write));
 ///         let group = b.group_id(0);
 ///         let size = b.int(Ty::I32, tile);
-///         let start = b.mul(group, size);
-///         let zeros = b.real(Ty::F32.with_lanes(tile as u32), 0.0);
+///         let start = b.binary(Op::Mul, group, size);
+///         let zeros = b.bits(Ty::vector(Scalar::F32, tile as u32), 0);
 ///         b.store(y, start, zeros);
 ///
 ///         let kernel = device.compile(&b.finish())?;
@@ -248,7 +248,9 @@ impl<'a, T: Clone + fmt::Display> Tuner<'a, T> {
             tuner: self,
             device,
             build,
-            end: now.checked_add(self.budget).unwrap_or(now + Duration::from_secs(1 << 30)),
+            end: now
+                .checked_add(self.budget)
+                .unwrap_or(now + Duration::from_secs(1 << 30)),
             trials: Vec::new(),
             failed: Vec::new(),
         };
@@ -280,15 +282,17 @@ impl<'a, T: Clone + fmt::Display> Tuner<'a, T> {
 
         Ok(Tuned {
             trials: self.trials(&trials),
-            failed: failed.into_iter().map(|(at, e)| (self.pick(&at), e)).collect(),
+            failed: failed
+                .into_iter()
+                .map(|(at, e)| (self.pick(&at), e))
+                .collect(),
             is_old: false,
         })
     }
 
     fn pick(&self, place: &[usize]) -> Pick<T> {
-        let choice = |((name, list), &k): (&(Arc<str>, Vec<T>), &usize)| {
-            (name.clone(), list[k].clone())
-        };
+        let choice =
+            |((name, list), &k): (&(Arc<str>, Vec<T>), &usize)| (name.clone(), list[k].clone());
 
         Pick(self.axes.iter().zip(place).map(choice).collect())
     }
@@ -303,7 +307,9 @@ impl<'a, T: Clone + fmt::Display> Tuner<'a, T> {
     }
 
     fn permits(&self, place: &[usize]) -> bool {
-        self.test.as_ref().is_none_or(|test| test(&self.pick(place)))
+        self.test
+            .as_ref()
+            .is_none_or(|test| test(&self.pick(place)))
     }
 
     /// Returns all places, if they are few.

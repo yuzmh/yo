@@ -724,26 +724,6 @@ impl Tensor {
         self.index(&at)
     }
 
-    /// Returns the elements whose indices along two axes are the same. The second axis goes
-    /// away.
-    pub fn join(&self, a: usize, b: usize) -> Result<Self> {
-        let rank = self.shape().len();
-        if a >= rank || b >= rank || a == b || self.shape()[a] != self.shape()[b] {
-            return Err(Error::new(format!(
-                "the axes {a} and {b} of {:?} have no diagonal",
-                self.shape()
-            )));
-        }
-
-        let mut place = self.place()?;
-        let mut shape = self.shape().to_vec();
-        place.strides[a] += place.strides[b];
-        place.strides.remove(b);
-        shape.remove(b);
-
-        self.view(place, shape)
-    }
-
     /// Repeats axes of extent 1, and adds outer ones, without a copy.
     pub fn broadcast_to(&self, shape: &[usize]) -> Result<Self> {
         if shape == self.shape() {

@@ -96,7 +96,8 @@ impl Tensor {
 
         let stored = if dtype == DType::U1 { DType::U8 } else { dtype };
         let size = count(&shape)? * stored.bits() as usize / 8;
-        let data = (data.get(..size)).ok_or_else(|| failed(path, "it is shorter than its shape"))?;
+        let data =
+            (data.get(..size)).ok_or_else(|| failed(path, "it is shorter than its shape"))?;
 
         let mut dims = shape;
         if is_reversed {

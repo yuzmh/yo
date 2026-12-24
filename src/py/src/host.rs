@@ -95,8 +95,7 @@ impl Host {
 
             Data::Bytes(bytes) => {
                 let items = unpack(bytes, from.elem.bits().max(8));
-                let items: Result<Vec<u64>, _> =
-                    items.map(|v| to.bits(from.number(v))).collect();
+                let items: Result<Vec<u64>, _> = items.map(|v| to.bits(from.number(v))).collect();
 
                 Ok(yo::pack(items?.into_iter(), bits))
             }

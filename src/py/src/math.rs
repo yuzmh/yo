@@ -210,9 +210,7 @@ impl Array {
         let read = |x: &Bound<'_, PyAny>| {
             let kind = x.get_type();
             let known = self.operand(py, x.extract()?)?;
-            known.ok_or_else(|| {
-                PyTypeError::new_err(format!("{kind} is no array and no number"))
-            })
+            known.ok_or_else(|| PyTypeError::new_err(format!("{kind} is no array and no number")))
         };
         let args = [self.tensor()?.into(), read(&a)?, read(&b)?];
 
@@ -272,7 +270,11 @@ impl Array {
             return Ok(py.NotImplemented());
         };
 
-        let (a, b) = if swapped { (other, this) } else { (this, other) };
+        let (a, b) = if swapped {
+            (other, this)
+        } else {
+            (this, other)
+        };
         let out = ask(py, || a.matmul(&b))?;
 
         Ok(Py::new(py, Array::new(out))?.into_any())

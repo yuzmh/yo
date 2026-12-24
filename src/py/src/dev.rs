@@ -5,7 +5,11 @@ use std::{
     path::PathBuf,
 };
 
-use pyo3::{create_exception, exceptions::{PyRuntimeError, PyTypeError, PyValueError}, prelude::*};
+use pyo3::{
+    create_exception,
+    exceptions::{PyRuntimeError, PyTypeError, PyValueError},
+    prelude::*,
+};
 use rustc_hash::FxBuildHasher;
 use yo::{Kind, Level, Tensor};
 
@@ -89,9 +93,9 @@ pub fn ask<T: Send>(py: Python<'_>, f: impl FnOnce() -> yo::Result<T> + Send) ->
 fn check(shape: &[usize]) -> PyResult<()> {
     let count = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
 
-    count.map(drop).ok_or_else(|| {
-        PyValueError::new_err(format!("the shape {shape:?} is too large"))
-    })
+    count
+        .map(drop)
+        .ok_or_else(|| PyValueError::new_err(format!("the shape {shape:?} is too large")))
 }
 
 impl Device {
@@ -120,7 +124,10 @@ fn float(dtype: DType) -> PyResult<()> {
         return Ok(());
     }
 
-    Err(PyTypeError::new_err(format!("{} holds no fractions", dtype.name())))
+    Err(PyTypeError::new_err(format!(
+        "{} holds no fractions",
+        dtype.name()
+    )))
 }
 
 /// Returns a seed, which is a new one each time unless the user gave it.
@@ -241,7 +248,9 @@ impl Device {
 
         let [a, b, by] = [first, last, step].map(|n| yo::Num::from(n).real());
         if by == 0.0 || !(b - a).is_finite() {
-            return Err(PyValueError::new_err("the step is not zero, and the ends are finite"));
+            return Err(PyValueError::new_err(
+                "the step is not zero, and the ends are finite",
+            ));
         }
 
         let count = match (first, last, step) {
@@ -340,8 +349,10 @@ impl Device {
     ) -> PyResult<Array> {
         let seed = self::seed(seed);
 
-        ask(py, || Tensor::integers(&self.0, &shape.0, [low, high], seed, dtype.core()))
-            .map(Array::new)
+        ask(py, || {
+            Tensor::integers(&self.0, &shape.0, [low, high], seed, dtype.core())
+        })
+        .map(Array::new)
     }
 
     /// Reads an array from a file of NumPy, `.npy`. `Array.save` writes one.
@@ -371,4 +382,3 @@ impl Device {
         format!("yo.device(\"{}\"{rest})", self.0.name())
     }
 }
-

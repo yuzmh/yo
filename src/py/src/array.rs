@@ -148,7 +148,11 @@ impl Array {
             return Ok(py.NotImplemented());
         };
 
-        let args = if swapped { [other, this] } else { [this, other] };
+        let args = if swapped {
+            [other, this]
+        } else {
+            [this, other]
+        };
         let out = ask(py, || Tensor::map(fun, &args))?;
 
         Ok(Py::new(py, Self::new(out))?.into_any())
@@ -160,7 +164,9 @@ impl Array {
         let out = self.with(py, fun, other.extract()?, false)?;
 
         if out.is(py.NotImplemented()) {
-            return Err(PyTypeError::new_err(format!("{kind} is no array and no number")));
+            return Err(PyTypeError::new_err(format!(
+                "{kind} is no array and no number"
+            )));
         }
 
         Ok(out)
@@ -189,7 +195,9 @@ impl Array {
         let kind = other.get_type();
         let tensor = self.tensor()?;
         let Some(other) = self.operand(py, other.extract()?)? else {
-            return Err(PyTypeError::new_err(format!("{kind} is no array and no number")));
+            return Err(PyTypeError::new_err(format!(
+                "{kind} is no array and no number"
+            )));
         };
 
         if tensor.is_shared() {
@@ -526,7 +534,9 @@ impl Array {
             && flags & ffi::PyBUF_C_CONTIGUOUS != ffi::PyBUF_C_CONTIGUOUS
             && flags & ffi::PyBUF_F_CONTIGUOUS != ffi::PyBUF_F_CONTIGUOUS;
         if !dense && !takes_gaps {
-            return Err(PyBufferError::new_err("the elements have gaps: take a copy()"));
+            return Err(PyBufferError::new_err(
+                "the elements have gaps: take a copy()",
+            ));
         }
 
         let format = match this.dtype.name() {
@@ -542,7 +552,9 @@ impl Array {
             "f32" => c"f",
             "f64" => c"d",
             name => {
-                return Err(PyBufferError::new_err(format!("Python has no format for {name}")));
+                return Err(PyBufferError::new_err(format!(
+                    "Python has no format for {name}"
+                )));
             }
         };
 
@@ -770,7 +782,9 @@ impl Array {
     ) -> PyResult<()> {
         let kind = value.get_type();
         let Some(value) = self.operand(py, value.extract()?)? else {
-            return Err(PyTypeError::new_err(format!("{kind} is no array and no number")));
+            return Err(PyTypeError::new_err(format!(
+                "{kind} is no array and no number"
+            )));
         };
         if let Operand::Num(n) = value {
             self.dtype.bits(n.into()).map_err(PyValueError::new_err)?;
