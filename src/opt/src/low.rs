@@ -13,7 +13,7 @@ use yo_ana::Facts;
 use yo_device::{Caps, Kind};
 use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::{math, rebuild::rebuild};
+use crate::{copy::rebuild, math};
 
 /// Returns an equivalent kernel that only needs what the device has.
 pub fn lower(f: &Func, caps: &Caps) -> Func {

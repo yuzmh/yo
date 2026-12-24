@@ -17,9 +17,9 @@ use yo_rule::{Expr, Match, Matcher, Pat, Src, Step};
 use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Ty, Val, eval};
 
 use crate::{
-    boolean, cost,
+    cost,
     lang::{STEPS, View, infer, literal},
-    linear, rules,
+    logic, rules, sum,
 };
 
 /// The most sweeps over a kernel.
@@ -81,7 +81,7 @@ impl Stats {
 }
 
 /// Simplifies a kernel until nothing changes.
-pub fn simplify(f: &Func) -> (Func, Stats) {
+pub fn simp(f: &Func) -> (Func, Stats) {
     let matcher = rules();
     let mut stats = Stats {
         rules: vec![0; matcher.len()],
@@ -471,8 +471,8 @@ impl Rewriter<'_> {
         }
 
         self.round_trip(v, depth)
-            .or_else(|| linear::combine(self, v, depth))
-            .or_else(|| boolean::minimize(self, v, depth))
+            .or_else(|| sum::combine(self, v, depth))
+            .or_else(|| logic::minimize(self, v, depth))
     }
 
     /// Replaces an integer that is cut and widened again, whose width in between

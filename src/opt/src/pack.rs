@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use yo_ana::{Facts, strides};
 use yo_yl::{Blk, Func, Op, Scalar, Ty, Val};
 
-use crate::rebuild::{Copier, rebuild};
+use crate::copy::{Copier, rebuild};
 
 /// Bits of a word.
 const WORD: u32 = 32;
