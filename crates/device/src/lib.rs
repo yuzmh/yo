@@ -6,7 +6,7 @@
 //! A kernel gets one word for each parameter: the address of a buffer, or the bits
 //! of a number, widened with zeros.
 
-use std::{any::Any, fmt};
+use std::{any::Any, env, fmt, path::PathBuf};
 
 use yo_yl::Func;
 
@@ -156,4 +156,21 @@ pub trait Device: Send + Sync {
 
     /// Waits for all launches.
     fn sync(&self) -> Result<()>;
+}
+
+/// Returns the folder where this user keeps what Yo stores between runs, if there is one.
+///
+/// It is `$XDG_CACHE_HOME/yo` or `$HOME/.cache/yo`, and `%LOCALAPPDATA%/yo` on Windows.
+pub fn cache() -> Option<PathBuf> {
+    let var = |name: &str| {
+        let path = PathBuf::from(env::var_os(name)?);
+        // The specification of XDG tells to ignore relative paths.
+        path.is_absolute().then_some(path)
+    };
+
+    let base = var("XDG_CACHE_HOME")
+        .or_else(|| Some(var("HOME")?.join(".cache")))
+        .or_else(|| var("LOCALAPPDATA"))?;
+
+    Some(base.join("yo"))
 }

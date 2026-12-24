@@ -16,7 +16,7 @@
 //! the kernel that it leads to is still the same.
 
 use std::{
-    env, fmt, fs,
+    fmt, fs,
     hash::{Hash, Hasher},
     ops::Index,
     path::{Path, PathBuf},
@@ -336,12 +336,7 @@ impl<'a, T: Clone + fmt::Display> Tuner<'a, T> {
 
     /// Returns the file for a result.
     fn path(&self, device: &Device, sizes: &[usize]) -> Option<PathBuf> {
-        let var = |name: &str| {
-            let path = PathBuf::from(env::var_os(name)?);
-            // The specification of XDG tells to ignore relative paths.
-            path.is_absolute().then_some(path)
-        };
-        let base = var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?;
+        let base = yo_device::cache()?;
 
         let mut hasher = FxHasher::default();
         (&self.name, device.name(), &device.caps().name).hash(&mut hasher);
@@ -358,7 +353,7 @@ impl<'a, T: Clone + fmt::Display> Tuner<'a, T> {
 
         let name = format!("{:016x}", hasher.finish());
 
-        Some(base.join("yo").join("tune").join(name))
+        Some(base.join("tune").join(name))
     }
 
     /// Reads a result, if it is intact and still fits.

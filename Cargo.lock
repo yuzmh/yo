@@ -68,6 +68,7 @@ dependencies = [
 [[package]]
 name = "llvr"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-ana",
@@ -81,6 +82,7 @@ dependencies = [
 [[package]]
 name = "llvr-ana"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",
@@ -89,6 +91,7 @@ dependencies = [
 [[package]]
 name = "llvr-bit"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",
@@ -97,6 +100,7 @@ dependencies = [
 [[package]]
 name = "llvr-core"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
 ]
@@ -104,6 +108,7 @@ dependencies = [
 [[package]]
 name = "llvr-exec"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",
@@ -113,6 +118,7 @@ dependencies = [
 [[package]]
 name = "llvr-ir"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",
@@ -121,6 +127,7 @@ dependencies = [
 [[package]]
 name = "llvr-orc"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-bit",
@@ -133,6 +140,7 @@ dependencies = [
 [[package]]
 name = "llvr-pass"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",
@@ -142,6 +150,7 @@ dependencies = [
 [[package]]
 name = "llvr-target"
 version = "0.1.0"
+source = "git+https://github.com/yuzmh/llvr#dfe7f27afd276ea029630e298563c6f95206c7a5"
 dependencies = [
  "llvm-sys",
  "llvr-core",

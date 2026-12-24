@@ -5,7 +5,7 @@
 //! failure here only means that a kernel is compiled again.
 
 use std::{
-    env, fs,
+    fs,
     hash::{Hash, Hasher},
     path::PathBuf,
     process,
@@ -60,14 +60,7 @@ pub(crate) fn key(f: &Func, tag: &str) -> Key {
 impl Cache {
     /// Returns the cache of the user, if there is a place for it.
     pub fn of_user() -> Option<Self> {
-        let var = |name: &str| {
-            let path = PathBuf::from(env::var_os(name)?);
-            // The specification of XDG tells to ignore relative paths.
-            path.is_absolute().then_some(path)
-        };
-        let base = var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?;
-
-        Some(Self::at(base.join("yo").join("cpu")))
+        Some(Self::at(yo_device::cache()?.join("cpu")))
     }
 
     /// Returns the cache in a folder, which appears with the first file.

@@ -8,4 +8,4 @@ Yolang to LLVM IR, through the bindings of LLVR.
   the cache of the CPU backend uses.
 - `scratch(f)` gives the bytes of scratch memory that `ENTRY` needs for the kernel `f`.
 
-The crate depends on the sibling folder `../llvr`, which must be present for it to build.
+The crate depends on [LLVR](https://github.com/yuzmh/llvr), which Cargo fetches, and on LLVM 23.

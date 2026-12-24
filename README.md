@@ -1,5 +1,9 @@
 # Yo
 
+[![CI](https://github.com/yuzmh/yo/actions/workflows/ci.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/ci.yml)
+[![Wheels](https://github.com/yuzmh/yo/actions/workflows/wheels.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/wheels.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Fast kernels, written in Python. Yo traces a kernel once for each specialization,
 optimizes it with rewrite rules, and compiles it with LLVM. The compiler and the
 runtime are in Rust, and work without Python too.
@@ -30,10 +34,27 @@ own, which is compiled at the first launch and then kept.
 
 ## Installation
 
-Yo needs Rust 1.95, LLVM 23 with its headers and `llvm-config`, and
-[LLVR](../llvr) in a folder beside this one.
+The Python package is named `yothon`. Each [release](https://github.com/yuzmh/yo/releases)
+has wheels for Python 3.11 and newer, which contain LLVM and need nothing else:
+
+| System  | Processors                                                        |
+|---------|-------------------------------------------------------------------|
+| Linux   | x86-64, ARM64, RISC-V 64, POWER (little-endian)                   |
+| Alpine  | x86-64, ARM64                                                     |
+| macOS   | ARM64                                                             |
+| Windows | x86-64, ARM64                                                     |
 
 ```sh
+pip install yothon-0.1.0-<platform>.whl
+```
+
+### From source
+
+This needs Rust 1.95, and LLVM 23 with its headers and `llvm-config`. Cargo fetches
+[LLVR](https://github.com/yuzmh/llvr), the interface to LLVM, by itself.
+
+```sh
+git clone https://github.com/yuzmh/yo && cd yo
 python -m venv .venv
 . .venv/bin/activate
 pip install "maturin[patchelf]" numpy
@@ -48,8 +69,8 @@ For Rust, depend on the crate `yo`:
 
 ```toml
 [dependencies]
-yo = { path = "yo/crates/yo" }
-yo-yl = { path = "yo/crates/yl" }
+yo = { git = "https://github.com/yuzmh/yo" }
+yo-yl = { git = "https://github.com/yuzmh/yo" }
 ```
 
 ## Devices and levels
@@ -231,4 +252,7 @@ cargo bench -p yo-cpu --bench speed
 cargo doc --workspace --no-deps --open
 ```
 
-Yo is under the MIT license.
+## License
+
+Yo is under the [MIT license](LICENSE). Its wheels contain LLVM, which is under the
+[Apache License 2.0 with LLVM exceptions](ci/LLVM.txt).

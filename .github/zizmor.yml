@@ -1,0 +1,7 @@
+rules:
+  # The values are paths that the action makes itself.
+  github-env: { ignore: [action.yml] }
+  # `actionlint` does not know the syntax `$/` yet.
+  self-repository: { disable: true }
+  # Only `cmd` can run the script that sets up Visual Studio.
+  misfeature: { ignore: [wheels.yml] }

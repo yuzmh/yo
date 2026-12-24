@@ -19,12 +19,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
+repository = "https://github.com/yuzmh/yo"
 keywords = ["compiler", "kernel", "jit", "llvm", "simd"]
 categories = ["compilers", "science"]
 
 [workspace.dependencies]
 libc = "0.2"
-llvr = { path = "../llvr/src/llvr", default-features = false, features = ["ana", "ir", "orc", "pass", "target"] }
+llvr = { version = "0.1.0", git = "https://github.com/yuzmh/llvr", default-features = false, features = ["ana", "ir", "orc", "pass", "target"] }
 pyo3 = { version = "0.30", features = ["abi3-py311", "multiple-pymethods"] }
 rustc-hash = "2"
 yo = { version = "0.1.0", path = "crates/yo" }

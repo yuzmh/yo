@@ -1,5 +1,15 @@
 # Install
 
+Each [release](https://github.com/yuzmh/yo/releases) has wheels for Linux, macOS and
+Windows. They contain LLVM, and need only Python 3.11 or newer. Download the one of your
+platform, and install it:
+
+```sh
+pip install yothon-0.1.0-<platform>.whl
+```
+
+The rest of this page is about building Yo from its source.
+
 ## Requirements
 
 | Needed for            | What                                                                 |
@@ -8,10 +18,8 @@
 | CPU kernels           | LLVM 23 with its headers and `llvm-config`                             |
 | the Python package    | Python 3.11 or newer, and `maturin` 1.9 or newer                      |
 | arrays and NumPy      | `numpy`, optional: arrays can be made from lists without it           |
-| LLVR                  | the sibling crate, in a folder next to this repository as `../llvr`   |
 
-LLVR provides the LLVM bindings. The crates `yo-llvm` and `yo-cpu` depend on it by
-the path `../llvr/src/llvr`, so the two folders have to sit side by side.
+Cargo fetches [LLVR](https://github.com/yuzmh/llvr), the interface to LLVM, by itself.
 
 `.cargo/config.toml` sets `LLVM_SYS_231_PREFIX` to `/usr`. If the first `llvm-config`
 in `PATH` belongs to another LLVM version, export the prefix of LLVM 23 before you
@@ -66,12 +74,12 @@ assert dev.ones(4).tolist() == [1.0, 1.0, 1.0, 1.0]
 ## Use the crates from Rust
 
 The Rust crates are in `crates/`. Their names begin with `yo-`, and the crate `yo`
-is the one to start with. From another Cargo project, depend on them by path:
+is the one to start with. From another Cargo project, depend on them by their repository:
 
 ```toml
 [dependencies]
-yo = { path = "../yo/crates/yo" }
-yo-yl = { path = "../yo/crates/yl" }
+yo = { git = "https://github.com/yuzmh/yo" }
+yo-yl = { git = "https://github.com/yuzmh/yo" }
 ```
 
 Cargo takes profiles only from your own project. These are the settings that Yo uses for
@@ -88,7 +96,7 @@ They speed up the compiler of Yo and launches. The code of kernels comes from LL
 depends on the [level](python/devices.md#levels) alone.
 
 Kernels are built with `yo-yl`, which holds the builder and the types of Yolang.
-The build of `yo` pulls in LLVM and LLVR, so the sibling folder is needed here too.
+The build of `yo` needs LLVM 23 as above.
 
 Run the tests of the workspace from its root:
 
@@ -101,4 +109,4 @@ cargo test --workspace
 
 Yo keeps compiled CPU code on disk. They go to
 `$XDG_CACHE_HOME/yo`, or to `$HOME/.cache/yo` if `XDG_CACHE_HOME` is not set to an
-absolute path. See [How it works](how/backends.md#caches) for what is kept.
+absolute path. On Windows without these variables it is `%LOCALAPPDATA%/yo`. See [How it works](how/backends.md#caches) for what is kept.

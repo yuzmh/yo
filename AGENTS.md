@@ -1,8 +1,9 @@
 # Yo conventions
 
 Yo compiles kernels for CPUs. Yolang (`yo-yl`) is its
-intermediate representation. LLVR, next to this repository, provides LLVM, and is
-read-only from here.
+intermediate representation. [LLVR](https://github.com/yuzmh/llvr) provides LLVM.
+It is a project of its own, in its own repository: nothing here changes it, and it knows
+nothing of Yo.
 
 ## Architecture
 
@@ -111,6 +112,10 @@ Before committing:
 
 - `release` is for Rust: fat LTO, and a panic ends the process. `python` is the same, but
   a panic unwinds. Maturin takes it for wheels, and `yo-py` refuses to abort.
+- Wheels come from `ci/`: `llvm.py` builds a static LLVM, `wheel.py` the module, and
+  `linux.sh` runs both in a container, as `wheels.yml` does.
+- `Cargo.lock` names the commit of LLVR. `cargo update -p llvr` takes a newer one. To try
+  a local copy, add `--config 'patch."https://github.com/yuzmh/llvr".llvr.path="<path>"'`.
 - No `target-cpu=native`: it gained nothing, and wheels have to run on other machines.
 
 ## Measurements

@@ -9,17 +9,25 @@ readme = "README.md"
 version = "0.1.0"
 requires-python = ">=3.11"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "ci/LLVM.txt"]
 keywords = ["compiler", "kernel", "jit", "llvm", "simd"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Topic :: Software Development :: Compilers",
     "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
 numpy = ["numpy"]
+
+[project.urls]
+Repository = "https://github.com/yuzmh/yo"
+Documentation = "https://github.com/yuzmh/yo/tree/main/docs"
+Issues = "https://github.com/yuzmh/yo/issues"
 
 [tool.maturin]
 manifest-path = "crates/py/Cargo.toml"

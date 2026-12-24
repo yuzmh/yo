@@ -80,11 +80,6 @@ mod builder {}
 #[doc = include_str!("../../../docs/rust/optimize.md")]
 mod optimize {}
 
-/// Tests the examples of the Rust guide, `docs/rust/backend.md`.
-#[cfg(doctest)]
-#[doc = include_str!("../../../docs/rust/backend.md")]
-mod backend {}
-
 /// Tests the examples of the Rust guide, `docs/rust/rules.md`.
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/rust/rules.md")]

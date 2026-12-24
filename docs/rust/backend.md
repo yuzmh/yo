@@ -4,7 +4,7 @@ A backend is a type that implements the trait `yo_device::Device`. It owns memor
 kernels, and runs them. The contract is in the documentation of `yo-device`, and these are the
 methods:
 
-```rust,ignore
+```rust
 pub trait Device: Send + Sync {
     fn caps(&self) -> &Caps;
     fn alloc(&self, bytes: usize) -> Result<Mem>;
