@@ -106,3 +106,11 @@ Before committing:
     cargo clippy --workspace --all-targets
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+## Measurements
+
+- One benchmark at a time: `flock /tmp/yo-bench.lock cargo bench ..`. Build first,
+  without the lock.
+- The machine and its GPU also serve a desktop. Compare versions by turns, several
+  times, and take the best of each. A single run proves nothing.
+- `Level::Full` is never slower than `Level::None`. If it is, that is a bug.
