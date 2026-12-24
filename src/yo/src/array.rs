@@ -1,0 +1,164 @@
+//! Memory of a device, with a type.
+
+use std::sync::Arc;
+
+use yo_device::{Device, Error, Mem, Result};
+use yo_yl::Scalar;
+
+/// The bytes that elements of less than a byte start at a multiple of, since devices
+/// read them through words.
+const WORD: usize = 4;
+
+/// The bytes that [`Array::fill`] writes at once.
+const CHUNK: usize = 1 << 20;
+
+/// Memory that goes back to its device with its last user.
+struct Memory {
+    device: Arc<dyn Device>,
+    mem: Mem,
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        self.device.free(self.mem);
+    }
+}
+
+/// Elements that follow each other in the memory of a device.
+///
+/// Clones and slices share the memory, which lives as long as one of them.
+#[derive(Clone)]
+pub struct Array {
+    memory: Arc<Memory>,
+    /// The distance to the start of the memory in bytes.
+    offset: usize,
+    elem: Scalar,
+    len: usize,
+}
+
+impl Array {
+    pub(crate) fn new(device: Arc<dyn Device>, elem: Scalar, len: usize) -> Result<Self> {
+        let bits = elem.bits() as usize;
+        let bytes = (len.checked_mul(bits))
+            .map(|n| n.div_ceil(8).next_multiple_of(WORD).max(WORD))
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(|| Error::new(format!("{len} x {elem} is too large")))?;
+
+        let mem = device.alloc(bytes)?;
+
+        Ok(Self {
+            memory: Arc::new(Memory { device, mem }),
+            offset: 0,
+            elem,
+            len,
+        })
+    }
+
+    /// Returns the type of the elements.
+    pub fn elem(&self) -> Scalar {
+        self.elem
+    }
+
+    /// Returns the number of elements.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns whether there are no elements.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the size in bytes. Bits that no element uses fill the last byte.
+    pub fn bytes(&self) -> usize {
+        (self.len * self.elem.bits() as usize).div_ceil(8)
+    }
+
+    /// Returns the address that kernels see.
+    pub fn addr(&self) -> u64 {
+        self.memory.mem.addr + self.offset as u64
+    }
+
+    /// Returns `len` elements from `start` on, in the same memory.
+    ///
+    /// Elements of less than a byte have to start at a multiple of 32 bits.
+    pub fn slice(&self, start: usize, len: usize) -> Result<Self> {
+        if start.checked_add(len).is_none_or(|end| end > self.len) {
+            return Err(Error::new(format!(
+                "{len} elements from {start} on are not within {}",
+                self.len
+            )));
+        }
+
+        let bits = self.elem.bits() as usize;
+        if bits < 8 && !(start * bits).is_multiple_of(8 * WORD) {
+            return Err(Error::new(format!(
+                "a slice of {} starts at a multiple of {} elements, not at {start}",
+                self.elem,
+                8 * WORD / bits
+            )));
+        }
+
+        Ok(Self {
+            offset: self.offset + start * bits / 8,
+            len,
+            ..self.clone()
+        })
+    }
+
+    /// Returns whether both have a byte in common.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let start = self.addr().max(other.addr());
+        let end = |x: &Self| x.addr() + x.bytes() as u64;
+
+        Arc::ptr_eq(&self.memory, &other.memory) && start < end(self).min(end(other))
+    }
+
+    /// Copies all elements to `out`, after all launches so far.
+    pub fn read(&self, out: &mut [u8]) -> Result<()> {
+        self.expect(out.len())?;
+
+        self.memory.device.read(self.memory.mem, self.offset, out)
+    }
+
+    /// Copies all elements from `from`.
+    pub fn write(&self, from: &[u8]) -> Result<()> {
+        self.expect(from.len())?;
+
+        self.memory.device.write(self.memory.mem, self.offset, from)
+    }
+
+    /// Gives every element the value with the given bits.
+    pub fn fill(&self, bits: u64) -> Result<()> {
+        // A word holds a whole number of elements of every type.
+        let width = self.elem.bits() as usize;
+        let bits = bits & self.elem.mask();
+        let word = (0..64 / width).fold(0, |out, k| out | bits << (k * width));
+
+        let total = self.bytes();
+        let pattern = word.to_le_bytes().repeat(total.min(CHUNK).div_ceil(8));
+
+        for at in (0..total).step_by(CHUNK) {
+            let part = &pattern[..CHUNK.min(total - at)];
+            (self.memory.device).write(self.memory.mem, self.offset + at, part)?;
+        }
+
+        Ok(())
+    }
+
+    /// Returns whether the memory belongs to a device.
+    pub(crate) fn is_on(&self, device: &Arc<dyn Device>) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(&self.memory.device), Arc::as_ptr(device))
+    }
+
+    fn expect(&self, bytes: usize) -> Result<()> {
+        if bytes != self.bytes() {
+            return Err(Error::new(format!(
+                "the array has {} bytes, not {bytes}",
+                self.bytes()
+            )));
+        }
+
+        Ok(())
+    }
+}
