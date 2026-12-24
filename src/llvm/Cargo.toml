@@ -10,8 +10,12 @@ categories.workspace = true
 
 [dependencies]
 llvr.workspace = true
+yo-ana.workspace = true
 yo-device.workspace = true
 yo-yl.workspace = true
+
+[dev-dependencies]
+yo-opt.workspace = true
 
 [lints]
 workspace = true

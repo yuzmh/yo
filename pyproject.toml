@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "yo"
+description = "Kernels in Python for CPUs and Vulkan devices"
+version = "0.1.0"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["compiler", "kernel", "gpu", "vulkan", "simd"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Compilers",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+numpy = ["numpy"]
+
+[tool.maturin]
+manifest-path = "src/py/Cargo.toml"
+module-name = "yo._yo"
+python-source = "python"
+profile = "release"
+editable-profile = "dev"
+include = [{ path = "LICENSE", format = "sdist" }]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]

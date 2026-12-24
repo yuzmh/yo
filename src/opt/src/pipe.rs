@@ -34,7 +34,12 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
     let mut report = Report::default();
 
     if level == Level::None {
-        let f = distribute(&compact(f), caps)?;
+        let mut f = compact(f);
+
+        if is_tiled(&f) {
+            f = distribute(&f, caps)?;
+        }
+
         let new = lowered(&f, caps);
 
         return Ok((compact(new.as_ref().unwrap_or(&f)), report));

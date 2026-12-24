@@ -101,6 +101,10 @@ pub(crate) struct Region {
 
 /// Returns a kernel without tiles that computes the same.
 pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
+    if f.threads > 1 {
+        return Err(unsupported("tiles in a kernel that counts its threads"));
+    }
+
     let plan = Plan::new(f, caps)?;
 
     let mut dst = f.like();
