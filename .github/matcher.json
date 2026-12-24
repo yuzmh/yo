@@ -1,0 +1,34 @@
+{
+  "problemMatcher": [
+    {
+      "owner": "error",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^\\s*((?:error(?:\\[E\\d+\\])?|CMake Error|fatal error|ninja|ld\\.lld|tar|AssertionError|[A-Za-z.]*Error)\\b.*)$",
+          "message": 1
+        }
+      ]
+    },
+    {
+      "owner": "link",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^(.*(?:undefined reference|undefined symbol|unresolved external|cannot find -l|LNK\\d{4}|: error:|library not found|Undefined symbols).*)$",
+          "message": 1
+        }
+      ]
+    },
+    {
+      "owner": "test",
+      "severity": "error",
+      "pattern": [
+        {
+          "regexp": "^(thread '.*' .*panicked at .*|FAIL .*|test .* \\.\\.\\. FAILED)$",
+          "message": 1
+        }
+      ]
+    }
+  ]
+}

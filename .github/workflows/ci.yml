@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: echo "::add-matcher::.github/matcher.json"
       - uses: ./.github/actions/llvm
       - run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -46,11 +47,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
-        with:
-          tool: actionlint,zizmor
-      - run: actionlint
-      - run: zizmor --offline .github
+      - run: echo "::add-matcher::.github/matcher.json"
+      - run: pipx run --spec actionlint-py==1.7.12.25 actionlint
+      - run: pipx run zizmor==1.33.1 --offline .github
 
   docs:
     runs-on: ubuntu-24.04
@@ -59,6 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: echo "::add-matcher::.github/matcher.json"
       - run: pipx run --spec mkdocs-material mkdocs build --strict
 
   test:
@@ -73,6 +73,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: echo "::add-matcher::.github/matcher.json"
       - uses: ./.github/actions/llvm
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # Rules are proved with it.
@@ -88,6 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: echo "::add-matcher::.github/matcher.json"
       - uses: ./.github/actions/llvm
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - run: >
@@ -102,6 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: echo "::add-matcher::.github/matcher.json"
       - uses: ./.github/actions/llvm
       - run: |
           rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
