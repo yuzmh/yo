@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use yo_yl::{Inst, Op, Ty, Val};
 
-use crate::simplify::Rewriter;
+use crate::simp::Rewriter;
 
 /// The truth tables of the three values.
 const LEAF: [u8; 3] = [0xF0, 0xCC, 0xAA];

@@ -5,7 +5,7 @@ use yo_rule::rules;
 rules! {
     use crate::lang;
     /// Choices between integers, and what they often stand for.
-    pub static SELECT;
+    pub static SEL;
 
     // Known conditions and equal choices.
     select_true { select(1, x, y) => x }

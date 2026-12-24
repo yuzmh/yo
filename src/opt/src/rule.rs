@@ -10,18 +10,18 @@ use std::sync::LazyLock;
 use yo_rule::{Matcher, Rule};
 use yo_yl::Op;
 
-use crate::{arith, bit, cast, cmp, lang::View, real, select};
+use crate::{bit, cast, cmp, int, lang::View, real, sel};
 
 /// A catalog and its name.
 pub type Catalog = (&'static str, &'static [Rule<Op>]);
 
 /// Every catalog, in the order of priority.
 pub const CATALOGS: [Catalog; 7] = [
-    ("arith", arith::ARITH),
+    ("int", int::INT),
     ("bit", bit::BIT),
     ("shift", bit::SHIFT),
     ("cmp", cmp::CMP),
-    ("select", select::SELECT),
+    ("sel", sel::SEL),
     ("cast", cast::CAST),
     ("real", real::REAL),
 ];

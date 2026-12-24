@@ -6,7 +6,7 @@
 
 use yo_yl::{Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::{cost, simplify::Rewriter};
+use crate::{cost, simp::Rewriter};
 
 /// The most terms of a sum.
 const TERMS: usize = 12;

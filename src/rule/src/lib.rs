@@ -40,10 +40,10 @@
 //! Expressions of constants fold in the host, so `ctz(#c)` is a number.
 
 mod expr;
-mod matcher;
+mod mac;
 mod rule;
-mod syntax;
+mod trie;
 
 pub use expr::{Expr, Src, Step};
-pub use matcher::{Host, Match, Matcher};
 pub use rule::{Guard, Lit, Number, Pat, Rel, Rule};
+pub use trie::{Host, Match, Matcher};
