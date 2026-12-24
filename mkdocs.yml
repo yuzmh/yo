@@ -1,0 +1,97 @@
+site_name: Yo
+site_description: Fast kernels, written in Python
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Python:
+      - Guide:
+          - python/index.md
+          - Kernels and launches: python/kernels.md
+          - Parameters: python/params.md
+          - Types and conversions: python/types.md
+          - Tiles and broadcasting: python/tiles.md
+          - Reductions and scans: python/reductions.md
+          - Loops and conditions: python/flow.md
+          - Memory access: python/memory.md
+          - Threads, shared memory and barriers: python/threads.md
+          - Vectors and scalars: python/vectors.md
+          - Math and precision: python/math.md
+          - Bits, lanes and random numbers: python/bits.md
+          - Narrow types: python/narrow.md
+          - Devices and levels: python/devices.md
+          - Arrays and NumPy: python/arrays.md
+          - Tensors: python/tensors.md
+          - Tuning: python/tuning.md
+          - Debugging: python/debug.md
+          - Performance: python/performance.md
+      - Reference:
+          - reference/python/index.md
+          - yo: reference/python/yo.md
+          - yo.lang: reference/python/lang.md
+  - Rust:
+      - Guide:
+          - rust/index.md
+          - Devices and arrays: rust/devices.md
+          - Building kernels: rust/builder.md
+          - Optimizing and inspecting: rust/optimize.md
+          - Writing a backend: rust/backend.md
+          - Writing rules: rust/rules.md
+      - Reference:
+          - reference/rust/index.md
+          - yo-yl: reference/rust/yl.md
+          - yo-rule and yo-mac: reference/rust/rule.md
+          - yo-ana: reference/rust/ana.md
+          - yo-opt: reference/rust/opt.md
+          - yo-device: reference/rust/device.md
+          - yo-llvm: reference/rust/llvm.md
+          - yo-cpu: reference/rust/cpu.md
+          - yo: reference/rust/yo.md
+          - yo-py: reference/rust/py.md
+  - Yolang:
+      - yolang/index.md
+      - Text form: yolang/text.md
+      - Operations: yolang/ops.md
+  - How it works:
+      - how/pipeline.md
+      - how/backends.md
+      - how/rules.md
+  - Limits and FAQ: faq.md

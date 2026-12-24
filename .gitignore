@@ -4,3 +4,4 @@ __pycache__
 *.so
 *.pdf
 .pytest_cache
+/site

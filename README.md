@@ -151,6 +151,15 @@ Some things cost too much to check on `cpu`: an index out of bounds, two groups 
 write the same element, or a division of integers by zero. They damage memory or end
 the process. Run a new kernel on `ref` first, or give accesses `boundary=True`.
 
+## Documentation
+
+The guide and the reference for Python and Rust are in [docs/](docs/index.md). MkDocs
+with Material shows them as a site:
+
+```sh
+mkdocs serve
+```
+
 ## Rust
 
 ```rust
