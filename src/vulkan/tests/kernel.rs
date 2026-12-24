@@ -6,6 +6,7 @@ use std::thread;
 
 use run::{Rng, compare, compile, device, interpret, launch};
 use yo_device::Device;
+use yo_opt::{Level, optimize};
 use yo_vulkan::Vulkan;
 use yo_yl::{
     Access, Builder, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Ty, Val, verify,
@@ -350,6 +351,46 @@ fn atomics_lose_nothing() {
             let mem = [start.to_le_bytes()[..size].repeat(6)];
             direct(device, &b.finish(), [n, 1, 1], &mem, &[]);
         }
+    }
+}
+
+#[test]
+fn a_pointer_that_reads_sees_what_another_writes() {
+    let Some(device) = device() else { return };
+
+    let mut b = Builder::new("chain");
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::Write));
+
+    let i = b.group_id(0);
+    let one = b.int(Ty::I32, 1);
+    let bounds = [0, 5, 1].map(|k| b.int(Ty::I32, k));
+
+    b.for_loop(bounds, &[], Flags::NONE, |b, _, _| {
+        let old = b.load(Ty::I32, x, i);
+        let new = b.binary(Op::Add, old, one);
+        b.store(y, i, new);
+
+        vec![]
+    });
+
+    let f = b.finish();
+
+    for level in [Level::None, Level::Full] {
+        let (g, _) = optimize(&f, device.caps(), level).unwrap();
+        let code = compile(device, &g);
+
+        let mem = device.alloc(16).unwrap();
+        device.write(mem, 0, &ints([0, 10, 20, 30])).unwrap();
+        device
+            .launch(&*code, [4, 1, 1], &[mem.addr, mem.addr])
+            .unwrap();
+
+        let mut out = [0; 16];
+        device.read(mem, 0, &mut out).unwrap();
+        device.free(mem);
+
+        assert_eq!(out[..], ints([5, 15, 25, 35]), "{level:?}\n{g}");
     }
 }
 

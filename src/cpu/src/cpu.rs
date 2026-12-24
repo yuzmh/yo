@@ -98,7 +98,8 @@ fn caps() -> Caps {
         vector_bits: if has("avx") { 256 } else { 128 },
         max_threads: 1,
         subgroups: (1, 1),
-        shared_bytes: 0,
+        // A group is one thread, and what it shares is memory like any other.
+        shared_bytes: u32::MAX,
         f16: has("avx512fp16") || has("fullfp16"),
         f64: true,
         small_ints: true,

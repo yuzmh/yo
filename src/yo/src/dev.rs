@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use rustc_hash::FxHashMap;
+use yo_cpu::Cpu;
 use yo_device::{Caps, Error, Result};
 use yo_opt::Level;
 use yo_vulkan::Vulkan;
@@ -18,7 +19,7 @@ fn connect(name: &str) -> Result<Arc<dyn yo_device::Device>> {
 
     match (name, index) {
         ("ref", _) => Ok(Arc::new(Sim::new())),
-        ("cpu", _) => Err(Error::new("this build has no device `cpu`")),
+        ("cpu", _) => Ok(Arc::new(Cpu::new()?)),
         (_, Some(index)) => Ok(Arc::new(Vulkan::open(index)?)),
 
         _ => Err(Error::new(format!(
