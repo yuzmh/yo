@@ -17,11 +17,9 @@
 //! value in a slot always have the same slots, whatever path looks at them. This is
 //! what makes questions of different rules comparable.
 //!
-//! `benches/find.rs` compares this with a trie, and with trying every rule.
+//! `benches/find.rs` compares this with trying every rule.
 
-use std::collections::VecDeque;
-
-use crate::{Expr, Guard, Kind, Lit, Plan, Rel, Rule, Sort, Src};
+use crate::{Guard, Kind, Lit, Plan, Rel, Rule, Sort, Src};
 
 /// The most variables of a rule, including `root`, and the most operations.
 const MAX_VARS: usize = 8;
@@ -109,32 +107,33 @@ enum Test<O> {
     Holds(Plan<O>),
 }
 
-/// A question with its answer for each path.
+/// A question.
 #[derive(Clone, Debug)]
 struct Question<O> {
     test: Test<O>,
 
-    /// The paths that do not ask it.
-    others: Vec<u64>,
+    /// The mask of the paths that do not ask it.
+    others: u32,
 }
 
 /// The operation in a slot, as a question.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Switch {
     slot: u8,
 
     /// The first slot of the operands, or [`NONE`].
     base: u8,
 
-    /// The kind of each operation. Kind 0 has those that no pattern names here.
-    kinds: Vec<u8>,
+    /// Where the kind of each operation starts in [`Matcher::kinds`]. Kind 0 has those
+    /// that no pattern names here.
+    kinds: u32,
 
-    /// The paths that go on for each kind.
-    rows: Vec<Vec<u64>>,
+    /// The masks of the paths that go on, one for each kind.
+    rows: u32,
 }
 
-/// A step of a path, with the number of what it asks. The operation of a constant
-/// comes before its value.
+/// A step of a path, with the number of what it asks in its table. The operation of a
+/// constant comes before its value.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Ask {
     Switch(u16),
@@ -142,10 +141,13 @@ enum Ask {
 }
 
 /// One order of the operands of a pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Path {
     rule: u32,
-    asks: Vec<Ask>,
+
+    /// Its part of [`Matcher::asks`].
+    asks: u32,
+    asks_len: u8,
 
     /// The slot of each variable.
     vars: [u8; MAX_VARS],
@@ -155,18 +157,29 @@ struct Path {
     inner_len: u8,
 }
 
-/// The rules for one operation.
-#[derive(Clone, Debug)]
-struct Table<O> {
-    /// The bits of all paths.
-    all: Vec<u64>,
+/// The rules for one operation: where its parts start in the lists of the matcher.
+#[derive(Clone, Copy, Debug)]
+struct Table {
+    paths: u32,
+    paths_len: u32,
 
-    /// The switches on the operands of the root. Every search starts with them.
-    first: Vec<u16>,
+    switches: u32,
 
-    switches: Vec<Switch>,
-    questions: Vec<Question<O>>,
-    paths: Vec<Path>,
+    /// How many switches are on the operands of the root. Every search starts with
+    /// them.
+    first: u32,
+
+    questions: u32,
+
+    /// The mask of all paths.
+    all: u32,
+}
+
+impl Table {
+    /// Returns the number of words of a mask.
+    fn words(&self) -> usize {
+        self.paths_len.div_ceil(64) as usize
+    }
 }
 
 /// A compiled rule.
@@ -185,7 +198,15 @@ pub struct Matcher<O: 'static> {
     entries: Vec<Entry<O>>,
 
     /// A table for each operation.
-    tables: Vec<Table<O>>,
+    tables: Vec<Table>,
+
+    // What the tables consist of. One list for all keeps a search in few cache lines.
+    paths: Vec<Path>,
+    asks: Vec<Ask>,
+    switches: Vec<Switch>,
+    kinds: Vec<u8>,
+    questions: Vec<Question<O>>,
+    masks: Vec<u64>,
 
     /// How many levels of operands the patterns look at.
     depth: u32,
@@ -270,11 +291,147 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
             });
         }
 
-        Self {
+        let mut out = Self {
             entries,
-            tables: drafts.into_iter().map(Draft::finish::<H>).collect(),
+            tables: Vec::with_capacity(H::OPS),
+            paths: Vec::new(),
+            asks: Vec::new(),
+            switches: Vec::new(),
+            kinds: Vec::new(),
+            questions: Vec::new(),
+            masks: Vec::new(),
             depth,
+        };
+
+        for draft in drafts {
+            out.add::<H>(draft);
         }
+
+        out
+    }
+
+    /// Adds the table of an operation.
+    fn add<H: Host<Op = O>>(&mut self, draft: Draft<O>) {
+        let words = draft.routes.len().div_ceil(64);
+
+        let mut table = Table {
+            paths: self.paths.len() as u32,
+            paths_len: draft.routes.len() as u32,
+            switches: self.switches.len() as u32,
+            first: 0,
+            questions: self.questions.len() as u32,
+            all: self.masks.len() as u32,
+        };
+
+        // Bits after the last path stay empty.
+        let all = (0..words).map(|w| match draft.routes.len() - w * 64 {
+            n if n < 64 => (1 << n) - 1,
+            _ => u64::MAX,
+        });
+        self.masks.extend(all);
+
+        let mut slots = Vec::new();
+
+        // Levels of slots grow with their numbers, so parents open before children.
+        let mut ops: Vec<(u8, usize, usize)> = Vec::new();
+
+        for (p, route) in draft.routes.iter().enumerate() {
+            ops.extend(route.ops.iter().map(|&(slot, op)| (slot, op, p)));
+        }
+
+        ops.sort_unstable();
+
+        for here in ops.chunk_by(|a, b| a.0 == b.0) {
+            let slot = here[0].0;
+            let base = draft.bases.iter().find(|(s, _)| *s == slot);
+            let (kinds, rows) = (self.kinds.len(), self.masks.len());
+
+            self.switches.push(Switch {
+                slot,
+                base: base.map_or(NONE, |b| b.1),
+                kinds: kinds as u32,
+                rows: rows as u32,
+            });
+            slots.push(slot);
+
+            self.kinds.resize(kinds + H::OPS, 0);
+            self.copy_mask(table.all, words);
+
+            // Kind 0 keeps the paths that take any operation, which are in the masks of
+            // the others too.
+            for &(_, _, p) in here {
+                self.masks[rows + p / 64] &= !(1 << (p % 64));
+            }
+
+            for (same, kind) in here.chunk_by(|a, b| a.1 == b.1).zip(1..) {
+                self.kinds[kinds + same[0].1] = kind;
+
+                let row = self.masks.len();
+                self.copy_mask(rows as u32, words);
+
+                for &(_, _, p) in same {
+                    self.masks[row + p / 64] |= 1 << (p % 64);
+                }
+            }
+        }
+
+        table.first = slots.iter().filter(|s| **s <= 3).count() as u32;
+
+        let others = self.masks.len();
+
+        for (t, test) in draft.tests.into_iter().enumerate() {
+            self.copy_mask(table.all, words);
+            self.questions.push(Question {
+                test,
+                others: (others + t * words) as u32,
+            });
+        }
+
+        for (p, Route { path, asks, .. }) in draft.routes.into_iter().enumerate() {
+            let start = self.asks.len();
+
+            for ask in &asks {
+                self.asks.push(match *ask {
+                    Ask::Test(t) => {
+                        self.masks[others + t as usize * words + p / 64] &= !(1 << (p % 64));
+                        *ask
+                    }
+
+                    // Until here, a path names a switch by its slot.
+                    Ask::Switch(s) => {
+                        let at = slots.binary_search(&(s as u8));
+                        Ask::Switch(at.expect("every slot has a switch") as u16)
+                    }
+                });
+            }
+
+            self.paths.push(Path {
+                asks: start as u32,
+                asks_len: asks.len() as u8,
+                ..path
+            });
+        }
+
+        self.tables.push(table);
+    }
+
+    /// Appends a copy of a mask.
+    fn copy_mask(&mut self, from: u32, words: usize) {
+        let from = from as usize;
+
+        self.masks.extend_from_within(from..from + words);
+    }
+
+    /// Returns a mask.
+    #[inline]
+    fn mask(&self, at: u32, words: usize) -> &[u64] {
+        &self.masks[at as usize..][..words]
+    }
+
+    /// Returns the paths of a table.
+    #[inline]
+    fn paths(&self, t: &Table) -> &[Path] {
+        &self.paths[t.paths as usize..][..t.paths_len as usize]
     }
 
     /// Returns the number of rules.
@@ -299,18 +456,20 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
         let mut free = vec![false; self.entries.len()];
 
         for t in &self.tables {
-            for (k, path) in t.paths.iter().enumerate() {
+            let paths = self.paths(t);
+
+            for (k, path) in paths.iter().enumerate() {
                 let rule = path.rule as usize;
 
                 let first = (0..k).find(|&p| {
-                    let p_rule = t.paths[p].rule as usize;
-                    let cheap = self.entries[p_rule].cost <= self.entries[rule].cost;
+                    let earlier = paths[p].rule as usize;
+                    let cheap = self.entries[earlier].cost <= self.entries[rule].cost;
 
-                    p_rule != rule && cheap && t.covers(p, k)
+                    earlier != rule && cheap && self.covers(t, p, k)
                 });
 
                 match first {
-                    Some(p) => over[rule] = Some(t.paths[p].rule as usize),
+                    Some(p) => over[rule] = Some(paths[p].rule as usize),
                     None => free[rule] = true,
                 }
             }
@@ -323,16 +482,29 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
             .collect()
     }
 
+    /// Returns whether path `p` of a table goes on wherever path `q` does.
+    fn covers(&self, t: &Table, p: usize, q: usize) -> bool {
+        // All masks from the start of the table to that of the next one.
+        let next = self.tables.iter().find(|n| n.all > t.all);
+        let end = next.map_or(self.masks.len(), |n| n.all as usize);
+        let has = |mask: &[u64], k: usize| mask[k / 64] >> (k % 64) & 1 == 1;
+
+        let mut masks = self.masks[t.all as usize..end].chunks(t.words());
+
+        masks.all(|m| has(m, p) || !has(m, q))
+    }
+
     /// Returns the first rule that applies to `v` and whose result costs no more than
     /// what it replaces.
     pub fn find<H: Host<Op = O>>(&self, host: &H, v: H::Val) -> Found<'_, O, H::Val> {
         let table = &self.tables[H::index(host.op(v))];
 
-        if table.paths.is_empty() {
+        if table.paths_len == 0 {
             return Found::Nothing;
         }
 
         let search = Search {
+            matcher: self,
             table,
             host,
             slots: [v; MAX_SLOTS],
@@ -340,25 +512,15 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
             holds: [0; MEMO / 64],
         };
 
-        search.run(&self.entries)
-    }
-}
-
-impl<O> Table<O> {
-    /// Returns whether path `p` goes on wherever path `q` does.
-    fn covers(&self, p: usize, q: usize) -> bool {
-        let has = |mask: &[u64], k: usize| mask[k / 64] >> (k % 64) & 1 == 1;
-        let rows = self.switches.iter().flat_map(|s| &s.rows);
-        let mut masks = rows.chain(self.questions.iter().map(|q| &q.others));
-
-        masks.all(|m| has(m, p) || !has(m, q))
+        search.run()
     }
 }
 
 /// A search for one value.
-struct Search<'a, H: Host> {
-    table: &'a Table<H::Op>,
-    host: &'a H,
+struct Search<'m, 'h, H: Host> {
+    matcher: &'m Matcher<H::Op>,
+    table: &'m Table,
+    host: &'h H,
 
     slots: [H::Val; MAX_SLOTS],
 
@@ -367,39 +529,40 @@ struct Search<'a, H: Host> {
     holds: [u64; MEMO / 64],
 }
 
-impl<'a, H: Host> Search<'a, H> {
-    fn run<'m>(mut self, entries: &'m [Entry<H::Op>]) -> Found<'m, H::Op, H::Val> {
-        let table = self.table;
+impl<'m, H: Host> Search<'m, '_, H> {
+    fn run(mut self) -> Found<'m, H::Op, H::Val> {
+        let Matcher { asks, entries, .. } = self.matcher;
+        let words = self.table.words();
         self.open(0, 1);
 
         // The operands of the root decide first, for all paths at once.
-        let mut rows: [&[u64]; 3] = [&table.all; 3];
+        let mut rows = [self.matcher.mask(self.table.all, words); 3];
 
-        for (row, &s) in rows.iter_mut().zip(&table.first) {
-            *row = self.row(s);
+        for (row, s) in rows.iter_mut().zip(0..self.table.first) {
+            *row = self.row(s as u16);
         }
 
         let mut costly = false;
 
-        for (w, paths) in table.paths.chunks(64).enumerate() {
+        for (w, paths) in self.matcher.paths(self.table).chunks(64).enumerate() {
             let mut left = rows[0][w] & rows[1][w] & rows[2][w];
 
             while left != 0 {
                 let path = &paths[left.trailing_zeros() as usize];
                 let bit = left & left.wrapping_neg();
+                let asks = &asks[path.asks as usize..][..path.asks_len as usize];
 
-                let out = path.asks.iter().find_map(|ask| {
-                    let mask = match *ask {
+                let fails = asks.iter().any(|ask| {
+                    left &= match *ask {
                         Ask::Switch(s) => self.row(s)[w],
-                        Ask::Test(t) if self.holds(t) => return None,
-                        Ask::Test(t) => table.questions[t as usize].others[w],
+                        Ask::Test(t) if self.holds(t) => return false,
+                        Ask::Test(t) => self.matcher.mask(self.question(t).others, words)[w],
                     };
-                    left &= mask;
 
-                    (left & bit == 0).then_some(())
+                    left & bit == 0
                 });
 
-                if out.is_some() {
+                if fails {
                     continue;
                 }
 
@@ -422,6 +585,11 @@ impl<'a, H: Host> Search<'a, H> {
         }
     }
 
+    #[inline]
+    fn question(&self, t: u16) -> &'m Question<H::Op> {
+        &self.matcher.questions[self.table.questions as usize + t as usize]
+    }
+
     /// Puts the operands of the value in a slot into their own slots.
     #[inline]
     fn open(&mut self, slot: u8, base: u8) {
@@ -432,16 +600,19 @@ impl<'a, H: Host> Search<'a, H> {
 
     /// Returns the paths that go on for the operation in the slot of a switch.
     #[inline]
-    fn row(&mut self, s: u16) -> &'a [u64] {
-        let switch = &self.table.switches[s as usize];
+    fn row(&mut self, s: u16) -> &'m [u64] {
+        let m = self.matcher;
+        let switch = m.switches[self.table.switches as usize + s as usize];
         let op = self.host.op(self.slots[switch.slot as usize]);
-        let kind = switch.kinds[H::index(op)] as usize;
+        let kind = m.kinds[switch.kinds as usize + H::index(op)];
 
         if kind != 0 && switch.base != NONE {
             self.open(switch.slot, switch.base);
         }
 
-        &switch.rows[kind]
+        let words = self.table.words();
+
+        m.mask(switch.rows + u32::from(kind) * words as u32, words)
     }
 
     /// Answers a question, or remembers the answer.
@@ -457,7 +628,7 @@ impl<'a, H: Host> Search<'a, H> {
             *asked |= bit;
         }
 
-        let answer = self.answer(&self.table.questions[t as usize].test);
+        let answer = self.answer(&self.question(t).test);
 
         if answer && let Some(holds) = self.holds.get_mut(word) {
             *holds |= bit;
@@ -483,7 +654,7 @@ impl<'a, H: Host> Search<'a, H> {
     }
 
     /// Returns a rule whose path has no open questions.
-    fn found<'m>(&self, path: &Path, entry: &'m Entry<H::Op>) -> Match<'m, H::Op, H::Val> {
+    fn found(&self, path: &Path, entry: &'m Entry<H::Op>) -> Match<'m, H::Op, H::Val> {
         Match {
             id: path.rule as usize,
             rule: entry.rule,
@@ -529,11 +700,19 @@ fn folds<O>(plan: &Plan<O>, k: usize, is_const: &impl Fn(u8) -> bool) -> bool {
     })
 }
 
+/// A path under construction.
+struct Route {
+    path: Path,
+
+    /// What it asks, where a switch has the number of its slot.
+    asks: Vec<Ask>,
+
+    /// The slots that need an operation, with its number.
+    ops: Vec<(u8, usize)>,
+}
+
 /// A table under construction.
 struct Draft<O> {
-    /// The operations that paths need in slots: path, slot and operation.
-    ops: Vec<(usize, u8, usize)>,
-
     /// The first slot of the operands of a slot.
     bases: Vec<(u8, u8)>,
 
@@ -542,18 +721,16 @@ struct Draft<O> {
 
     tests: Vec<Test<O>>,
 
-    /// Paths, whose tests are not sorted yet.
-    paths: Vec<Path>,
+    routes: Vec<Route>,
 }
 
 impl<O> Default for Draft<O> {
     fn default() -> Self {
         Self {
-            ops: Vec::new(),
             bases: vec![(0, 1)],
             levels: vec![0, 1, 1, 1],
             tests: Vec::new(),
-            paths: Vec::new(),
+            routes: Vec::new(),
         }
     }
 }
@@ -572,19 +749,33 @@ impl<O: Copy + Eq + 'static> Draft<O> {
             rule.name
         );
 
-        let first = self.paths.len();
+        let first = self.routes.len();
 
-        for tree in orders::<H>(&rule.from, rule.from.root) {
-            self.add_path::<H>(rule, id, &tree, first);
+        // Steps whose operands may change places. Each order is a set of them.
+        let steps = rule.from.steps.iter().enumerate();
+        let free = steps.filter(|(_, s)| H::commutes(s.op) && s.args[0] != s.args[1]);
+        let free: u8 = free.map(|(k, _)| 1 << k).sum();
+        let mut swapped = 0u8;
+
+        loop {
+            self.add_path::<H>(rule, id, swapped, first);
+
+            // The next subset of the bits, which ends with the empty one.
+            swapped = swapped.wrapping_sub(free) & free;
+
+            if swapped == 0 {
+                return;
+            }
         }
     }
 
-    /// Adds a path, unless one from `first` on asks the same.
+    /// Adds the path of a rule where the first two operands of the steps in the set
+    /// `swapped` change places, unless a path from `first` on asks the same.
     fn add_path<H: Host<Op = O>>(
         &mut self,
         rule: &'static Rule<O>,
         id: u32,
-        tree: &Tree,
+        swapped: u8,
         first: usize,
     ) {
         let mut ops: Vec<(u8, usize)> = Vec::new();
@@ -593,16 +784,20 @@ impl<O: Copy + Eq + 'static> Draft<O> {
 
         // The slot of each step of the pattern.
         let mut at = [NONE; MAX_VARS];
-        let mut queue = VecDeque::from([(tree, 0u8)]);
+        let mut queue = [(rule.from.root, 0u8); MAX_SLOTS];
+        let (mut head, mut tail) = (0, 1);
 
-        while let Some((tree, slot)) = queue.pop_front() {
-            match *tree {
+        while head < tail {
+            let (src, slot) = queue[head];
+            head += 1;
+
+            match src {
                 // An equal part of the pattern is the same value.
-                Tree::Node(k, _) if at[k as usize] != NONE => {
+                Src::Step(k) if at[k as usize] != NONE => {
                     asks.push(self.test(Test::Same(at[k as usize], slot)));
                 }
 
-                Tree::Node(k, ref args) => {
+                Src::Step(k) => {
                     let step = &rule.from.steps[k as usize];
                     at[k as usize] = slot;
 
@@ -620,10 +815,16 @@ impl<O: Copy + Eq + 'static> Draft<O> {
                     }
 
                     let base = self.base(slot);
-                    queue.extend(args.iter().zip(base..));
+                    let flip = usize::from(swapped >> k & 1);
+
+                    for (n, slot) in (0..step.args.len()).zip(base..) {
+                        let n = if n < 2 { n ^ flip } else { n };
+                        queue[tail] = (step.args[n], slot);
+                        tail += 1;
+                    }
                 }
 
-                Tree::Leaf(Src::Lit(lit)) => {
+                Src::Lit(lit) => {
                     ops.push((slot, H::index(H::CONST)));
                     asks.push(self.test(Test::Lit(slot, lit)));
 
@@ -632,7 +833,7 @@ impl<O: Copy + Eq + 'static> Draft<O> {
                     }
                 }
 
-                Tree::Leaf(Src::Var(v)) => {
+                Src::Var(v) => {
                     let var = &mut vars[v as usize];
 
                     if *var != NONE {
@@ -652,7 +853,7 @@ impl<O: Copy + Eq + 'static> Draft<O> {
                     }
                 }
 
-                Tree::Leaf(_) => panic!("{}: a width is no pattern", rule.name),
+                Src::Bits(_) => panic!("{}: a width is no pattern", rule.name),
             }
         }
 
@@ -672,31 +873,26 @@ impl<O: Copy + Eq + 'static> Draft<O> {
         ops.sort_unstable();
 
         // Where both orders ask the same, one is enough.
-        let same = |p: usize| {
-            let theirs = self.ops.iter().filter(|o| o.0 == p).map(|o| (o.1, o.2));
+        let mut others = self.routes[first..].iter();
 
-            self.paths[p].asks == asks && theirs.eq(ops.iter().copied())
-        };
-
-        if (first..self.paths.len()).any(same) {
+        if others.any(|r| r.asks == asks && r.ops == ops) {
             return;
         }
-
-        let path = self.paths.len();
-        self.ops
-            .extend(ops.iter().map(|&(slot, op)| (path, slot, op)));
 
         let mut inner = [0; MAX_VARS];
         let below = at.iter().filter(|&&s| s != NONE && s != 0);
         let inner_len = inner.iter_mut().zip(below).map(|(i, s)| *i = *s).count() as u8;
 
-        self.paths.push(Path {
+        let path = Path {
             rule: id,
-            asks,
+            asks: 0,
+            asks_len: 0,
             vars: vars.map(|s| if s == NONE { 0 } else { s }),
             inner,
             inner_len,
-        });
+        };
+
+        self.routes.push(Route { path, asks, ops });
     }
 
     /// Returns the first slot of the operands of a slot.
@@ -717,7 +913,7 @@ impl<O: Copy + Eq + 'static> Draft<O> {
 
     /// Returns the number of a test. Adds it if necessary.
     fn test(&mut self, test: Test<O>) -> Ask {
-        let known = self.tests.iter().position(|t| *t == test);
+        let known = self.tests.iter().rposition(|t| *t == test);
 
         Ask::Test(known.unwrap_or_else(|| {
             self.tests.push(test);
@@ -780,129 +976,4 @@ impl<O: Copy + Eq + 'static> Draft<O> {
         asks.sort_by_key(|a| (price(a), *a));
         asks.dedup();
     }
-
-    /// Returns the table.
-    fn finish<H: Host<Op = O>>(mut self) -> Table<O> {
-        let count = self.paths.len();
-        let words = count.div_ceil(64);
-
-        let mask = |has: &dyn Fn(usize) -> bool| {
-            let mut out = vec![0; words];
-
-            for p in (0..count).filter(|&p| has(p)) {
-                out[p / 64] |= 1 << (p % 64);
-            }
-
-            out
-        };
-
-        // Levels of slots grow with their numbers, so parents open before children.
-        let mut slots: Vec<u8> = self.ops.iter().map(|o| o.1).collect();
-        slots.sort_unstable();
-        slots.dedup();
-
-        let mut switches = Vec::with_capacity(slots.len());
-
-        for &slot in &slots {
-            let here: Vec<_> = self.ops.iter().filter(|o| o.1 == slot).collect();
-            let mut kinds = vec![0; H::OPS];
-            let mut wild = vec![true; count];
-
-            for o in &here {
-                wild[o.0] = false;
-            }
-
-            let mut rows = vec![mask(&|p| wild[p])];
-
-            for o in &here {
-                if kinds[o.2] == 0 {
-                    kinds[o.2] = rows.len() as u8;
-                    rows.push(rows[0].clone());
-                }
-
-                rows[kinds[o.2] as usize][o.0 / 64] |= 1 << (o.0 % 64);
-            }
-
-            let base = self.bases.iter().find(|(s, _)| *s == slot);
-
-            switches.push(Switch {
-                slot,
-                base: base.map_or(NONE, |b| b.1),
-                kinds,
-                rows,
-            });
-        }
-
-        // Until here, a path names a switch by its slot.
-        for ask in self.paths.iter_mut().flat_map(|p| &mut p.asks) {
-            if let Ask::Switch(s) = ask {
-                let at = slots.binary_search(&(*s as u8));
-                *s = at.expect("every slot has a switch") as u16;
-            }
-        }
-
-        let questions = self
-            .tests
-            .into_iter()
-            .enumerate()
-            .map(|(t, test)| Question {
-                others: mask(&|p| !self.paths[p].asks.contains(&Ask::Test(t as u16))),
-                test,
-            });
-
-        Table {
-            all: mask(&|_| true),
-            first: (0..slots.iter().filter(|s| **s <= 3).count() as u16).collect(),
-            switches,
-            questions: questions.collect(),
-            paths: self.paths,
-        }
-    }
-}
-
-/// A pattern whose operands can change places.
-#[derive(Clone, PartialEq)]
-enum Tree {
-    Leaf(Src),
-    Node(u8, Vec<Tree>),
-}
-
-/// Returns a part of a pattern with the operands of commutative operations in every
-/// order.
-fn orders<H: Host>(expr: &Expr<H::Op>, src: Src) -> Vec<Tree> {
-    let Src::Step(k) = src else {
-        return vec![Tree::Leaf(src)];
-    };
-
-    let step = &expr.steps[k as usize];
-
-    // Every way to choose one order for each operand.
-    let mut lists: Vec<Vec<Tree>> = vec![Vec::new()];
-
-    for &a in step.args {
-        let choices = orders::<H>(expr, a);
-        let longer = lists.iter().flat_map(|list| {
-            choices.iter().map(move |choice| {
-                let mut list = list.clone();
-                list.push(choice.clone());
-
-                list
-            })
-        });
-
-        lists = longer.collect();
-    }
-
-    if H::commutes(step.op) {
-        for k in 0..lists.len() {
-            let mut swapped = lists[k].clone();
-            swapped.swap(0, 1);
-
-            if !lists.contains(&swapped) {
-                lists.push(swapped);
-            }
-        }
-    }
-
-    lists.into_iter().map(|l| Tree::Node(k, l)).collect()
 }

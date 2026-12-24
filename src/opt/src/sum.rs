@@ -29,6 +29,9 @@ struct Sum<'a> {
 
     /// The cost of the operations that nothing else uses.
     old: u32,
+
+    /// Whether a part has another user.
+    blocked: bool,
 }
 
 impl Sum<'_> {
@@ -43,6 +46,8 @@ impl Sum<'_> {
 
         // What has another user stays, so looking into it saves nothing.
         if !root && self.uses[v.idx()] > 1 {
+            self.blocked |= matches!(f.inst(v).op, Op::Add | Op::Sub | Op::Mul | Op::Shl);
+
             return self.term(v, by);
         }
 
@@ -131,11 +136,10 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         constant: 0,
         nuw: true,
         old: 0,
+        blocked: false,
     };
 
-    if !sum.add(v, 1, true) {
-        return None;
-    }
+    let fits = sum.add(v, 1, true);
 
     let Sum {
         mut terms,
@@ -143,8 +147,15 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         constant,
         nuw,
         old,
+        blocked,
         ..
     } = sum;
+
+    rw.blocked |= blocked;
+
+    if !fits {
+        return None;
+    }
 
     let elem = inst.ty.elem();
     let constant = constant & elem.mask();

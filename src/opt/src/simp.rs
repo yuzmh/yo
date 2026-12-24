@@ -21,6 +21,9 @@ use crate::{
     logic, rules, sum,
 };
 
+/// How far below a value the search for a cheaper sum or logic looks.
+pub(crate) const FAR: u8 = 12;
+
 /// The most operations of the result of a rule.
 const STEPS: usize = 32;
 
@@ -90,11 +93,13 @@ pub fn simp(f: &Func) -> (Func, Stats) {
         ..Stats::default()
     };
 
-    let mut out = sweep(f, matcher, &mut stats);
+    let (mut out, mut past) = sweep(f, matcher, &mut stats, Past::default());
 
     while stats.rounds < ROUNDS {
         let work = stats.work();
-        let next = sweep(&out, matcher, &mut stats);
+        let (next, now) = sweep(&out, matcher, &mut stats, past);
+        past = now;
+
         let same = stats.work() == work && next.len() >= out.len();
 
         out = next;
@@ -111,11 +116,21 @@ pub fn simp(f: &Func) -> (Func, Stats) {
 pub fn compact(f: &Func) -> Func {
     static EMPTY: LazyLock<Matcher<Op>> = LazyLock::new(|| Matcher::new::<View<'static>>([]));
 
-    sweep(f, &EMPTY, &mut Stats::default())
+    sweep(f, &EMPTY, &mut Stats::default(), Past::default()).0
 }
 
-/// Copies a kernel once, and simplifies each instruction on the way.
-fn sweep(f: &Func, matcher: &Matcher<Op>, stats: &mut Stats) -> Func {
+/// What a sweep knows about the values that it made, for the next one.
+#[derive(Default)]
+struct Past {
+    facts: Vec<Fact>,
+
+    /// Whether no rule matched the value, whatever other users it has.
+    calm: Vec<bool>,
+}
+
+/// Copies a kernel once, and simplifies each instruction on the way. `past` comes from
+/// the sweep that made the kernel, if there was one.
+fn sweep(f: &Func, matcher: &Matcher<Op>, stats: &mut Stats, past: Past) -> (Func, Past) {
     stats.rounds += 1;
 
     let mut rw = Rewriter {
@@ -128,6 +143,10 @@ fn sweep(f: &Func, matcher: &Matcher<Op>, stats: &mut Stats) -> Func {
         facts: Vec::with_capacity(f.len()),
         uses: Vec::with_capacity(f.len()),
         home: Vec::with_capacity(f.len()),
+        calm: Vec::with_capacity(f.len()),
+        still: Vec::with_capacity(f.len()),
+        past,
+        blocked: false,
         numbers: FxHashMap::default(),
         epochs: FxHashMap::default(),
         epoch: 0,
@@ -140,14 +159,18 @@ fn sweep(f: &Func, matcher: &Matcher<Op>, stats: &mut Stats) -> Func {
     // The copy starts with the parameters, which keep their names.
     rw.sync();
 
-    for k in 0..f.params.len() {
-        rw.map[k] = Val(k as u32);
-        rw.uses[k] = rw.src_uses[k];
+    for k in (0..f.params.len() as u32).map(Val) {
+        rw.set(k, k);
     }
 
     rw.block(Blk::ENTRY);
 
-    rw.dst
+    let past = Past {
+        facts: rw.facts,
+        calm: rw.calm,
+    };
+
+    (rw.dst, past)
 }
 
 /// An instruction, and the state of the memory that it reads. The state is 0 for
@@ -166,6 +189,9 @@ pub(crate) struct Frame {
 
     /// Values that the block knows more about, with their facts from before.
     pub(crate) facts: Vec<(Val, Fact)>,
+
+    /// Whether everything that the block knows more was known in the last sweep too.
+    pub(crate) is_old: bool,
 }
 
 impl Frame {
@@ -175,6 +201,7 @@ impl Frame {
             is_loop,
             keys: Vec::new(),
             facts: Vec::new(),
+            is_old: true,
         }
     }
 }
@@ -209,6 +236,20 @@ pub(crate) struct Rewriter<'a> {
     /// The depth of the block of each new value.
     pub(crate) home: Vec<u16>,
 
+    /// Whether no rule matched each new value, whatever other users it has.
+    calm: Vec<bool>,
+
+    /// The first old value that each new one stands for, and how many levels of its
+    /// operands are copies of the old ones, with equal facts.
+    still: Vec<(Val, u8)>,
+
+    /// What the last sweep left.
+    past: Past,
+
+    /// Whether the search for a cheaper sum or logic stopped at a value with several
+    /// users.
+    pub(crate) blocked: bool,
+
     /// The value that each instruction gave, as far as it can be used here.
     pub(crate) numbers: FxHashMap<Key, Val>,
 
@@ -234,6 +275,8 @@ impl Rewriter<'_> {
         self.facts.push(fact);
         self.uses.push(0);
         self.home.push(0);
+        self.calm.push(false);
+        self.still.push((Val::NONE, 0));
     }
 
     /// Adds the entries of all values that the new kernel has gained.
@@ -295,6 +338,85 @@ impl Rewriter<'_> {
     pub(crate) fn set(&mut self, old: Val, new: Val) {
         self.map[old.idx()] = new;
         self.uses[new.idx()] += self.src_uses[old.idx()];
+
+        if self.still[new.idx()].0 == Val::NONE {
+            self.compare(old, new);
+        }
+    }
+
+    /// Finds out how far a new value is the copy of an old one.
+    pub(crate) fn compare(&mut self, old: Val, new: Val) {
+        let Some(fact) = self.past.facts.get(old.idx()) else {
+            return;
+        };
+
+        let (a, b) = (self.src.inst(old), self.dst.inst(new));
+        let same = a.op == b.op && a.flags == b.flags && *fact == self.facts[new.idx()];
+
+        // The operands are copies too, though perhaps in another order.
+        let args = self.src.args(old);
+        let copied = |a: &Val| {
+            let new = match self.src.inst(*a).op {
+                Op::Const => return true,
+                _ => self.map[a.idx()],
+            };
+
+            self.dst.inst_args(b).contains(&new)
+        };
+
+        let level = if same && args.iter().all(copied) {
+            self.level(old).saturating_add(1)
+        } else {
+            0
+        };
+
+        self.still[new.idx()] = (old, level);
+    }
+
+    /// Returns how many levels of the operands of an old value have not changed.
+    fn level(&self, old: Val) -> u8 {
+        let level = |a: &Val| {
+            if self.src.inst(*a).op == Op::Const {
+                return u8::MAX;
+            }
+
+            let new = self.map[a.idx()].idx();
+
+            match self.still[new] {
+                (first, level) if first == *a && self.facts[new].known().is_none() => level,
+                _ => 0,
+            }
+        };
+
+        self.src
+            .args(old)
+            .iter()
+            .map(level)
+            .min()
+            .unwrap_or(u8::MAX)
+    }
+
+    /// Returns whether a new value and all below it are copies with equal facts.
+    pub(crate) fn is_same(&self, new: Val) -> bool {
+        self.still[new.idx()].1 == u8::MAX
+    }
+
+    /// Returns whether the last sweep already showed that no rule matches the copy of
+    /// an old value.
+    pub(crate) fn is_calm(&self, old: Val) -> bool {
+        let known = self.past.calm.get(old.idx()) == Some(&true);
+
+        if !known || !self.frames[self.depth()].is_old {
+            return false;
+        }
+
+        // Sums and logic are looked at as a whole.
+        let need = match self.src.inst(old).op {
+            Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor => FAR,
+            _ => self.matcher.depth() as u8,
+        };
+
+        self.level(old) >= need
     }
 
     /// Returns an old instruction with new operands. It must own no block.
@@ -323,7 +445,12 @@ impl Rewriter<'_> {
     /// Returns a value equal to the result of an instruction without effects.
     ///
     /// `depth` counts the rules whose results led here.
-    pub(crate) fn emit(&mut self, mut inst: Inst, depth: u32) -> Val {
+    pub(crate) fn emit(&mut self, inst: Inst, depth: u32) -> Val {
+        self.emit_unless(false, inst, depth)
+    }
+
+    /// Does what [`emit`](Self::emit) does, but tries no rules if the value is calm.
+    pub(crate) fn emit_unless(&mut self, is_calm: bool, mut inst: Inst, depth: u32) -> Val {
         if let Some(bits) = inst.bits() {
             return self.constant(inst.ty, bits);
         }
@@ -336,6 +463,8 @@ impl Rewriter<'_> {
             self.stats.folded += 1;
             return v;
         }
+
+        self.infer_flags(&mut inst);
 
         if let Some(v) = self.number(&inst) {
             self.stats.numbered += 1;
@@ -353,7 +482,9 @@ impl Rewriter<'_> {
         let v = self.dst.draft(inst);
         self.track(fact);
 
-        if pure && depth < DEPTH && self.fuel > 0 {
+        if is_calm {
+            self.calm[v.idx()] = true;
+        } else if pure && depth < DEPTH && self.fuel > 0 {
             self.fuel -= 1;
 
             if let Some(new) = self.rewrite(v, depth) {
@@ -361,7 +492,6 @@ impl Rewriter<'_> {
             }
         }
 
-        self.infer_flags(v);
         self.place(v);
 
         v
@@ -452,13 +582,27 @@ impl Rewriter<'_> {
             uses: &self.uses,
         };
 
-        if let Found::Rule(found) = self.matcher.find(&view, v) {
+        let found = self.matcher.find(&view, v);
+
+        if let Found::Rule(found) = &found {
             self.stats.rules[found.id] += 1;
 
-            return self.build(&found, v, depth);
+            return self.build(found, v, depth);
         }
 
-        sum::combine(self, v, depth).or_else(|| logic::minimize(self, v, depth))
+        self.blocked = matches!(found, Found::Costly);
+
+        let new = match self.dst.inst(v).op {
+            Op::Add | Op::Sub => sum::combine(self, v, depth),
+            Op::And | Op::Or | Op::Xor => logic::minimize(self, v, depth),
+            _ => None,
+        };
+
+        if new.is_none() {
+            self.calm[v.idx()] = !self.blocked;
+        }
+
+        new
     }
 
     /// Emits the result of a rule for the value `v`.
@@ -535,9 +679,8 @@ impl Rewriter<'_> {
     }
 
     /// Adds the flags that facts prove.
-    fn infer_flags(&mut self, v: Val) {
-        let inst = *self.dst.inst(v);
-        let args = self.dst.args(v);
+    fn infer_flags(&self, inst: &mut Inst) {
+        let args = self.dst.inst_args(inst);
         let fact = |k: usize| &self.facts[args[k].idx()];
 
         let proven = match inst.op {
@@ -560,7 +703,7 @@ impl Rewriter<'_> {
             _ => return,
         };
 
-        self.dst.inst_mut(v).flags = inst.flags | proven;
+        inst.flags = inst.flags | proven;
     }
 
     /// Puts a drafted instruction into the outermost block where it may stand.
