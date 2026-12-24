@@ -1,9 +1,9 @@
 //! The passes in order.
 
-use yo_device::{Caps, Result};
+use yo_device::{Caps, Kind, Result};
 use yo_yl::{Blk, Func};
 
-use crate::{Stats, compact, distribute, low::lowered, pack::pack, simp, ver::version};
+use crate::{Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, ver::version};
 
 /// How much a kernel is optimized before it goes to a backend.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -60,6 +60,12 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
 
     if is_tiled(&f) {
         f = run(&distribute(&f, caps)?, &mut report);
+    }
+
+    if caps.kind == Kind::Cpu
+        && let Some(new) = jam(&f, caps)
+    {
+        f = run(&new, &mut report);
     }
 
     if let Some(new) = lowered(&f, caps) {

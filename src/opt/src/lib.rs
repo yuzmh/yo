@@ -9,6 +9,7 @@ mod div;
 mod flow;
 mod hoist;
 mod int;
+mod jam;
 pub mod lang;
 mod lazy;
 mod logic;
