@@ -253,3 +253,21 @@ fn indices_have_strides() {
     assert_eq!(strides(&f, sq), None);
     assert_eq!(f.block(Blk::ENTRY).insts.first(), Some(&Val(0)));
 }
+
+#[test]
+fn strides_of_shared_operands_take_little_time() {
+    let mut b = Builder::new("chain");
+    let ty = b.tile(Scalar::I32, &[8]);
+    let mut v = b.iota(ty);
+
+    for k in 0..200 {
+        // Short chains are followed, and long ones are given up.
+        if k == 3 {
+            assert_eq!(strides(b.func(), v), Some([8, 0, 0, 0]));
+        }
+
+        v = b.binary(Op::Add, v, v);
+    }
+
+    assert_eq!(strides(b.func(), v), None);
+}

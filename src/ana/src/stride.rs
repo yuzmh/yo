@@ -7,12 +7,24 @@ use yo_yl::{Class, Func, MAX_RANK, Op, Val};
 /// The strides of a value whose elements are all equal.
 const FLAT: [i64; MAX_RANK] = [0; MAX_RANK];
 
+/// How many values a search visits at most. Shared operands are visited again, which
+/// would take exponential time in a chain such as `v + v`.
+const FUEL: u32 = 256;
+
 /// Returns by how much a tile or vector of integers grows along each dimension, or
-/// `None` if that is not the same everywhere. A tile of equal elements has zeros.
+/// `None` if that is not the same everywhere, or takes too long to find out. A tile of
+/// equal elements has zeros.
 ///
 /// Sums may wrap. An index that wraps is negative, and so out of bounds or masked,
 /// which is why addresses may still use the first index and the distance.
 pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
+    visit(f, v, &mut { FUEL })
+}
+
+/// Finds the strides of a value from those of its operands.
+fn visit(f: &Func, v: Val, fuel: &mut u32) -> Option<[i64; MAX_RANK]> {
+    *fuel = fuel.checked_sub(1)?;
+
     let inst = f.inst(v);
     let args = f.args(v);
     let ty = inst.ty;
@@ -27,13 +39,13 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
         Op::Iota => Some(f.shape(ty).strides().map(i64::from)),
 
         Op::Add => {
-            let (a, b) = (strides(f, args[0])?, strides(f, args[1])?);
+            let (a, b) = (visit(f, args[0], fuel)?, visit(f, args[1], fuel)?);
 
             Some(from_fn(|k| a[k].wrapping_add(b[k])))
         }
 
         Op::Sub => {
-            let (a, b) = (strides(f, args[0])?, strides(f, args[1])?);
+            let (a, b) = (visit(f, args[0], fuel)?, visit(f, args[1], fuel)?);
 
             Some(from_fn(|k| a[k].wrapping_sub(b[k])))
         }
@@ -42,7 +54,9 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
             let (x, by) = match (f.bits(args[0]), f.bits(args[1])) {
                 (_, Some(c)) => (args[0], c),
                 (Some(c), _) if inst.op == Op::Mul => (args[1], c),
-                _ => return (is_flat(f, args[0]) && is_flat(f, args[1])).then_some(FLAT),
+                _ => {
+                    return (is_flat(f, args[0], fuel) && is_flat(f, args[1], fuel)).then_some(FLAT);
+                }
             };
 
             let factor = if inst.op == Op::Mul {
@@ -52,11 +66,11 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
                 1i64.checked_shl(by as u32)?
             };
 
-            Some(strides(f, x)?.map(|s| s.wrapping_mul(factor)))
+            Some(visit(f, x, fuel)?.map(|s| s.wrapping_mul(factor)))
         }
 
         Op::Broadcast => {
-            let inner = strides(f, args[0])?;
+            let inner = visit(f, args[0], fuel)?;
             let from = f.shape(f.ty(args[0])).dims();
             let skip = f.shape(ty).dims().len() - from.len();
             let mut out = FLAT;
@@ -69,7 +83,7 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
         }
 
         Op::Permute => {
-            let inner = strides(f, args[0])?;
+            let inner = visit(f, args[0], fuel)?;
             let rank = f.shape(ty).dims().len();
             let mut out = FLAT;
 
@@ -82,7 +96,7 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
         }
 
         Op::Reshape => {
-            let inner = strides(f, args[0])?;
+            let inner = visit(f, args[0], fuel)?;
             let from = f.shape(f.ty(args[0]));
             let last = from.dims().len() - 1;
 
@@ -95,13 +109,13 @@ pub fn strides(f: &Func, v: Val) -> Option<[i64; MAX_RANK]> {
         }
 
         // An operation on equal elements gives equal elements.
-        op if op.has(Class::ELEM) => args.iter().all(|&a| is_flat(f, a)).then_some(FLAT),
+        op if op.has(Class::ELEM) => args.iter().all(|&a| is_flat(f, a, fuel)).then_some(FLAT),
 
         _ => None,
     }
 }
 
 /// Returns whether all elements of a value are certainly equal.
-fn is_flat(f: &Func, v: Val) -> bool {
-    strides(f, v) == Some(FLAT)
+fn is_flat(f: &Func, v: Val, fuel: &mut u32) -> bool {
+    visit(f, v, fuel) == Some(FLAT)
 }
