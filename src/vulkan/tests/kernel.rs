@@ -583,7 +583,7 @@ fn permute(b: &mut Builder, v: Val, order: &[u32]) -> Val {
 
 /// A kernel on tiles, with everything that moves elements between threads.
 fn random(seed: u64) -> (Func, u32) {
-    let mut rng = Rng(seed * 0x9E37_79B9_7F4A + 11);
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A) + 11);
     let mut b = Builder::new("tiles");
     let rows = rng.pick(&[1, 2, 3, 4, 8, 16]);
     let cols = rng.pick(&[1, 2, 5, 8, 11, 16, 40, 64]);

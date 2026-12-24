@@ -142,11 +142,11 @@ fn copies(device: &Vulkan) {
 
 fn stages(device: &Vulkan) {
     for level in [Level::None, Level::Full] {
-        let seed = std::process::id() as f64;
-        let mut salt = 0.0;
+        // Neighbors of 1 in single precision, others in each run.
+        let mut salt = std::process::id().wrapping_mul(1 << 8) % (1 << 23);
         let mut fresh = || {
-            salt += 1.0;
-            softmax(1.0 + seed * 1e-3 + salt * 1e-5)
+            salt += 1;
+            softmax(f64::from(f32::from_bits(1f32.to_bits() + salt)))
         };
 
         let f = fresh();
