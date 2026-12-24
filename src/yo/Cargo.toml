@@ -10,9 +10,10 @@ categories.workspace = true
 
 [dependencies]
 rustc-hash.workspace = true
-yo-ana.workspace = true
+yo-cpu.workspace = true
 yo-device.workspace = true
 yo-opt.workspace = true
+yo-vulkan.workspace = true
 yo-yl.workspace = true
 
 [lints]

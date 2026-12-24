@@ -11,8 +11,7 @@ use crate::{Array, Kernel, reference::Reference};
 
 /// Connects to the backend with a name such as `cpu` or `vulkan:0`.
 ///
-/// This is the only place that knows the backends: a new one needs an arm here, and
-/// its crate among the dependencies.
+/// This is the only place that knows the backends.
 fn connect(name: &str) -> Result<Arc<dyn yo_device::Device>> {
     match name {
         "ref" => Ok(Arc::new(Reference::new())),

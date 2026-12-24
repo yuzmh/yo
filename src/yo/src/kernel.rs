@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
-use yo_ana::access;
 use yo_device::{Caps, Code, Device, Error, Kind, Result};
 use yo_opt::{Level, Report, optimize};
-use yo_yl::{Access, Blk, Func, Op, Param, ParamKind, Scalar, Space, verify};
+use yo_yl::{Access, Blk, Class, Func, Op, Param, ParamKind, Scalar, Space, verify};
 
 use crate::Array;
 
@@ -222,39 +221,76 @@ impl Kernel {
     }
 }
 
+/// Returns how a kernel uses the memory of each parameter. Numbers and unused
+/// pointers have `None`.
+pub fn access(f: &Func) -> Vec<Option<Access>> {
+    let mut out = vec![None; f.params.len()];
+
+    f.walk(Blk::ENTRY, &mut |v| {
+        let op = f.inst(v).op;
+        let new = match (op.has(Class::READ), op.has(Class::WRITE)) {
+            (true, true) => Access::ReadWrite,
+            (true, false) => Access::Read,
+            (false, true) => Access::Write,
+            (false, false) => return,
+        };
+
+        // Barriers take nothing, and local memory comes from no parameter.
+        let Some(&ptr) = f.args(v).first() else {
+            return;
+        };
+        if f.inst(ptr).op != Op::Param || f.ty(ptr).elem().space().is_none() {
+            return;
+        }
+
+        let slot = &mut out[f.inst(ptr).imm() as usize];
+        *slot = match *slot {
+            Some(old) if old != new => Some(Access::ReadWrite),
+            _ => Some(new),
+        };
+    });
+
+    out
+}
+
 /// Checks that a device has the types, threads and memory that a kernel uses.
 fn supported(f: &Func, caps: &Caps) -> Result<()> {
     let lacks = |what: &str| Err(Error::new(format!("{} has no {what}", caps.name)));
-    let mut types = vec![false; 256];
+    let mut types: Vec<Scalar> = f.params.iter().map(|p| p.elem).collect();
     let mut shared = 0;
     let mut sums = false;
 
-    for p in &f.params {
-        types[p.elem.code() as usize] = true;
-    }
     f.walk(Blk::ENTRY, &mut |v| {
         let inst = f.inst(v);
-        types[inst.ty.elem().code() as usize] = true;
-        sums |= inst.op == Op::Atomic && inst.monoid() == Op::FAdd && inst.ty.elem() == Scalar::F32;
+        let elem = inst.ty.elem();
 
-        if inst.op == Op::Alloc && inst.ty.elem().space() == Some(Space::Shared) {
-            shared += u64::from(inst.imm()) * u64::from(Scalar::from_code(inst.sub).bits()) / 8;
+        if !types.contains(&elem) {
+            types.push(elem);
+        }
+        if inst.op == Op::Atomic && inst.monoid() == Op::FAdd {
+            sums |= elem == Scalar::F32;
+        }
+        if inst.op == Op::Alloc && elem.space() == Some(Space::Shared) {
+            let bits = u64::from(Scalar::from_code(inst.sub).bits());
+            shared += (u64::from(inst.imm()) * bits).div_ceil(8);
         }
     });
 
-    let used = |list: &[Scalar]| list.iter().any(|t| types[t.code() as usize]);
-    if !caps.f64 && used(&[Scalar::F64]) {
+    let small = [Scalar::I8, Scalar::I16, Scalar::F16, Scalar::BF16];
+
+    if !caps.f64 && types.contains(&Scalar::F64) {
         return lacks("f64");
     }
-    if !caps.i64 && used(&[Scalar::I64]) {
+    if !caps.i64 && types.contains(&Scalar::I64) {
         return lacks("integers of 64 bits");
     }
-    if !caps.small_ints && used(&[Scalar::I8, Scalar::I16, Scalar::F16, Scalar::BF16]) {
+    if !caps.small_ints && small.iter().any(|t| types.contains(t)) {
         return lacks("elements of 8 and 16 bits");
     }
     if !caps.atomic_f32 && sums {
         return lacks("atomic sums of f32");
     }
+
     if f.threads > caps.max_threads {
         return Err(Error::new(format!(
             "{} runs groups of at most {} threads, not {}",

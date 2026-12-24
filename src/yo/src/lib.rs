@@ -35,6 +35,6 @@ mod reference;
 
 pub use array::Array;
 pub use device::{Device, open};
-pub use kernel::{Arg, Kernel, overlaps};
+pub use kernel::{Arg, Kernel, access, overlaps};
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};

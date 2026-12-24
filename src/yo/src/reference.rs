@@ -11,7 +11,7 @@ use std::{
 };
 
 use yo_device::{Caps, Code, Device, Error, Kind, Mem, Result};
-use yo_yl::{Arg, Func, Machine};
+use yo_yl::{Arg, Func, Machine, ParamKind};
 
 /// The alignment of memory.
 const ALIGN: u64 = 64;
@@ -22,11 +22,13 @@ struct Heap {
     buffers: BTreeMap<u64, Vec<u8>>,
 }
 
+/// A device whose memory is that of the process.
 pub(crate) struct Reference {
     caps: Caps,
     heap: Mutex<Heap>,
 }
 
+/// A kernel stands for its own code.
 struct Program(Func);
 
 impl Code for Program {
@@ -35,7 +37,7 @@ impl Code for Program {
     }
 
     fn bytes(&self) -> usize {
-        self.0.bytes()
+        self.text().len()
     }
 }
 
@@ -150,7 +152,7 @@ impl Device for Reference {
         let mut inputs = Vec::with_capacity(args.len());
 
         for (param, &word) in func.params.iter().zip(args) {
-            if !param.is_ptr() {
+            if let ParamKind::Scalar { .. } = param.kind {
                 inputs.push(Arg::Bits(word));
                 continue;
             }
