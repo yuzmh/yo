@@ -29,12 +29,24 @@
 //! ```
 
 mod array;
+mod code;
 mod dev;
+mod dot;
+mod dtype;
+mod fun;
+mod fuse;
 mod kernel;
+mod ops;
+mod plan;
 mod sim;
+mod tensor;
 
 pub use array::Array;
 pub use dev::{Device, open};
+pub use dtype::{DType, Element, Num};
+pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
+pub use ops::Operand;
+pub use tensor::{At, Tensor, pack, unpack};
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};
