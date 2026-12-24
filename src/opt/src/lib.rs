@@ -1,7 +1,11 @@
 //! Transformations and lowering of Yolang.
 #![recursion_limit = "256"]
 
+mod arith;
+mod bit;
 mod boolean;
+mod cast;
+mod cmp;
 mod cost;
 pub mod lang;
 mod linear;
@@ -9,9 +13,13 @@ mod lower;
 mod math;
 mod pack;
 mod pipeline;
+mod real;
 mod rebuild;
+mod region;
 mod rule;
+mod select;
 mod simplify;
+mod split;
 mod tile;
 mod version;
 

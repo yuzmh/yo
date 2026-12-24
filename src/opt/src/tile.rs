@@ -17,48 +17,46 @@
 //! Tiles that follow from the position alone, as indices do, are computed again in
 //! every region that uses them.
 
-mod plan;
-mod region;
-
-pub(crate) use plan::Plan;
 use rustc_hash::FxHashMap;
 use yo_ana::{Alias, alias, strides};
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Scalar, Space, Ty, Val};
+
+use crate::split::Plan;
 
 /// The most values that a loop may carry after tiles are split.
 const CARRIED: usize = 120;
 
 /// Where the elements of a tile are.
 #[derive(Clone, Default)]
-struct Home {
+pub(crate) struct Home {
     /// One value for each part.
-    copies: Option<Vec<Val>>,
+    pub(crate) copies: Option<Vec<Val>>,
     /// Memory with all elements in row-major order.
-    buf: Option<Val>,
+    pub(crate) buf: Option<Val>,
 }
 
 /// Operations on tiles of one shape that run together.
-struct Region {
+pub(crate) struct Region {
     /// The type of a tile with the shape.
-    ty: Ty,
-    items: Vec<Val>,
+    pub(crate) ty: Ty,
+    pub(crate) items: Vec<Val>,
 }
 
 /// The state of the pass.
-struct Tiles<'f> {
-    src: &'f Func,
-    plan: Plan,
-    b: Builder,
+pub(crate) struct Tiles<'f> {
+    pub(crate) src: &'f Func,
+    pub(crate) plan: Plan,
+    pub(crate) b: Builder,
     /// New names of scalars.
-    map: Vec<Val>,
-    homes: FxHashMap<Val, Home>,
+    pub(crate) map: Vec<Val>,
+    pub(crate) homes: FxHashMap<Val, Home>,
     /// Whether a tile follows from the position alone.
-    remat: Vec<bool>,
-    users: Vec<Vec<Val>>,
-    region: Option<Region>,
+    pub(crate) remat: Vec<bool>,
+    pub(crate) users: Vec<Vec<Val>>,
+    pub(crate) region: Option<Region>,
     /// Whether memory of the group was written since the last barrier.
-    dirty: bool,
+    pub(crate) dirty: bool,
 }
 
 /// Returns a kernel without tiles that computes the same.
@@ -96,7 +94,7 @@ pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
 
 impl Tiles<'_> {
     /// Returns the new name of a scalar.
-    fn one(&mut self, v: Val) -> Val {
+    pub(crate) fn one(&mut self, v: Val) -> Val {
         if let Some(bits) = self.src.bits(v) {
             return self.b.bits(self.src.ty(v), bits);
         }
@@ -105,11 +103,11 @@ impl Tiles<'_> {
         self.map[v.idx()]
     }
 
-    fn int(&mut self, v: u32) -> Val {
+    pub(crate) fn int(&mut self, v: u32) -> Val {
         self.b.int(Ty::I32, i64::from(v))
     }
 
-    fn block(&mut self, b: Blk) -> Result<()> {
+    pub(crate) fn block(&mut self, b: Blk) -> Result<()> {
         let src = self.src;
         for &v in &src.block(b).insts {
             let inst = src.inst(v);
@@ -131,7 +129,7 @@ impl Tiles<'_> {
     }
 
     /// Copies an instruction on scalars or vectors, which the whole group shares.
-    fn scalar(&mut self, v: Val) -> Result<()> {
+    pub(crate) fn scalar(&mut self, v: Val) -> Result<()> {
         let src = self.src;
         let inst = src.inst(v);
         let pending = |r: &Region, a: &Val| r.items.contains(a);
@@ -192,7 +190,7 @@ impl Tiles<'_> {
     }
 
     /// Adds an operation on tiles to the region that it fits in.
-    fn tile(&mut self, v: Val) -> Result<()> {
+    pub(crate) fn tile(&mut self, v: Val) -> Result<()> {
         let src = self.src;
         let inst = src.inst(v);
         let args = src.args(v);
@@ -235,12 +233,12 @@ impl Tiles<'_> {
         Ok(())
     }
 
-    fn in_region(&self, v: Val) -> bool {
+    pub(crate) fn in_region(&self, v: Val) -> bool {
         self.region.as_ref().is_some_and(|r| r.items.contains(&v))
     }
 
     /// Returns whether a tile that is computed again needs a sum of the region.
-    fn remat_waits(&self, v: Val) -> bool {
+    pub(crate) fn remat_waits(&self, v: Val) -> bool {
         if self.region.is_none() || !self.remat[v.idx()] {
             return false;
         }
@@ -251,7 +249,7 @@ impl Tiles<'_> {
     }
 
     /// Returns whether a tile costs little to compute again from scalars.
-    fn is_remat(&self, v: Val) -> bool {
+    pub(crate) fn is_remat(&self, v: Val) -> bool {
         let src = self.src;
         let inst = src.inst(v);
         let cheap = match inst.op {
@@ -266,7 +264,7 @@ impl Tiles<'_> {
     }
 
     /// Returns whether `user` reads other elements of `v` than its own.
-    fn is_far(&self, user: Val, v: Val) -> bool {
+    pub(crate) fn is_far(&self, user: Val, v: Val) -> bool {
         let src = self.src;
         if !src.ty(v).is_tile() || self.remat[v.idx()] || src.inst(v).op == Op::Const {
             return false;
@@ -280,12 +278,12 @@ impl Tiles<'_> {
     }
 
     /// Returns whether two shapes have their elements in the same parts.
-    fn same_parts(&self, a: Ty, b: Ty) -> bool {
+    pub(crate) fn same_parts(&self, a: Ty, b: Ty) -> bool {
         self.plan.parts(self.src.shape(a)) == self.plan.parts(self.src.shape(b))
     }
 
     /// Returns whether an access has to wait for the accesses of the region.
-    fn conflicts(&self, v: Val) -> bool {
+    pub(crate) fn conflicts(&self, v: Val) -> bool {
         let Some(region) = &self.region else {
             return false;
         };
@@ -314,14 +312,14 @@ impl Tiles<'_> {
     }
 
     /// Makes earlier writes of the group visible, if this access may need them.
-    fn settle(&mut self, v: Val) {
+    pub(crate) fn settle(&mut self, v: Val) {
         let global = !matches!(self.src.inst(v).op, Op::Assume | Op::Barrier);
         if global && self.dirty && self.src.inst(v).op.has(Class::READ) {
             self.barrier();
         }
     }
 
-    fn is_distinct(&self, index: Val) -> bool {
+    pub(crate) fn is_distinct(&self, index: Val) -> bool {
         let src = self.src;
         let Some(s) = strides(src, index) else {
             return false;
@@ -339,7 +337,7 @@ impl Tiles<'_> {
     }
 
     /// Reserves memory at the start of the kernel, so that loops reserve it once.
-    fn alloc(&mut self, space: Space, elem: Scalar, count: u32) -> Val {
+    pub(crate) fn alloc(&mut self, space: Space, elem: Scalar, count: u32) -> Val {
         let space = if self.plan.threads == 1 {
             Space::Private
         } else {
@@ -352,19 +350,19 @@ impl Tiles<'_> {
         ptr
     }
 
-    fn barrier(&mut self) {
+    pub(crate) fn barrier(&mut self) {
         if self.plan.threads > 1 {
             self.b.push(Inst::new(Op::Barrier, Ty::VOID, &[]));
         }
         self.dirty = false;
     }
 
-    fn lane_id(&mut self) -> Val {
+    pub(crate) fn lane_id(&mut self) -> Val {
         self.b.push(Inst::new(Op::LocalId, Ty::I32, &[]))
     }
 
     /// Returns one value for each part of a tile, or the one of a scalar.
-    fn copies(&mut self, v: Val) -> Vec<Val> {
+    pub(crate) fn copies(&mut self, v: Val) -> Vec<Val> {
         let ty = self.src.ty(v);
         if !ty.is_tile() {
             return vec![self.one(v)];
@@ -380,7 +378,7 @@ impl Tiles<'_> {
     }
 
     /// Returns the parts of all values, which a loop or condition carries.
-    fn spread(&mut self, vals: &[Val]) -> Result<Vec<Val>> {
+    pub(crate) fn spread(&mut self, vals: &[Val]) -> Result<Vec<Val>> {
         let out: Vec<Val> = vals.iter().flat_map(|&v| self.copies(v)).collect();
         if out.len() > CARRIED {
             return Err(unsupported(
@@ -392,7 +390,7 @@ impl Tiles<'_> {
     }
 
     /// Notes the parts of values that a block takes or an instruction gives.
-    fn gather(&mut self, old: impl Iterator<Item = Val>, new: &[Val]) {
+    pub(crate) fn gather(&mut self, old: impl Iterator<Item = Val>, new: &[Val]) {
         let mut at = 0;
         for v in old {
             let ty = self.src.ty(v);
@@ -413,7 +411,7 @@ impl Tiles<'_> {
     }
 
     /// Writes a tile that only has copies to memory, if a user needs it there.
-    fn buffer_if_far(&mut self, v: Val) {
+    pub(crate) fn buffer_if_far(&mut self, v: Val) {
         if !self.users[v.idx()].iter().any(|&u| self.is_far(u, v)) {
             return;
         }
@@ -428,14 +426,14 @@ impl Tiles<'_> {
     }
 
     /// Returns what a block gives, with tiles in parts.
-    fn ends(&mut self, b: Blk) -> Result<Vec<Val>> {
+    pub(crate) fn ends(&mut self, b: Blk) -> Result<Vec<Val>> {
         let src = self.src;
         let end = src.terminator(b).expect("verified");
 
         self.spread(src.args(end))
     }
 
-    fn flow(&mut self, v: Val) -> Result<()> {
+    pub(crate) fn flow(&mut self, v: Val) -> Result<()> {
         let src = self.src;
         let inst = src.inst(v);
         let args = src.args(v);
@@ -504,7 +502,7 @@ impl Tiles<'_> {
     }
 
     /// Returns the last instruction of the current block.
-    fn last(&self) -> Val {
+    pub(crate) fn last(&self) -> Val {
         let block = self.b.func().block(self.b.block());
         *block.insts.last().expect("something was added")
     }

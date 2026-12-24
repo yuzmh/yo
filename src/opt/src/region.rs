@@ -5,18 +5,17 @@ use yo_ana::strides;
 use yo_device::Result;
 use yo_yl::{Flags, Inst, MAX_RANK, Op, Shape, Space, Ty, Val};
 
-use super::{
-    Home, Region, Tiles,
-    plan::{Part, lanes},
-    unsupported,
+use crate::{
+    split::{Part, lanes},
+    tile::{Home, Region, Tiles, unsupported},
 };
 
 /// The values of one part that were computed so far.
-pub(super) type Memo = FxHashMap<Val, Val>;
+pub(crate) type Memo = FxHashMap<Val, Val>;
 
 /// A place in a tile.
 #[derive(Clone, Debug)]
-pub(super) struct Pos {
+pub(crate) struct Pos {
     /// The row-major number of the first element.
     flat: Val,
     /// The number of the shape that the index refers to.
@@ -90,7 +89,7 @@ impl Tiles<'_> {
     }
 
     /// Returns the places of all parts of a shape.
-    pub(super) fn parts_of(&mut self, ty: Ty) -> Vec<Pos> {
+    pub(crate) fn parts_of(&mut self, ty: Ty) -> Vec<Pos> {
         let shape = *self.src.shape(ty);
         let parts = self.plan.parts(&shape);
         (parts.into_iter().enumerate())
@@ -125,7 +124,7 @@ impl Tiles<'_> {
     }
 
     /// Writes one part of a tile to its memory.
-    pub(super) fn put(&mut self, buf: Val, pos: &Pos, v: Val) {
+    pub(crate) fn put(&mut self, buf: Val, pos: &Pos, v: Val) {
         self.guarded(pos, |b| b.store(buf, pos.flat, v));
     }
 
@@ -147,7 +146,7 @@ impl Tiles<'_> {
     }
 
     /// Returns one part of a tile.
-    pub(super) fn eval(&mut self, v: Val, pos: &Pos, memo: &mut Memo) -> Val {
+    pub(crate) fn eval(&mut self, v: Val, pos: &Pos, memo: &mut Memo) -> Val {
         let src = self.src;
         let inst = src.inst(v);
         let ty = lanes(inst.ty.elem(), pos.lanes);
@@ -556,7 +555,7 @@ impl Tiles<'_> {
     }
 
     /// Ends the region, and emits code for it.
-    pub(super) fn flush(&mut self) -> Result<()> {
+    pub(crate) fn flush(&mut self) -> Result<()> {
         let Some(region) = self.region.take() else {
             return Ok(());
         };
@@ -860,7 +859,7 @@ impl Tiles<'_> {
     }
 
     /// Combines each element with those before it in its row.
-    pub(super) fn scan(&mut self, v: Val) -> Result<()> {
+    pub(crate) fn scan(&mut self, v: Val) -> Result<()> {
         let src = self.src;
         let inst = src.inst(v);
         let from = src.args(v)[0];

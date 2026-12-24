@@ -4,7 +4,7 @@ use yo_ana::uses;
 use yo_device::{Caps, Kind, Result};
 use yo_yl::{Blk, Class, Func, Op, Scalar, Shape, Ty};
 
-use super::unsupported;
+use crate::tile::unsupported;
 
 /// The most parts of a tile that become straight code on a CPU.
 const STRAIGHT: usize = 4;

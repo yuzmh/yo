@@ -5,19 +5,12 @@
 //! are our own. The tests of this crate check each rule against the semantics of
 //! Yolang, and prove those of integers with an SMT solver.
 
-mod arith;
-mod bit;
-mod cast;
-mod cmp;
-mod real;
-mod select;
-
 use std::sync::LazyLock;
 
 use yo_rule::{Matcher, Rule};
 use yo_yl::Op;
 
-use crate::lang::View;
+use crate::{arith, bit, cast, cmp, lang::View, real, select};
 
 /// A catalog and its name.
 pub type Catalog = (&'static str, &'static [Rule<Op>]);
