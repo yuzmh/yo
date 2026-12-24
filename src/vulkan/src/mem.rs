@@ -5,9 +5,9 @@
 //! workgroup, that of a thread one of the function.
 //!
 //! Drivers extend an index to 64 bits before they multiply it, as they cannot know that
-//! this makes no difference. But an index that a kernel uses is never negative, and no
-//! buffer has more than 2^32 bytes, so a word counts the bytes before the element. Several
-//! accesses of a block often have indices that only differ by constants. One of them is
+//! this makes no difference. No buffer has more than 2^32 bytes, so if an index is known
+//! not to be negative, a word counts the bytes before the element. A negative one would
+//! lead 2^32 bytes too far, which resets the GPU and ends the desktop. Several accesses of a block often have indices that only differ by constants. One of them is
 //! the origin, and the others add the constant to its address. Hardware does both sums for
 //! free, and drivers see which accesses are neighbors and join them.
 //!
@@ -15,6 +15,7 @@
 //! comparison and exchange until no other thread came in between.
 
 use rustc_hash::FxHashMap;
+use yo_ana::Facts;
 use yo_yl::{Access, Blk, Flags, Func, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
 
 use crate::{
@@ -64,6 +65,9 @@ struct Index {
 
     /// The origin that the element is near to, by its number, and the elements between.
     near: Option<(u32, u32)>,
+
+    /// Whether the bytes before the element fit into a word without a sign.
+    is_short: bool,
 }
 
 /// The most bytes between an origin and an element, which all hardware can add for free.
@@ -132,16 +136,16 @@ impl Sum {
 
 impl Origins {
     /// Finds the origins of a kernel.
-    pub(crate) fn new(f: &Func) -> Self {
+    pub(crate) fn new(f: &Func, facts: &Facts) -> Self {
         let mut out = Self::default();
-        out.block(f, Blk::ENTRY);
+        out.block(f, facts, Blk::ENTRY);
 
         out
     }
 
     /// Relates the accesses of a block. All of them happen if one does, so an origin is no
     /// more out of bounds than any other access.
-    fn block(&mut self, f: &Func, b: Blk) {
+    fn block(&mut self, f: &Func, facts: &Facts, b: Blk) {
         // The pointer, the size of an element, the sum and the access.
         let mut all: Vec<(Val, u32, Sum, Val)> = Vec::new();
 
@@ -154,7 +158,7 @@ impl Origins {
                 Op::Store => f.ty(args[2]),
 
                 _ => {
-                    inst.blocks().for_each(|b| self.block(f, b));
+                    inst.blocks().for_each(|b| self.block(f, facts, b));
                     continue;
                 }
             };
@@ -162,7 +166,10 @@ impl Origins {
             let index = f.ty(args[1]);
             let global = f.inst(args[0]).op == Op::Param;
 
-            if global && index.is_scalar() && index.elem().bits() == 32 {
+            let is_word = index.is_scalar() && index.elem().bits() == 32;
+
+            // The origin is one of these, so its index is not negative either.
+            if global && is_word && facts.get(args[1]).smin >= 0 {
                 let sum = Sum::new(f, args[1]);
                 all.push((args[0], data.elem().bits().div_ceil(8), sum, v));
             }
@@ -271,7 +278,7 @@ impl Emitter<'_> {
 
         let zero = self.word(0);
 
-        let (base, at) = if index.bits == 32 && self.target.short {
+        let (base, at) = if index.is_short {
             (self.moved(ptr, index, elem, cell), zero)
         } else {
             (self.base(ptr, elem, cell), index.id)
@@ -483,6 +490,7 @@ impl Emitter<'_> {
 
                 (origin, ahead + more)
             }),
+            is_short: bits == 32 && self.target.short && self.facts.get(index).smin >= 0,
         }
     }
 

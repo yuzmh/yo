@@ -23,6 +23,7 @@
 //! lets the driver remove the sum.
 
 use rustc_hash::FxHashMap;
+use yo_ana::Facts;
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Class as Kind, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Val};
 
@@ -122,6 +123,9 @@ pub(crate) struct Emitter<'a> {
     pub bases: FxHashMap<(u32, Scalar, Cell), Id>,
     pub params: Vec<Id>,
 
+    /// What is known about each value.
+    pub facts: Facts,
+
     /// How accesses to buffers are related.
     pub origins: Origins,
 
@@ -153,6 +157,8 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         }
     });
 
+    let facts = Facts::new(f);
+
     let mut e = Emitter {
         f,
         target,
@@ -162,7 +168,8 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         block: ENTRY,
         bases: FxHashMap::default(),
         params: Vec::new(),
-        origins: Origins::new(f),
+        origins: Origins::new(f, &facts),
+        facts,
         allocs: FxHashMap::default(),
         atomics,
         shared: 0,
