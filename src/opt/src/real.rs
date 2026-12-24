@@ -10,6 +10,8 @@ rules! {
     /// Sums, products, functions and comparisons.
     pub static REAL: f;
 
+    let square(x) = x *reassoc.nnan x;
+
     // Neutral operands.
     x + -0.0 => x;
     x - 0.0 => x;
@@ -42,6 +44,8 @@ rules! {
         -(x o C) => x o -C;
         fabs(x) o fabs(y) => fabs(x o y);
     }
+
+    fabs(x) * fabs(x) => x * x;
 
     // A sum of equal values.
     x + x => x * 2.0;
@@ -131,6 +135,7 @@ rules! {
     fma(-x, -y, z) => fma(x, y, z);
     fma(-x, C, z) => fma(x, -C, z);
     fma.nnan.nsz(x, 0.0, z) => z;
+    fma.reassoc.nsz(x, C, x) => x * (C + 1.0);
 
     // Regrouping of constants.
     under reassoc {
@@ -189,7 +194,6 @@ rules! {
         exp2(log2(x)) => x;
         log(x) + log(y) => log(x * y);
         log(x) - log(y) => log(x / y);
-        sin(x) * sin(x) + cos(x) * cos(x) => 1.0;
     }
 
     // Powers.
@@ -203,6 +207,7 @@ rules! {
     pow(2.0, x) => exp2(x);
 
     // Trigonometric and hyperbolic functions.
+    square(sin.afn.nnan(x)) +reassoc.nnan square(cos.afn.nnan(x)) => 1.0;
     cos(-x) => cos(x);
     cos(fabs(x)) => cos(x);
     sin(-x) => -sin(x);

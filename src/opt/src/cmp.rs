@@ -25,6 +25,9 @@ rules! {
     x != 0 if |x| == 1 => x;
     x != y if |x| == 1 => x ^ y;
     x == y if |x| == 1 => !(x ^ y);
+    x <s 0 if |x| == 1 => x;
+    0 <=s x if |x| == 1 => !x;
+    -1 <s x if |x| == 1 => !x;
 
     // The limits of the type.
     x <= 0 => x == 0;
@@ -66,6 +69,9 @@ rules! {
         x <<nuw C e 0 => x e 0;
         bitrev(x) e bitrev(y) => x e y;
 
+        bitrev(x) e C => x e bitrev(C);
+        x %s C e 0 if pow2(C) => x & C - 1 e 0;
+
         // Counts and limits that are zero.
         popcnt(x) e 0 => x e 0;
         max(x, y) e 0 => x | y e 0;
@@ -78,6 +84,13 @@ rules! {
         clz(x) e 0 => x o.s 0;
         x / y e 0 => x o y;
     }
+
+    sub_sat(x, y) == 0 => x <= y;
+    sub_sat(x, y) != 0 => y < x;
+
+    // Order of leading zeros is order of the numbers.
+    C < clz(x) if C < |x| => x < 1 << |x| - 1 - C;
+    clz(x) < C if 0 < C, C < |x| => -1 >> C < x;
 
     // One bit compared with zero or itself.
     for (e, not) in [(==, !=), (!=, ==)] {
@@ -111,14 +124,20 @@ rules! {
     }
 
     // Results that are never above or below an operand.
-    for low in [x & y, x >> y, x / y, x % y, min(x, y)] {
+    for low in [
+        x & y, x >> y, x / y, x % y, min(x, y), sub_sat(x, y), mulhi(x, y), popcnt(x),
+    ] {
         low <= x => 1;
         x < low => 0;
+        max(x, low) => x;
+        sub_sat(low, x) => 0;
     }
 
-    for high in [x | y, max(x, y)] {
+    for high in [x | y, max(x, y), add_sat(x, y)] {
         x <= high => 1;
         high < x => 0;
+        min(x, high) => x;
+        sub_sat(x, high) => 0;
     }
 
     min.s(x, y) <=s x => 1;

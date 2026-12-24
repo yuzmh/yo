@@ -12,6 +12,8 @@ rules! {
     0 ? x : y => y;
     c ? x : x => x;
     !c ? x : y => c ? y : x;
+    c ? c : x => c ? 1 : x;
+    c ? x : c => c ? x : 0;
 
     // Between Booleans, a choice is logic. The other operand is only evaluated where
     // it is chosen, so it must be free of poison, which loads and comparisons are.
@@ -54,7 +56,6 @@ rules! {
 
             // Absorption, and limits that exclude each other.
             min(x, min(x, y)) => min(x, y);
-            min(x, max(x, y)) => x;
             min(max(x, C), D) if D o C => D;
 
             // Common operands and complements move out.
@@ -64,6 +65,10 @@ rules! {
 
         min.s(x, y) + max.s(x, y) => x +us y;
     }
+
+    // The same without sign is among the comparisons.
+    min.s(x, max.s(x, y)) => x;
+    max.s(x, min.s(x, y)) => x;
 
     // Order without sign, where both signs are known.
     for min in [min, max] {
@@ -86,6 +91,8 @@ rules! {
     sub_sat(x, y) if y <= x => x - y;
     sub_sat(x, y) if x <= y => 0;
     add_sat(x, y) if x <= ~y => x + y;
+    ~x < y ? -1 : x + y => add_sat(x, y);
+    C < x ? -1 : x + D if C == ~D => add_sat(x, D);
 
     // Constants of saturated sums gather at the end.
     add_sat(add_sat(x, C), D) => add_sat(x, add_sat(C, D));

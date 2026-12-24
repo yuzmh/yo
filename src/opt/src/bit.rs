@@ -69,13 +69,14 @@ rules! {
     x & y | ~x & z => (y ^ z) & x ^ z;
 
     // Masks move inwards, or make a part vanish.
+    (x | y) & z if y & z == 0 => x & z;
     (x | C) & D => x & D | C & D;
     (x & C) | D if C | D == -1 => x | D;
     (x ^ C) & D if C & D == 0 => x & D;
 
     // Masks that known bits decide.
     x & y if x | ~y == -1 => y;
-    x | C if ~x & C == 0 => x;
+    x | y if ~x & y == 0 => x;
 
     // The lower bits of sums and products.
     (x + C) & D if clz(D) != 0, C & (1 << |x| - clz(D)) - 1 == 0 => x & D;
@@ -141,6 +142,8 @@ rules! {
 
     // Rotations.
     x << C | y >> D if C != 0, C < |x|, D == |x| - C => fshl(x, y, C);
+    x << z | y >> C - z if C == |x| => fshl(x, y, z);
+    x << (z & C) | x >> (-z & C) if C == |x| - 1, popcnt(|x|) == 1 => fshl(x, x, z);
     fshl(x, y, 0) => x;
 
     let turn(x, n) = fshl(x, x, n);

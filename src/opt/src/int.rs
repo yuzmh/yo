@@ -25,8 +25,11 @@ rules! {
     }
 
     x %s -1 => 0;
+    x /s -1 => -nsw x;
     mulhi.u(x, 1) => 0;
     mulhi.s(x, 1) if 1 < |x| => x >>s |x| - 1;
+    mulhi.s(x, y) if |x| == 1 => 0;
+    mulhi.s(x, 0) => 0;
 
     // Arithmetic of Booleans is logic.
     x + y if |root| == 1 => x ^ y;
@@ -108,6 +111,7 @@ rules! {
     x * C if pow2(C - 1), 2 < C => (x <<u ctz(C - 1)) +u x;
     x * C if pow2(C + 1), 2 < C => (x << ctz(C + 1)) - x;
     (1 << x) * y => y <<us x;
+    mulhi(x, C) if pow2(C), 1 < C => x >> |x| - ctz(C);
 
     // Quotients and remainders by powers of two.
     x / C if pow2(C) => x >> ctz(C);
@@ -120,6 +124,7 @@ rules! {
     x / y if x < y => 0;
     x % y if x < y => x;
     x / C if C <s 0, 1 < |x| => x < C ? 0 : 1;
+    x % C if C <s 0, 1 < |x| => x < C ? x : x - C;
 
     // Quotients of quotients.
     x / C / D if C != 0, D != 0, mulhi(C, D) == 0 => x / (C * D);
