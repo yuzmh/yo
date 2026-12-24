@@ -1,8 +1,8 @@
 //! Facts about all values of a kernel.
 
-use yo_yl::{Blk, Class, Func, Inst, Op, ParamKind, Val};
+use yo_yl::{Blk, Class, Func, Inst, Op, ParamKind, Scalar, Val};
 
-use crate::Fact;
+use crate::{Fact, Real};
 
 /// A fact for each value, computed in one pass over the program.
 #[derive(Clone, Debug)]
@@ -11,14 +11,17 @@ pub struct Facts(Vec<Fact>);
 impl Facts {
     /// Returns what is known without running the kernel.
     pub fn new(f: &Func) -> Self {
-        let mut out = Self(Vec::with_capacity(f.len()));
-        for v in (0..f.len() as u32).map(Val) {
-            let inst = f.inst(v);
-            out.0.push(match inst.op {
+        // Constants and parameters stand in no block, so `block` does not see them.
+        let first = (0..f.len() as u32).map(|v| {
+            let inst = f.inst(Val(v));
+
+            match inst.op {
                 Op::Const | Op::Param => leaf(f, inst),
                 _ => Fact::any(inst.ty.elem()),
-            });
-        }
+            }
+        });
+
+        let mut out = Self(first.collect());
         out.block(f, Blk::ENTRY);
 
         out
@@ -29,70 +32,93 @@ impl Facts {
         &self.0[v.idx()]
     }
 
+    /// Finds the facts of a block and of the blocks inside.
     fn block(&mut self, f: &Func, b: Blk) {
         for &v in &f.block(b).insts {
             let inst = f.inst(v);
+
             match inst.op {
-                Op::Loop => {
-                    let args = f.args(v);
-                    let counter = counter([0, 1, 2].map(|k| self.0[args[k].idx()]));
-                    let init = args[3..].iter().map(|a| self.0[a.idx()]).collect();
-                    self.carry(f, v, 0, Some(counter), init);
-                }
-                Op::Repeat => {
-                    let init = f.args(v).iter().map(|a| self.0[a.idx()]).collect();
-                    self.carry(f, v, 1, None, init);
-                }
+                Op::Loop | Op::Repeat => self.cycle(f, v),
+
                 Op::If => {
                     let [then, other] = inst.arms();
                     self.block(f, then);
                     self.block(f, other);
-                    let ends = [then, other].map(|b| f.terminator(b).expect("verified"));
-                    for (k, r) in f.results(v).enumerate() {
-                        let [a, b] = ends.map(|e| self.0[f.args(e)[k].idx()]);
-                        self.0[r.idx()] = a.join(&b);
+
+                    let ends = yields(f, then).iter().zip(yields(f, other));
+
+                    for (r, (&a, &b)) in f.results(v).zip(ends) {
+                        self.0[r.idx()] = self.get(a).join(self.get(b));
                     }
                 }
+
                 _ => self.0[v.idx()] = Self::of(f, inst, |a| self.0[a.idx()]),
             }
         }
     }
 
     /// Finds what stays true of the carried values of a loop.
-    fn carry(&mut self, f: &Func, v: Val, skip: usize, counter: Option<Fact>, init: Vec<Fact>) {
-        let body = f.inst(v).body();
-        let mut state = init;
-        // Assume that the first values describe all of them. Where the body proves
-        // that wrong, give up on the value, and try again.
-        for round in 0..3 {
-            let mut params = f.block(body).params();
-            if let Some(counter) = counter {
-                let p = params.next().expect("a loop has a counter");
-                self.0[p.idx()] = counter;
-            }
-            for (p, s) in params.zip(&state) {
+    ///
+    /// Assumes that the first values describe all of them. Where the body proves
+    /// that wrong, it gives up on the value, and tries again.
+    fn cycle(&mut self, f: &Func, v: Val) {
+        let inst = f.inst(v);
+        let body = inst.body();
+
+        // Parameters are the counter, if there is one, and then the carried values.
+        let mut params = f.block(body).params();
+        let mut init = f.args(v);
+        let mut next = yields(f, body);
+
+        if inst.op == Op::Loop {
+            let (lo, hi) = (self.get(init[0]), self.get(init[1]));
+            let count = params.next().expect("a loop has a counter");
+
+            // The body runs only if the counter is below the end.
+            let max = hi.smax.saturating_sub(1).max(lo.smin);
+
+            self.0[count.idx()] = Fact::srange(lo.elem, lo.smin, max);
+            init = &init[3..];
+        } else {
+            // The condition of a `Repeat` stands before the values.
+            next = &next[1..];
+        }
+
+        let params: Vec<Val> = params.collect();
+        let mut state: Vec<Fact> = init.iter().map(|&a| *self.get(a)).collect();
+        let mut first = true;
+        let mut stable = false;
+
+        // A round is right only if it changes nothing. Each one after the first
+        // gives up on a value or is the last, so this ends.
+        while !stable {
+            for (p, s) in params.iter().zip(&state) {
                 self.0[p.idx()] = *s;
             }
-            self.block(f, body);
 
-            let end = f.terminator(body).expect("verified");
-            let mut stable = true;
-            for (s, a) in state.iter_mut().zip(&f.args(end)[skip..]) {
-                let next = s.join(&self.0[a.idx()]);
-                if next != *s {
-                    stable = false;
-                    // The class of a number settles quickly, a range does not.
-                    *s = if round == 0 && next.elem.is_float() {
-                        next
-                    } else {
-                        Fact::any(s.elem)
-                    };
+            self.block(f, body);
+            stable = true;
+
+            for (s, &a) in state.iter_mut().zip(next) {
+                let both = s.join(self.get(a));
+
+                if both == *s {
+                    continue;
                 }
+
+                // The class of a number settles quickly, a range does not.
+                *s = if first && both.elem.is_float() {
+                    both
+                } else {
+                    Fact::any(s.elem)
+                };
+
+                stable = false;
             }
-            if stable {
-                break;
-            }
+
+            first = false;
         }
+
         for (r, s) in f.results(v).zip(state) {
             self.0[r.idx()] = s;
         }
@@ -103,69 +129,60 @@ impl Facts {
     pub fn of(f: &Func, inst: &Inst, get: impl Fn(Val) -> Fact) -> Fact {
         let elem = inst.ty.elem();
         let args = f.inst_args(inst);
+
         if inst.op.has(Class::ELEM) {
             let mut facts = [Fact::any(elem); 3];
+
             for (slot, &a) in facts.iter_mut().zip(args) {
                 *slot = get(a);
             }
+
             // Equal operands say more than equal facts.
-            if args.len() == 2 && args[0] == args[1] {
-                match inst.op {
-                    Op::Eq | Op::Ule | Op::Sle => return Fact::truth(Some(true)),
-                    Op::Ne | Op::Ult | Op::Slt | Op::FLt => return Fact::truth(Some(false)),
-                    Op::FEq | Op::FNe | Op::FLe if !facts[0].real.may(crate::Real::NAN) => {
-                        return Fact::truth(Some(inst.op != Op::FNe));
-                    }
-                    _ => {}
-                }
+            if let [a, b] = args
+                && a == b
+                && let Some(truth) = reflexive(inst.op, facts[0].real)
+            {
+                return Fact::truth(Some(truth));
             }
+
             return Fact::transfer(inst.op, inst.flags, elem, &facts[..args.len()]);
         }
 
         match inst.op {
             Op::Const | Op::Param => leaf(f, inst),
+
             Op::Splat | Op::Reshape | Op::Broadcast | Op::Permute | Op::Extract => get(args[0]),
             Op::Insert => get(args[0]).join(&get(args[1])),
-            Op::Iota => Fact::range(elem, 0, u64::from(f.count(inst.ty)) - 1),
+
+            // The target chooses the number of lanes.
+            Op::Iota if inst.ty.is_scalable() => Fact::any(elem),
+            Op::Iota => below(elem, f.count(inst.ty)),
+
             Op::GroupId => Fact::srange(elem, 0, i64::from(i32::MAX) - 1),
             Op::Grid => Fact::srange(elem, 1, i64::from(i32::MAX)),
-            Op::LocalId => Fact::range(elem, 0, u64::from(f.threads) - 1),
-            Op::SubId => Fact::range(elem, 0, u64::from(f.threads / f.subgroup.max(1)).max(1) - 1),
-            Op::Reduce | Op::Scan | Op::SubReduce | Op::SubScan => match inst.monoid() {
-                Op::And | Op::Or | Op::UMin | Op::UMax | Op::SMin | Op::SMax => {
-                    // The result is one of the elements, or has their common bits.
-                    let from = get(args[0]);
-                    if matches!(inst.monoid(), Op::And | Op::Or) {
-                        Fact::bits(elem, from.zero, from.one)
-                    } else {
-                        from
-                    }
-                }
-                op => {
-                    let from = get(args[0]);
-                    let mut out = Fact::any(elem);
-                    if elem.is_float() {
-                        out.real = crate::Real::transfer(op, &[from.real, from.real]);
-                        out.real = out.real.join(from.real);
-                    }
-                    out
-                }
-            },
+            Op::LocalId => below(elem, f.threads),
+            Op::SubId => below(elem, (f.threads / f.subgroup.max(1)).max(1)),
+
+            Op::Reduce | Op::Scan | Op::SubReduce | Op::SubScan => {
+                combined(inst.monoid(), get(args[0]))
+            }
+
             _ => Fact::any(elem),
         }
     }
 }
 
-/// Returns what is known about the counter of a loop with the given bounds.
-fn counter([lo, hi, _]: [Fact; 3]) -> Fact {
-    // The body runs only if the counter is below the end.
-    let max = hi.smax.saturating_sub(1).max(lo.smin);
+/// Returns the values that the block of a loop or condition gives.
+pub(crate) fn yields(f: &Func, b: Blk) -> &[Val] {
+    let end = f.terminator(b).expect("verified");
 
-    Fact::srange(lo.elem, lo.smin, max)
+    f.args(end)
 }
 
+/// Returns what is known about a constant or a parameter.
 fn leaf(f: &Func, inst: &Inst) -> Fact {
     let elem = inst.ty.elem();
+
     if let Some(bits) = inst.bits() {
         return Fact::exact(elem, bits);
     }
@@ -178,48 +195,105 @@ fn leaf(f: &Func, inst: &Inst) -> Fact {
     }
 }
 
+/// Returns that an index is less than `count`, which is not zero.
+fn below(elem: Scalar, count: u32) -> Fact {
+    Fact::range(elem, 0, u64::from(count) - 1)
+}
+
+/// Compares a value with itself, if `op` is a comparison. `real` has its classes.
+fn reflexive(op: Op, real: Real) -> Option<bool> {
+    match op {
+        Op::Eq | Op::Ule | Op::Sle => Some(true),
+        Op::Ne | Op::Ult | Op::Slt | Op::FLt => Some(false),
+        Op::FEq | Op::FLe if !real.may(Real::NAN) => Some(true),
+        Op::FNe if !real.may(Real::NAN) => Some(false),
+        _ => None,
+    }
+}
+
+/// Returns what is known after `op` combined any number of elements in some order,
+/// where `from` holds for each.
+fn combined(op: Op, from: Fact) -> Fact {
+    let elem = from.elem;
+
+    match op {
+        // The result has the bits that the elements have in common.
+        Op::And | Op::Or => Fact::bits(elem, from.zero, from.one),
+
+        // The result is one of the elements.
+        Op::UMin | Op::UMax | Op::SMin | Op::SMax => from,
+
+        _ if elem.is_float() => {
+            let mut out = Fact::any(elem);
+            out.real = from.real;
+
+            // Results become operands: `inf - inf` needs two overflows first.
+            loop {
+                let next = out.real.join(Real::transfer(op, out.real, out.real));
+
+                if next == out.real {
+                    return out;
+                }
+
+                out.real = next;
+            }
+        }
+
+        _ => Fact::any(elem),
+    }
+}
+
 /// Returns what a true or false condition tells about a value that it compares.
 /// The result is the value and what else is known about it.
 pub fn refine(f: &Func, cond: Val, truth: bool, get: impl Fn(Val) -> Fact) -> Vec<(Val, Fact)> {
     let mut out = Vec::new();
     let mut work = vec![(cond, truth)];
+
     while let Some((cond, truth)) = work.pop() {
-        let inst = f.inst(cond);
+        let op = f.inst(cond).op;
         let args = f.args(cond);
-        match inst.op {
+
+        match op {
             // Both sides of a true `and` hold, both of a false `or` do not.
             Op::And if truth => work.extend(args.iter().map(|&a| (a, true))),
             Op::Or if !truth => work.extend(args.iter().map(|&a| (a, false))),
-            Op::Eq | Op::Ne if truth == (inst.op == Op::Eq) => {
+
+            Op::Eq | Op::Ne if truth == (op == Op::Eq) => {
                 out.push((args[0], get(args[1])));
                 out.push((args[1], get(args[0])));
             }
+
             Op::Ult | Op::Ule | Op::Slt | Op::Sle => {
-                let signed = matches!(inst.op, Op::Slt | Op::Sle);
-                let strict = matches!(inst.op, Op::Ult | Op::Slt) == truth;
-                // The least and the greatest of the two operands.
-                let (l, g) = if truth {
+                // A false comparison is a true one of the exchanged operands.
+                let (low, high) = if truth {
                     (args[0], args[1])
                 } else {
                     (args[1], args[0])
                 };
-                let (fl, fg) = (get(l), get(g));
-                let one = u64::from(strict);
-                if signed {
-                    let top = fg.smax.saturating_sub(one as i64);
-                    let low = fl.smin.saturating_add(one as i64);
-                    out.push((l, Fact::srange(fl.elem, i64::MIN, top)));
-                    out.push((g, Fact::srange(fl.elem, low, i64::MAX)));
+                let (l, h) = (get(low), get(high));
+
+                // How far the operands are apart at least.
+                let gap = matches!(op, Op::Ult | Op::Slt) == truth;
+
+                if matches!(op, Op::Slt | Op::Sle) {
+                    let max = h.smax.saturating_sub(i64::from(gap));
+                    let min = l.smin.saturating_add(i64::from(gap));
+
+                    out.push((low, Fact::srange(l.elem, i64::MIN, max)));
+                    out.push((high, Fact::srange(l.elem, min, i64::MAX)));
                 } else {
-                    let top = fg.max.saturating_sub(one);
-                    let low = fl.min.saturating_add(one);
-                    out.push((l, Fact::range(fl.elem, 0, top)));
-                    out.push((g, Fact::range(fl.elem, low, u64::MAX)));
+                    let max = h.max.saturating_sub(u64::from(gap));
+                    let min = l.min.saturating_add(u64::from(gap));
+
+                    out.push((low, Fact::range(l.elem, 0, max)));
+                    out.push((high, Fact::range(l.elem, min, u64::MAX)));
                 }
             }
+
             _ => {}
         }
     }
+
     out.retain(|(v, fact)| f.inst(*v).op != Op::Const && !fact.is_empty());
 
     out
@@ -228,20 +302,18 @@ pub fn refine(f: &Func, cond: Val, truth: bool, get: impl Fn(Val) -> Fact) -> Ve
 /// Returns how often the body of a counted loop runs, if that is known.
 pub fn trips(f: &Func, v: Val) -> Option<u64> {
     let args = f.args(v);
-    let elem = f.ty(args[0]).elem();
-    let at = |k: usize| {
-        let shift = 64 - elem.bits();
-        f.bits(args[k]).map(|b| (b as i64) << shift >> shift)
-    };
-    let (lo, hi, step) = (at(0)?, at(1)?, at(2)?);
+    let shift = 64 - f.ty(args[0]).elem().bits();
+
+    let bound = |k: usize| f.bits(args[k]).map(|b| (b as i64) << shift >> shift);
+    let (lo, hi, step) = (bound(0)?, bound(1)?, bound(2)?);
+
     if step <= 0 {
         return None;
     }
 
-    Some(
-        hi.saturating_sub(lo)
-            .max(0)
-            .unsigned_abs()
-            .div_ceil(step as u64),
-    )
+    if hi <= lo {
+        return Some(0);
+    }
+
+    Some(hi.abs_diff(lo).div_ceil(step as u64))
 }

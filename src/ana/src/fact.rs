@@ -12,18 +12,25 @@ use crate::Real;
 pub struct Fact {
     /// The type of the element.
     pub elem: Scalar,
+
     /// The classes of a floating-point number.
     pub real: Real,
+
     /// Bits that are certainly zero.
     pub zero: u64,
+
     /// Bits that are certainly one.
     pub one: u64,
+
     /// The least value without sign.
     pub min: u64,
+
     /// The greatest value without sign.
     pub max: u64,
+
     /// The least value with sign.
     pub smin: i64,
+
     /// The greatest value with sign.
     pub smax: i64,
 }
@@ -32,6 +39,7 @@ impl Fact {
     /// Returns that nothing is known.
     pub fn any(elem: Scalar) -> Self {
         let mask = elem.mask();
+
         Self {
             elem,
             real: Real::ANY,
@@ -48,14 +56,19 @@ impl Fact {
     pub fn exact(elem: Scalar, bits: u64) -> Self {
         let bits = bits & elem.mask();
         let mut out = Self::any(elem);
+
         if elem.is_float() {
             out.real = Real::of(elem, bits);
             return out;
         }
-        out.zero = !bits & elem.mask();
-        out.one = bits;
 
-        out.tighten()
+        // Every part is known, so there is nothing to tighten.
+        (out.zero, out.one) = (!bits & elem.mask(), bits);
+        (out.min, out.max) = (bits, bits);
+        out.smin = out.extend(bits);
+        out.smax = out.smin;
+
+        out
     }
 
     /// Returns that a Boolean has a value, if there is one.
@@ -100,61 +113,16 @@ impl Fact {
         self.min > self.max || self.smin > self.smax || self.zero & self.one != 0
     }
 
-    /// Returns whether an integer is certainly not negative.
-    pub fn is_nonneg(&self) -> bool {
-        self.smin >= 0
-    }
-
-    /// Returns the number of trailing bits that are zero.
-    pub fn trailing(&self) -> u32 {
-        self.zero.trailing_ones().min(self.elem.bits())
-    }
-
-    /// Returns the sign bit of the type.
-    pub(crate) fn sign(&self) -> u64 {
-        1 << (self.elem.bits() - 1)
-    }
-
-    /// Derives each part from the others.
-    pub(crate) fn tighten(mut self) -> Self {
-        if !self.elem.is_int() || self.is_empty() {
-            return self;
-        }
-        let mask = self.elem.mask();
-        let sign = self.sign();
-        // Two rounds settle everything that one part tells the others.
-        for _ in 0..2 {
-            self.min = self.min.max(self.one);
-            self.max = self.max.min(!self.zero & mask);
-
-            // If the sign is known, both orders agree.
-            if self.min & sign == self.max & sign {
-                self.smin = self.smin.max(self.extend(self.min));
-                self.smax = self.smax.min(self.extend(self.max));
-            }
-            if (self.smin < 0) == (self.smax < 0) {
-                self.min = self.min.max(self.smin as u64 & mask);
-                self.max = self.max.min(self.smax as u64 & mask);
-            }
-            if self.is_empty() {
-                return self;
-            }
-
-            // The bits above the first difference of the bounds are common.
-            let same = match self.min ^ self.max {
-                0 => mask,
-                d => !(u64::MAX >> d.leading_zeros()) & mask,
-            };
-            self.one |= self.min & same;
-            self.zero |= !self.min & same;
+    /// Returns whether a value agrees with this.
+    pub fn admits(&self, bits: u64) -> bool {
+        if self.elem.is_float() {
+            return self.real.join(Real::of(self.elem, bits)) == self.real;
         }
 
-        self
-    }
-
-    pub(crate) fn extend(&self, bits: u64) -> i64 {
-        let shift = 64 - self.elem.bits();
-        (bits as i64) << shift >> shift
+        bits & self.zero == 0
+            && !bits & self.one == 0
+            && (self.min..=self.max).contains(&bits)
+            && (self.smin..=self.smax).contains(&self.extend(bits))
     }
 
     /// Returns what holds in either case.
@@ -189,16 +157,62 @@ impl Fact {
         if out.is_empty() { *self } else { out.tighten() }
     }
 
-    /// Returns whether a value agrees with this.
-    pub fn admits(&self, bits: u64) -> bool {
-        if self.elem.is_float() {
-            return self.real.join(Real::of(self.elem, bits)) == self.real;
-        }
-        let s = self.extend(bits);
+    /// Returns whether an integer is certainly not negative.
+    pub(crate) fn is_nonneg(&self) -> bool {
+        self.smin >= 0
+    }
 
-        bits & self.zero == 0
-            && !bits & self.one == 0
-            && (self.min..=self.max).contains(&bits)
-            && (self.smin..=self.smax).contains(&s)
+    /// Returns how many of the lowest bits are certainly zero.
+    pub fn trailing(&self) -> u32 {
+        self.zero.trailing_ones().min(self.elem.bits())
+    }
+
+    /// Returns the value with sign that has the given bits.
+    fn extend(&self, bits: u64) -> i64 {
+        let shift = 64 - self.elem.bits();
+
+        (bits as i64) << shift >> shift
+    }
+
+    /// Derives each part from the others.
+    pub(crate) fn tighten(mut self) -> Self {
+        if !self.elem.is_int() || self.is_empty() {
+            return self;
+        }
+
+        let mask = self.elem.mask();
+        let sign = 1 << (self.elem.bits() - 1);
+
+        // Two rounds settle everything that one part tells the others.
+        for _ in 0..2 {
+            self.min = self.min.max(self.one);
+            self.max = self.max.min(!self.zero & mask);
+
+            // If the sign is known, both orders agree.
+            if self.min & sign == self.max & sign {
+                self.smin = self.smin.max(self.extend(self.min));
+                self.smax = self.smax.min(self.extend(self.max));
+            }
+
+            if (self.smin < 0) == (self.smax < 0) {
+                self.min = self.min.max(self.smin as u64 & mask);
+                self.max = self.max.min(self.smax as u64 & mask);
+            }
+
+            if self.is_empty() {
+                return self;
+            }
+
+            // The bits above the first difference of the bounds are common.
+            let same = match self.min ^ self.max {
+                0 => mask,
+                d => !(u64::MAX >> d.leading_zeros()) & mask,
+            };
+
+            self.one |= self.min & same;
+            self.zero |= !self.min & same;
+        }
+
+        self
     }
 }
