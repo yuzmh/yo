@@ -60,12 +60,12 @@ impl Scalar {
     }
 
     /// Returns the code of the type, which fits [`Inst::sub`](crate::Inst::sub).
-    pub(crate) const fn code(self) -> u8 {
+    pub const fn code(self) -> u8 {
         self.0
     }
 
     /// Returns the type with a code that [`code`](Self::code) gave.
-    pub(crate) const fn from_code(code: u8) -> Self {
+    pub const fn from_code(code: u8) -> Self {
         Self(code)
     }
 

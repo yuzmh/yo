@@ -129,7 +129,33 @@ pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
     };
     pass.block(Blk::ENTRY)?;
 
-    Ok(pass.b.finish())
+    let out = pass.b.finish();
+    let bytes = shared_bytes(&out);
+
+    if bytes > u64::from(caps.shared_bytes) {
+        return Err(unsupported(format!(
+            "a group needs {bytes} bytes of shared memory, and the device has {}",
+            caps.shared_bytes
+        )));
+    }
+
+    Ok(out)
+}
+
+/// Returns how much memory each group shares.
+fn shared_bytes(f: &Func) -> u64 {
+    let mut out = 0;
+
+    f.walk(Blk::ENTRY, &mut |v| {
+        let inst = f.inst(v);
+
+        if inst.op == Op::Alloc && inst.ty.elem().space() == Some(Space::Shared) {
+            let bytes = Scalar::from_code(inst.sub).bits().div_ceil(8);
+            out += u64::from(bytes) * u64::from(inst.imm());
+        }
+    });
+
+    out
 }
 
 /// Returns the instructions that read each value.
@@ -190,6 +216,11 @@ impl Tiles<'_> {
         // More operands take the place of the immediate.
         if args.len() <= 2 {
             new = new.with_imm(inst.imm());
+        }
+
+        // What belonged to the only thread now belongs to all threads of the group.
+        if inst.op == Op::Alloc && self.plan.threads > 1 {
+            new.ty = Ty::scalar(Scalar::ptr(Space::Shared));
         }
 
         let writes = inst.op.has(Class::WRITE) && !matches!(inst.op, Op::Barrier | Op::Assume);

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use yo_device::{Caps, Kind};
 use yo_opt::{distribute, simplify};
 use yo_yl::{
-    Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar, Ty,
-    Val, eval, verify,
+    Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
+    Space, Ty, Val, eval, verify,
 };
 
 fn cpu(bits: u32) -> Caps {
@@ -32,6 +32,7 @@ fn gpu(subgroup: u32, threads: u32) -> Caps {
         kind: Kind::Gpu,
         max_threads: threads,
         subgroups: (subgroup, subgroup),
+        shared_bytes: 1 << 16,
         ..cpu(32)
     }
 }
@@ -573,6 +574,54 @@ fn one_thread_writes_for_the_group() {
         let g = distribute(&f, &caps).unwrap();
         assert_eq!(run_group(&g, 8), want, "{g}");
     }
+}
+
+#[test]
+fn memory_of_the_kernel_belongs_to_the_group() {
+    let mut b = Builder::new("scratch");
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::ReadWrite));
+
+    let t = b.tile(Scalar::I32, &[8]);
+    let i = b.group_id(0);
+    let size = b.int(Ty::I32, 8);
+    let start = b.binary(Op::Mul, i, size);
+    let base = b.splat(start, t);
+    let lane = b.iota(t);
+    let at = b.binary(Op::Add, base, lane);
+
+    // One thread writes the first element, and all write the others.
+    let scratch = b.alloc(Space::Private, Scalar::I32, 16);
+    let (zero, eight) = (b.int(Ty::I32, 0), b.int(t, 8));
+    b.store(scratch, zero, start);
+
+    let elems = b.load(t, x, at);
+    let upper = b.binary(Op::Add, lane, eight);
+    b.store(scratch, upper, elems);
+
+    // Every thread reads what others wrote.
+    let last = b.int(t, 15);
+    let back = b.binary(Op::Sub, last, lane);
+    let turned = b.load(t, scratch, back);
+    let first = b.load(Ty::I32, scratch, zero);
+    let first = b.splat(first, t);
+    let out = b.binary(Op::Add, turned, first);
+    b.store(y, at, out);
+
+    let f = b.finish();
+    let want = run(&f, 8);
+
+    for caps in [gpu(4, 256), gpu(32, 256)] {
+        let g = distribute(&f, &caps).unwrap();
+        assert_eq!(run_group(&g, 8), want, "{g}");
+    }
+
+    let small = Caps {
+        shared_bytes: 32,
+        ..gpu(4, 256)
+    };
+    let error = distribute(&f, &small).unwrap_err();
+    assert!(error.0.contains("64 bytes of shared memory"), "{error}");
 }
 
 #[test]
