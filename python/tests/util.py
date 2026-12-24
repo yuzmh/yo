@@ -5,8 +5,8 @@ from contextlib import contextmanager
 
 import numpy as np
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 #: Every test runs with and without the optimizer, so that it checks both.
 NAME = os.environ.get("YO_DEVICE", "ref")

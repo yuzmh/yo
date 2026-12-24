@@ -12,7 +12,7 @@ pub const ALIGN: u64 = 64;
 
 /// What the annotation of a parameter says. `yl.ptr`, `yl.scalar` and `yl.const` make
 /// one.
-#[pyclass(frozen, module = "yo.lang", from_py_object)]
+#[pyclass(frozen, module = "yothon.lang", from_py_object)]
 #[derive(Clone, Debug)]
 pub enum Contract {
     /// An array, with the types that it may have, or none for all.

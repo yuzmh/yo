@@ -5,8 +5,8 @@ annotations that say what each argument is. Its body describes the work of one
 group. A *group* is one point of the grid; the launch runs one group for each point.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

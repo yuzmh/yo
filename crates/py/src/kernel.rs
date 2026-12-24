@@ -100,7 +100,7 @@ struct Cache {
 /// `add[4](a, b, y, B=256)` runs it for a grid of 4 groups, and `add[4, 2]` for one
 /// with two axes. A call without a grid, from the body of another kernel, puts the
 /// body there.
-#[pyclass(frozen, dict, weakref, module = "yo.lang")]
+#[pyclass(frozen, dict, weakref, module = "yothon.lang")]
 pub struct Kernel {
     name: String,
     /// The file and line of the function.
@@ -131,7 +131,7 @@ pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<P
     };
 
     let Some(func) = func else {
-        let this = py.import("yo.lang")?.getattr("kernel")?;
+        let this = py.import("yothon.lang")?.getattr("kernel")?;
         let options = PyDict::new(py);
         options.set_item("math", math)?;
         let partial = py.import("functools")?.getattr("partial")?;
@@ -224,7 +224,7 @@ impl Kernel {
         }
 
         let new = py
-            .import("yo.flow")?
+            .import("yothon.flow")?
             .call_method1("rewrite", (&self.func,))?;
 
         Ok(self.rewritten.get_or_init(|| new.unbind()))
@@ -545,7 +545,7 @@ impl Kernel {
 
         let array = v.cast::<Array>().map_err(|_| {
             let kind = v.get_type();
-            wrong(format!("`{}` takes a yo.Array, not {kind}", param.name))
+            wrong(format!("`{}` takes a yothon.Array, not {kind}", param.name))
         })?;
         let array = array.get();
 
@@ -949,7 +949,7 @@ impl Kernel {
 }
 
 /// A kernel with a grid.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Launcher {
     kernel: Py<Kernel>,
     grid: [u32; 3],

@@ -7,8 +7,8 @@ import tempfile
 import numpy as np
 from util import DEVICES, data, raises
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 #: Shapes with all that is special: no axis, no element, one, and tiles that end early.
 SHAPES = [(), (0,), (3, 0, 2), (1,), (7,), (1030,), (3, 5), (40, 33), (2, 3, 4), (5, 1, 300)]
@@ -295,7 +295,7 @@ def test_positions():
         x[[0, 2]] = 9
         same(a, x)
 
-    with raises(IndexError, "yo.where"):
+    with raises(IndexError, "yothon.where"):
         a[a > 0]
 
 
@@ -407,7 +407,7 @@ def test_numbers_text_and_files():
         assert dev.array([[7]]).item() == 7 and float(dev.array(1.5)) == 1.5
         with raises(ValueError, "one"):
             bool(dev.ones(2))
-        assert repr(dev.array([[1, 2], [3, 40]])).startswith("yo.Array([[ 1,  2],\n          [ 3, 40]], dtype=i32")
+        assert repr(dev.array([[1, 2], [3, 40]])).startswith("yothon.Array([[ 1,  2],\n              [ 3, 40]], dtype=i32")
         text = repr(dev.arange(1_000_000))
         assert "[     0,      1,      2, ..., 999997" in text
 

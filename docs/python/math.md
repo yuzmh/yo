@@ -33,8 +33,8 @@ result loses digits, and from about 2^24 on it means nothing. Use `sinpi` when t
 angle is a multiple of pi, since it is exact for angles of any size.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

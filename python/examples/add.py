@@ -1,7 +1,7 @@
 """Adds two arrays, tile by tile."""
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

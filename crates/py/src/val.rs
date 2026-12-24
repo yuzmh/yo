@@ -16,7 +16,7 @@ use crate::{
 /// A value that a kernel computes: a scalar, a vector or a tile.
 ///
 /// Arithmetic on it adds instructions to the kernel that is being compiled.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Value {
     /// The number of the scope that made it.
     pub scope: u64,

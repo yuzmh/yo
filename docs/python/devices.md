@@ -3,7 +3,7 @@
 A *device* is where arrays live and where kernels run. You open one with `yo.device`:
 
 ```python
-import yo
+import yothon as yo
 
 ref = yo.device("ref")
 cpu = yo.device("cpu")

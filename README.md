@@ -5,8 +5,8 @@ optimizes it with rewrite rules, and compiles it with LLVM. The compiler and the
 runtime are in Rust, and work without Python too.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel
@@ -37,7 +37,7 @@ Yo needs Rust 1.95, LLVM 23 with its headers and `llvm-config`, and
 python -m venv .venv
 . .venv/bin/activate
 pip install "maturin[patchelf]" numpy
-maturin develop --release
+maturin develop --profile python
 ```
 
 If the first `llvm-config` in `PATH` belongs to another version, set

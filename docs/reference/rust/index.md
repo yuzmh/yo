@@ -23,6 +23,6 @@ The crates, in the order in which they depend on each other:
 | `yo-llvm` | [llvm](llvm.md) | `translate`, `ENTRY`, `scratch` |
 | `yo-cpu` | [cpu](cpu.md) | `Cpu` |
 | `yo` | [yo](yo.md) | `open`, `Device`, `Array`, `Kernel`, `Arg`, `Tensor`, `Tuner`, `Level` |
-| `yo-py` | [py](py.md) | the module `yo._yo` |
+| `yo-py` | [py](py.md) | the module `yothon._yo` |
 
 The guide to these crates is in the [Rust guide](../../rust/index.md).

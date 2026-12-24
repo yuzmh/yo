@@ -17,8 +17,8 @@ launch and nothing else:
 ```python
 import timeit
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

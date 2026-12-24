@@ -9,8 +9,8 @@ side. A *scalar* is one value. Vectors appear in three places:
 - `yl.load(ptr, i, lanes=k)` reads `k` consecutive elements.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

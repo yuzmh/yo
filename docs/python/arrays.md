@@ -18,8 +18,8 @@ the type.
 
 ```python
 import numpy as np
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 dev = yo.device("ref")
 assert dev.array([1, 2, 3]).dtype == yl.i32
@@ -130,8 +130,8 @@ from every point to every guess, picks the nearest one, and moves each guess to 
 mean of its points. Yo fuses each step into kernels, and no kernel is written by hand.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 dev = yo.device("cpu")
 

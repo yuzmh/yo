@@ -3,7 +3,7 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
-name = "yo"
+name = "yothon"
 description = "Fast kernels in Python"
 readme = "README.md"
 version = "0.1.0"
@@ -23,10 +23,12 @@ numpy = ["numpy"]
 
 [tool.maturin]
 manifest-path = "crates/py/Cargo.toml"
-module-name = "yo._yo"
+module-name = "yothon._yo"
 python-source = "python"
-profile = "release"
+profile = "python"
 editable-profile = "dev"
+# `maturin build --pgo` learns from the documentation which code matters.
+pgo-command = "python python/tests/train.py"
 include = [{ path = "LICENSE", format = "sdist" }]
 
 [tool.pytest.ini_options]

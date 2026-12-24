@@ -35,7 +35,7 @@ pub struct Variant {
 }
 
 /// A variant of a kernel, to look at.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Compiled {
     pub variant: Arc<Variant>,
     /// The names of the constants.
@@ -128,7 +128,7 @@ impl Compiled {
 }
 
 /// What the cache of a kernel did.
-#[pyclass(frozen, get_all, module = "yo.lang")]
+#[pyclass(frozen, get_all, module = "yothon.lang")]
 pub struct Stats {
     /// Launches that found their variant.
     pub hits: u64,

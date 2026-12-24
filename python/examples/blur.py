@@ -4,8 +4,8 @@
 inside of it as a whole run a version of the kernel without the checks.
 """
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

@@ -1,5 +1,17 @@
 [workspace]
 members = ["crates/*"]
+# All but `yo-py`, which only `maturin` builds, with the profile `python`.
+default-members = [
+    "crates/ana",
+    "crates/cpu",
+    "crates/device",
+    "crates/llvm",
+    "crates/mac",
+    "crates/opt",
+    "crates/rule",
+    "crates/yl",
+    "crates/yo",
+]
 resolver = "3"
 
 [workspace.package]
@@ -38,10 +50,19 @@ precedence = "allow"
 [profile.dev]
 opt-level = 1
 
+# Everything that makes code faster, whatever the build costs. A panic ends the process.
 [profile.release]
+opt-level = 3
 codegen-units = 1
-lto = "thin"
+lto = "fat"
+panic = "abort"
+strip = "symbols"
+
+# The Python module. A panic becomes an exception, and Python lives on.
+[profile.python]
+inherits = "release"
 panic = "unwind"
 
 [profile.bench]
 debug = "line-tables-only"
+strip = "none"

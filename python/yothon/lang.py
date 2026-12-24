@@ -1,7 +1,7 @@
 """The language of kernels. By convention it is imported as ``yl``.
 
-    import yo
-    import yo.lang as yl
+    import yothon as yo
+    import yothon.lang as yl
 
     @yl.kernel
     def add(a: yl.ptr(yl.f32), b: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
@@ -45,7 +45,7 @@ What the kernel has to ensure
     the width or more, and a wrong ``yl.assume``. The device "ref" reports most of them.
 """
 
-from yo._yo import (
+from yothon._yo import (
     Compiled,
     Contract,
     DType,
@@ -177,6 +177,6 @@ from yo._yo import (
     uniform,
     vector,
 )
-from yo.flow import func
+from yothon.flow import func
 
 __all__ = sorted(name for name in globals() if not name.startswith("_"))

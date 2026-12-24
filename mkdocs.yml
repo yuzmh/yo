@@ -65,8 +65,8 @@ nav:
           - Performance: python/performance.md
       - Reference:
           - reference/python/index.md
-          - yo: reference/python/yo.md
-          - yo.lang: reference/python/lang.md
+          - yothon: reference/python/yothon.md
+          - yothon.lang: reference/python/lang.md
   - Rust:
       - Guide:
           - rust/index.md
@@ -84,7 +84,7 @@ nav:
           - yo-device: reference/rust/device.md
           - yo-llvm: reference/rust/llvm.md
           - yo-cpu: reference/rust/cpu.md
-          - yo: reference/rust/yo.md
+          - yothon: reference/rust/yo.md
           - yo-py: reference/rust/py.md
   - Yolang:
       - yolang/index.md

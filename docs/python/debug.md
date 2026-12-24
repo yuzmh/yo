@@ -10,8 +10,8 @@ stops with an error at the first access out of bounds, an undefined result, or a
 division by zero. Write the first version on `ref`, with small arrays:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel
@@ -96,7 +96,7 @@ name in each message is the parameter that is wrong.
 | `no parameter `C``                                    | a keyword names no parameter                               |
 | `` `a` is given twice ``                              | a parameter is given positionally and by keyword           |
 | `takes 4 arguments, not 5`                            | too many positional arguments                              |
-| `` `b` takes a yo.Array ``                            | a NumPy array was given where an array of the device goes  |
+| `` `b` takes a yothon.Array ``                            | a NumPy array was given where an array of the device goes  |
 | `` `b` takes f32, not i32 ``                          | the array has the wrong type; convert it                   |
 | `` `b` is on another device ``                        | the array belongs to another device                        |
 | `` `b` was freed ``                                   | the array was freed with `free()`                          |

@@ -1,4 +1,4 @@
-"""Types of the native module. `yo` and `yo.lang` give its parts their public names."""
+"""Types of the native module. `yothon` and `yothon.lang` give its parts their public names."""
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from os import PathLike

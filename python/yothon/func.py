@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from yo._yo import Array, _concatenate, _stack
+from yothon._yo import Array, _concatenate, _stack
 
 
 def where(condition: Array, a: Any, b: Any) -> Array:

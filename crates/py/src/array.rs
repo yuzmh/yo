@@ -45,7 +45,7 @@ use crate::{
 /// takes the type of the array, but a float turns integers into f32, and an integer turns
 /// Booleans into i32. `/` and functions such as `exp` take integers as f32. Sums of
 /// integers have at least 32 bits.
-#[pyclass(frozen, weakref, module = "yo")]
+#[pyclass(frozen, weakref, module = "yothon")]
 pub struct Array {
     /// Nothing after `free`. An operation in place may replace it.
     tensor: Mutex<Option<Tensor>>,
@@ -335,7 +335,7 @@ impl Array {
 
         if array.dtype() == yo::DType::U1 {
             return Err(PyIndexError::new_err(
-                "how many elements a mask leaves depends on it: use yo.where, or assign to a[mask]",
+                "how many elements a mask leaves depends on it: use yothon.where, or assign to a[mask]",
             ));
         }
         if array.dtype().is_float() {
@@ -368,7 +368,7 @@ impl Array {
         };
         let Some(first) = first else {
             return Err(PyBufferError::new_err(format!(
-                "the host cannot see the memory of {}: use numpy(), or to(yo.device(\"cpu\"))",
+                "the host cannot see the memory of {}: use numpy(), or to(yothon.device(\"cpu\"))",
                 self.device.name()
             )));
         };
@@ -639,7 +639,7 @@ impl Array {
     }
 
     fn __repr__(&self, py: Python<'_>) -> String {
-        const START: &str = "yo.Array(";
+        const START: &str = "yothon.Array(";
 
         let text = match self.tensor() {
             Ok(tensor) => py.detach(|| tensor.text(START.len())),

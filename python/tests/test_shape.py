@@ -3,7 +3,7 @@
 import numpy as np
 from util import DEVICES, FLOATS, INTS, data, raises
 
-import yo.lang as yl
+import yothon.lang as yl
 
 SHAPE = (6, 10)
 

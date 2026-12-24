@@ -1,7 +1,7 @@
 """Multiplies matrices, with the size of the tiles found by measuring."""
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

@@ -1,4 +1,4 @@
-//! Functions of `yo.lang` for elements and lanes that have no operator: products of
+//! Functions of `yothon.lang` for elements and lanes that have no operator: products of
 //! parts, bits, random numbers, and functions of floats.
 
 use pyo3::{prelude::*, types::PyTuple};

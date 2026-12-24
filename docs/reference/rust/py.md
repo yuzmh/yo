@@ -1,6 +1,6 @@
 # yo-py
 
-The Python bindings. It builds the module `yo._yo`, which the package `yo` in `python/` imports.
+The Python bindings. It builds the module `yothon._yo`, which the package `yothon` in `python/` imports.
 
 - `Kernel` runs the Python function of a kernel to trace it. `Value` and `Pointer` are what the
   function gets; each operation adds to the trace of the thread.

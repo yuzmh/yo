@@ -9,8 +9,8 @@ use them without Python.
 A kernel is an ordinary Python function with annotated parameters:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

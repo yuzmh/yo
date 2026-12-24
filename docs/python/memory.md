@@ -4,8 +4,8 @@ An array parameter is a `Pointer` in the kernel. It is read and written with ind
 that count elements, not bytes:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

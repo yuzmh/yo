@@ -3,8 +3,8 @@
 import numpy as np
 from util import FLOATS, GROUPS, INTS, N, check, data, raises, two
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 SMALL = [yl.u1, yl.u2, yl.u4]
 

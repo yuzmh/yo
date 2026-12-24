@@ -4,9 +4,9 @@ import ast
 import inspect
 import pathlib
 
-import yo
-import yo.lang as yl
-from yo import _yo
+import yothon as yo
+import yothon.lang as yl
+from yothon import _yo
 
 STUB = pathlib.Path(yo.__file__).with_name("_yo.pyi")
 TREE = ast.parse(STUB.read_text())

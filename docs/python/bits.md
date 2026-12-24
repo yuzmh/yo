@@ -6,8 +6,8 @@ apply to scalars, vectors and tiles alike.
 ## Counting and moving bits
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

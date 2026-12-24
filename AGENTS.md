@@ -107,6 +107,12 @@ Before committing:
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
+## Builds
+
+- `release` is for Rust: fat LTO, and a panic ends the process. `python` is the same, but
+  a panic unwinds. Maturin takes it for wheels, and `yo-py` refuses to abort.
+- No `target-cpu=native`: it gained nothing, and wheels have to run on other machines.
+
 ## Measurements
 
 - One benchmark at a time: `flock /tmp/yo-bench.lock cargo bench ..`. Build first,

@@ -1,7 +1,7 @@
 """Counts primes with loops and conditions that depend on the data."""
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.func

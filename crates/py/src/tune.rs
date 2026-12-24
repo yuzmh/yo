@@ -1,4 +1,4 @@
-//! `yo.tune`, which hands kernels of Python to [`yo::Tuner`].
+//! `yothon.tune`, which hands kernels of Python to [`yo::Tuner`].
 
 use std::{cell::RefCell, fmt, sync::Arc};
 
@@ -24,8 +24,8 @@ impl fmt::Display for Choice {
     }
 }
 
-/// The result of `yo.tune`.
-#[pyclass(frozen, module = "yo")]
+/// The result of `yothon.tune`.
+#[pyclass(frozen, module = "yothon")]
 pub struct Tuned {
     /// The fastest constants by name.
     #[pyo3(get)]

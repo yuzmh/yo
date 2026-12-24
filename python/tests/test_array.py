@@ -8,8 +8,8 @@ import sys
 import numpy as np
 from util import DEVICES, FLOATS, INTS, data, numpy_type, raises
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 EVERY = [yl.u1, yl.u2, yl.u4, *INTS, *FLOATS, yl.bf16]
 
@@ -173,7 +173,7 @@ def test_types_as_objects():
 def test_numpy_is_optional():
     code = (
         "import sys; sys.modules['numpy'] = None\n"
-        "import yo, yo.lang as yl\n"
+        "import yothon as yo, yothon.lang as yl\n"
         "a = yo.device('ref').array([[1.5, 2], [3, 4]])\n"
         "assert a.tolist() == [[1.5, 2.0], [3.0, 4.0]]\n"
     )

@@ -6,8 +6,8 @@ so far, `yl.range(B)` gave a tile of `B` indices. A tile has a shape, given by
 once.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

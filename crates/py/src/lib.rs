@@ -1,7 +1,7 @@
 //! The Python interface of Yo.
 //!
-//! This is the module `yo._yo`. The package `yo` next to it, in `python/yo`, gives
-//! its parts their public names: `yo` has devices, arrays and tuning, and `yo.lang`
+//! This is the module `yothon._yo`. The package `yothon` next to it, in `python/yothon`, gives
+//! its parts their public names: `yothon` has devices, arrays and tuning, and `yothon.lang`
 //! the language of kernels.
 //!
 //! - A `Kernel` runs its Python function to compile it. The function gets `Value`s and
@@ -24,6 +24,9 @@ mod trace;
 mod tune;
 mod val;
 mod variant;
+
+#[cfg(panic = "abort")]
+compile_error!("a panic would end Python: build with the profile `python`, not with `release`");
 
 #[pyo3::pymodule]
 mod _yo {

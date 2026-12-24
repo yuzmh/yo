@@ -29,22 +29,34 @@ pip install "maturin[patchelf]" numpy
 maturin develop
 ```
 
-`maturin develop` builds the package in place, with the debug profile. The package
-`yo` in `python/` is the one that is imported, and the compiled module is
-`yo._yo`. For a fast build, which you want for benchmarks, run `maturin develop --release`.
+`maturin develop` builds the package `yothon` of the folder `python/` in place, quickly and
+with little optimization. The compiled module is `yothon._yo`. For benchmarks, build it with
+everything that makes it fast:
+
+```sh
+maturin develop --profile python
+```
+
+The profile `python` is `release`, but a panic of the Rust code becomes a Python exception
+and does not end the process. So `--release` is refused here.
 
 To build a wheel that you can install elsewhere, run:
 
 ```sh
-maturin build --release
-pip install target/wheels/yo-0.1.0-*.whl
+maturin build --pgo
+pip install target/wheels/yothon-0.1.0-*.whl
 ```
+
+With `--pgo`, maturin builds the module twice. The first one runs the examples of this
+documentation, and the second is optimized for what they did, which makes the optimizer of
+Yo about 15% faster. This needs `llvm-profdata` in `PATH`; leave `--pgo` out if you do not
+have it.
 
 Check the installation with a kernel on the reference device. It is slow, but it
 reports most mistakes:
 
 ```python
-import yo
+import yothon as yo
 
 dev = yo.device("ref")
 print(dev.name, dev.kind)
@@ -61,6 +73,19 @@ is the one to start with. From another Cargo project, depend on them by path:
 yo = { path = "../yo/crates/yo" }
 yo-yl = { path = "../yo/crates/yl" }
 ```
+
+Cargo takes profiles only from your own project. These are the settings that Yo uses for
+programs in Rust, where a panic ends the process:
+
+```toml
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+```
+
+They speed up the compiler of Yo and launches. The code of kernels comes from LLVM, and
+depends on the [level](python/devices.md#levels) alone.
 
 Kernels are built with `yo-yl`, which holds the builder and the types of Yolang.
 The build of `yo` pulls in LLVM and LLVR, so the sibling folder is needed here too.

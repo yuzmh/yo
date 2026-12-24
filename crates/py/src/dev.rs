@@ -74,10 +74,10 @@ pub fn device(py: Python<'_>, name: &str, level: &str) -> PyResult<Device> {
     Ok(Device(device))
 }
 
-/// A device that holds arrays and runs kernels. `yo.device` opens one.
+/// A device that holds arrays and runs kernels. `yothon.device` opens one.
 ///
 /// It stays open as long as it, one of its arrays or a kernel for it exists.
-#[pyclass(frozen, module = "yo")]
+#[pyclass(frozen, module = "yothon")]
 pub struct Device(pub yo::Device);
 
 impl Device {
@@ -393,6 +393,6 @@ impl Device {
             Level::Max => ", level=\"max\"",
         };
 
-        format!("yo.device(\"{}\"{rest})", self.0.name())
+        format!("yothon.device(\"{}\"{rest})", self.0.name())
     }
 }

@@ -2,11 +2,11 @@
 
 The reference has every public name of the two modules of Yo:
 
-- [yo](yo.md): devices, arrays, the functions of arrays, and tuning.
-- [yo.lang](lang.md): the language of kernels.
+- [yothon](yothon.md): devices, arrays, the functions of arrays, and tuning.
+- [yothon.lang](lang.md): the language of kernels.
 
 Each table gives the name, its signature and its meaning. The signatures are those of the
-type stub `yo/_yo.pyi` in the repository, and the names are checked against it, so a name
+type stub `yothon/_yo.pyi` in the repository, and the names are checked against it, so a name
 that the stub has is listed here.
 
 The guide explains how to use these names: start with [Kernels and launches](../../python/kernels.md)

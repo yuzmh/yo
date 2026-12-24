@@ -26,7 +26,7 @@ The number of threads that a device allows is `dev.max_threads`. The reference d
 and the CPU both have 1, so a kernel with more threads fails there:
 
 ```python
-import yo
+import yothon as yo
 
 dev = yo.device("cpu")
 assert dev.max_threads == 1
@@ -38,8 +38,8 @@ threads the device runs, as in "at most 1 threads, not 8".
 The examples here use `T=1`, which every device has, so that they run anywhere.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

@@ -23,7 +23,7 @@ pub enum Extent {
 /// Indices count elements. They are scalars, vectors or tiles, and so is what they
 /// lead to. An index out of bounds is an error of the kernel that nothing detects,
 /// unless `yl.load` and `yl.store` get `boundary=True`.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Pointer {
     pub scope: u64,
     pub val: Val,

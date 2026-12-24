@@ -1,10 +1,10 @@
-# yo
+# yothon
 
-The package `yo` has devices, arrays, tuning and the language, which is in `yo.lang`.
+The package `yothon` has devices, arrays, tuning and the language, which is in `yothon.lang`.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 ```
 
 ## Opening a device
@@ -178,7 +178,7 @@ assert y.tolist() == [2.0] * n
 
 ## Names of the module
 
-`lang` is the module `yo.lang`. `__version__` is the version of the package.
+`lang` is the module `yothon.lang`. `__version__` is the version of the package.
 
-`Untraceable` is an exception of the native module `yo._yo`, which a kernel raises
-internally when a control flow cannot be traced. It is not exported by `yo`.
+`Untraceable` is an exception of the native module `yothon._yo`, which a kernel raises
+internally when a control flow cannot be traced. It is not exported by `yothon`.

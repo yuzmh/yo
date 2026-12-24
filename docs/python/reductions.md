@@ -19,8 +19,8 @@ Tiles have methods for the usual ones: `x.sum()`, `x.prod()`, `x.min()`, `x.max(
 argument.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

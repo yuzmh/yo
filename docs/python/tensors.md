@@ -4,8 +4,8 @@ An `Array` does more than hold memory. Operators and methods work on arrays as t
 in NumPy, so you can write a computation without a kernel:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 dev = yo.device("cpu")
 a = dev.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])

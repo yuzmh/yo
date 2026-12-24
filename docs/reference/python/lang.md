@@ -1,12 +1,12 @@
-# yo.lang
+# yothon.lang
 
 The language of kernels. By convention it is imported as `yl`:
 
 ```python
-import yo.lang as yl
+import yothon.lang as yl
 ```
 
-Every name below is in `yo.lang`, except `yo.lang` itself. Names that are not listed
+Every name below is in `yothon.lang`, except `yothon.lang` itself. Names that are not listed
 here are not public. Operators on values (`+`, `<`, `&`, `[i]` and so on) are described in
 [Types and conversions](../../python/types.md) and [Memory access](../../python/memory.md).
 
@@ -15,7 +15,7 @@ here are not public. Operators on values (`+`, `<`, `&`, `[i]` and so on) are de
 | Name | Signature | Meaning |
 |------|-----------|---------|
 | `kernel` | `kernel(func=None, *, math="strict")` | Makes a kernel from a function. `math="fast"` lets floats be computed with the permissions in [Math](../../python/math.md). |
-| `Kernel` | class | The kernel of `@yl.kernel`. Launched as `k[grid](...)`, see [yo reference](yo.md). |
+| `Kernel` | class | The kernel of `@yl.kernel`. Launched as `k[grid](...)`, see [yo reference](yothon.md). |
 | `ptr` | `ptr(*dtypes, noalias=False, align=1)` | An array parameter. With no types it takes any type. `align` is a power of two up to 64. |
 | `scalar` | `scalar(dtype, min=None, max=None)` | A number parameter, checked at each launch against `min` and `max`. Only integers have bounds. |
 | `const` | `const` | Annotation of a constant parameter, passed by keyword. Each value is a variant. |
@@ -161,4 +161,4 @@ Yo rewrites them; see [Loops and conditions](../../python/flow.md).
 | `loop` | `loop(start, stop=None, step=1, *, parallel=False)` | The numbers from `start` up to `stop`, exclusive, for a `for` that runs with the kernel. `step` is a positive constant. `parallel=True` states that no iteration needs another. |
 | `func` | `func(function)` | Lets the control flow of a helper work on values of the kernel. |
 | `Loop` | class | What `loop` returns. |
-| `Undefined` | class | A variable without a value yet, in the rewritten control flow. It is in the native module `yo._yo` and is not exported by `yo.lang`. |
+| `Undefined` | class | A variable without a value yet, in the rewritten control flow. It is in the native module `yothon._yo` and is not exported by `yothon.lang`. |

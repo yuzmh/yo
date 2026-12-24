@@ -30,7 +30,7 @@ import types
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from yo import _yo
+from yothon import _yo
 
 #: The name of the native module in rewritten code.
 _NATIVE = "_yo_flow"

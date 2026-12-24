@@ -5,7 +5,7 @@ import math
 import numpy as np
 from util import DEVICES, GROUPS, N, check, data, raises
 
-import yo.lang as yl
+import yothon.lang as yl
 
 UNSIGNED = [yl.u8, yl.u16, yl.u32, yl.u64]
 SIGNED = [yl.i8, yl.i16, yl.i32, yl.i64]

@@ -3,7 +3,7 @@
 import numpy as np
 from util import DEVICES, raises
 
-import yo.lang as yl
+import yothon.lang as yl
 
 
 def run(kernel, n=16, dtype=yl.i32, inputs=None, **named):

@@ -15,8 +15,8 @@ A `for` over `range` runs when the kernel is traced. Each value of the loop vari
 gives a copy of the body:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

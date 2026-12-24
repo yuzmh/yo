@@ -17,7 +17,7 @@ The crates, from the bottom up:
 | `yo-llvm` | `crates/llvm` | Yolang to LLVM IR |
 | `yo-cpu` | `crates/cpu` | the CPU device: JIT, the cache on disk, the thread pool |
 | `yo` | `crates/yo` | devices by name, arrays, kernels and launches, tensors and tuning |
-| `yo-py` | `crates/py` | the Python bindings, the module `yo._yo` |
+| `yo-py` | `crates/py` | the Python bindings, the module `yothon._yo` |
 
 The first kernel in Rust doubles the elements of an array:
 

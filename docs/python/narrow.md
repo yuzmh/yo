@@ -5,8 +5,8 @@ Types of less than 8 bits are *narrow*. They are `u1` (a Boolean) and the intege
 4 bytes, and an array of `u2` elements takes 2 bits each.
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 dev = yo.device("cpu")
 flags = dev.zeros(32, yl.u1)

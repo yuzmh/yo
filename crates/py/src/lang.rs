@@ -1,4 +1,4 @@
-//! The functions of `yo.lang` that a kernel calls.
+//! The functions of `yothon.lang` that a kernel calls.
 
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 use yo_yl::{Class, Flags, Inst, Op, Scalar, Space, Ty};

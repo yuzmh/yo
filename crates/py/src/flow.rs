@@ -1,7 +1,7 @@
 //! Loops and conditions that run with the kernel.
 //!
 //! Python cannot trace an `if` on a value that only the kernel knows. So
-//! `yo/flow.py` rewrites the statements of such a kernel into calls of the functions
+//! `yothon/flow.py` rewrites the statements of such a kernel into calls of the functions
 //! here. Each gets the blocks as Python functions, which take the variables that the
 //! blocks assign, and return their new values:
 //!
@@ -36,7 +36,7 @@ use crate::{
 const TRIALS: usize = 8;
 
 /// A variable without a value.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Undefined {
     name: String,
     why: &'static str,
@@ -72,7 +72,7 @@ impl Undefined {
 type Any<'py> = Bound<'py, PyAny>;
 
 /// The numbers of a loop that runs with the kernel. See `yl.loop`.
-#[pyclass(frozen, module = "yo.lang")]
+#[pyclass(frozen, module = "yothon.lang")]
 pub struct Loop {
     pub start: Py<PyAny>,
     pub stop: Py<PyAny>,

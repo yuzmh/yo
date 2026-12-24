@@ -15,7 +15,7 @@ use crate::{array::Array, trace, val::Value};
 /// The type of an element, such as `yl.f32`.
 ///
 /// Calling it converts a value: `yl.f32(x)`.
-#[pyclass(frozen, eq, hash, module = "yo.lang", from_py_object)]
+#[pyclass(frozen, eq, hash, module = "yothon.lang", from_py_object)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DType {
     pub elem: Scalar,

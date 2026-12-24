@@ -6,8 +6,8 @@ import time
 import numpy as np
 from util import DEVICES, raises
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 def kernel():
@@ -201,7 +201,7 @@ def test_wrong_arguments_never_reach_the_device():
         add[1](a, a, y, a=a, B=64)
     with raises(TypeError, "takes 4 arguments, not 5"):
         add[1](a, a, y, 64, 64)
-    with raises(TypeError, "`b` takes a yo.Array", "ndarray"):
+    with raises(TypeError, "`b` takes a yothon.Array", "ndarray"):
         add[1](a, np.ones(64), y, B=64)
     with raises(TypeError, "`b` takes f32, not i32"):
         add[1](a, dev.ones(64, yl.i32), y, B=64)

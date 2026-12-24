@@ -1,6 +1,6 @@
 # Types and conversions
 
-Every value in a kernel has an element type. The types are objects of `yo.lang`:
+Every value in a kernel has an element type. The types are objects of `yothon.lang`:
 
 | Kind     | Types                                                  |
 |----------|--------------------------------------------------------|
@@ -16,7 +16,7 @@ and only 8 bits of its precision.
 A type has properties, which work anywhere:
 
 ```python
-import yo.lang as yl
+import yothon.lang as yl
 
 assert yl.i8.bits == 8 and yl.i8.signed
 assert yl.u4.min == 0 and yl.u4.max == 15
@@ -31,8 +31,8 @@ Calling a type converts a value: `yl.f32(x)` turns `x` into a 32-bit float. It w
 on Python numbers, on arrays of a kernel and on values of a kernel:
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel

@@ -2,8 +2,8 @@
 
 import sys
 
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 dev = yo.device(sys.argv[1] if len(sys.argv) > 1 else "ref")
 

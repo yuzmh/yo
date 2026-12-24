@@ -11,8 +11,8 @@ argument the launch gives, and the kernel is compiled for it. There are three ki
 | `yl.const`                    | a constant, given by keyword          | a Python object                |
 
 ```python
-import yo
-import yo.lang as yl
+import yothon as yo
+import yothon.lang as yl
 
 
 @yl.kernel
