@@ -1,7 +1,9 @@
 //! Facts against every execution of small integers.
 
 use yo_ana::{Fact, Facts, live, strides, trips, uses};
-use yo_yl::{Access, Blk, Builder, Class, Flags, Op, Param, Scalar, Ty, Val, eval};
+use yo_yl::{
+    Access, Arg, Blk, Builder, Class, Flags, Inst, Machine, Op, Param, Scalar, Ty, Val, eval,
+};
 
 /// Facts of many shapes: masks, ranges and constants.
 fn samples(elem: Scalar) -> Vec<Fact> {
@@ -248,9 +250,9 @@ fn indices_have_strides() {
     let sq = b.binary(Op::Mul, i, i);
     let f = b.finish();
 
-    assert_eq!(strides(&f, k), Some([24, 3, 0, 0]));
-    assert_eq!(strides(&f, g), Some([0; 4]));
-    assert_eq!(strides(&f, sq), None);
+    assert_eq!(strides(&f, k), [24, 3, 0, 0].map(Some));
+    assert_eq!(strides(&f, g), [Some(0); 4]);
+    assert_eq!(strides(&f, sq), [None, None, Some(0), Some(0)]);
     assert_eq!(f.block(Blk::ENTRY).insts.first(), Some(&Val(0)));
 }
 
@@ -263,11 +265,111 @@ fn strides_of_shared_operands_take_little_time() {
     for k in 0..200 {
         // Short chains are followed, and long ones are given up.
         if k == 3 {
-            assert_eq!(strides(b.func(), v), Some([8, 0, 0, 0]));
+            assert_eq!(strides(b.func(), v), [8, 0, 0, 0].map(Some));
         }
 
         v = b.binary(Op::Add, v, v);
     }
 
-    assert_eq!(strides(b.func(), v), None);
+    assert_eq!(strides(b.func(), v), [None; 4]);
+}
+
+#[test]
+fn rows_of_unknown_length_keep_their_columns() {
+    let mut b = Builder::new("f");
+    let pitch = b.param(Param::scalar("pitch", Scalar::I32));
+    let [row, col, all] = [[4, 1], [1, 8], [4, 8]].map(|d| b.tile(Scalar::I32, &d));
+
+    let rows = b.iota(row);
+    let pitch = b.splat(pitch, row);
+    let rows = b.binary(Op::Mul, rows, pitch);
+    let rows = b.broadcast(rows, all);
+    let cols = b.iota(col);
+    let cols = b.broadcast(cols, all);
+    let at = b.binary(Op::Add, rows, cols);
+
+    assert_eq!(strides(b.func(), at), [None, Some(1), Some(0), Some(0)]);
+}
+
+/// Compares the strides of tiles with their elements, over many ways to arrange them.
+#[test]
+fn strides_agree_with_the_elements() {
+    const SHAPES: [&[u32]; 9] = [
+        &[24],
+        &[2, 12],
+        &[3, 8],
+        &[8, 3],
+        &[4, 6],
+        &[2, 3, 4],
+        &[4, 1, 6],
+        &[6, 2, 2],
+        &[2, 2, 3, 2],
+    ];
+    let mut found = 0;
+
+    for (&from, &to) in SHAPES
+        .iter()
+        .flat_map(|a| SHAPES.iter().map(move |b| (a, b)))
+    {
+        for order in 0..4 {
+            let mut b = Builder::new("f");
+            let p = b.param(Param::ptr("p", Scalar::I32, Access::Write));
+
+            let first = b.tile(Scalar::I32, &[24]);
+            let flat = b.iota(first);
+            let ty = b.tile(Scalar::I32, from);
+            let mut v = b.push(Inst::new(Op::Reshape, ty, &[flat]));
+
+            // Exchanges the outer dimensions, or the inner ones.
+            if order > 0 && from.len() > 1 {
+                let k = if order == 1 { 0 } else { from.len() - 2 };
+                let mut dims = from.to_vec();
+                dims.swap(k, k + 1);
+
+                let ty = b.tile(Scalar::I32, &dims);
+                let axes = (0..from.len()).fold(0, |c, d| {
+                    let source = if d == k {
+                        k + 1
+                    } else if d == k + 1 {
+                        k
+                    } else {
+                        d
+                    };
+                    c | (source as u32) << (4 * d)
+                });
+                v = b.push(Inst::new(Op::Permute, ty, &[v]).with_imm(axes));
+            }
+
+            let ty = b.tile(Scalar::I32, to);
+            let v = b.push(Inst::new(Op::Reshape, ty, &[v]));
+            let at = b.iota(ty);
+            b.store(p, at, v);
+
+            let f = b.finish();
+            let mut m = Machine::new(vec![vec![0; 96]]);
+            m.run(&f, [1; 3], &[Arg::Mem(0, 0)]).unwrap();
+
+            let elems: Vec<i64> = (m.mem[0].as_chunks().0.iter())
+                .map(|b| i64::from(i32::from_le_bytes(*b)))
+                .collect();
+            let steps = f.shape(ty).strides();
+
+            for (k, &d) in to.iter().enumerate().filter(|(_, d)| **d > 1) {
+                let step = steps[k] as usize;
+                let mut gaps = (0..24)
+                    .filter(|at| at / step % (d as usize) + 1 < d as usize)
+                    .map(|at| elems[at + step] - elems[at]);
+
+                let gap = gaps.next();
+                let even = gaps.all(|g| Some(g) == gap);
+                let got = strides(&f, v)[k];
+
+                // Every stride is right, and none is missed that exists.
+                assert_eq!(got, gap.filter(|_| even), "{from:?} {to:?} {k}\n{f}");
+                found += usize::from(got.is_some());
+            }
+        }
+    }
+
+    assert!(found > 200, "{found}");
 }

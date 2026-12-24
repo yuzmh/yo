@@ -10,7 +10,7 @@ use yo_device::Result;
 use yo_yl::{Builder, Flags, Inst, MAX_RANK, Op, Scalar, Shape, Ty, Val};
 
 use crate::{
-    split::{Part, lanes},
+    split::{Part, lanes, last},
     tile::{Tiles, unsupported, when},
 };
 
@@ -23,14 +23,18 @@ pub(crate) struct Pos {
     /// The row-major number of the first element.
     pub(crate) flat: Val,
 
-    /// The number of the shape that the index refers to.
-    shape: u16,
+    /// The type of a tile with the shape that the index refers to.
+    ty: Ty,
 
     /// The index of the first element in each dimension.
     pub(crate) coords: [Val; MAX_RANK],
 
-    /// Neighbors along the last dimension that belong to the part.
+    /// How many elements belong to the part.
     pub(crate) lanes: u32,
+
+    /// The dimension along which they are neighbors. It is the last one, unless this is
+    /// a part for a user that exchanged dimensions.
+    along: usize,
 
     /// The number of the part, if it is known while compiling.
     part: Option<usize>,
@@ -51,21 +55,21 @@ enum Index {
     Far(Val),
 }
 
-impl Pos {
-    /// Returns the part of a tile of type `ty` that starts at an element.
-    pub(crate) fn new(ty: Ty, flat: Val, coords: [Val; MAX_RANK], lanes: u32) -> Self {
-        Self {
+impl Tiles<'_> {
+    /// Returns the part of a tile of type `ty` that starts at an element and runs along
+    /// the last dimension.
+    pub(crate) fn pos(&self, ty: Ty, flat: Val, coords: [Val; MAX_RANK], lanes: u32) -> Pos {
+        Pos {
             flat,
-            shape: ty.shape(),
+            ty,
             coords,
             lanes,
+            along: last(self.src.shape(ty)),
             part: None,
             active: None,
         }
     }
-}
 
-impl Tiles<'_> {
     /// Returns all parts of a tile.
     pub(crate) fn places(&mut self, ty: Ty) -> Vec<Pos> {
         let shape = *self.src.shape(ty);
@@ -100,7 +104,7 @@ impl Tiles<'_> {
             out.push(Pos {
                 part: Some(k),
                 active,
-                ..Pos::new(ty, flat, coords, lanes)
+                ..self.pos(ty, flat, coords, lanes)
             });
         }
 
@@ -146,15 +150,89 @@ impl Tiles<'_> {
         self.b.elem(Op::Add, &[at, ahead], Flags::NSW | Flags::NUW)
     }
 
-    /// Returns the same elements as a part of a tile of type `ty`.
-    fn view(&mut self, pos: &Pos, ty: Ty) -> Pos {
+    /// Returns the same elements as a part of a tile of type `ty`, where they are
+    /// neighbors along the dimension `along`.
+    fn view(&mut self, pos: &Pos, ty: Ty, along: usize) -> Pos {
         let shape = *self.src.shape(ty);
 
         Pos {
-            shape: ty.shape(),
+            ty,
             coords: self.unravel(pos.flat, &shape),
+            along,
             ..*pos
         }
+    }
+
+    /// Returns one element of a part, without the others.
+    fn lane(&mut self, pos: &Pos, k: u32) -> Pos {
+        let shape = *self.src.shape(pos.ty);
+        let ahead = self.int(k);
+        let step = self.int(k * shape.strides()[pos.along]);
+
+        let mut coords = pos.coords;
+        coords[pos.along] = self.offset(coords[pos.along], ahead);
+        let flat = self.offset(pos.flat, step);
+
+        self.pos(pos.ty, flat, coords, 1)
+    }
+
+    /// Returns by how much the row-major number grows from one element of a part to the
+    /// next.
+    fn gap(&self, pos: &Pos) -> i64 {
+        i64::from(self.src.shape(pos.ty).strides()[pos.along])
+    }
+
+    /// Returns the least and the greatest value of a position.
+    fn range(&self, v: Val) -> (u32, u32) {
+        let f = self.b.func();
+        let inst = f.inst(v);
+        let args = f.args(v);
+
+        let both = |f: fn(u32, u32) -> u32| {
+            let ((a, b), (c, d)) = (self.range(args[0]), self.range(args[1]));
+
+            (f(a, c), f(b, d))
+        };
+
+        match inst.op {
+            Op::Const => (
+                inst.bits().unwrap_or(0) as u32,
+                inst.bits().unwrap_or(0) as u32,
+            ),
+            Op::LocalId => (0, f.threads - 1),
+            Op::Add => both(u32::saturating_add),
+            Op::Mul => both(u32::saturating_mul),
+            Op::UDiv => both(u32::div_euclid),
+
+            Op::URem => {
+                let ((a, b), (d, _)) = (self.range(args[0]), self.range(args[1]));
+
+                if a / d == b / d {
+                    (a % d, b % d)
+                } else {
+                    (0, d - 1)
+                }
+            }
+
+            _ => (0, u32::MAX),
+        }
+    }
+
+    /// Chooses the element at a position from all elements of a tile.
+    fn choose(&mut self, elems: &[Val], at: Val) -> Val {
+        let (first, last) = self.range(at);
+        let last = (last as usize).min(elems.len() - 1);
+        let first = (first as usize).min(last);
+        let mut out = elems[last];
+
+        for k in (first..last).rev() {
+            let here = self.int(k as u32);
+            let here = self.b.binary(Op::Eq, at, here);
+
+            out = self.b.select(here, elems[k], out);
+        }
+
+        out
     }
 
     /// Writes one part of a tile to the memory of the tile.
@@ -188,16 +266,26 @@ impl Tiles<'_> {
         if let (Some(copies), Some(part)) = (&home.copies, pos.part) {
             return copies[part];
         }
-        if let Some(buf) = home.buf {
-            return self.b.load(ty, buf, pos.flat);
+
+        if let Some(elems) = home.elems.clone() {
+            return self.choose(&elems, pos.flat);
         }
 
-        debug_assert!(home.copies.is_none(), "%{} is not in memory", v.0);
+        if let Some(buf) = home.buf {
+            return self.recall(buf, pos, ty);
+        }
+
+        debug_assert!(
+            home.copies.is_none() || self.lazy.has(v),
+            "%{} is not in memory",
+            v.0
+        );
 
         // Shapes with the same parts share a region, but not the index.
         let indexed = matches!(inst.op, Op::Broadcast | Op::Permute | Op::Reduce);
-        let pos = if indexed && inst.ty.shape() != pos.shape {
-            self.view(pos, inst.ty)
+
+        let pos = if indexed && inst.ty.shape() != pos.ty.shape() {
+            self.view(pos, inst.ty, last(src.shape(inst.ty)))
         } else {
             *pos
         };
@@ -210,7 +298,7 @@ impl Tiles<'_> {
 
             Op::Iota => {
                 let first = self.b.resize(pos.flat, false, ty.elem());
-                self.ramp(first, 1, ty)
+                self.ramp(first, self.gap(&pos), ty)
             }
 
             Op::Load | Op::LoadMask => self.load(v, &pos, memo),
@@ -240,6 +328,19 @@ impl Tiles<'_> {
     /// Returns a part of a tile that may belong to other parts of the region.
     pub(crate) fn far(&mut self, v: Val, pos: &Pos) -> Val {
         self.eval(v, pos, &mut Memo::default())
+    }
+
+    /// Reads a part of a tile from the memory that has all of it.
+    fn recall(&mut self, buf: Val, pos: &Pos, ty: Ty) -> Val {
+        let step = self.gap(pos);
+
+        let at = if pos.lanes == 1 || step == 1 {
+            pos.flat
+        } else {
+            self.ramp(pos.flat, step, lanes(Scalar::I32, pos.lanes))
+        };
+
+        self.b.load(ty, buf, at)
     }
 
     /// Returns `first`, `first + step`, and so on.
@@ -281,8 +382,13 @@ impl Tiles<'_> {
         }
 
         let src = self.src;
-        let last = src.shape(src.ty(v)).dims().len() - 1;
-        let step = strides(src, v).map(|s| s[last]);
+
+        // Another shape with the same parts has the same rows.
+        let along = if pos.along == last(src.shape(pos.ty)) {
+            last(src.shape(src.ty(v)))
+        } else {
+            pos.along
+        };
 
         let first = Pos {
             lanes: 1,
@@ -290,7 +396,7 @@ impl Tiles<'_> {
             ..*pos
         };
 
-        match step {
+        match strides(src, v)[along] {
             Some(1) => Index::Near(self.far(v, &first)),
             Some(0) => Index::Same(self.far(v, &first)),
             _ => Index::Far(self.eval(v, pos, memo)),
@@ -365,15 +471,30 @@ impl Tiles<'_> {
             .collect();
         let zero = self.b.bits(ty, 0);
 
+        let lane = |b: &mut Builder, k: u32| {
+            let mut args = vec![ptr];
+            args.extend(operands.iter().map(|&v| extract(b, v, k)));
+
+            let new = b.func_mut().make(inst.op, one, &args);
+            b.push(new.with_sub(inst.sub))
+        };
+
+        // Nobody asks for the old elements.
+        if self.users[v.idx()].is_empty() {
+            self.guard(pos, |b| {
+                for k in 0..pos.lanes {
+                    lane(b, k);
+                }
+            });
+
+            return zero;
+        }
+
         let run = |b: &mut Builder| {
             let mut out = zero;
 
             for k in 0..pos.lanes {
-                let mut args = vec![ptr];
-                args.extend(operands.iter().map(|&v| extract(b, v, k)));
-
-                let new = b.func_mut().make(inst.op, one, &args);
-                let old = b.push(new.with_sub(inst.sub));
+                let old = lane(b, k);
 
                 out = if ty.is_scalar() {
                     old
@@ -391,37 +512,42 @@ impl Tiles<'_> {
         }
     }
 
-    /// Reads a part of a tile whose elements are in the same order.
+    /// Returns a part of a tile whose elements are in the same order.
     fn reshape(&mut self, v: Val, pos: &Pos, memo: &mut Memo) -> Val {
         let src = self.src;
         let from = src.args(v)[0];
         let old = src.ty(from);
+        let ends = last(src.shape(pos.ty));
 
-        if self.same_parts(src.ty(v), old) {
-            let pos = self.view(pos, old);
+        if self.same_parts(src.ty(v), old) && pos.along == ends {
+            let pos = self.view(pos, old, last(src.shape(old)));
             return self.eval(from, &pos, memo);
         }
 
         // Neighbors are neighbors in memory, too.
-        if self.homes[from.idx()].buf.is_some() || pos.lanes == 1 {
-            let pos = self.view(pos, old);
+        let near = self.homes[from.idx()].buf.is_some() && pos.along == ends;
+
+        let along = if pos.lanes == 1 || near {
+            Some(last(src.shape(old)))
+        } else {
+            self.plan.turn(src.shape(pos.ty), pos.along, src.shape(old))
+        };
+
+        if let Some(along) = along {
+            let pos = self.view(pos, old, along);
             return self.far(from, &Pos { part: None, ..pos });
         }
 
         // They may lie in different rows of the other shape.
-        let ty = lanes(old.elem(), pos.lanes);
-        let inner = *src.shape(old);
+        self.each(lanes(old.elem(), pos.lanes), |s, k| {
+            let one = s.lane(pos, k);
+            let one = s.view(&one, old, last(s.src.shape(old)));
 
-        self.each(ty, |s, k| {
-            let k = s.int(k);
-            let flat = s.b.binary(Op::Add, pos.flat, k);
-            let coords = s.unravel(flat, &inner);
-
-            s.far(from, &Pos::new(old, flat, coords, 1))
+            s.far(from, &one)
         })
     }
 
-    /// Reads a part of a tile whose dimensions are repeated.
+    /// Returns a part of a tile whose dimensions are repeated.
     fn broadcast(&mut self, v: Val, pos: &Pos) -> Val {
         let src = self.src;
         let from = src.args(v)[0];
@@ -438,69 +564,92 @@ impl Tiles<'_> {
             }
         }
 
-        // One element fills all lanes if the last dimension is repeated.
-        let count = if inner.dims()[rank - 1] == 1 {
-            1
-        } else {
-            pos.lanes
-        };
         let flat = self.ravel(&coords[..rank], &inner.strides());
-        let out = self.far(from, &Pos::new(src.ty(from), flat, coords, count));
+        let one = self.pos(src.ty(from), flat, coords, 1);
 
-        if count == pos.lanes {
-            out
-        } else {
-            self.b.splat(out, lanes(src.ty(v).elem(), pos.lanes))
+        // One element fills all lanes if their dimension is repeated.
+        match pos.along.checked_sub(skip) {
+            Some(along) if inner.dims()[along] > 1 => {
+                let pos = Pos {
+                    lanes: pos.lanes,
+                    along,
+                    ..one
+                };
+
+                self.far(from, &pos)
+            }
+
+            _ => {
+                let out = self.far(from, &one);
+                self.b.splat(out, lanes(src.ty(v).elem(), pos.lanes))
+            }
         }
     }
 
-    /// Reads a part of a tile whose dimensions changed places.
+    /// Returns a part of a tile whose dimensions changed places.
     fn permute(&mut self, v: Val, pos: &Pos) -> Val {
         let src = self.src;
         let inst = src.inst(v);
         let from = src.args(v)[0];
-        let old = src.ty(from);
+        let old = *src.shape(src.ty(from));
 
-        let steps = src.shape(old).strides();
-        let rank = src.shape(old).dims().len();
+        let rank = old.dims().len();
         let axis = |k: usize| (inst.imm() >> (4 * k) & 15) as usize;
-
         let mut coords = pos.coords;
 
         for k in 0..rank {
             coords[axis(k)] = pos.coords[k];
         }
 
-        let flat = self.ravel(&coords[..rank], &steps);
-        let along = axis(rank - 1);
+        let flat = self.ravel(&coords[..rank], &old.strides());
 
-        // Neighbors stay neighbors if the last dimension keeps its place.
-        if pos.lanes == 1 || along == rank - 1 {
-            return self.far(from, &Pos::new(old, flat, coords, pos.lanes));
-        }
+        let pos = Pos {
+            along: axis(pos.along),
+            ..self.pos(src.ty(from), flat, coords, pos.lanes)
+        };
 
-        if let Some(buf) = self.homes[from.idx()].buf {
-            let index = lanes(Scalar::I32, pos.lanes);
-            let at = self.ramp(flat, i64::from(steps[along]), index);
-
-            return self.b.load(lanes(old.elem(), pos.lanes), buf, at);
-        }
-
-        // The tile follows from the position, so each lane is computed.
-        self.each(lanes(old.elem(), pos.lanes), |s, k| {
-            let k = s.int(k);
-            let mut coords = coords;
-            coords[along] = s.b.binary(Op::Add, coords[along], k);
-            let flat = s.ravel(&coords[..rank], &steps);
-
-            s.far(from, &Pos::new(old, flat, coords, 1))
-        })
+        self.far(from, &pos)
     }
 
-    /// Combines the dimensions of a stored tile that the result lacks.
+    /// Returns whether vectors along a dimension of a tile are neighbors in memory
+    /// wherever they come from.
+    fn is_smooth(&self, v: Val, along: usize) -> bool {
+        let src = self.src;
+        let inst = src.inst(v);
+        let args = src.args(v);
+        let shape = src.shape(inst.ty);
+
+        if !self.lazy.has(v) {
+            return inst.op == Op::Const || along == last(shape);
+        }
+
+        match inst.op {
+            Op::Splat | Op::Iota => true,
+            Op::Load | Op::LoadMask => matches!(strides(src, args[1])[along], Some(0 | 1)),
+            Op::Permute => self.is_smooth(args[0], (inst.imm() >> (4 * along) & 15) as usize),
+
+            Op::Broadcast => {
+                let inner = src.shape(src.ty(args[0])).dims();
+                let skip = shape.dims().len() - inner.len();
+
+                along < skip || inner[along - skip] == 1 || self.is_smooth(args[0], along - skip)
+            }
+
+            Op::Reshape => {
+                let along = self.plan.turn(shape, along, src.shape(src.ty(args[0])));
+
+                along.is_some_and(|k| self.is_smooth(args[0], k))
+            }
+
+            _ => args.iter().all(|&a| self.is_smooth(a, along)),
+        }
+    }
+
+    /// Combines the dimensions of a tile that the result lacks.
     ///
-    /// Neighbors of the result are neighbors in memory if the last dimension stays. If
-    /// it does not, neighbors in memory are combined, for one element of the result.
+    /// Neighbors of the result are neighbors in memory if the last dimension stays, and
+    /// sometimes if another one does. Else neighbors in memory are combined, for one
+    /// element of the result.
     fn fold(&mut self, v: Val, pos: &Pos) -> Val {
         let src = self.src;
         let inst = src.inst(v);
@@ -513,13 +662,12 @@ impl Tiles<'_> {
         let last = dims.len() - 1;
         let folds = |k: usize| inst.imm() >> k & 1 == 1;
 
-        if folds(last) && pos.lanes > 1 {
-            let last = src.shape(inst.ty).dims().len() - 1;
+        // The dimension of the operand along which the lanes of the result lie.
+        let along = (0..=last).rev().find(|&k| !folds(k)).unwrap_or(last);
 
+        if pos.lanes > 1 && !self.is_smooth(from, along) {
             return self.each(lanes(elem, pos.lanes), |s, k| {
-                let k = s.int(k);
-                let mut one = Pos { lanes: 1, ..*pos };
-                one.coords[last] = s.b.binary(Op::Add, one.coords[last], k);
+                let one = s.lane(pos, k);
 
                 s.fold(v, &one)
             });
@@ -534,12 +682,13 @@ impl Tiles<'_> {
             coords[k] = c;
         }
 
-        // A row that does not consist of whole vectors goes element by element.
+        // For one element, a row that consists of whole vectors is combined by them.
         let run = self.plan.run(dims[last]);
-        let width = match folds(last) {
-            true if dims[last].is_multiple_of(run) => run,
-            true => 1,
-            false => pos.lanes,
+        let wide = pos.lanes == 1 && folds(last) && dims[last].is_multiple_of(run);
+        let (width, along) = if wide {
+            (run, last)
+        } else {
+            (pos.lanes, along)
         };
 
         // One loop for each of the others.
@@ -548,7 +697,11 @@ impl Tiles<'_> {
 
         for k in (0..dims.len()).filter(|&k| folds(k)) {
             let hi = self.int(dims[k]);
-            let step = if k == last { self.int(width) } else { one };
+            let step = if wide && k == last {
+                self.int(width)
+            } else {
+                one
+            };
             let (outer, i, carried) = self.b.open([zero, hi, step], &[sum]);
 
             coords[k] = i;
@@ -557,18 +710,18 @@ impl Tiles<'_> {
         }
 
         let flat = self.ravel(&coords[..dims.len()], &shape.strides());
-        let x = self.far(from, &Pos::new(src.ty(from), flat, coords, width));
+        let part = Pos {
+            along,
+            ..self.pos(src.ty(from), flat, coords, width)
+        };
+        let x = self.far(from, &part);
         sum = self.join(inst, sum, x);
 
         for outer in open.into_iter().rev() {
             sum = self.b.close(outer, &[sum])[0];
         }
 
-        if folds(last) {
-            self.across(op, sum)
-        } else {
-            sum
-        }
+        if wide { self.across(inst, sum) } else { sum }
     }
 }
 

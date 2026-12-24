@@ -25,4 +25,4 @@ pub use fact::Fact;
 pub use facts::{Facts, refine, trips};
 pub use live::{live, uses};
 pub use real::Real;
-pub use stride::strides;
+pub use stride::{Strides, strides};

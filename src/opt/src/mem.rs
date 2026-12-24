@@ -155,10 +155,7 @@ impl Rewriter<'_> {
             return true;
         }
 
-        let Some(strides) = strides(&self.dst, index) else {
-            return false;
-        };
-
+        let strides = strides(&self.dst, index);
         let lanes = [ty.lanes()];
         let dims = if ty.is_tile() {
             self.dst.shape(ty).dims()
@@ -170,11 +167,9 @@ impl Rewriter<'_> {
         let mut reach = 0;
 
         for (&d, s) in dims.iter().zip(strides).rev().filter(|(d, _)| **d > 1) {
-            let step = s.abs();
-
-            if step <= reach {
+            let Some(step) = s.map(i64::abs).filter(|&s| s > reach) else {
                 return false;
-            }
+            };
 
             reach += step * i64::from(d - 1);
         }

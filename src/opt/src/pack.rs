@@ -149,16 +149,12 @@ impl Packer<'_> {
         let shape = f.shape(f.ty(index));
         let per_word = WORD / bits;
 
-        let Some(steps) = strides(f, index) else {
-            return false;
-        };
-
         let consecutive = shape
             .dims()
             .iter()
             .zip(shape.strides())
-            .zip(steps)
-            .all(|((&d, want), step)| d == 1 || step == i64::from(want));
+            .zip(strides(f, index))
+            .all(|((&d, want), step)| d == 1 || step == Some(i64::from(want)));
 
         consecutive
             && shape.len().is_multiple_of(per_word)

@@ -17,3 +17,7 @@ yo-yl.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "gain"
+harness = false

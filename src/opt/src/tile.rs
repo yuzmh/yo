@@ -13,24 +13,27 @@
 //!   that of the thread on a CPU, that of the group on a GPU.
 //! - Reductions keep sums in registers, and combine them over lanes and threads.
 //!
-//! Tiles that follow from the position alone, as indices do, are computed again in
-//! every region that uses them.
+//! Tiles that follow from the position alone, as indices do, or cheaply from memory that
+//! does not change, are computed again wherever they are needed.
 //!
 //! This file walks over the kernel, groups the operations into regions, and handles
-//! loops, conditions and memory. `split` chooses the parts, `region` emits the code of
-//! a region, and `place` that of one part of a tile.
+//! loops, conditions and memory. `lazy` finds what is computed again, `split` chooses the
+//! parts, `region` emits the code of a region, `place` that of one part of a tile, and
+//! `wait` tells where threads need a barrier.
 
-use yo_ana::{Alias, alias, strides};
+use yo_ana::strides;
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Scalar, Space, Ty, Val};
 
-use crate::{place::Memo, split::Plan};
+use crate::{
+    lazy::Lazy,
+    place::Memo,
+    split::{Fold, Plan},
+    wait::{How, Touch, Wait},
+};
 
 /// The most values that a loop may carry after tiles are split.
 const CARRIED: usize = 120;
-
-/// The highest cost of an operation that every region computes again.
-const CHEAP: u32 = 3;
 
 /// The state of the pass.
 pub(crate) struct Tiles<'f> {
@@ -48,8 +51,8 @@ pub(crate) struct Tiles<'f> {
     /// Where the elements of each tile are.
     pub(crate) homes: Vec<Home>,
 
-    /// Whether a tile follows from the position alone.
-    remat: Vec<bool>,
+    /// The tiles that every user computes again.
+    pub(crate) lazy: Lazy,
 
     /// Who reads each value.
     pub(crate) users: Vec<Vec<Val>>,
@@ -64,23 +67,10 @@ pub(crate) struct Tiles<'f> {
     pub(crate) after: Vec<u32>,
 
     /// What the group did with memory.
-    pub(crate) seen: Seen,
+    pub(crate) wait: Wait,
 }
 
-/// What the threads of a group may have done with memory since the last barrier.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Seen {
-    /// They read memory of the kernel.
-    pub(crate) read: bool,
-
-    /// They wrote any memory.
-    pub(crate) written: bool,
-
-    /// They still read what the last iteration of a loop left in memory of the group.
-    pub(crate) stale: bool,
-}
-
-/// Where the elements of a tile are. A tile without code yet has neither.
+/// Where the elements of a tile are. A tile without code yet has none of these.
 #[derive(Clone, Default)]
 pub(crate) struct Home {
     /// One value for each part.
@@ -88,6 +78,9 @@ pub(crate) struct Home {
 
     /// Memory with all elements in row-major order.
     pub(crate) buf: Option<Val>,
+
+    /// All elements in this order, which every thread of the group has.
+    pub(crate) elems: Option<Vec<Val>>,
 }
 
 /// Operations on tiles that have the same parts.
@@ -97,11 +90,22 @@ pub(crate) struct Region {
 
     /// The operations in the order of the program.
     pub(crate) items: Vec<Val>,
+
+    /// Their accesses to memory of the kernel.
+    pub(crate) touches: Vec<Touch>,
 }
 
 /// Returns a kernel without tiles that computes the same.
 pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
-    let plan = Plan::new(f, caps)?;
+    let users = users(f);
+    let mut plan = Plan::new(f, caps);
+    let mut lazy = Lazy::new(f, &plan, &users);
+    plan.share(f, caps, &lazy)?;
+
+    // Sums of rows by subgroups let more tiles follow from what every thread has.
+    if plan.subgroup > 0 {
+        lazy = Lazy::new(f, &plan, &users);
+    }
 
     let mut dst = f.like();
     dst.threads = plan.threads;
@@ -120,12 +124,12 @@ pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
         b: Builder::on(dst, Blk::ENTRY),
         map,
         homes: vec![Home::default(); f.len()],
-        remat: vec![false; f.len()],
-        users: users(f),
+        lazy,
+        users,
         region: None,
         regions: 0,
         after: vec![0; f.len()],
-        seen: Seen::default(),
+        wait: Wait::default(),
     };
     pass.block(Blk::ENTRY)?;
 
@@ -201,13 +205,27 @@ impl Tiles<'_> {
         let src = self.src;
         let inst = src.inst(v);
 
-        let waits = src.args(v).iter().any(|&a| self.is_pending(a));
-
-        if waits || touches_memory(inst.op) && self.conflicts(v) {
+        if src.args(v).iter().any(|&a| self.is_pending(a)) {
             self.flush()?;
         }
 
-        self.settle(inst.op);
+        // A barrier of the program orders everything.
+        if inst.op == Op::Barrier {
+            self.flush()?;
+            self.barrier();
+
+            return Ok(());
+        }
+
+        let touch = self.touch(v);
+
+        if let Some(touch) = touch {
+            if self.conflicts(&touch) {
+                self.flush()?;
+            }
+
+            self.before(&[touch]);
+        }
 
         let args: Vec<Val> = src.args(v).iter().map(|&a| self.one(a)).collect();
         let mut new = self.b.func_mut().make(inst.op, inst.ty, &args);
@@ -223,13 +241,12 @@ impl Tiles<'_> {
             new.ty = Ty::scalar(Scalar::ptr(Space::Shared));
         }
 
-        let writes = inst.op.has(Class::WRITE) && !matches!(inst.op, Op::Barrier | Op::Assume);
+        let writes = touch.is_some_and(|t| t.how != How::Read);
 
         if writes && self.plan.threads > 1 {
             self.once(v, new);
         } else {
             self.map[v.idx()] = self.b.push(new);
-            self.seen.read |= inst.op.has(Class::READ);
         }
 
         Ok(())
@@ -245,20 +262,19 @@ impl Tiles<'_> {
             when(&mut self.b, first, |b| {
                 b.push(new);
             });
-            self.seen.written = true;
 
             return;
         }
 
-        self.reuse();
         let slot = self.alloc(Space::Shared, new.ty.elem(), 1);
 
         when(&mut self.b, first, |b| {
             let old = b.push(new);
             b.store(slot, zero, old);
         });
+        self.own(slot, How::Write);
 
-        self.barrier();
+        self.before(&[reads(slot, new.ty.elem())]);
         self.map[v.idx()] = self.b.load(new.ty, slot, zero);
     }
 
@@ -268,27 +284,25 @@ impl Tiles<'_> {
         let inst = src.inst(v);
         let args = src.args(v);
 
-        if inst.op.has(Class::PURE) && self.is_remat(v) {
-            // It is ready when its scalars are.
+        if self.lazy.has(v) {
+            // It is ready when its scalars and the tiles in memory are.
             let after = args.iter().map(|a| self.after[a.idx()]).max();
             self.after[v.idx()] = after.unwrap_or(0);
-            self.remat[v.idx()] = true;
 
-            return Ok(());
+            return self.early(v);
         }
 
         // The shape that the operation runs over.
         let ty = match inst.op {
-            Op::Reduce if inst.ty.is_scalar() => src.ty(args[0]),
+            Op::Reduce if self.is_total(v) => src.ty(args[0]),
             Op::Store | Op::StoreMask => src.ty(args[2]),
             _ => inst.ty,
         };
+        let touch = self.touch(v);
 
-        if inst.op == Op::Scan || !self.fits(v, ty) {
+        if inst.op == Op::Scan || !self.fits(v, ty, touch.as_ref()) {
             self.flush()?;
         }
-
-        self.settle(inst.op);
 
         if inst.op == Op::Scan {
             return self.scan(v);
@@ -301,15 +315,40 @@ impl Tiles<'_> {
         let region = self.region.get_or_insert_with(|| Region {
             ty,
             items: Vec::new(),
+            touches: Vec::new(),
         });
         region.items.push(v);
+        region.touches.extend(touch);
         self.after[v.idx()] = self.regions;
 
         Ok(())
     }
 
+    /// Computes the parts of a tile that users in a loop would compute in each iteration,
+    /// if the parts have registers.
+    fn early(&mut self, v: Val) -> Result<()> {
+        let src = self.src;
+
+        let pays = self.lazy.cost[v.idx()] > Some(0)
+            && self.plan.is_straight(src.shape(src.ty(v)))
+            && self.lazy.is_inner(v, &self.users[v.idx()]);
+
+        if !pays {
+            return Ok(());
+        }
+
+        if self.is_pending(v) {
+            self.flush()?;
+        }
+
+        self.await_far(&[v]);
+        self.homes[v.idx()].copies = Some(self.copies(v));
+
+        Ok(())
+    }
+
     /// Returns whether an operation over the shape of `ty` can run in the region.
-    fn fits(&self, v: Val, ty: Ty) -> bool {
+    fn fits(&self, v: Val, ty: Ty, touch: Option<&Touch>) -> bool {
         let src = self.src;
         let Some(region) = &self.region else {
             return true;
@@ -322,15 +361,11 @@ impl Tiles<'_> {
         // A sum is ready at the end of the region, and so is what follows from it. Other
         // parts of a tile are, too.
         let waits = |a: Val| {
-            let sum = !src.ty(a).is_tile() || self.remat[a.idx()];
-            self.is_pending(a) && (sum || self.is_far(v, a))
+            let late = self.is_total(a) || self.lazy.has(a) || !src.ty(a).is_tile();
+            self.is_pending(a) && (late || self.is_far(v, a))
         };
 
-        if src.args(v).iter().any(|&a| waits(a)) {
-            return false;
-        }
-
-        !touches_memory(src.inst(v).op) || !self.conflicts(v)
+        !src.args(v).iter().any(|&a| waits(a)) && !touch.is_some_and(|t| self.conflicts(t))
     }
 
     /// Returns whether a value depends on the region, which has no code yet.
@@ -338,31 +373,39 @@ impl Tiles<'_> {
         self.region.is_some() && self.after[v.idx()] == self.regions
     }
 
-    /// Returns whether a tile costs little to compute again from scalars.
-    fn is_remat(&self, v: Val) -> bool {
+    /// Returns whether a value is a reduction that sees whole parts of its operand, and is
+    /// ready after the last one.
+    pub(crate) fn is_total(&self, v: Val) -> bool {
+        let inst = self.src.inst(v);
+
+        inst.op == Op::Reduce && (inst.ty.is_scalar() || self.fold_of(v).is_some())
+    }
+
+    /// Returns how threads compute a reduction to a tile without memory.
+    pub(crate) fn fold_of(&self, v: Val) -> Option<Fold> {
         let src = self.src;
+        let from = src.shape(src.ty(src.args(v)[0]));
 
-        let cheap = match src.inst(v).op {
-            Op::Splat | Op::Iota | Op::Broadcast | Op::Permute => true,
-            op => op.has(Class::ELEM) && crate::cost(op) <= CHEAP,
-        };
-        let ready =
-            |a: Val| !src.ty(a).is_tile() || self.remat[a.idx()] || src.inst(a).op == Op::Const;
-
-        cheap && src.args(v).iter().all(|&a| ready(a))
+        self.plan.fold(from, src.inst(v).imm())
     }
 
     /// Returns whether `user` reads other elements of `v` than its own.
     pub(crate) fn is_far(&self, user: Val, v: Val) -> bool {
         let src = self.src;
 
-        if !src.ty(v).is_tile() || self.remat[v.idx()] || src.inst(v).op == Op::Const {
+        if !src.ty(v).is_tile() || self.lazy.has(v) || src.inst(v).op == Op::Const {
+            return false;
+        }
+
+        // Every thread has all sums of rows.
+        if self.is_total(v) && matches!(self.fold_of(v), Some(Fold::Rows(_))) {
             return false;
         }
 
         match src.inst(user).op {
-            Op::Broadcast | Op::Permute | Op::Scan => true,
-            Op::Reduce => src.ty(user).is_tile(),
+            Op::Broadcast | Op::Permute => true,
+            Op::Scan => self.plan.threads == 1,
+            Op::Reduce => !self.is_total(user),
             Op::Reshape => !self.same_parts(src.ty(user), src.ty(v)),
             _ => false,
         }
@@ -373,38 +416,42 @@ impl Tiles<'_> {
         a.shape() == b.shape() || self.plan.same(self.src.shape(a), self.src.shape(b))
     }
 
-    /// Returns whether an access has to wait for the accesses of the region.
-    fn conflicts(&self, v: Val) -> bool {
+    /// Returns what an instruction does with memory of the kernel.
+    fn touch(&mut self, v: Val) -> Option<Touch> {
         let src = self.src;
-        let Some(region) = &self.region else {
-            return false;
+        let inst = src.inst(v);
+        let args = src.args(v);
+
+        let (how, data) = match inst.op {
+            Op::Load | Op::LoadMask => (How::Read, inst.ty),
+            Op::Store | Op::StoreMask => (How::Write, src.ty(args[2])),
+
+            Op::Atomic if self.users[v.idx()].is_empty() && inst.monoid() != Op::Select => {
+                (How::Blend(inst.monoid()), inst.ty)
+            }
+
+            Op::Atomic | Op::Cas => (How::Write, inst.ty),
+            _ => return None,
         };
 
-        match src.inst(v).op {
-            Op::Barrier => true,
-            Op::Assume => false,
-            _ => region.items.iter().any(|&old| self.collides(old, v)),
-        }
+        // Atomics return what other threads left, so no thread has their elements alone.
+        let own = matches!(how, How::Read) || !inst.op.has(Class::READ);
+
+        Some(Touch {
+            ptr: self.one(args[0]),
+            own: (own && src.ty(args[1]).is_tile() && self.is_distinct(args[1])).then_some(args[1]),
+            elem: data.elem(),
+            how,
+        })
     }
 
-    /// Returns whether two accesses may be to the same element from different parts, and
-    /// one of them writes it.
-    fn collides(&self, old: Val, new: Val) -> bool {
-        let src = self.src;
-        let (a, b) = (src.inst(old).op, src.inst(new).op);
+    /// Returns whether an access has to wait for the accesses of the region.
+    fn conflicts(&self, touch: &Touch) -> bool {
+        let f = self.b.func();
 
-        if !touches_memory(a) || !a.has(Class::WRITE) && !b.has(Class::WRITE) {
-            return false;
-        }
-
-        let (a, b) = (src.args(old), src.args(new));
-
-        match alias(src, a[0], b[0]) {
-            Alias::No => false,
-            // Each part touches its own elements, in the order of the program.
-            Alias::Must => a[1] != b[1] || !self.is_distinct(a[1]),
-            Alias::May => true,
-        }
+        self.region
+            .as_ref()
+            .is_some_and(|r| r.touches.iter().any(|t| t.meets(touch, f)))
     }
 
     /// Returns whether no two threads or parts share an element of an index.
@@ -416,15 +463,16 @@ impl Tiles<'_> {
             return false;
         }
 
-        let Some(steps) = strides(src, index) else {
-            return false;
-        };
-
         // Each dimension has to step over all that the inner ones reach.
         let dims = src.shape(src.ty(index)).dims();
+        let steps = strides(src, index);
         let mut reach = 0;
 
         for (&d, step) in dims.iter().zip(steps).rev().filter(|(d, _)| **d > 1) {
+            let Some(step) = step else {
+                return false;
+            };
+
             if step.abs() <= reach {
                 return false;
             }
@@ -456,13 +504,14 @@ impl Tiles<'_> {
 
         let bounds = [0, 1, 2].map(|k| self.one(args[k]));
         let init = self.spread(&args[3..])?;
+        let outer = self.b.block();
         let (open, i, carried) = self.b.open(bounds, &init);
 
         let mut params = src.block(inst.body()).params();
         let counter = params.next().expect("a loop has a counter");
         self.map[counter.idx()] = i;
 
-        let next = self.iteration(inst.body(), params, &carried)?;
+        let next = self.iteration(outer, inst.body(), params, &carried)?;
         let out = self.b.close(open, &next);
 
         let block = self.b.block();
@@ -484,7 +533,7 @@ impl Tiles<'_> {
         let carried: Vec<Val> = self.b.func().block(inner).params().collect();
 
         let outer = self.b.enter(inner);
-        let next = self.iteration(body, src.block(body).params(), &carried)?;
+        let next = self.iteration(outer, body, src.block(body).params(), &carried)?;
         self.b.ret(&next);
         self.b.enter(outer);
 
@@ -494,30 +543,43 @@ impl Tiles<'_> {
         Ok(f.results(new).collect())
     }
 
-    /// Emits the body of a loop, and returns the parts of what it gives.
+    /// Emits the body of a loop, and returns the parts of what it gives. `outer` is the
+    /// block that the loop will stand in.
     fn iteration(
         &mut self,
+        outer: Blk,
         body: Blk,
         params: impl Iterator<Item = Val>,
         carried: &[Val],
     ) -> Result<Vec<Val>> {
-        // Other threads may still be in the last iteration.
-        let many = self.plan.threads > 1;
-        let last = Seen {
-            read: many,
-            written: many,
-            stale: many,
-        };
-        let before = std::mem::replace(&mut self.seen, last);
+        let src = self.src;
+        let before = std::mem::take(&mut self.wait);
 
         self.gather(params, carried);
         self.block(body)?;
         let next = self.ends(body)?;
 
-        // The loop may not run at all.
-        self.seen.read |= before.read;
-        self.seen.written |= before.written;
-        self.seen.stale = before.stale;
+        // An index from inside of the loop has other elements in the next iteration.
+        let varies = |index: Val| {
+            let mut found = false;
+            src.walk(body, &mut |v| found |= v == index);
+
+            found
+        };
+
+        if self.wait.needs_again(self.b.func(), varies) {
+            self.barrier();
+        }
+
+        let inner = std::mem::replace(&mut self.wait, before);
+
+        if self.wait.needs_before(&inner, self.b.func()) {
+            let at = self.b.enter(outer);
+            self.barrier();
+            self.b.enter(at);
+        }
+
+        self.wait.follow(&inner);
 
         Ok(next)
     }
@@ -531,26 +593,29 @@ impl Tiles<'_> {
         let arms = [f.add_block(&[]), f.add_block(&[])];
 
         let outer = self.b.block();
-        let before = self.seen;
-        let mut after = Seen::default();
+        let before = self.wait.clone();
+        let mut after: Option<Wait> = None;
         let mut types = Vec::new();
 
         for (new, old) in arms.into_iter().zip(src.inst(v).arms()) {
             self.b.enter(new);
-            self.seen = before;
+            self.wait = before.clone();
 
             self.block(old)?;
             let ends = self.ends(old)?;
             self.b.ret(&ends);
 
             types = ends.iter().map(|&v| self.b.ty(v)).collect();
-            after.read |= self.seen.read;
-            after.written |= self.seen.written;
-            after.stale |= self.seen.stale;
+
+            let end = std::mem::take(&mut self.wait);
+            after = Some(match after {
+                Some(other) => other.either(&end),
+                None => end,
+            });
         }
 
         self.b.enter(outer);
-        self.seen = after;
+        self.wait = after.expect("a condition has arms");
 
         let f = self.b.func_mut();
         let new = f.push_flow(outer, Op::If, &[cond], &arms, &types);
@@ -575,6 +640,7 @@ impl Tiles<'_> {
         self.homes[v.idx()] = Home {
             copies: Some(copies),
             buf,
+            elems: None,
         };
     }
 
@@ -582,14 +648,13 @@ impl Tiles<'_> {
     fn spill(&mut self, v: Val, copies: &[Val]) -> Val {
         let ty = self.src.ty(v);
 
-        self.reuse();
         let buf = self.alloc(Space::Shared, ty.elem(), self.src.count(ty));
 
         for (pos, &part) in self.places(ty).iter().zip(copies) {
             self.put(buf, pos, part);
         }
 
-        self.seen.written = true;
+        self.own(buf, How::Write);
 
         buf
     }
@@ -613,6 +678,7 @@ impl Tiles<'_> {
 
     /// Returns the parts of all values, which a loop or condition carries.
     fn spread(&mut self, vals: &[Val]) -> Result<Vec<Val>> {
+        self.await_far(vals);
         let out: Vec<Val> = vals.iter().flat_map(|&v| self.copies(v)).collect();
 
         if out.len() > CARRIED {
@@ -687,26 +753,70 @@ impl Tiles<'_> {
             self.b.push(Inst::new(Op::Barrier, Ty::VOID, &[]));
         }
 
-        self.seen = Seen::default();
+        self.wait.seal();
     }
 
-    /// Orders an access after those that other threads may have made before.
-    fn settle(&mut self, op: Op) {
-        if !touches_memory(op) || matches!(op, Op::Assume | Op::Barrier) {
+    /// Orders accesses after those that other threads made before, and notes them.
+    pub(crate) fn before(&mut self, touches: &[Touch]) {
+        if self.plan.threads == 1 {
             return;
         }
 
-        if self.seen.written || self.seen.read && op.has(Class::WRITE) {
+        let f = self.b.func();
+
+        if touches.iter().any(|t| self.wait.needs(t, f)) {
             self.barrier();
         }
+
+        touches.iter().for_each(|&t| self.wait.add(t));
     }
 
-    /// Waits until memory of the group may be written, which this code writes in each
-    /// iteration of a loop.
-    pub(crate) fn reuse(&mut self) {
-        if self.seen.stale {
-            self.barrier();
+    /// Notes an access to memory that this pass reserved.
+    pub(crate) fn own(&mut self, buf: Val, how: How) {
+        let elem = Scalar::from_code(self.b.func().inst(buf).sub);
+
+        self.wait.add(Touch {
+            how,
+            ..reads(buf, elem)
+        });
+    }
+
+    /// Waits until the memory is ready that the computation of values reads.
+    pub(crate) fn await_far(&mut self, vals: &[Val]) {
+        let mut touches = Vec::new();
+
+        for &v in vals {
+            if self.lazy.has(v) && self.homes[v.idx()].copies.is_none() {
+                self.far_reads(v, &mut touches);
+            }
         }
+
+        self.before(&touches);
+    }
+
+    /// Collects the memory that the computation of a value reads other parts from.
+    pub(crate) fn far_reads(&self, v: Val, out: &mut Vec<Touch>) {
+        let src = self.src;
+
+        for &a in src.args(v).iter().filter(|a| src.ty(**a).is_tile()) {
+            if let Some(buf) = self.homes[a.idx()].buf {
+                if self.is_far(v, a) {
+                    out.push(reads(buf, src.ty(a).elem()));
+                }
+            } else if self.lazy.cost[a.idx()] > Some(0) {
+                self.far_reads(a, out);
+            }
+        }
+    }
+}
+
+/// Returns a read of any elements of a buffer.
+fn reads(ptr: Val, elem: Scalar) -> Touch {
+    Touch {
+        ptr,
+        own: None,
+        elem,
+        how: How::Read,
     }
 }
 

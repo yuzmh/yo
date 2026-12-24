@@ -9,6 +9,7 @@ mod cost;
 mod flow;
 mod int;
 pub mod lang;
+mod lazy;
 mod logic;
 mod low;
 mod math;
@@ -25,6 +26,7 @@ mod split;
 mod sum;
 mod tile;
 mod ver;
+mod wait;
 
 pub use cost::cost;
 pub use low::lower;
