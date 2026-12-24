@@ -1,36 +1,36 @@
 //! Transformations and lowering of Yolang.
 #![recursion_limit = "256"]
 
-mod arith;
 mod bit;
-mod boolean;
 mod cast;
 mod cmp;
+mod copy;
 mod cost;
 mod flow;
+mod int;
 pub mod lang;
-mod linear;
-mod lower;
+mod logic;
+mod low;
 mod math;
-mod memory;
+mod mem;
 mod pack;
-mod pipeline;
+mod pipe;
 mod place;
 mod real;
-mod rebuild;
 mod region;
 mod rule;
-mod select;
-mod simplify;
+mod sel;
+mod simp;
 mod split;
+mod sum;
 mod tile;
-mod version;
+mod ver;
 
 pub use cost::cost;
-pub use lower::lower;
+pub use low::lower;
 pub use pack::pack;
-pub use pipeline::{Level, Report, optimize};
+pub use pipe::{Level, Report, optimize};
 pub use rule::{CATALOGS, Catalog, rules};
-pub use simplify::{Stats, compact, simplify};
+pub use simp::{Stats, compact, simp};
 pub use tile::distribute;
-pub use version::version;
+pub use ver::version;

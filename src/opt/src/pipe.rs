@@ -3,7 +3,7 @@
 use yo_device::{Caps, Result};
 use yo_yl::{Blk, Func};
 
-use crate::{Stats, compact, distribute, lower::lowered, pack::pack, simplify, version::version};
+use crate::{Stats, compact, distribute, low::lowered, pack::pack, simp, ver::version};
 
 /// How much a kernel is optimized before it goes to a backend.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -66,7 +66,7 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
 
 /// Simplifies a kernel, and adds to the counts.
 fn run(f: &Func, report: &mut Report) -> Func {
-    let (out, stats) = simplify(f);
+    let (out, stats) = simp(f);
     report.stats.add(&stats);
 
     out

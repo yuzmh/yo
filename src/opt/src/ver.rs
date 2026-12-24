@@ -7,7 +7,7 @@
 use yo_ana::strides;
 use yo_yl::{Blk, Class, Func, Op, Val};
 
-use crate::rebuild::Copier;
+use crate::copy::Copier;
 
 /// The largest kernel that is worth a second copy.
 const SIZE: usize = 400;

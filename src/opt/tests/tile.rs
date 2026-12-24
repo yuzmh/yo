@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use yo_device::{Caps, Kind};
-use yo_opt::{distribute, simplify};
+use yo_opt::{distribute, simp};
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
     Space, Ty, Val, eval, verify,
@@ -487,7 +487,7 @@ fn split_tiles_compute_the_same() {
         verify(&f).unwrap_or_else(|e| panic!("{e}\n{f}"));
 
         let want = run(&f, n);
-        let (s, _) = simplify(&f);
+        let (s, _) = simp(&f);
         assert_eq!(run(&s, n), want, "seed {seed}\n{f}\n{s}");
 
         for bits in [128, 256] {
@@ -501,7 +501,7 @@ fn split_tiles_compute_the_same() {
                 verify(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{from}\n{g}"));
                 assert_eq!(run(&g, n), want, "seed {seed}\n{from}\n{g}");
 
-                let (h, _) = std::panic::catch_unwind(|| simplify(&g))
+                let (h, _) = std::panic::catch_unwind(|| simp(&g))
                     .unwrap_or_else(|_| panic!("seed {seed}\n{from}\n{g}"));
 
                 verify(&h).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\n{h}"));
@@ -516,7 +516,7 @@ fn threads_compute_the_same_without_races() {
     fuzz(|seed| {
         let (f, n) = random(seed);
         let want = run(&f, n);
-        let (s, _) = simplify(&f);
+        let (s, _) = simp(&f);
 
         for caps in [gpu(4, 256), gpu(32, 256), gpu(1, 8)] {
             for from in [&f, &s] {
@@ -698,7 +698,7 @@ fn a_sum_of_arrays_is_one_loop_without_memory() {
     b.store(z, at, w);
 
     let g = distribute(&b.finish(), &cpu(256)).unwrap();
-    let (g, _) = simplify(&g);
+    let (g, _) = simp(&g);
 
     let text = g.to_string();
     assert!(!text.contains("alloc") && text.contains("<8 x f32>"), "{g}");
