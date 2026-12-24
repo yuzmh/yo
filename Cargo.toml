@@ -14,7 +14,7 @@ categories = ["compilers", "science"]
 ash = "0.38"
 libc = "0.2"
 llvr = { path = "../llvr/src/llvr", default-features = false, features = ["ana", "ir", "orc", "pass", "target"] }
-pyo3 = { version = "0.30", features = ["abi3-py311"] }
+pyo3 = { version = "0.30", features = ["abi3-py311", "multiple-pymethods"] }
 rustc-hash = "2"
 yo = { version = "0.1.0", path = "crates/yo" }
 yo-ana = { version = "0.1.0", path = "crates/ana" }

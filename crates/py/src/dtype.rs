@@ -8,9 +8,9 @@ use pyo3::{
     prelude::*,
     types::{PyBool, PyFloat, PyInt, PyType},
 };
-use yo_yl::{Op, Scalar, eval};
+use yo_yl::Scalar;
 
-use crate::{trace, val::Value};
+use crate::{array::Array, trace, val::Value};
 
 /// The type of an element, such as `yl.f32`.
 ///
@@ -22,7 +22,24 @@ pub struct DType {
     pub signed: bool,
 }
 
+impl From<yo::DType> for DType {
+    fn from(t: yo::DType) -> Self {
+        Self {
+            elem: t.elem,
+            signed: t.signed,
+        }
+    }
+}
+
 impl DType {
+    /// Returns the type as the crate `yo` has it.
+    pub fn core(self) -> yo::DType {
+        yo::DType {
+            elem: self.elem,
+            signed: self.signed,
+        }
+    }
+
     pub const U1: Self = Self::unsigned(Scalar::BOOL);
     pub const I32: Self = Self::signed(Scalar::I32);
     pub const I64: Self = Self::signed(Scalar::I64);
@@ -59,16 +76,12 @@ impl DType {
     }
 
     pub fn name(self) -> &'static str {
-        let known = Self::ALL.iter().find(|(_, t)| *t == self);
-
-        known.expect("every type has a name").0
+        self.core().name()
     }
 
     /// Returns the type with a name.
     pub fn named(name: &str) -> Option<Self> {
-        let known = Self::ALL.iter().find(|(n, _)| *n == name);
-
-        known.map(|&(_, dtype)| dtype)
+        yo::DType::named(name).map(Self::from)
     }
 
     pub fn is_float(self) -> bool {
@@ -77,40 +90,13 @@ impl DType {
 
     /// Returns the least and the greatest integer.
     pub fn limits(self) -> (i128, i128) {
-        let bits = self.elem.bits();
-
-        if self.signed {
-            (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
-        } else {
-            (0, (1 << bits) - 1)
-        }
+        self.core().limits()
     }
 
     /// Returns whether this type has all values of another, so that a conversion
     /// loses nothing.
     pub fn holds(self, other: Self) -> bool {
-        let digits = |t: Scalar| match t {
-            Scalar::F16 => 11,
-            Scalar::BF16 => 8,
-            Scalar::F32 => 24,
-            _ => 53,
-        };
-        let bits = other.elem.bits();
-
-        match (self.is_float(), other.is_float()) {
-            (true, true) => {
-                self == other || self.elem.bits() > bits && digits(self.elem) > digits(other.elem)
-            }
-            (true, false) => bits - u32::from(other.signed) <= digits(self.elem),
-            (false, true) => false,
-
-            (false, false) => {
-                let (min, max) = self.limits();
-                let (low, high) = other.limits();
-
-                min <= low && high <= max
-            }
-        }
+        self.core().holds(other.core())
     }
 
     /// Returns the type that both convert to without loss.
@@ -125,55 +111,15 @@ impl DType {
     /// Returns the bits of a number, or why the type has no such number. A float
     /// takes the nearest value.
     pub fn bits(self, num: Num) -> Result<u64, String> {
-        if self.is_float() {
-            let real = match num {
-                Num::Bool(v) => f64::from(u8::from(v)),
-                Num::Int(v) => v as f64,
-                Num::Real(v) => v,
-            };
-            let bits = eval(Op::FCast, Scalar::F64, self.elem, &[real.to_bits()]);
-
-            return Ok(bits.expect("every number rounds"));
-        }
-
-        let int = match num {
-            Num::Bool(v) => i128::from(v),
-            Num::Int(v) => v,
-            Num::Real(v) => {
-                return Err(format!(
-                    "{v:?} is no integer: convert it, or the other side with yl.f32(...)"
-                ));
-            }
-        };
-
-        let (min, max) = self.limits();
-        if int < min || int > max {
-            return Err(format!(
-                "{int} does not fit into {}, which has {min} to {max}",
-                self.name()
-            ));
-        }
-
-        Ok(int as u64 & self.elem.mask())
+        self.core().encode(num.into()).map_err(|text| match num {
+            Num::Real(_) => format!("{text}: convert it, or the other side with yl.f32(...)"),
+            _ => text,
+        })
     }
 
     /// Returns the number with the given bits.
     pub fn number(self, bits: u64) -> Num {
-        if self.is_float() {
-            let wide = eval(Op::FCast, self.elem, Scalar::F64, &[bits]);
-
-            return Num::Real(f64::from_bits(wide.expect("every number widens")));
-        }
-        if self == Self::U1 {
-            return Num::Bool(bits & 1 == 1);
-        }
-        if !self.signed {
-            return Num::Int(i128::from(bits));
-        }
-
-        let shift = 64 - self.elem.bits();
-
-        Num::Int(i128::from((bits as i64) << shift >> shift))
+        self.core().decode(bits).into()
     }
 }
 
@@ -253,9 +199,34 @@ pub enum Num {
     Real(f64),
 }
 
+impl From<Num> for yo::Num {
+    fn from(n: Num) -> Self {
+        match n {
+            Num::Bool(v) => Self::Bool(v),
+            Num::Int(v) => Self::Int(v),
+            Num::Real(v) => Self::Real(v),
+        }
+    }
+}
+
+impl From<yo::Num> for Num {
+    fn from(n: yo::Num) -> Self {
+        match n {
+            yo::Num::Bool(v) => Self::Bool(v),
+            yo::Num::Int(v) => Self::Int(v),
+            yo::Num::Real(v) => Self::Real(v),
+        }
+    }
+}
+
 impl Num {
     /// Reads a number. Returns `None` for other objects.
     pub fn read(obj: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
+        // An array with one element converts to a number, but only if it is asked to.
+        if obj.is_instance_of::<Array>() {
+            return Ok(None);
+        }
+
         if let Ok(v) = obj.cast::<PyBool>() {
             return Ok(Some(Self::Bool(v.is_true())));
         }

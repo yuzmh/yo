@@ -16,6 +16,9 @@ use yo_yl::{Arg, Func, Machine, ParamKind};
 /// The alignment of memory.
 const ALIGN: u64 = 64;
 
+/// What tells this device from all others.
+pub(crate) const TAG: &str = "ref";
+
 /// Buffers by address. The addresses are invented, and never used twice.
 struct Heap {
     next: u64,
@@ -56,7 +59,7 @@ impl Sim {
             i64: true,
             atomic_f32: true,
             native_math: false,
-            tag: "ref".into(),
+            tag: TAG.into(),
         };
 
         Self {

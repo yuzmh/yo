@@ -12,7 +12,7 @@ STUB = pathlib.Path(yo.__file__).with_name("_yo.pyi")
 TREE = ast.parse(STUB.read_text())
 
 #: Names that only the stub has, to describe types.
-TYPES = {"_Num", "_Operand", "_Shape", "_Axis", "_Data", "_Monoid", "_Block"}
+TYPES = {"_Num", "_Operand", "_Shape", "_Axis", "_Data", "_Other", "_At", "_Monoid", "_Block"}
 
 
 def names(body):
@@ -87,7 +87,7 @@ def test_classes_have_the_members_of_the_stub():
 
 def test_the_language_gives_all_functions():
     native = {n for n in names(TREE.body) if not n.startswith("_")}
-    host = {"Error", "Untraceable", "Undefined", "Device", "Array", "device"}
+    host = {"Error", "Untraceable", "Undefined", "Device", "Array", "device", "Tuned", "tune"}
 
     assert set(yl.__all__) == (native - host) | {"func"}
 

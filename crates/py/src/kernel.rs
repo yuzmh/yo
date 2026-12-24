@@ -21,11 +21,13 @@ use yo::{Arg, access, overlaps};
 use yo_yl::{Access, Builder, Flags, Func, ParamKind, Scalar};
 
 use crate::{
-    array::{Array, Device, raise},
+    array::Array,
+    dev::{Device, raise, run},
     dtype::{DType, Num},
     mem::{Extent, Pointer},
     param::{ALIGN, Contract},
     trace::{self, Trace, Untraceable, same},
+    variant::{Compiled, Key, Stats, Variant},
 };
 
 /// One parameter of a kernel.
@@ -37,28 +39,35 @@ struct Param {
     default: Option<Py<PyAny>>,
 }
 
-/// What a variant is compiled for, apart from the device and constants.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    dtypes: Vec<DType>,
-    /// Pairs of arrays that overlap, as [`overlaps`] gives them.
-    overlap: u64,
-    /// All arrays are aligned to [`ALIGN`].
-    aligned: bool,
+/// An argument that holds its array.
+enum Word {
+    Array(yo::Array),
+    Bits(u64),
 }
 
-/// A compiled kernel for one key.
-struct Variant {
-    key: Key,
-    constants: Vec<Py<PyAny>>,
-    device: yo::Device,
-    kernel: Arc<yo::Kernel>,
+impl From<&Arg<'_>> for Word {
+    fn from(arg: &Arg<'_>) -> Self {
+        match *arg {
+            Arg::Array(array) => Self::Array(array.clone()),
+            Arg::Bits(bits) => Self::Bits(bits),
+        }
+    }
+}
 
-    /// The greatest number of indices that a group owns along each axis.
-    spans: [u32; 3],
+impl Word {
+    fn arg(&self) -> Arg<'_> {
+        match self {
+            Self::Array(array) => Arg::Array(array),
+            Self::Bits(bits) => Arg::Bits(*bits),
+        }
+    }
+}
 
-    /// The arrays whose extents follow the arguments, by their position among them.
-    extents: Vec<usize>,
+/// A variant that is looked for.
+struct Asked<'a, 'py> {
+    key: &'a Key,
+    constants: &'a [Bound<'py, PyAny>],
+    device: &'a yo::Device,
 }
 
 impl Variant {
@@ -75,13 +84,6 @@ impl Variant {
 
         Ok(true)
     }
-}
-
-/// A variant that is looked for.
-struct Asked<'a, 'py> {
-    key: &'a Key,
-    constants: &'a [Bound<'py, PyAny>],
-    device: &'a yo::Device,
 }
 
 #[derive(Default)]
@@ -317,6 +319,25 @@ impl Kernel {
     ) -> PyResult<()> {
         let given = self.bind(args, named)?;
 
+        let done = self.prepare(py, grid, &given, |variant, words| {
+            py.detach(|| variant.launch(grid, words))
+        })?;
+
+        match done {
+            Some(done) => done.map_err(|e| raise(yo::Error(self.error(e)))),
+            None => self.launch_dense(py, grid, &given),
+        }
+    }
+
+    /// Checks the arguments of a launch, compiles the kernel for them if it is new, and
+    /// calls `f` with it and what it takes. Returns `None` if an array has gaps.
+    fn prepare<R>(
+        &self,
+        py: Python<'_>,
+        grid: [u32; 3],
+        given: &[Bound<'_, PyAny>],
+        f: impl FnOnce(&Arc<yo::Kernel>, &[Arg<'_>]) -> R,
+    ) -> PyResult<Option<R>> {
         // Each array is held until the launch is over, even if another thread frees it.
         let mut arrays: Vec<yo::Array> = Vec::with_capacity(given.len());
         let mut dtypes = Vec::with_capacity(given.len());
@@ -325,11 +346,14 @@ impl Kernel {
         let mut aligned = true;
         let mut hasher = FxHasher::default();
 
-        for (param, v) in self.params.iter().zip(&given) {
+        for (param, v) in self.params.iter().zip(given) {
             match &param.contract {
                 Contract::Ptr { dtypes: known, .. } => {
                     let array = self.array(param, known, v)?;
-                    let data = array.data().map_err(|e| self.about(py, param, &e))?;
+                    let data = array.data(py).map_err(|e| self.about(py, param, &e))?;
+                    let Some(data) = data else {
+                        return Ok(None);
+                    };
 
                     if !device
                         .get_or_insert_with(|| array.device.clone())
@@ -382,7 +406,7 @@ impl Kernel {
         let mut rest = arrays.iter();
         let mut words = Vec::with_capacity(given.len() + variant.extents.len());
 
-        for (param, v) in self.params.iter().zip(&given) {
+        for (param, v) in self.params.iter().zip(given) {
             match param.contract {
                 Contract::Ptr { .. } => {
                     words.push(Arg::Array(rest.next().expect("one for each pointer")));
@@ -395,8 +419,120 @@ impl Kernel {
             words.push(Arg::Bits(arrays[k].len() as u64));
         }
 
-        py.detach(|| variant.kernel.launch(grid, &words))
-            .map_err(|e| raise(yo::Error(self.error(e))))
+        Ok(Some(f(&variant.kernel, &words)))
+    }
+
+    /// Returns the name and place, which tell the kernel from others.
+    pub fn title(&self) -> String {
+        format!("{} {}", self.name, self.place)
+    }
+
+    /// Reads one to three numbers of groups.
+    fn grid(&self, grid: &Bound<'_, PyAny>) -> PyResult<[u32; 3]> {
+        let one = |v: &Bound<'_, PyAny>| {
+            v.extract::<u32>()
+                .ok()
+                .filter(|&n| n <= i32::MAX as u32)
+                .ok_or_else(|| {
+                    PyValueError::new_err(self.error(format_args!(
+                        "the grid has up to three numbers from 0 to 2^31 - 1, not {grid}"
+                    )))
+                })
+        };
+
+        let mut out = [1; 3];
+        if let Ok(list) = grid.cast::<PyTuple>() {
+            if list.is_empty() || list.len() > 3 {
+                one(grid)?;
+            }
+            for (slot, v) in out.iter_mut().zip(list) {
+                *slot = one(&v)?;
+            }
+        } else {
+            out[0] = one(grid)?;
+        }
+
+        Ok(out)
+    }
+
+    /// Returns the kernel for some arguments, and what launches it again without Python.
+    pub fn ready(
+        &self,
+        py: Python<'_>,
+        grid: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyTuple>,
+        named: &Bound<'_, PyDict>,
+    ) -> PyResult<(Arc<yo::Kernel>, impl Fn() -> yo::Result<()> + Sync + use<>)> {
+        let grid = self.grid(grid)?;
+        let given = self.bind(args, Some(named))?;
+
+        let ready = self.prepare(py, grid, &given, |kernel, words| {
+            let words: Vec<Word> = words.iter().map(Word::from).collect();
+            let copy = kernel.clone();
+            let launch = move || {
+                let words: Vec<Arg<'_>> = words.iter().map(Word::arg).collect();
+                copy.launch(grid, &words)
+            };
+
+            (kernel.clone(), launch)
+        })?;
+
+        ready.ok_or_else(|| {
+            PyValueError::new_err(self.error("an array has gaps: tune with a copy()"))
+        })
+    }
+
+    /// Runs the kernel with copies in the place of arrays whose elements have gaps, and
+    /// writes back what it changes.
+    #[cold]
+    fn launch_dense(
+        &self,
+        py: Python<'_>,
+        grid: [u32; 3],
+        given: &[Bound<'_, PyAny>],
+    ) -> PyResult<()> {
+        let mut args = given.to_vec();
+        let mut copies = Vec::new();
+
+        for (k, v) in given.iter().enumerate() {
+            let Ok(array) = v.cast::<Array>() else {
+                continue;
+            };
+            let tensor = array.get().tensor()?;
+            if array.get().data(py)?.is_some() {
+                continue;
+            }
+
+            let copy = run(py, || tensor.copy())?;
+            args[k] = Bound::new(py, Array::new(copy.clone()))?.into_any();
+            copies.push((k, tensor, copy));
+        }
+
+        // Copies cannot show what the kernel writes through another array.
+        for (_, tensor, _) in &copies {
+            let (memory, ..) = run(py, || tensor.memory())?;
+            let same = |v: &&Bound<'_, PyAny>| {
+                let other = v.cast::<Array>().ok().and_then(|a| a.get().tensor().ok());
+                let other = other.and_then(|t| t.memory().ok());
+                other.is_some_and(|(other, ..)| other.overlaps(&memory))
+            };
+
+            if given.iter().filter(same).count() > 1 {
+                return Err(PyValueError::new_err(self.error(
+                    "an array with gaps shares its memory with another argument: take a copy()",
+                )));
+            }
+        }
+
+        self.launch(py, grid, &PyTuple::new(py, args)?, None)?;
+
+        run(py, || {
+            for (_, tensor, copy) in copies {
+                tensor.assign(&copy)?;
+            }
+
+            Ok(())
+        })
     }
 
     fn array<'a>(
@@ -655,33 +791,9 @@ impl Kernel {
 impl Kernel {
     /// Returns the kernel with a grid of one to three axes, ready to be launched.
     fn __getitem__(slf: Py<Self>, grid: &Bound<'_, PyAny>) -> PyResult<Launcher> {
-        let one = |v: &Bound<'_, PyAny>| {
-            v.extract::<u32>()
-                .ok()
-                .filter(|&n| n <= i32::MAX as u32)
-                .ok_or_else(|| {
-                    PyValueError::new_err(slf.get().error(format_args!(
-                        "the grid has up to three numbers from 0 to 2^31 - 1, not {grid}"
-                    )))
-                })
-        };
+        let grid = slf.get().grid(grid)?;
 
-        let mut out = [1; 3];
-        if let Ok(list) = grid.cast::<PyTuple>() {
-            if list.is_empty() || list.len() > 3 {
-                one(grid)?;
-            }
-            for (slot, v) in out.iter_mut().zip(list) {
-                *slot = one(&v)?;
-            }
-        } else {
-            out[0] = one(grid)?;
-        }
-
-        Ok(Launcher {
-            kernel: slf,
-            grid: out,
-        })
+        Ok(Launcher { kernel: slf, grid })
     }
 
     /// Puts the body into the kernel that is being compiled.
@@ -861,122 +973,6 @@ impl Launcher {
         format!(
             "<yo kernel {} on a grid of {x} x {y} x {z}>",
             self.kernel.get().name
-        )
-    }
-}
-
-/// A variant of a kernel, to look at.
-#[pyclass(frozen, module = "yo.lang")]
-pub struct Compiled {
-    variant: Arc<Variant>,
-    /// The names of the constants.
-    names: Vec<Py<PyString>>,
-}
-
-#[pymethods]
-impl Compiled {
-    /// The kernel in Yolang, as it was traced.
-    #[getter]
-    fn yl(&self) -> String {
-        self.variant.kernel.source().to_string()
-    }
-
-    /// The kernel in Yolang after optimization for the device.
-    #[getter]
-    fn opt(&self) -> String {
-        self.variant.kernel.func().to_string()
-    }
-
-    /// The assembly, or what the device has in its place.
-    #[getter]
-    fn asm(&self, py: Python<'_>) -> String {
-        py.detach(|| self.variant.kernel.text())
-    }
-
-    /// The size of the code in bytes.
-    #[getter]
-    fn size(&self) -> usize {
-        self.variant.kernel.bytes()
-    }
-
-    /// The device.
-    #[getter]
-    fn device(&self) -> Device {
-        Device(self.variant.device.clone())
-    }
-
-    /// The constants by name.
-    #[getter]
-    fn constants<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let out = PyDict::new(py);
-        for (name, v) in self.names.iter().zip(&self.variant.constants) {
-            out.set_item(name, v)?;
-        }
-
-        Ok(out)
-    }
-
-    /// The types of the arrays in order.
-    #[getter]
-    fn dtypes(&self) -> Vec<DType> {
-        self.variant.key.dtypes.clone()
-    }
-
-    /// Whether some arrays share memory that the kernel writes.
-    #[getter]
-    fn overlap(&self) -> bool {
-        let params = &self.variant.kernel.source().params;
-
-        (params.iter()).any(|p| matches!(p.kind, ParamKind::Ptr { noalias: false, .. }))
-    }
-
-    /// Whether all arrays start at a multiple of 64 bytes.
-    #[getter]
-    fn aligned(&self) -> bool {
-        self.variant.key.aligned
-    }
-
-    /// Whether groups that are inside of all bounds run a version without checks.
-    #[getter]
-    fn versioned(&self) -> bool {
-        self.variant.kernel.report().versioned
-    }
-
-    /// Whether elements of less than a byte are computed many at once, in words.
-    #[getter]
-    fn packed(&self) -> bool {
-        self.variant.kernel.report().packed
-    }
-
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        Ok(format!(
-            "<{} for {} with {}>",
-            self.variant.kernel.source().name,
-            self.variant.device.name(),
-            self.constants(py)?
-        ))
-    }
-}
-
-/// What the cache of a kernel did.
-#[pyclass(frozen, get_all, module = "yo.lang")]
-pub struct Stats {
-    /// Launches that found their variant.
-    hits: u64,
-    /// Variants that had to be compiled.
-    misses: u64,
-    /// Variants that exist.
-    variants: usize,
-    /// The time spent on compilation.
-    seconds: f64,
-}
-
-#[pymethods]
-impl Stats {
-    fn __repr__(&self) -> String {
-        format!(
-            "Stats(hits={}, misses={}, variants={}, seconds={:.3})",
-            self.hits, self.misses, self.variants, self.seconds
         )
     }
 }

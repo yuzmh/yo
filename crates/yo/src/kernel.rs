@@ -142,7 +142,33 @@ impl Kernel {
             return Ok(());
         }
 
+        // Expressions keep the values that they were made of.
+        for (arg, access) in args.iter().zip(&self.access) {
+            if let (Arg::Array(array), Some(Access::Write | Access::ReadWrite)) = (arg, access) {
+                array.flush()?;
+            }
+        }
+
         self.device.launch(&*self.code, grid, &words)
+    }
+
+    /// Runs a kernel that this crate wrote, whose arguments are right.
+    pub(crate) fn run(&self, grid: usize, args: &[Arg<'_>]) -> Result<()> {
+        let grid = u32::try_from(grid).map_err(|_| self.error(format_args!("too many groups")))?;
+
+        let word = |arg: &Arg<'_>| match arg {
+            Arg::Array(array) => array.addr(),
+            Arg::Bits(bits) => *bits,
+        };
+        let words: Vec<u64> = args.iter().map(word).collect();
+
+        self.device.launch(&*self.code, [grid, 1, 1], &words)
+    }
+
+    /// Returns how the kernel uses the memory of each parameter. Numbers and unused
+    /// pointers have `None`.
+    pub fn access(&self) -> &[Option<Access>] {
+        &self.access
     }
 
     /// Checks an argument, and returns the word that the device takes for it.

@@ -18,6 +18,9 @@ use yo_yl::{Blk, Func, Val};
 /// The name of a kernel for a certain processor and compiler.
 pub(crate) type Key = [u8; blake3::HASH_LEN];
 
+/// The size of all files in bytes above which the oldest go, until half is left.
+const MOST: u64 = 256 << 20;
+
 /// A folder with machine code.
 pub(crate) struct Cache {
     dir: PathBuf,
@@ -105,6 +108,36 @@ impl Cache {
             .and_then(|()| fs::rename(&part, self.path(key)));
         if done.is_err() {
             let _ = fs::remove_file(&part);
+        }
+
+        // One look for each process is enough, as it only adds a few files.
+        if count == 0 {
+            self.shrink(MOST);
+        }
+    }
+
+    /// Removes the oldest files if there are more than `most` bytes.
+    pub fn shrink(&self, most: u64) {
+        let mut files: Vec<_> = (fs::read_dir(&self.dir).into_iter().flatten().flatten())
+            .filter_map(|file| {
+                let data = file.metadata().ok()?;
+                Some((data.modified().ok()?, data.len(), file.path()))
+            })
+            .collect();
+        let mut size: u64 = files.iter().map(|f| f.1).sum();
+        if size <= most {
+            return;
+        }
+
+        files.sort_unstable();
+
+        for (_, len, path) in files {
+            if size <= most / 2 {
+                break;
+            }
+            if fs::remove_file(path).is_ok() {
+                size -= len;
+            }
         }
     }
 }
