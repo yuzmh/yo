@@ -65,7 +65,7 @@ impl Scalar {
     }
 
     /// Returns the type with a code that [`code`](Self::code) gave.
-    pub(crate) const fn from_code(code: u8) -> Self {
+    pub const fn from_code(code: u8) -> Self {
         Self(code)
     }
 
