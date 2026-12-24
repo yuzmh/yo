@@ -1,22 +1,20 @@
 //! Products of matrices.
 //!
-//! On a CPU a group computes 64 rows and as many columns as two vector registers hold.
+//! A group computes 64 rows and as many columns as two vector registers hold.
 //! For each block of the inner extent, it copies its columns of the right matrix to
 //! memory that follows itself, and runs over them for four rows at a time. So the
 //! innermost loop reads one stream of neighbors and four numbers of the left matrix,
 //! whatever order the matrices have in memory.
 //!
-//! On a GPU a group computes a tile with one loop over the inner extent.
-//!
 //! Rows and columns outside of the result repeat the last one, or are zero, and only the
 //! final store leaves them out. So the inner loops need no masks.
 
-use yo_device::{Error, Kind, Result};
+use yo_device::{Error, Result};
 use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, Scalar, Space, Ty, Val};
 
 use crate::{Arg, Array, DType, Fun, Tensor, code::pointer, fuse::Cache, tensor::Place};
 
-/// Rows that a group of a CPU computes at once, in registers.
+/// Rows that a group computes at once, in registers.
 const ROWS: u32 = 4;
 
 /// How many times [`ROWS`] a group has.
@@ -24,9 +22,6 @@ const TIMES: u32 = 16;
 
 /// The block of the inner extent, whose copy fits the cache next to a core.
 const DEPTH: u32 = 512;
-
-/// The rows and columns of a tile on a GPU.
-const TILE: [u32; 2] = [32, 32];
 
 /// What the code depends on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,13 +72,7 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
     let dtype = a.dtype();
     let out = device.array(dtype.elem, batch * m * n)?;
 
-    let is_gpu = device.caps().kind == Kind::Gpu;
-    let [rows, columns] = if is_gpu {
-        TILE
-    } else {
-        [ROWS * TIMES, columns(dtype)]
-    }
-    .map(|n| n as usize);
+    let [rows, columns] = [ROWS * TIMES, columns(dtype)].map(|n| n as usize);
     let cells = [m.div_ceil(rows), n.div_ceil(columns)];
 
     // The outer axes become one if the strides permit, else each has its own launch.
@@ -110,7 +99,7 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
     let kernel = match cache.dots.get(&key) {
         Some(known) => known.clone(),
         None => {
-            let func = Gen::new(key).kernel(is_gpu);
+            let func = Gen::new(key).kernel();
             let new = device.compile(&func)?;
             cache.dots.insert(key, new.clone());
             new
@@ -351,55 +340,10 @@ impl Gen {
         (at, self.b.binary(Op::And, rows, columns))
     }
 
-    fn kernel(mut self, is_gpu: bool) -> Func {
-        if is_gpu {
-            self.tiles();
-        } else {
-            self.blocks();
-        }
+    fn kernel(mut self) -> Func {
+        self.blocks();
 
         self.b.finish()
-    }
-
-    fn tiles(&mut self) {
-        let [rows, columns] = TILE;
-        let elem = self.key.dtype.elem;
-        let [batch, row, column] = self.origin(rows, columns);
-        let row = self.lanes(row, rows, true);
-        let column = self.lanes(column, columns, false);
-        let whole = self.b.tile(elem, &[rows, columns]);
-
-        let ab = self.slot(Slot::Ab);
-        let from = self.mul_add(batch, ab, self.slot(Slot::A0));
-        let inside = self.clamp(row, self.slot(Slot::M));
-        let from_a = self.place(inside, self.slot(Slot::Am), from);
-
-        let bb = self.slot(Slot::Bb);
-        let from = self.mul_add(batch, bb, self.slot(Slot::B0));
-        let inside = self.clamp(column, self.slot(Slot::N));
-        let from_b = self.place(inside, self.slot(Slot::Bn), from);
-
-        let zero = self.b.bits(whole, 0);
-        let bounds = [self.int(0), self.slot(Slot::K), self.int(1)];
-        let (open, k, sums) = self.b.open(bounds, &[zero]);
-
-        let at = self.mul(k, self.slot(Slot::Ak));
-        let at = self.b.splat(at, self.b.ty(from_a));
-        let at = self.add(from_a, at);
-        let x = self.b.load(self.b.ty(at).with(elem), self.ptrs[0], at);
-        let x = self.b.broadcast(x, whole);
-
-        let at = self.mul(k, self.slot(Slot::Bk));
-        let at = self.b.splat(at, self.b.ty(from_b));
-        let at = self.add(from_b, at);
-        let y = self.b.load(self.b.ty(at).with(elem), self.ptrs[1], at);
-        let y = self.b.broadcast(y, whole);
-
-        let next = self.accumulate(x, y, sums[0]);
-        let sum = self.b.close(open, &[next])[0];
-
-        let (at, mask) = self.result(batch, row, column, whole.with(self.int));
-        self.b.store_mask(self.ptrs[2], at, sum, mask);
     }
 
     fn blocks(&mut self) {

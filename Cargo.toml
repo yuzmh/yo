@@ -7,11 +7,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-keywords = ["compiler", "kernel", "gpu", "vulkan", "simd"]
+keywords = ["compiler", "kernel", "jit", "llvm", "simd"]
 categories = ["compilers", "science"]
 
 [workspace.dependencies]
-ash = "0.38"
 libc = "0.2"
 llvr = { path = "../llvr/src/llvr", default-features = false, features = ["ana", "ir", "orc", "pass", "target"] }
 pyo3 = { version = "0.30", features = ["abi3-py311", "multiple-pymethods"] }
@@ -24,7 +23,6 @@ yo-llvm = { version = "0.1.0", path = "crates/llvm" }
 yo-mac = { version = "0.1.0", path = "crates/mac" }
 yo-opt = { version = "0.1.0", path = "crates/opt" }
 yo-rule = { version = "0.1.0", path = "crates/rule" }
-yo-vulkan = { version = "0.1.0", path = "crates/vulkan" }
 yo-yl = { version = "0.1.0", path = "crates/yl" }
 
 [workspace.lints.rust]

@@ -26,7 +26,7 @@ def test_devices():
     assert len({dev, yo.device(dev.name)}) == 1
     assert dev.kind in ("cpu", "gpu") and dev.description
 
-    with raises(yo.Error, "no device `tpu`", "vulkan:0"):
+    with raises(yo.Error, "no device `tpu`", "`cpu`"):
         yo.device("tpu")
 
 

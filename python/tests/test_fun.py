@@ -3,7 +3,7 @@
 import math
 
 import numpy as np
-from util import DEVICES, GROUPS, IS_GPU, N, check, data, raises
+from util import DEVICES, GROUPS, N, check, data, raises
 
 import yo.lang as yl
 
@@ -41,10 +41,6 @@ def test_functions_of_floats():
         x = data(t, 1) / 4
 
         for f, want, change in kinds:
-            # GPUs have no sine of double precision, which the tangent takes.
-            if IS_GPU and t == yl.f64 and f is yl.tan:
-                continue
-
             y = x if change is None else change(x)
             check(f, want, y, types=[t], out=t, tol=tol)
 

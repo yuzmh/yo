@@ -1,9 +1,8 @@
 # Yo
 
-Fast kernels for CPUs and Vulkan devices, written in Python. Yo traces a kernel
-once for each specialization, optimizes it with rewrite rules, and compiles it to
-machine code with LLVM or to SPIR-V. The compiler and the runtime are in Rust, and
-work without Python too.
+Fast kernels, written in Python. Yo traces a kernel once for each specialization,
+optimizes it with rewrite rules, and compiles it with LLVM. The compiler and the
+runtime are in Rust, and work without Python too.
 
 ```python
 import yo
@@ -32,7 +31,7 @@ own, which is compiled at the first launch and then kept.
 ## Installation
 
 Yo needs Rust 1.95, LLVM 23 with its headers and `llvm-config`, and
-[LLVR](../llvr) in a folder beside this one. Kernels for GPUs need Vulkan 1.3.
+[LLVR](../llvr) in a folder beside this one.
 
 ```sh
 python -m venv .venv
@@ -55,11 +54,10 @@ yo-yl = { path = "yo/crates/yl" }
 
 ## Devices and levels
 
-| Name                 | Runs kernels                                             |
-|----------------------|----------------------------------------------------------|
-| `ref`                | in an interpreter, which reports most mistakes            |
-| `cpu`                | on all cores, compiled by LLVM                            |
-| `vulkan:0`, ...      | on a GPU                                                  |
+| Name  | Runs kernels                                  |
+|-------|-----------------------------------------------|
+| `ref` | in an interpreter, which reports most mistakes |
+| `cpu` | on all cores, compiled by LLVM                 |
 
 A level says how much work goes into fast code:
 
@@ -75,7 +73,7 @@ slow = yo.device("cpu", level="max")
 | `max`       | yes             | O3   | kernels that were measured to gain by it  |
 
 O3 takes up to twice as long, and none of the kernels in our benchmark runs faster
-with it. A GPU knows no difference between the last two.
+with it.
 
 ## Kernels
 
@@ -131,6 +129,15 @@ Integers down to one bit are packed in memory, and tiles of them are computed in
 words. There are functions of `f32` and `f64`, products of bytes, sorting, hashes and
 random numbers; `help(yl)` lists them.
 
+Arrays are tensors too. Expressions wait until somebody needs them, and then become one
+kernel:
+
+```python
+x = dev.normal((4, 8), seed=1)
+variance = ((x - x.mean(1, keepdims=True)) ** 2).mean(1)
+assert variance.shape == (4,)
+```
+
 A kernel can show what it became:
 
 ```python
@@ -140,10 +147,9 @@ print(kernel.opt)
 
 ## Mistakes
 
-Some things cost too much to check on `cpu` and `vulkan`: an index out of bounds, two
-groups that write the same element, or a division of integers by zero. They damage
-memory, and on a GPU they may reset it and end the desktop. Run a new kernel on `ref`
-first, or give accesses `boundary=True`.
+Some things cost too much to check on `cpu`: an index out of bounds, two groups that
+write the same element, or a division of integers by zero. They damage memory or end
+the process. Run a new kernel on `ref` first, or give accesses `boundary=True`.
 
 ## Rust
 
@@ -173,9 +179,6 @@ fn main() -> yo::Result<()> {
     Ok(())
 }
 ```
-
-A Vulkan device also runs shaders in HLSL, GLSL or SPIR-V that somebody wrote by hand.
-The documentation of `yo-vulkan` has an example.
 
 ## Rules
 
@@ -209,7 +212,6 @@ rules! {
 | `crates/device`| the contract between Yo and a device                           |
 | `crates/llvm`  | the translation to LLVM                                        |
 | `crates/cpu`   | the CPU: compilation, cache, threads                           |
-| `crates/vulkan`| Vulkan: SPIR-V, memory, launches                               |
 | `crates/yo`    | devices, arrays and kernels for users of Rust                  |
 | `crates/py`    | the Python module                                              |
 
@@ -219,8 +221,5 @@ YO_DEVICE=cpu python python/tests/run.py
 cargo bench -p yo-cpu --bench speed
 cargo doc --workspace --no-deps --open
 ```
-
-The tests of `yo-vulkan` run on a driver in software, such as lavapipe. They leave a
-real GPU alone unless `YO_GPU=1` is set, as [AGENTS.md](AGENTS.md) explains.
 
 Yo is under the MIT license.

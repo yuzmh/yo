@@ -1,4 +1,4 @@
-"""Kernels in Python for CPUs and Vulkan devices.
+"""Fast kernels in Python.
 
 ``yo.device`` opens a device, which holds arrays and runs kernels. ``yo.lang`` is the
 language that kernels are written in. ``yo.tune`` finds the constants with which a

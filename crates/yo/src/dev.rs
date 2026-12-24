@@ -6,24 +6,20 @@ use rustc_hash::FxHashMap;
 use yo_cpu::Cpu;
 use yo_device::{Caps, Error, Result};
 use yo_opt::Level;
-use yo_vulkan::Vulkan;
 use yo_yl::{Func, Scalar};
 
 use crate::{Array, Kernel, fuse::Cache, sim::Sim};
 
-/// Connects to the backend with a name such as `cpu` or `vulkan:0`.
+/// Connects to the backend with a name.
 ///
 /// This is the only place that knows the backends.
 fn connect(name: &str, level: Level) -> Result<Arc<dyn yo_device::Device>> {
-    let index = name.strip_prefix("vulkan:").and_then(|n| n.parse().ok());
-
-    match (name, index) {
-        ("ref", _) => Ok(Arc::new(Sim::new())),
-        ("cpu", _) => Ok(Arc::new(Cpu::new(level)?)),
-        (_, Some(index)) => Ok(Arc::new(Vulkan::open(index)?)),
+    match name {
+        "ref" => Ok(Arc::new(Sim::new())),
+        "cpu" => Ok(Arc::new(Cpu::new(level)?)),
 
         _ => Err(Error::new(format!(
-            "no device `{name}`: the names are `ref`, `cpu` and `vulkan:0`, `vulkan:1`, ..."
+            "no device `{name}`: the names are `ref` and `cpu`"
         ))),
     }
 }
@@ -33,13 +29,11 @@ type Opened = Mutex<Vec<(String, Level, Weak<Inner>)>>;
 
 /// Opens a device, or returns it if it is open already.
 ///
-/// The names are `ref`, which interprets kernels to test and debug them, `cpu`, and
-/// `vulkan:0` and so on. `vulkan` is the first of these. `level` says how much
-/// kernels are optimized for this device.
+/// The names are `ref`, which interprets kernels to test and debug them, and `cpu`.
+/// `level` says how much kernels are optimized for this device.
 pub fn open(name: &str, level: Level) -> Result<Device> {
     static OPENED: Opened = Mutex::new(Vec::new());
 
-    let name = if name == "vulkan" { "vulkan:0" } else { name };
     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
     opened.retain(|(.., device)| device.strong_count() > 0);
 

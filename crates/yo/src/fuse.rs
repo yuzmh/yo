@@ -464,13 +464,13 @@ fn map(
         strides: place.strides.iter().map(|&s| s as i64).collect(),
         free: false,
     };
-    let plan = Plan::new(device, &graph, out, 0, Job::Map, None);
+    let plan = Plan::new(&graph, out, 0, Job::Map, None);
 
     // Groups must not share a word that they write.
     let bits = dtype.bits() as usize;
     if bits < 8 && !plan.is_packed(place.offset * bits) {
         let id = graph.items.len() as u16 - 1;
-        let byte = byte(device);
+        let byte = DType::U8;
         graph.push(Item::Cast(dtype, byte, id));
         let bytes = map(cache, device, graph, byte, None)?;
 
@@ -495,15 +495,6 @@ fn map(
     plan.launch(cache, device, &graph)?;
 
     Ok(place)
-}
-
-/// Returns the smallest type with an address of its own that a device has.
-pub(crate) fn byte(device: &Device) -> DType {
-    if device.caps().small_ints {
-        DType::U8
-    } else {
-        DType::U32
-    }
 }
 
 /// Writes elements of less than a byte that share words with others. The host does it,
@@ -571,7 +562,7 @@ fn fold(
     };
 
     let job = Job::Fold(fun, dtype, false);
-    let mut plan = Plan::new(device, &graph, out, set, job, split);
+    let mut plan = Plan::new(&graph, out, set, job, split);
     let parts = plan.split.parts;
     let last = parts == 1;
 
@@ -625,7 +616,7 @@ fn scan(
     };
 
     let job = Job::Scan(fun, dtype);
-    let mut plan = Plan::new(device, &graph, out, 1 << axis, job, None);
+    let mut plan = Plan::new(&graph, out, 1 << axis, job, None);
     let tile = plan.key.tiles[0];
     if plan.key.is_folded(tile.axis as usize) {
         plan.split.tile = tile.len;

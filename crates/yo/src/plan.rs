@@ -4,7 +4,7 @@
 //! single one, and cuts one or two of them into tiles. [`Plan::launch`] finds the kernel
 //! in the [`Cache`], or has it written, and gives it all numbers.
 
-use yo_device::{Caps, Kind, Result};
+use yo_device::Result;
 use yo_yl::Scalar;
 
 use crate::{
@@ -61,7 +61,6 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn new(
-        device: &Device,
         graph: &Graph,
         mut out: Leaf,
         folded: u32,
@@ -75,8 +74,7 @@ impl Plan {
             leaf.anchor(&extents);
         }
 
-        let is_gpu = device.caps().kind == Kind::Gpu;
-        let tiles = cut(&extents, folded, job, (&leaves, &out), split, device.caps());
+        let tiles = cut(&extents, folded, job, (&leaves, &out), split);
 
         let len = |axis: usize| {
             let tile = tiles.iter().find(|t| t.axis as usize == axis);
@@ -92,7 +90,7 @@ impl Plan {
                 some.map(|(_, &n)| n).product::<usize>()
             };
 
-            share(steps(false), steps(true), extents.iter().product(), is_gpu)
+            share(steps(false), steps(true), extents.iter().product())
         });
 
         let reach = |leaf: &Leaf| {
@@ -312,7 +310,6 @@ fn cut(
     job: Job,
     (leaves, out): (&[Leaf], &Leaf),
     split: Option<Split>,
-    caps: &Caps,
 ) -> Vec<Tile> {
     let last = extents.len() - 1;
     let is_folded = |axis: usize| folded >> axis & 1 == 1;
@@ -331,13 +328,8 @@ fn cut(
         }
     };
 
-    // What a loop carries stays in registers, so there is not much of it. One subgroup of a
-    // GPU combines a row that is not short, with a few elements in each thread. Two axes
-    // together stay within its shared memory, for elements of 8 bytes too.
-    let (sums, long, most, rows) = match caps.kind {
-        Kind::Gpu => (256, LONG.min(16 * caps.subgroups.1.max(1)), 1024, SHORT + 1),
-        Kind::Cpu => (64, LONG, 4096, LONG as usize / 8),
-    };
+    // What a loop carries stays in registers, so there is not much of it.
+    let (sums, long, most, rows) = (64, LONG, 4096, LONG as usize / 8);
     let n = extents[last];
 
     if job == Job::Map {
@@ -405,9 +397,9 @@ fn cut(
 
 /// Decides how many groups share the steps of one result. There are `results` tiles of
 /// results, and `size` elements in all.
-fn share(results: usize, steps: usize, size: usize, is_gpu: bool) -> Split {
-    // A device wants so many groups, with so many elements at least.
-    let (groups, least) = if is_gpu { (1024, 1) } else { (64, 1 << 15) };
+fn share(results: usize, steps: usize, size: usize) -> Split {
+    // Enough groups for all cores, with so many elements at least.
+    let (groups, least) = (64, 1 << 15);
 
     // The parts are combined in the same way, so there have to be fewer than steps.
     let most = (size / results / least).clamp(1, steps.div_ceil(8).max(1));
