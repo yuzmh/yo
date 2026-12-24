@@ -1,7 +1,7 @@
 //! Versions, packing and lowering, against the interpretation of the original.
 
 use yo_device::{Caps, Kind};
-use yo_opt::{Level, Report, optimize};
+use yo_opt::{Level, Report, lower, optimize, simp};
 use yo_yl::{
     Access, Arg, Builder, Flags, Func, Machine, Op, Param, ParamKind, Scalar, Ty, Val, verify,
 };
@@ -239,5 +239,173 @@ fn small_floats_compute_in_single_precision() {
         }
 
         compare(&b.finish(), 1, &mem, &[]);
+    }
+}
+
+/// Runs a kernel that fills its second buffer from the first, as it is and lowered.
+/// Returns what the first element is that differs, and the lowered kernel.
+fn lowered(f: &Func, caps: &Caps, vals: &[u8], out: usize) -> (Func, Option<usize>) {
+    verify(f).unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+    let raw = lower(f, caps);
+    let (g, _) = simp(&raw);
+
+    let run = |f: &Func| {
+        verify(f).unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+        let mut m = Machine::new(vec![vals.to_vec(), vec![0; out]]);
+        m.run(f, [1, 1, 1], &[Arg::Mem(0, 0), Arg::Mem(1, 0)])
+            .unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+        m.mem.remove(1)
+    };
+
+    let want = run(f);
+    assert!(run(&raw) == run(&g));
+
+    let bad = run(&g).iter().zip(&want).position(|(a, b)| a != b);
+
+    (g, bad)
+}
+
+/// Returns the lower bytes of each number.
+fn bytes(elem: Scalar, vals: &[u64]) -> Vec<u8> {
+    let size = elem.bits() as usize / 8;
+
+    vals.iter()
+        .flat_map(|v| v.to_le_bytes()[..size].to_vec())
+        .collect()
+}
+
+/// Checks that an operation on numbers of type `from` gives small floats that are
+/// rounded once.
+fn check_rounding(op: Op, from: Scalar, to: Scalar, vals: &[u64]) {
+    let mut b = Builder::new("round");
+    let x = ptr(&mut b, "x", from);
+    let y = ptr(&mut b, "y", to);
+
+    let count = vals.len() / op.arity();
+    let t = b.tile(Scalar::I32, &[count as u32]);
+    let lane = b.iota(t);
+
+    let args: Vec<Val> = (0..op.arity())
+        .map(|k| {
+            let first = b.int(t, (k * count) as i64);
+            let at = b.binary(Op::Add, lane, first);
+
+            b.load(t.with(from), x, at)
+        })
+        .collect();
+
+    let v = if op == Op::Fma {
+        b.elem(op, &args, Flags::NONE)
+    } else {
+        b.cast(op, args[0], to)
+    };
+
+    b.store(y, lane, v);
+
+    let (g, bad) = lowered(&b.finish(), &cpu(), &bytes(from, vals), count * 2);
+
+    if let Some(at) = bad {
+        let args: Vec<u64> = (0..op.arity()).map(|k| vals[at / 2 + k * count]).collect();
+
+        panic!("{op:?} of {args:x?} from {from} to {to}\n{g}");
+    }
+}
+
+#[test]
+fn conversions_to_small_floats_round_once() {
+    // Numbers half way between two small ones, a little more, and a little less.
+    let mut reals: Vec<f64> = vec![0.0, -0.0, f64::INFINITY, f64::MAX, f64::MIN_POSITIVE];
+
+    for (digits, exps) in [(11, -26..18), (8, -136..130)] {
+        for e in exps {
+            for k in [0, 1, 2, 3, (1 << digits) - 1] {
+                let v = (f64::from((2 << digits) + 2 * k + 1)) * 2f64.powi(e - digits);
+
+                for tiny in [0.0, 2f64.powi(-52), 2f64.powi(-26), 2f64.powi(-25)] {
+                    reals.extend([v * (1.0 + tiny), -v * (1.0 - tiny)]);
+                }
+            }
+        }
+    }
+
+    let bits: Vec<u64> = reals.iter().map(|v| v.to_bits()).collect();
+
+    for to in [Scalar::F16, Scalar::BF16] {
+        for part in bits.chunks(4096) {
+            check_rounding(Op::FCast, Scalar::F64, to, part);
+        }
+    }
+
+    for from in [Scalar::I8, Scalar::I16, Scalar::I32, Scalar::I64] {
+        let mask = from.mask();
+        let mut ints = vec![0, 1, mask, mask >> 1, (mask >> 1) + 1];
+
+        for e in 0..from.bits() {
+            for k in [0, 1, 2, 126, 127] {
+                let v = (257u64 + 2 * k) << e >> 8;
+
+                for v in [v.wrapping_sub(1), v, v + 1] {
+                    ints.extend([v & mask, v.wrapping_neg() & mask]);
+                }
+            }
+        }
+
+        for to in [Scalar::F16, Scalar::BF16] {
+            for op in [Op::SToF, Op::UToF] {
+                check_rounding(op, from, to, &ints);
+            }
+        }
+    }
+}
+
+#[test]
+fn fused_operations_of_small_floats_round_once() {
+    for (elem, one, digits) in [(Scalar::F16, 0x3C00u64, 10), (Scalar::BF16, 0x3F80, 7)] {
+        let sign = 1u64 << 15;
+        let infinity = 0x7FFF & !((1 << digits) - 1);
+        let mut all: [Vec<u64>; 3] = Default::default();
+
+        let mut add = |vals: [u64; 3]| {
+            for (to, v) in all.iter_mut().zip(vals) {
+                to.push(v);
+            }
+        };
+
+        // Products around the middle between two numbers, and tiny summands.
+        for k in 0..1 << digits {
+            let a = one + k;
+            let b = one + (k * 37 + 1) % (1 << digits);
+            let step = 1 << digits;
+
+            for c in [0, 1, one - 14 * step, one - 11 * step, one + 13 * step] {
+                add([a, b, c]);
+                add([a, b, c | sign]);
+                add([a | sign, b, c]);
+                add([a, one + (1 << (digits - 1)), c]);
+                add([a, c, one | k & 1]);
+            }
+        }
+
+        // Any others that are finite.
+        let noise = noise(3 * 2 * 8192, 11);
+
+        for v in noise.as_chunks::<6>().0 {
+            let v = [0, 2, 4].map(|k| u64::from(v[k]) | u64::from(v[k + 1]) << 8);
+
+            if v.iter().all(|v| v & infinity != infinity) {
+                add(v);
+            }
+        }
+
+        let count = all[0].len();
+
+        for first in (0..count).step_by(2048) {
+            let last = (first + 2048).min(count);
+            let part = all.each_ref().map(|v| &v[first..last]).concat();
+            check_rounding(Op::Fma, elem, elem, &part);
+        }
     }
 }

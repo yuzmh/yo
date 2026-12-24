@@ -2,7 +2,9 @@
 //!
 //! - Half precision without hardware, and always bfloat16, computes in single
 //!   precision. Backends see bfloat16 only as 16 bits that move.
-//! - Functions of single precision become the polynomials of [`math`].
+//! - Functions of single precision become the polynomials of [`math`]. Those of half
+//!   precision go through single precision. Those of double precision stay: a CPU
+//!   calls its C library for each lane, and other backends have to refuse them.
 //! - Elements of less than a byte are read from, and combined into, larger ones.
 //!
 //! Each is a pass of its own, which only runs if it has something to do.
@@ -32,7 +34,7 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
         let elem = inst.ty.elem();
 
         soft |= is_soft_math(f, v, caps);
-        functions |= (elem == Scalar::F32 || is_soft(elem, caps)) && lacks_function(inst, caps);
+        functions |= elem != Scalar::F64 && lacks_function(inst, caps);
         packed |= packed_ty(f, v).is_some();
     });
 
@@ -59,11 +61,13 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 
 // Functions of single precision.
 
-/// Returns whether a function has to be expanded, if it is one of single precision.
+/// Returns whether a function has to be expanded, if it is not one of double
+/// precision. Devices define the power only for positive numbers.
 fn lacks_function(inst: &Inst, caps: &Caps) -> bool {
-    let native = caps.native_math && inst.flags.has(Flags::AFN) && inst.op != Op::Tanh;
+    let native =
+        caps.native_math && inst.flags.has(Flags::AFN) && !matches!(inst.op, Op::Tanh | Op::Pow);
 
-    math::is_function(inst) && !native
+    math::is_function(inst.op) && !native
 }
 
 /// Replaces the functions of single precision.
@@ -77,7 +81,7 @@ fn expand_functions(f: &Func, caps: &Caps) -> Func {
 
         let args = c.args(v);
 
-        Some(math::expand(&mut c.b, inst, &args))
+        Some(math::expand(&mut c.b, inst, &args, caps.native_math))
     })
 }
 
@@ -88,8 +92,8 @@ fn is_soft(elem: Scalar, caps: &Caps) -> bool {
     elem == Scalar::BF16 || elem == Scalar::F16 && !caps.f16
 }
 
-/// Returns whether an instruction computes with a soft type. Loads, stores and
-/// choices only move the bits.
+/// Returns whether an instruction computes with a soft type, or is a function of half
+/// precision. Loads, stores and choices only move the bits.
 fn is_soft_math(f: &Func, v: Val, caps: &Caps) -> bool {
     let inst = f.inst(v);
     let math = inst.op.has(Class::ELEM | Class::FLOAT)
@@ -97,6 +101,10 @@ fn is_soft_math(f: &Func, v: Val, caps: &Caps) -> bool {
 
     if !math {
         return false;
+    }
+
+    if inst.ty.elem() == Scalar::F16 && lacks_function(inst, caps) {
+        return true;
     }
 
     // The operands have one type, but comparisons and casts have another result.
@@ -113,25 +121,35 @@ fn widen_floats(f: &Func, caps: &Caps) -> Func {
         }
 
         let inst = c.src.inst(v);
+        let function = math::is_function(inst.op);
+        let is_soft = |e| is_soft(e, caps) || function && e == Scalar::F16;
+
         let mut args = c.args(v);
         let b = &mut c.b;
 
         for a in &mut args {
-            if is_soft(b.ty(*a).elem(), caps) {
+            if is_soft(b.ty(*a).elem()) {
                 *a = to_single(b, *a);
             }
         }
 
         let to = inst.ty.elem();
-        let soft = is_soft(to, caps);
+        let soft = is_soft(to);
         let elem = if soft { Scalar::F32 } else { to };
+        let from = b.ty(args[0]).elem();
 
-        let out = if inst.op == Op::FCast {
+        let out = if soft && rounds_twice(inst, from) {
+            round_to_odd(b, inst.op, &args)
+        } else if inst.op == Op::FCast {
             b.cast(Op::FCast, args[0], elem)
         } else {
             let mut new = Inst::new(inst.op, inst.ty.with(elem), &args)
                 .with_flags(inst.flags)
                 .with_sub(inst.sub);
+
+            if function && is_cheap_enough(inst.op, to, caps) {
+                new.flags = new.flags | Flags::AFN;
+            }
 
             if args.len() <= 2 {
                 new = new.with_imm(inst.imm());
@@ -142,6 +160,111 @@ fn widen_floats(f: &Func, caps: &Caps) -> Func {
 
         Some(if soft { from_single(b, out, to) } else { out })
     })
+}
+
+/// Returns whether the cheap version of a function in single precision still has more
+/// digits than a small float needs.
+fn is_cheap_enough(op: Op, to: Scalar, caps: &Caps) -> bool {
+    match op {
+        Op::Pow => true,
+        // No number of half precision is too large for the cheap reduction, but the
+        // functions of devices are worse.
+        Op::Sin | Op::Cos => to == Scalar::F16 && !caps.native_math,
+        _ => false,
+    }
+}
+
+/// Returns whether rounding to single precision first could change the small float
+/// that an operation on numbers of type `from` gives.
+///
+/// The other operations are safe: single precision has more than twice the digits of
+/// the small formats. Integers that it does not hold are infinite in half precision.
+fn rounds_twice(inst: &Inst, from: Scalar) -> bool {
+    match inst.op {
+        Op::FCast => from == Scalar::F64,
+        Op::SToF | Op::UToF => from.bits() > 24 && inst.ty.elem() == Scalar::BF16,
+        // Who permits to fuse does not count on the last digit.
+        Op::Fma => !inst.flags.has(Flags::CONTRACT),
+        _ => false,
+    }
+}
+
+/// Computes in single precision and rounds to odd: the last bit of an inexact result
+/// is one. So a small float never takes it for a number half way between two others,
+/// and rounding again gives what rounding once does.
+fn round_to_odd(b: &mut Builder, op: Op, args: &[Val]) -> Val {
+    let x = args[0];
+    let ty = b.ty(x);
+
+    let near = match op {
+        Op::Fma => b.elem(op, args, Flags::NONE),
+        op => b.cast(op, x, Scalar::F32),
+    };
+
+    let bits = b.cast(Op::Bitcast, near, Scalar::I32);
+
+    // Whether the nearest number is not the exact one, and whether that has a lesser
+    // magnitude.
+    let (inexact, less) = match op {
+        Op::FCast => {
+            let back = b.cast(Op::FCast, near, ty.elem());
+            let inexact = b.binary(Op::FNe, x, back);
+            let [size, most] = [x, back].map(|v| b.unary(Op::FAbs, v));
+
+            (inexact, b.binary(Op::FLt, size, most))
+        }
+
+        Op::UToF => {
+            let back = b.cast(Op::FToU, near, ty.elem());
+
+            (b.binary(Op::Ne, x, back), b.binary(Op::Ult, x, back))
+        }
+
+        Op::SToF => {
+            let back = b.cast(Op::FToS, near, ty.elem());
+            let rest = b.binary(Op::Sub, x, back);
+            let inexact = b.binary(Op::Ne, x, back);
+
+            (inexact, is_opposite(b, rest, x, inexact))
+        }
+
+        _ => {
+            // The sum of a product, which is exact in single precision, and a number.
+            // Its error is the sum of the errors of both.
+            let part = b.binary(Op::FSub, near, args[2]);
+            let other = b.binary(Op::FSub, near, part);
+            let error = b.binary(Op::FSub, args[2], other);
+
+            let minus = b.unary(Op::FNeg, part);
+            let lost = b.elem(Op::Fma, &[x, args[1], minus], Flags::NONE);
+            let rest = b.binary(Op::FAdd, error, lost);
+
+            // Neither zero nor the NaN that infinity gives.
+            let zero = b.real(ty, 0.0);
+            let size = b.unary(Op::FAbs, rest);
+            let inexact = b.binary(Op::FLt, zero, size);
+            let rest = b.cast(Op::Bitcast, rest, Scalar::I32);
+
+            (inexact, is_opposite(b, rest, bits, inexact))
+        }
+    };
+
+    // Rounded toward zero, the last bit takes whatever is missing.
+    let less = b.cast(Op::Zext, less, Scalar::I32);
+    let inexact = b.cast(Op::Zext, inexact, Scalar::I32);
+    let bits = b.binary(Op::Sub, bits, less);
+    let bits = b.binary(Op::Or, bits, inexact);
+
+    b.cast(Op::Bitcast, bits, Scalar::F32)
+}
+
+/// Returns whether two integers have different signs, where a condition holds.
+fn is_opposite(b: &mut Builder, x: Val, y: Val, cond: Val) -> Val {
+    let zero = b.int(b.ty(x), 0);
+    let signs = b.binary(Op::Xor, x, y);
+    let out = b.binary(Op::Slt, signs, zero);
+
+    b.binary(Op::And, out, cond)
 }
 
 /// Converts a small float to single precision, exactly.
