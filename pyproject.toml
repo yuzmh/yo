@@ -5,6 +5,7 @@ build-backend = "maturin"
 [project]
 name = "yo"
 description = "Kernels in Python for CPUs and Vulkan devices"
+readme = "README.md"
 version = "0.1.0"
 requires-python = ">=3.11"
 license = "MIT"

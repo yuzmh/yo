@@ -1,6 +1,7 @@
 """The examples run."""
 
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -20,3 +21,12 @@ def test_examples():
     assert "[2.0, 4.0, 6.0, 8.0]" in output("matmul.py")
     assert "True Stats(" in output("blur.py")
     assert "[168]" in output("primes.py")
+
+
+def test_readme():
+    """The blocks of Python in the README form one program."""
+    text = (EXAMPLES.parents[1] / "README.md").read_text()
+    blocks = re.findall(r"^```python\n(.*?)^```$", text, re.M | re.S)
+    assert blocks
+
+    exec(compile("\n".join(blocks), "README.md", "exec"), {"__name__": "readme"})

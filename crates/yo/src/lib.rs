@@ -38,3 +38,8 @@ pub use dev::{Device, open};
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};
+
+/// Tests the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+mod readme {}
