@@ -15,6 +15,7 @@ use yo_yl::Func;
 pub enum Kind {
     /// Vector registers. A group is one thread.
     Cpu,
+
     /// Many threads in each group.
     Gpu,
 }
@@ -24,28 +25,40 @@ pub enum Kind {
 pub struct Caps {
     /// The name for people.
     pub name: String,
+
     /// The kind.
     pub kind: Kind,
+
     /// Bits of a vector register.
     pub vector_bits: u32,
+
     /// The most threads of a group.
     pub max_threads: u32,
+
     /// The subgroup sizes that a kernel may ask for. Both are 1 without subgroups.
     pub subgroups: (u32, u32),
+
     /// Bytes of shared memory in each group.
     pub shared_bytes: u32,
+
     /// Half precision arithmetic.
     pub f16: bool,
+
     /// Double precision arithmetic.
     pub f64: bool,
+
     /// Integers of 8 and 16 bits, in registers and buffers.
     pub small_ints: bool,
+
     /// Integers of 64 bits.
     pub i64: bool,
+
     /// Atomic sums of single precision.
     pub atomic_f32: bool,
+
     /// Functions such as `exp` exist, though with few correct digits.
     pub native_math: bool,
+
     /// Changes whenever code for this device has to be compiled again.
     pub tag: String,
 }
@@ -77,8 +90,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Mem {
     /// The address that kernels see.
     pub addr: u64,
+
     /// The size in bytes.
     pub bytes: usize,
+
     /// What the device uses to find the memory.
     pub key: u64,
 }

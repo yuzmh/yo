@@ -7,10 +7,13 @@ use crate::{Lit, Pat};
 pub enum Src {
     /// The variable with this number.
     Var(u8),
+
     /// A constant.
     Lit(Lit),
+
     /// The width of the variable with this number.
     Bits(u8),
+
     /// The result of an earlier step.
     Step(u8),
 }
@@ -20,10 +23,13 @@ pub enum Src {
 pub struct Step<O> {
     /// The operation.
     pub op: O,
+
     /// Its flags.
     pub flags: u8,
+
     /// The variable whose type it has, if that is not implied.
     pub ty: Option<u8>,
+
     args: [Src; 3],
     len: u8,
 }
@@ -40,6 +46,7 @@ impl<O> Step<O> {
 pub struct Expr<O> {
     /// The operations.
     pub steps: Vec<Step<O>>,
+
     /// The value of the expression.
     pub root: Src,
 }
@@ -58,9 +65,11 @@ impl<O: Copy> Expr<O> {
         Self { steps, root }
     }
 
+    /// Appends the steps of a pattern, and returns its value.
     fn add(pat: &Pat<O>, vars: &[&str], steps: &mut Vec<Step<O>>) -> Src {
         let var = |name: &str| {
             let at = vars.iter().position(|v| *v == name);
+
             at.unwrap_or_else(|| panic!("`{name}` is not in the pattern")) as u8
         };
 
@@ -68,6 +77,7 @@ impl<O: Copy> Expr<O> {
             Pat::Var(name) | Pat::Const(name) => Src::Var(var(name)),
             Pat::Lit(lit) => Src::Lit(lit),
             Pat::Bits(name) => Src::Bits(var(name)),
+
             Pat::Node {
                 op,
                 flags,
@@ -75,10 +85,13 @@ impl<O: Copy> Expr<O> {
                 args,
             } => {
                 assert!(args.len() <= 3, "operations have up to three operands");
+
                 let mut out = [Src::Var(0); 3];
+
                 for (slot, a) in out.iter_mut().zip(args) {
                     *slot = Self::add(a, vars, steps);
                 }
+
                 steps.push(Step {
                     op,
                     flags,
