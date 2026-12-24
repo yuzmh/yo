@@ -4,7 +4,7 @@ mod run;
 
 use std::{env, fs, thread};
 
-use run::{Rng, compile, device};
+use run::{Rng, compile, device, place};
 use yo_device::{Code, Device};
 use yo_vulkan::{Vulkan, devices};
 use yo_yl::{Access, Builder, Func, Inst, Op, Param, ParamKind, Scalar, Space, Ty};
@@ -301,9 +301,9 @@ impl Code for Other {
 /// Opens devices of its own, whose cache is damaged in all kinds of ways.
 #[test]
 fn a_damaged_cache_is_ignored() {
-    if device().is_none() {
-        return;
-    }
+    let Some(place) = place() else { return };
+    // The shared device has read the variable once it is open.
+    device();
 
     let dir = env::temp_dir().join(format!("yo-cache-{}", std::process::id()));
     // SAFETY: No other test of this file reads the variable, as they share one device,
@@ -311,7 +311,7 @@ fn a_damaged_cache_is_ignored() {
     unsafe { env::set_var("XDG_CACHE_HOME", &dir) };
 
     let run = || {
-        let device = Vulkan::open(0).unwrap();
+        let device = Vulkan::open(place).unwrap();
         let code = device.compile(&step(17)).unwrap();
         let (x, y) = (device.alloc(4).unwrap(), device.alloc(4).unwrap());
         device.write(x, 0, &[2, 0, 0, 0]).unwrap();
@@ -358,5 +358,5 @@ fn a_damaged_cache_is_ignored() {
 fn devices_are_listed() {
     let names = devices().unwrap_or_default();
     println!("{names:?}");
-    assert_eq!(names.is_empty(), device().is_none());
+    assert!(place().is_none_or(|k| k < names.len()));
 }
