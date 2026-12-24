@@ -1,0 +1,505 @@
+//! Memory in SPIR-V.
+//!
+//! Buffers are arrays at an address. An address in a parameter is seen as an array
+//! of each type that some access needs. Memory of the group is a variable of the
+//! workgroup, that of a thread one of the function.
+//!
+//! Masked accesses are conditions. Atomics that the device lacks repeat a
+//! comparison and exchange until no other thread came in between.
+
+use yo_yl::{Access, Flags, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
+
+use crate::{
+    arith::room,
+    emit::{Emitter, WORKGROUP},
+    spirv::{Capability, Class, Id, Spv},
+};
+
+// Decorations.
+const ARRAY_STRIDE: u32 = 6;
+const NON_WRITABLE: u32 = 24;
+const NON_READABLE: u32 = 25;
+
+// Properties of an access.
+pub(crate) const ALIGNED: u32 = 2;
+const NON_PRIVATE: u32 = 0x20;
+
+/// The threads that see an atomic on a buffer.
+const QUEUE_FAMILY: u32 = 5;
+
+/// How an element lies in memory.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Cell {
+    /// As in registers.
+    Same,
+    /// An integer of so many bits that only memory knows.
+    Small(u32),
+    /// The bits as a word. Atomics that the device lacks need this.
+    Bits,
+}
+
+/// An element in memory.
+#[derive(Clone, Copy)]
+struct Place {
+    ptr: Id,
+    cell: Cell,
+    space: Space,
+}
+
+impl Emitter<'_> {
+    /// Returns how elements lie in memory.
+    pub(crate) fn cell(&self, elem: Scalar, space: Space, atomic: bool) -> Cell {
+        let caps = &self.target.caps;
+        let bits = elem.bits();
+
+        match space {
+            Space::Private => Cell::Same,
+            Space::Shared if atomic => Cell::Bits,
+            Space::Shared if !caps.small_ints || elem == Scalar::BOOL => Cell::Same,
+            _ if self.is_real(elem) || bits > 16 => Cell::Same,
+            _ => Cell::Small(bits.next_power_of_two().max(8)),
+        }
+    }
+
+    /// Returns the type of elements in memory.
+    fn cell_ty(&mut self, elem: Scalar, cell: Cell) -> Id {
+        match cell {
+            Cell::Same => self.ty(elem),
+            Cell::Small(bits) => self.uint(bits),
+            Cell::Bits => self.uint(room(elem.bits())),
+        }
+    }
+
+    /// Returns the type of the address of an array that a parameter leads to.
+    pub(crate) fn array_ptr(&mut self, k: usize, elem: Scalar, cell: Cell) -> Id {
+        let f = self.f;
+        let ty = self.cell_ty(elem, cell);
+        match (cell, elem) {
+            (Cell::Small(8), _) => self.m.require(Capability::Storage8),
+            (Cell::Small(_), _) | (_, Scalar::F16) => self.m.require(Capability::Storage16),
+            _ => {}
+        }
+
+        let array = self.m.new_ty(Spv::TypeRuntimeArray, &[ty]);
+        let stride = elem.bits() / 8;
+        self.m.decorate(&[array, ARRAY_STRIDE, stride]);
+        let out = self.record(&[array], 0);
+        if let ParamKind::Ptr { access, .. } = f.params[k].kind {
+            match access {
+                Access::Read => self.m.decorate_member(&[out, 0, NON_WRITABLE]),
+                Access::Write => self.m.decorate_member(&[out, 0, NON_READABLE]),
+                Access::ReadWrite => {}
+            }
+        }
+
+        self.m.pointer(Class::Physical, out)
+    }
+
+    /// Returns the place of an element.
+    fn place(&mut self, ptr: Val, index: Id, elem: Scalar, atomic: bool) -> Place {
+        let space = self.f.ty(ptr).elem().space().expect("verified");
+        if space != Space::Global {
+            return self.local_place(ptr, index, elem);
+        }
+
+        let cell = if atomic {
+            Cell::Bits
+        } else {
+            self.cell(elem, space, false)
+        };
+        let base = self.base(ptr, elem, cell);
+        let ty = self.cell_ty(elem, cell);
+        let ty = self.m.pointer(Class::Physical, ty);
+        let zero = self.word(0);
+
+        Place {
+            ptr: self.m.op(Spv::AccessChain, ty, &[base, zero, index]),
+            cell,
+            space,
+        }
+    }
+
+    /// Returns the address in a parameter as that of an array of some type.
+    fn base(&mut self, ptr: Val, elem: Scalar, cell: Cell) -> Id {
+        let key = (ptr.0, elem, cell);
+        if let Some(&id) = self.bases.get(&key) {
+            return id;
+        }
+
+        let ty = self.array_ptr(ptr.idx(), elem, cell);
+        let id = self.params[ptr.idx()];
+        let id = self.m.early(Spv::Bitcast, ty, &[id]);
+        self.bases.insert(key, id);
+
+        id
+    }
+
+    fn local_place(&mut self, ptr: Val, index: Id, elem: Scalar) -> Place {
+        let atomic = self.atomics.contains(&ptr);
+        let (space, class) = self.local_space(ptr);
+        let cell = self.cell(elem, space, atomic);
+        let ty = self.cell_ty(elem, cell);
+        let ty = self.m.pointer(class, ty);
+        let array = self.allocs[&ptr];
+
+        Place {
+            ptr: self.m.op(Spv::AccessChain, ty, &[array, index]),
+            cell,
+            space,
+        }
+    }
+
+    /// Returns where memory of the group or thread lives. A single thread has the
+    /// memory of its group for itself.
+    fn local_space(&self, ptr: Val) -> (Space, Class) {
+        let shared = self.f.ty(ptr).elem().space() == Some(Space::Shared);
+        if shared && self.f.threads > 1 {
+            (Space::Shared, Class::Workgroup)
+        } else {
+            (Space::Private, Class::Function)
+        }
+    }
+
+    pub(crate) fn alloc(&mut self, v: Val) {
+        let inst = self.f.inst(v);
+        let elem = Scalar::from_code(inst.sub);
+        let atomic = self.atomics.contains(&v);
+        let (space, class) = self.local_space(v);
+        let cell = self.cell(elem, space, atomic);
+        match cell {
+            Cell::Small(8) => self.m.require(Capability::Int8),
+            Cell::Small(_) => self.m.require(Capability::Int16),
+            _ => {}
+        }
+
+        let one = self.cell_ty(elem, cell);
+        let count = self.word(inst.imm().max(1));
+        let array = self.m.ty(Spv::TypeArray, &[one, count]);
+        let var = if class == Class::Workgroup {
+            self.m.variable(class, array)
+        } else {
+            self.m.local(array)
+        };
+
+        self.allocs.insert(v, var);
+        self.set(v, [var]);
+    }
+
+    /// Appends what the memory model has to know about an access.
+    fn access(&self, place: Place, elem: Scalar, words: &mut Vec<u32>) {
+        let shared = place.space != Space::Private && self.ordered;
+        let order = if shared { NON_PRIVATE } else { 0 };
+        if place.space == Space::Global {
+            words.extend([ALIGNED | order, elem.bits() / 8]);
+        } else if shared {
+            words.push(order);
+        }
+    }
+
+    fn read(&mut self, place: Place, elem: Scalar) -> Id {
+        let ty = self.cell_ty(elem, place.cell);
+        let mut words = vec![place.ptr];
+        self.access(place, elem, &mut words);
+        let raw = self.m.op(Spv::Load, ty, &words);
+
+        match place.cell {
+            Cell::Same => raw,
+            Cell::Bits => self.from_bits(elem, raw),
+            Cell::Small(_) => {
+                let word = self.uint(32);
+                self.m.op(Spv::UConvert, word, &[raw])
+            }
+        }
+    }
+
+    fn write(&mut self, place: Place, elem: Scalar, x: Id) {
+        let raw = match place.cell {
+            Cell::Same => x,
+            Cell::Bits => self.to_bits(elem, x),
+            Cell::Small(bits) => {
+                let small = self.uint(bits);
+                self.m.op(Spv::UConvert, small, &[x])
+            }
+        };
+        let mut words = vec![place.ptr, raw];
+        self.access(place, elem, &mut words);
+
+        self.m.plain(Spv::Store, &words);
+    }
+
+    /// Returns the index of a lane. A vector with one index lies side by side.
+    fn index_of(&mut self, index: Val, ty: Ty, k: u32) -> Id {
+        let from = self.f.ty(index);
+        if from.lanes() == ty.lanes() || k == 0 {
+            return self.lane(index, k);
+        }
+
+        let bits = from.elem().bits();
+        let first = self.lane(index, 0);
+        let (ty, k) = (self.uint(bits), self.int(bits, u64::from(k)));
+
+        self.m.op(Spv::IAdd, ty, &[first, k])
+    }
+
+    pub(crate) fn load(&mut self, v: Val) {
+        let f = self.f;
+        let args = f.args(v);
+        let ty = f.ty(v);
+        let elem = ty.elem();
+
+        let mut out = Vec::with_capacity(ty.lanes() as usize);
+        for k in 0..ty.lanes() {
+            let index = self.index_of(args[1], ty, k);
+            let Some(&mask) = args.get(2) else {
+                let place = self.place(args[0], index, elem, false);
+                out.push(self.read(place, elem));
+                continue;
+            };
+
+            let mask = self.lane(mask, k);
+            let (none, one) = (self.constant(elem, 0), self.ty(elem));
+            let before = self.block;
+            let mut from = 0;
+            let got = self.when(mask, |e| {
+                let place = e.place(args[0], index, elem, false);
+                let x = e.read(place, elem);
+                from = e.block;
+                vec![x]
+            });
+            out.push(self.m.op(Spv::Phi, one, &[none, before, got[0], from]));
+        }
+
+        self.set(v, out);
+    }
+
+    pub(crate) fn store(&mut self, v: Val) {
+        let f = self.f;
+        let args = f.args(v);
+        let ty = f.ty(args[2]);
+        let elem = ty.elem();
+
+        for k in 0..ty.lanes() {
+            let index = self.index_of(args[1], ty, k);
+            let x = self.lane(args[2], k);
+            let put = |e: &mut Self| {
+                let place = e.place(args[0], index, elem, false);
+                e.write(place, elem, x);
+                Vec::new()
+            };
+
+            match args.get(3) {
+                Some(&mask) => {
+                    let mask = self.lane(mask, k);
+                    self.when(mask, put);
+                }
+                None => {
+                    put(self);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn atomic(&mut self, v: Val) {
+        let f = self.f;
+        let inst = f.inst(v);
+        let args = f.args(v);
+        let ty = f.ty(args[2]);
+        if ty.elem().bits() > 32 {
+            self.m.require(Capability::Int64Atomics);
+        }
+
+        let mut out = Vec::with_capacity(ty.lanes() as usize);
+        for k in 0..ty.lanes() {
+            let index = self.index_of(args[1], ty, k);
+            let x = self.lane(args[2], k);
+            let new = args.get(3).map(|&a| self.lane(a, k));
+            let wide = f.ty(args[1]).elem().bits();
+            out.push(self.replace(inst, args[0], (index, wide), ty.elem(), x, new));
+        }
+
+        self.set(v, out);
+    }
+
+    /// Replaces one element, and returns the old one. The operations are relaxed,
+    /// as nothing else in a kernel depends on their order.
+    fn replace(
+        &mut self,
+        inst: &Inst,
+        ptr: Val,
+        (index, wide): (Id, u32),
+        elem: Scalar,
+        x: Id,
+        new: Option<Id>,
+    ) -> Id {
+        let global = self.f.ty(ptr).elem().space() == Some(Space::Global);
+        if !global && self.local_space(ptr).0 == Space::Private {
+            let place = self.local_place(ptr, index, elem);
+            let old = self.read(place, elem);
+            let next = self.replaced(inst, elem, old, x, new);
+            self.write(place, elem, next);
+            return old;
+        }
+
+        let scope = self.word(if global { QUEUE_FAMILY } else { WORKGROUP });
+        let relaxed = self.word(0);
+        if inst.op == Op::Atomic
+            && inst.monoid() == Op::FAdd
+            && elem == Scalar::F32
+            && global
+            && self.target.caps.atomic_f32
+        {
+            self.m.require_from(
+                "SPV_EXT_shader_atomic_float_add",
+                Capability::AtomicFloat32Add,
+            );
+            let place = self.place(ptr, index, elem, false);
+            let ty = self.ty(elem);
+            return self
+                .m
+                .op(Spv::AtomicFAddEXT, ty, &[place.ptr, scope, relaxed, x]);
+        }
+
+        if !matches!(elem.bits(), 32 | 64) {
+            return self.replace_part(inst, ptr, (index, wide), elem, x, new, scope);
+        }
+
+        let ty = self.uint(elem.bits());
+        let place = self.place(ptr, index, elem, true);
+        let bits = self.to_bits(elem, x);
+        if let Some(new) = new {
+            let new = self.to_bits(elem, new);
+            let words = [place.ptr, scope, relaxed, relaxed, new, bits];
+            let old = self.m.op(Spv::AtomicCompareExchange, ty, &words);
+            return self.from_bits(elem, old);
+        }
+
+        let native = match inst.monoid() {
+            Op::Select => Spv::AtomicExchange,
+            Op::Add => Spv::AtomicIAdd,
+            Op::And => Spv::AtomicAnd,
+            Op::Or => Spv::AtomicOr,
+            Op::Xor => Spv::AtomicXor,
+            Op::UMin => Spv::AtomicUMin,
+            Op::UMax => Spv::AtomicUMax,
+            Op::SMin => Spv::AtomicSMin,
+            Op::SMax => Spv::AtomicSMax,
+            _ => {
+                return self.replace_loop(place.ptr, elem.bits(), scope, |e, word| {
+                    let old = e.from_bits(elem, word);
+                    let next = e.replaced(inst, elem, old, x, None);
+                    (e.to_bits(elem, next), old)
+                });
+            }
+        };
+        let old = self.m.op(native, ty, &[place.ptr, scope, relaxed, bits]);
+
+        self.from_bits(elem, old)
+    }
+
+    /// Returns what takes the place of an element.
+    fn replaced(&mut self, inst: &Inst, elem: Scalar, old: Id, x: Id, new: Option<Id>) -> Id {
+        let Some(new) = new else {
+            return if inst.monoid() == Op::Select {
+                x
+            } else {
+                self.elem(inst.monoid(), Flags::NONE, elem, elem, &[old, x])
+            };
+        };
+
+        let (bool, ty) = (self.bool(), self.ty(elem));
+        let [a, b] = [old, x].map(|v| {
+            let bits = self.to_bits(elem, v);
+            self.widen(elem.bits(), bits)
+        });
+        let same = self.m.op(Spv::IEqual, bool, &[a, b]);
+
+        self.m.op(Spv::Select, ty, &[same, new, old])
+    }
+
+    /// Replaces an element that is a part of a word, or alone in one.
+    #[allow(clippy::too_many_arguments, reason = "all describe one access")]
+    fn replace_part(
+        &mut self,
+        inst: &Inst,
+        ptr: Val,
+        (index, wide): (Id, u32),
+        elem: Scalar,
+        x: Id,
+        new: Option<Id>,
+        scope: Id,
+    ) -> Id {
+        let word = self.uint(32);
+        let bits = elem.bits();
+        let global = self.f.ty(ptr).elem().space() == Some(Space::Global);
+        let (place, shift) = if global {
+            // The lowest bits of the index choose the part.
+            let per = 32 / bits;
+            let ty = self.uint(wide);
+            let log = self.word(per.ilog2());
+            let at = self.m.op(Spv::ShiftRightLogical, ty, &[index, log]);
+            let low = if wide == 64 {
+                self.m.op(Spv::UConvert, word, &[index])
+            } else {
+                index
+            };
+            let (mask, width) = (self.word(per - 1), self.word(bits));
+            let part = self.m.op(Spv::BitwiseAnd, word, &[low, mask]);
+            let shift = self.m.op(Spv::IMul, word, &[part, width]);
+            (self.place(ptr, at, Scalar::I32, true), shift)
+        } else {
+            (self.local_place(ptr, index, elem), self.word(0))
+        };
+
+        self.replace_loop(place.ptr, 32, scope, |e, w| {
+            let mask = e.word(elem.mask() as u32);
+            let part = e.m.op(Spv::ShiftRightLogical, word, &[w, shift]);
+            let part = e.m.op(Spv::BitwiseAnd, word, &[part, mask]);
+            let old = e.from_bits(elem, part);
+            let next = e.replaced(inst, elem, old, x, new);
+
+            let next = e.to_bits(elem, next);
+            let change = e.m.op(Spv::BitwiseXor, word, &[next, part]);
+            let change = e.m.op(Spv::ShiftLeftLogical, word, &[change, shift]);
+            (e.m.op(Spv::BitwiseXor, word, &[w, change]), old)
+        })
+    }
+
+    /// Changes a word until no other thread did so in between. `f` returns the new
+    /// word, and what this returns for the last one.
+    fn replace_loop(
+        &mut self,
+        ptr: Id,
+        bits: u32,
+        scope: Id,
+        f: impl FnOnce(&mut Self, Id) -> (Id, Id),
+    ) -> Id {
+        let ty = self.uint(bits);
+        let bool = self.bool();
+        let relaxed = self.word(0);
+        let first = self.m.op(Spv::AtomicLoad, ty, &[ptr, scope, relaxed]);
+
+        let before = self.block;
+        let [header, inner, next, done] = [(); 4].map(|()| self.m.id());
+        self.m.plain(Spv::Branch, &[header]);
+        self.enter(header);
+        let word = self.m.op(Spv::Phi, ty, &[first, before, 0, next]);
+        let open = self.m.body.len() - 2;
+        self.m.plain(Spv::LoopMerge, &[done, next, 0]);
+        self.m.plain(Spv::Branch, &[inner]);
+
+        self.enter(inner);
+        let (new, out) = f(self, word);
+        let words = [ptr, scope, relaxed, relaxed, new, word];
+        let seen = self.m.op(Spv::AtomicCompareExchange, ty, &words);
+        let failed = self.m.op(Spv::INotEqual, bool, &[seen, word]);
+        self.close(&[open], &[seen]);
+        self.m.plain(Spv::Branch, &[next]);
+
+        self.enter(next);
+        self.m
+            .plain(Spv::BranchConditional, &[failed, header, done]);
+        self.enter(done);
+
+        out
+    }
+}
