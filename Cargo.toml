@@ -21,6 +21,7 @@ yo-ana = { version = "0.1.0", path = "src/ana" }
 yo-cpu = { version = "0.1.0", path = "src/cpu" }
 yo-device = { version = "0.1.0", path = "src/device" }
 yo-llvm = { version = "0.1.0", path = "src/llvm" }
+yo-mac = { version = "0.1.0", path = "src/mac" }
 yo-opt = { version = "0.1.0", path = "src/opt" }
 yo-rule = { version = "0.1.0", path = "src/rule" }
 yo-vulkan = { version = "0.1.0", path = "src/vulkan" }

@@ -13,14 +13,16 @@ use std::{cell::OnceCell, sync::LazyLock};
 
 use rustc_hash::FxHashMap;
 use yo_ana::{Fact, Facts, live, uses};
-use yo_rule::{Expr, Match, Matcher, Pat, Src, Step};
-use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Ty, Val, eval};
+use yo_rule::{Found, Match, Matcher, Src, Type};
+use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val, eval};
 
 use crate::{
-    cost,
-    lang::{STEPS, View, infer, literal},
+    lang::{View, literal},
     logic, rules, sum,
 };
+
+/// The most operations of the result of a rule.
+const STEPS: usize = 32;
 
 /// The most sweeps over a kernel.
 const ROUNDS: u32 = 6;
@@ -107,7 +109,7 @@ pub fn simp(f: &Func) -> (Func, Stats) {
 
 /// Copies what a kernel needs. It still folds and merges values, but uses no rules.
 pub fn compact(f: &Func) -> Func {
-    static EMPTY: LazyLock<Matcher<Op>> = LazyLock::new(|| Matcher::new::<View<'static>>(&[]));
+    static EMPTY: LazyLock<Matcher<Op>> = LazyLock::new(|| Matcher::new::<View<'static>>([]));
 
     sweep(f, &EMPTY, &mut Stats::default())
 }
@@ -447,138 +449,85 @@ impl Rewriter<'_> {
         let view = View {
             func: &self.dst,
             facts: &self.facts,
+            uses: &self.uses,
         };
-        let uses = &self.uses;
 
-        let found = self.matcher.find(&view, v, |to, vars, inner| {
-            // What has another user stays, so replacing it saves nothing.
-            let gone = inner.iter().filter(|i| uses[i.idx()] <= 1);
-            let old: u32 = gone.map(|&i| cost(view.func.inst(i).op)).sum();
-
-            let new: u32 = (to.steps.iter())
-                .filter(|step| !is_folded(view.func, to, step, vars))
-                .map(|step| cost(step.op))
-                .sum();
-
-            new <= cost(view.func.inst(v).op) + old
-        });
-
-        if let Some(found) = found {
-            let new = self.build(&found, v, depth)?;
+        if let Found::Rule(found) = self.matcher.find(&view, v) {
             self.stats.rules[found.id] += 1;
 
-            return Some(new);
+            return self.build(&found, v, depth);
         }
 
-        self.round_trip(v, depth)
-            .or_else(|| sum::combine(self, v, depth))
-            .or_else(|| logic::minimize(self, v, depth))
-    }
-
-    /// Replaces an integer that is cut and widened again, whose width in between
-    /// patterns cannot name.
-    fn round_trip(&mut self, v: Val, depth: u32) -> Option<Val> {
-        let inst = *self.dst.inst(v);
-
-        if !matches!(inst.op, Op::Zext | Op::Sext) {
-            return None;
-        }
-
-        let inner = self.dst.args(v)[0];
-
-        if self.dst.inst(inner).op != Op::Trunc {
-            return None;
-        }
-
-        let x = self.dst.args(inner)[0];
-
-        if self.dst.ty(x) != inst.ty {
-            return None;
-        }
-
-        let narrow = Fact::any(self.dst.ty(inner).elem());
-
-        if inst.op == Op::Sext {
-            let fact = &self.facts[x.idx()];
-            let fits = fact.smin >= narrow.smin && fact.smax <= narrow.smax;
-
-            return fits.then_some(x);
-        }
-
-        let mask = self.constant(inst.ty, narrow.max);
-
-        Some(self.emit(Inst::new(Op::And, inst.ty, &[x, mask]), depth + 1))
+        sum::combine(self, v, depth).or_else(|| logic::minimize(self, v, depth))
     }
 
     /// Emits the result of a rule for the value `v`.
     fn build(&mut self, found: &Match<'_, Op, Val>, v: Val, depth: u32) -> Option<Val> {
-        let vars = found.vars();
         let root = self.dst.ty(v);
-        let types = infer(found.to, Some(root), |k| self.dst.ty(vars[k as usize]))?;
+        let mut steps = [Val::NONE; STEPS];
 
         // Relaxed arithmetic stays as relaxed as the strictest operation was.
         let mut relaxed = Flags::FAST;
-        self.common_flags(&found.rule.from, v, &mut relaxed);
 
-        let mut steps = [Val::NONE; STEPS];
+        for &inner in [v].iter().chain(found.inner()) {
+            let inst = self.dst.inst(inner);
 
-        for (k, step) in found.to.steps.iter().enumerate() {
-            let (ty, arg) = types[k];
+            if is_relaxed(inst.op) {
+                relaxed.0 &= inst.flags.0;
+            }
+        }
+
+        for (k, call) in found.to.calls.iter().enumerate() {
             let mut args = [Val::NONE; 3];
 
-            for (slot, &src) in args.iter_mut().zip(step.args()) {
-                *slot = self.source(src, arg, vars, &steps)?;
+            for (slot, &src) in args.iter_mut().zip(call.args()) {
+                *slot = self.source(src, call.arg, found, &steps)?;
             }
 
-            let flags = if is_relaxed(step.op) {
+            let flags = if is_relaxed(call.op) {
                 relaxed
             } else {
-                Flags(step.flags)
+                Flags(call.flags)
             };
-            let inst = Inst::new(step.op, ty, &args[..step.args().len()]).with_flags(flags);
+
+            let ty = root.with(self.elem(call.ty, found));
+            let inst = Inst::new(call.op, ty, &args[..call.args().len()]).with_flags(flags);
             let new = self.emit(inst, depth + 1);
 
             self.uses[new.idx()] += 1;
             steps[k] = new;
         }
 
-        self.source(found.to.root, root, vars, &steps)
+        self.source(found.to.root, Type::Of(0), found, &steps)
     }
 
-    /// Returns the value of an operand of a rule, which has the type `ty`.
-    fn source(&mut self, src: Src, ty: Ty, vars: &[Val], steps: &[Val]) -> Option<Val> {
+    /// Returns a type in the result of a rule.
+    fn elem(&self, ty: Type, found: &Match<'_, Op, Val>) -> Scalar {
+        match ty {
+            Type::Of(k) => self.dst.ty(found.vars()[k as usize]).elem(),
+            Type::Truth => Scalar::BOOL,
+        }
+    }
+
+    /// Returns the value of an operand in the result of a rule.
+    fn source(
+        &mut self,
+        src: Src,
+        ty: Type,
+        found: &Match<'_, Op, Val>,
+        steps: &[Val],
+    ) -> Option<Val> {
+        let elem = self.elem(ty, found);
+
         let bits = match src {
-            Src::Var(k) => return Some(vars[k as usize]),
+            Src::Var(k) => return Some(found.vars()[k as usize]),
             Src::Step(k) => return Some(steps[k as usize]),
-            Src::Lit(lit) => literal(lit, ty.elem())?,
-            Src::Bits(k) => u64::from(self.dst.ty(vars[k as usize]).elem().bits()),
+            Src::Lit(lit) => literal(lit, elem)?,
+            Src::Bits(k) => u64::from(self.elem(Type::Of(k), found).bits()),
         };
+        let ty = self.dst.ty(found.vars()[0]).with(elem);
 
         Some(self.constant(ty, bits))
-    }
-
-    /// Intersects the flags of the floating-point operations that a rule matched.
-    fn common_flags(&self, pat: &Pat<Op>, v: Val, out: &mut Flags) {
-        let Pat::Node { op, args, .. } = pat else {
-            return;
-        };
-        let inst = self.dst.inst(v);
-
-        if inst.op != *op {
-            return;
-        }
-
-        if is_relaxed(*op) {
-            out.0 &= inst.flags.0;
-        }
-
-        // The operands of commutative operations may have matched in either order,
-        // so every operand is compared with every pattern of the same operation.
-        for &a in self.dst.args(v) {
-            for p in args.iter() {
-                self.common_flags(p, a, out);
-            }
-        }
     }
 
     /// Adds the flags that facts prove.
@@ -660,15 +609,6 @@ impl Rewriter<'_> {
 /// Returns whether the flags of an operation relax floating-point arithmetic.
 fn is_relaxed(op: Op) -> bool {
     op.has(Class::FLOAT) && !op.has(Class::CAST)
-}
-
-/// Returns whether a step only has constant operands, so that it folds.
-fn is_folded(f: &Func, expr: &Expr<Op>, step: &Step<Op>, vars: &[Val]) -> bool {
-    step.args().iter().all(|a| match *a {
-        Src::Lit(_) | Src::Bits(_) => true,
-        Src::Step(k) => is_folded(f, expr, &expr.steps[k as usize], vars),
-        Src::Var(k) => f.inst(vars[k as usize]).op == Op::Const,
-    })
 }
 
 /// Returns which ways of wrapping are impossible for a sum, difference or product.

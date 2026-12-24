@@ -4,7 +4,7 @@ mod check;
 
 use check::{Typed, Types, is_real};
 use yo_opt::CATALOGS;
-use yo_rule::{Pat, Rule};
+use yo_rule::Rule;
 use yo_yl::{Class, Flags, Op, Scalar, eval, f64_to_f16};
 
 /// Returns every rule with the name of its catalog.
@@ -13,45 +13,36 @@ fn all() -> impl Iterator<Item = (&'static str, &'static Rule<Op>)> {
 }
 
 /// Runs a rule for all integers of the given widths. Returns how often it applied.
-fn exhaust(rule: &Rule<Op>, types: &Types, widths: &[u32]) -> Result<u64, String> {
+fn exhaust(rule: &'static Rule<Op>, types: &Types, widths: &[u32]) -> Result<u64, String> {
     let mut hits = 0;
 
     for choice in types.choices(rule, widths) {
         let t = Typed::new(rule, types, &choice);
-        let n = t.inputs();
-        let bits: u32 = t.types[..n].iter().map(|t| t.bits()).sum();
+        let inputs = t.inputs();
+        let bits: u32 = inputs.iter().map(|&v| t.types[v].bits()).sum();
 
         if bits > 18 {
             continue;
         }
 
-        for mut code in 0..1u64 << bits {
-            let mut vals = Vec::with_capacity(n + 1);
+        let mut vals = vec![0; t.types.len()];
 
-            for ty in &t.types[..n] {
-                vals.push(code & ty.mask());
-                code >>= ty.bits();
+        for mut code in 0..1u64 << bits {
+            for &v in &inputs {
+                vals[v] = code & t.types[v].mask();
+                code >>= t.types[v].bits();
             }
 
-            let Some(from) = t.from(&rule.from, &vals) else {
+            let Some(from) = t.from(&mut vals).filter(|_| t.applies(&vals)) else {
                 continue;
             };
 
-            vals.push(from);
-
-            if !t.guards.iter().all(|g| t.expr(g, &vals, None) == Some(1)) {
-                continue;
-            }
-
             hits += 1;
 
-            let to = t.expr(&t.to, &vals, Some(t.root));
+            let to = t.eval(&t.to, &vals);
 
             if to != Some(from) {
-                return Err(format!(
-                    "{:?} {:?} = {vals:?}: {from} becomes {to:?}",
-                    t.names, t.types
-                ));
+                return Err(format!("{:?} = {vals:?} becomes {to:?}", t.types));
             }
         }
     }
@@ -91,28 +82,28 @@ fn integer_rules_hold_for_all_small_numbers() {
 
 #[test]
 fn names_are_unique() {
-    let mut names: Vec<_> = all().map(|(_, r)| r.name).collect();
+    let mut names: Vec<_> = all().map(|(c, r)| (c, r.name)).collect();
     names.sort_unstable();
 
-    let count = names.len();
-    names.dedup();
+    let twice: Vec<_> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]).collect();
+    assert!(twice.is_empty(), "twice: {twice:#?}");
 
-    assert_eq!(names.len(), count);
-
-    println!("{count} rules");
+    println!("{} rules", names.len());
 }
 
-/// Returns the union of the flags that a pattern asks for.
-fn flags(pat: &Pat<Op>) -> u8 {
-    match pat {
-        Pat::Node {
-            op, flags: f, args, ..
-        } => {
-            let own = if op.has(Class::INT) { 0 } else { *f };
-            args.iter().fold(own, |all, a| all | flags(a))
-        }
-        _ => 0,
-    }
+#[test]
+fn no_rule_stands_in_the_way_of_another() {
+    let over = yo_opt::rules().shadowed();
+    let list: Vec<_> = over.iter().map(|(a, b)| format!("{}  after  {}", a.name, b.name)).collect();
+
+    assert!(list.is_empty(), "never apply:\n{}", list.join("\n"));
+}
+
+/// Returns the union of the relaxations that a pattern asks for.
+fn flags(rule: &Rule<Op>) -> Flags {
+    let real = rule.from.steps.iter().filter(|s| !s.op.has(Class::INT));
+
+    Flags(real.fold(0, |all, s| all | s.flags))
 }
 
 /// Numbers where floating-point identities break.
@@ -173,7 +164,7 @@ fn real_rules_hold_for_special_numbers() {
 
         count += 1;
 
-        let need = Flags(flags(&rule.from));
+        let need = flags(rule);
         let loose = need.0 & (Flags::CONTRACT.0 | Flags::REASSOC.0 | Flags::ARCP.0 | Flags::AFN.0);
         exact += u32::from(loose == 0);
 
@@ -182,43 +173,37 @@ fn real_rules_hold_for_special_numbers() {
 
         for choice in types.choices(rule, &[5]) {
             let t = Typed::new(rule, &types, &choice);
-            let n = t.inputs();
+            let inputs = t.inputs();
 
-            let lists: Vec<Vec<u64>> = (t.types[..n].iter())
-                .map(|ty| match ty.is_float() {
+            let lists: Vec<Vec<u64>> = (inputs.iter())
+                .map(|&v| match t.types[v].is_float() {
                     true => specials.clone(),
-                    false => (0..=ty.mask()).collect(),
+                    false => (0..=t.types[v].mask()).collect(),
                 })
                 .collect();
 
             let total: usize = lists.iter().map(Vec::len).product();
+            let mut vals = vec![0; t.types.len()];
 
             for mut code in 0..total {
-                let mut vals: Vec<u64> = Vec::new();
-
-                for l in &lists {
-                    vals.push(l[code % l.len()]);
+                for (&v, l) in inputs.iter().zip(&lists) {
+                    vals[v] = l[code % l.len()];
                     code /= l.len();
                 }
 
-                let Some(from) = t.from(&rule.from, &vals) else {
+                let Some(from) = t.from(&mut vals).filter(|_| t.applies(&vals)) else {
                     continue;
                 };
+                let to = t.eval(&t.to, &vals).expect("floats have no poison");
 
-                vals.push(from);
+                let reals: Vec<f64> = (inputs.iter())
+                    .filter(|&&v| t.types[v].is_float())
+                    .map(|&v| real(vals[v]))
+                    .collect();
 
-                if !t.guards.iter().all(|g| t.expr(g, &vals, None) == Some(1)) {
-                    continue;
-                }
-
-                let to = t
-                    .expr(&t.to, &vals, Some(t.root))
-                    .expect("floats have no poison");
-
-                if !t.root.is_float() {
+                if !t.types[0].is_float() {
                     // Operands that the flags exclude do not count.
-                    let nan = (0..n).any(|k| t.types[k].is_float() && real(vals[k]).is_nan());
-                    if nan && need.has(Flags::NNAN) {
+                    if need.has(Flags::NNAN) && reals.iter().any(|v| v.is_nan()) {
                         continue;
                     }
 
@@ -232,12 +217,7 @@ fn real_rules_hold_for_special_numbers() {
                 }
 
                 let (a, b) = (real(from), real(to));
-                let inputs: Vec<f64> = (0..n)
-                    .filter(|&k| t.types[k].is_float())
-                    .map(|k| real(vals[k]))
-                    .collect();
-
-                let any = |f: fn(f64) -> bool| inputs.iter().any(|&v| f(v)) || f(a);
+                let any = |f: fn(f64) -> bool| reals.iter().any(|&v| f(v)) || f(a);
 
                 if need.has(Flags::NNAN) && any(f64::is_nan)
                     || need.has(Flags::NINF) && any(f64::is_infinite)
@@ -262,17 +242,17 @@ fn real_rules_hold_for_special_numbers() {
                 // can do: far from the limits, with results that did not cancel.
                 let calm = |v: f64| v == 0.0 || (0.05..=8.0).contains(&v.abs());
 
-                if !inputs.iter().all(|&v| calm(v)) || a.abs() > 1e4 || a.abs() < 1e-3 {
+                if !reals.iter().all(|&v| calm(v)) || a.abs() > 1e4 || a.abs() < 1e-3 {
                     continue;
                 }
 
                 hits += 1;
 
-                let scale = inputs.iter().fold(a.abs(), |m, v| m.max(v.abs()));
+                let scale = reals.iter().fold(a.abs(), |m, v| m.max(v.abs()));
                 let error = (a - b).abs() / scale.max(a.abs());
 
                 if error > 0.04 {
-                    worst = format!("{vals:x?} {inputs:?}: {a:?} becomes {b:?}");
+                    worst = format!("{vals:x?} {reals:?}: {a:?} becomes {b:?}");
                 }
             }
         }
