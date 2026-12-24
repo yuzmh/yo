@@ -176,15 +176,10 @@ impl<'m, 'f> Body<'m, 'f> {
     fn constant(&self, ty: Ty, bits: u64) -> Value<'m> {
         let to = self.ty(ty);
         if to.scalar().is_int() {
-            return to.val(bits);
+            return repeat(to, bits);
         }
 
-        let one = to.scalar().from_bits(&[bits]);
-        if ty.is_vector() {
-            Value::const_vector(&vec![one; ty.lanes() as usize])
-        } else {
-            one
-        }
+        same(to, to.scalar().from_bits(&[bits]))
     }
 
     fn index(&self, k: u32) -> Value<'m> {
@@ -573,17 +568,21 @@ impl<'m, 'f> Body<'m, 'f> {
         let signed = matches!(inst.op, Op::SDiv | Op::SRem);
         if bits == 1 {
             // The only divisor is one, or -1 if there is a sign. The latter divides 0 only.
-            return if inst.op == Op::UDiv { x } else { ty.val(0) };
+            return if inst.op == Op::UDiv {
+                x
+            } else {
+                repeat(ty, 0)
+            };
         }
 
         let (x, y) = (b.freeze(x, ""), b.freeze(y, ""));
-        let mut wrong = b.icmp(IntPred::Eq, y, ty.val(0), "");
+        let mut wrong = b.icmp(IntPred::Eq, y, repeat(ty, 0), "");
         if signed {
-            let least = b.icmp(IntPred::Eq, x, ty.val(1 << (bits - 1)), "");
+            let least = b.icmp(IntPred::Eq, x, repeat(ty, 1 << (bits - 1)), "");
             let minus = b.icmp(IntPred::Eq, y, ty.ones(), "");
             wrong = b.or(wrong, b.and(least, minus, ""), "");
         }
-        let y = b.select(wrong, ty.val(1), y, "");
+        let y = b.select(wrong, repeat(ty, 1), y, "");
 
         let out = match inst.op {
             Op::UDiv => b.udiv(x, y, ""),
@@ -614,7 +613,7 @@ impl<'m, 'f> Body<'m, 'f> {
 
         let [x, y] = [x, y].map(|v| b.int_cast(v, wide, signed, ""));
         let all = b.mul(x, y, "");
-        let up = b.lshr(all, wide.val(bits.into()), "");
+        let up = b.lshr(all, repeat(wide, bits.into()), "");
 
         b.trunc(up, ty, "")
     }
@@ -865,7 +864,7 @@ impl<'m, 'f> Body<'m, 'f> {
         let mut ty = cells.ty;
 
         if cells.bits < 8 {
-            let shift = at.ty().val((8 / cells.bits).ilog2().into());
+            let shift = repeat(at.ty(), (8 / cells.bits).ilog2().into());
             let byte = b.lshr(at, shift, "");
             if let Some(new) = self.fresh(byte, &[at]) {
                 new.set_exact(true);
@@ -1200,5 +1199,19 @@ impl<'m, 'f> Body<'m, 'f> {
         self.b.at_end(exit);
 
         Ok(was)
+    }
+}
+
+/// Returns an integer constant, in every lane of a vector.
+fn repeat<'m>(ty: Type<'m>, bits: u64) -> Value<'m> {
+    same(ty, ty.scalar().val(bits))
+}
+
+/// Returns a constant in every lane of a vector.
+fn same<'m>(ty: Type<'m>, one: Value<'m>) -> Value<'m> {
+    if ty.is_vector() {
+        Value::const_vector(&vec![one; ty.len() as usize])
+    } else {
+        one
     }
 }
