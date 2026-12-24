@@ -9,7 +9,7 @@ use yo_yl::{Flags, Op, Scalar};
 
 use crate::{
     emit::Emitter,
-    spirv::{Glsl, Id, Spv},
+    spv::{Glsl, Id, Spv},
 };
 
 const F64: Scalar = Scalar::F64;

@@ -9,7 +9,7 @@ use yo_yl::{Class, Flags, Op, Scalar};
 
 use crate::{
     emit::Emitter,
-    spirv::{Capability, Glsl, Id, Spv},
+    spv::{Capability, Glsl, Id, Spv},
 };
 
 const NO_CONTRACTION: u32 = 42;

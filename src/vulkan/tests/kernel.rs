@@ -70,9 +70,18 @@ fn grids_of_any_shape_run_every_point_once() {
     let code = compile(device, &f);
 
     for grid in [
-        [1, 1, 1], [1, 100, 1], [65, 1, 1], [3, 5, 7], [1, 1, 70], [9, 9, 1], [1, 9, 17], [70, 2, 3],
+        [1, 1, 1],
+        [1, 100, 1],
+        [65, 1, 1],
+        [3, 5, 7],
+        [1, 1, 70],
+        [9, 9, 1],
+        [1, 9, 17],
+        [70, 2, 3],
     ] {
-        let mem = [ints((0..grid.iter().product::<u32>()).map(|k| k as i32 * 3))];
+        let mem = [ints(
+            (0..grid.iter().product::<u32>()).map(|k| k as i32 * 3),
+        )];
         let want = interpret(&f, grid, &mem, &[]);
         assert_eq!(launch(device, &*code, grid, &mem, &[]), want, "{grid:?}");
     }
@@ -82,8 +91,16 @@ fn grids_of_any_shape_run_every_point_once() {
 fn numbers_of_all_types_are_arguments() {
     let Some(device) = device() else { return };
     let types = [
-        Scalar::BOOL, Scalar::int(5), Scalar::I8, Scalar::I16, I32, Scalar::I64, Scalar::F16,
-        Scalar::BF16, Scalar::F32, Scalar::F64,
+        Scalar::BOOL,
+        Scalar::int(5),
+        Scalar::I8,
+        Scalar::I16,
+        I32,
+        Scalar::I64,
+        Scalar::F16,
+        Scalar::BF16,
+        Scalar::F32,
+        Scalar::F64,
     ];
 
     // The longer list does not fit into push constants.
@@ -110,7 +127,13 @@ fn numbers_of_all_types_are_arguments() {
                 e => rng.next() & e.mask(),
             })
             .collect();
-        direct(device, &b.finish(), [1, 1, 1], &[vec![0; elems.len() * 8]], &rest);
+        direct(
+            device,
+            &b.finish(),
+            [1, 1, 1],
+            &[vec![0; elems.len() * 8]],
+            &rest,
+        );
     }
 }
 
@@ -187,7 +210,13 @@ fn vectors_and_masks_reach_memory() {
     let mut rng = Rng(4);
 
     for elem in [
-        Scalar::I8, Scalar::I16, I32, Scalar::I64, Scalar::F16, Scalar::BF16, Scalar::F32,
+        Scalar::I8,
+        Scalar::I16,
+        I32,
+        Scalar::I64,
+        Scalar::F16,
+        Scalar::BF16,
+        Scalar::F32,
         Scalar::F64,
     ] {
         let mut b = Builder::new("vector");
@@ -222,8 +251,20 @@ fn vectors_and_masks_reach_memory() {
 }
 
 const MONOIDS: &[Op] = &[
-    Op::Add, Op::Mul, Op::And, Op::Or, Op::Xor, Op::UMin, Op::UMax, Op::SMin, Op::SMax,
-    Op::Select, Op::FAdd, Op::FMul, Op::FMin, Op::FMax,
+    Op::Add,
+    Op::Mul,
+    Op::And,
+    Op::Or,
+    Op::Xor,
+    Op::UMin,
+    Op::UMax,
+    Op::SMin,
+    Op::SMax,
+    Op::Select,
+    Op::FAdd,
+    Op::FMul,
+    Op::FMin,
+    Op::FMax,
 ];
 
 #[test]
@@ -231,7 +272,13 @@ fn atomics_lose_nothing() {
     let Some(device) = device() else { return };
 
     for elem in [
-        Scalar::I8, Scalar::I16, I32, Scalar::I64, Scalar::F16, Scalar::F32, Scalar::F64,
+        Scalar::I8,
+        Scalar::I16,
+        I32,
+        Scalar::I64,
+        Scalar::F16,
+        Scalar::F32,
+        Scalar::F64,
     ] {
         for &op in MONOIDS {
             if op != Op::Select && op.has(yo_yl::Class::FLOAT) != elem.is_float() {
@@ -303,8 +350,15 @@ fn groups_share_memory_across_barriers() {
     let threads = 128;
 
     for elem in [
-        Scalar::BOOL, Scalar::int(4), Scalar::I8, Scalar::I16, I32, Scalar::I64, Scalar::F16,
-        Scalar::F32, Scalar::F64,
+        Scalar::BOOL,
+        Scalar::int(4),
+        Scalar::I8,
+        Scalar::I16,
+        I32,
+        Scalar::I64,
+        Scalar::F16,
+        Scalar::F32,
+        Scalar::F64,
     ] {
         let mut b = Builder::new("rotate");
         let y = ptr(&mut b, "y", Scalar::I64);
@@ -377,7 +431,9 @@ fn sums_over_any_number_of_threads() {
     let Some(device) = device() else { return };
     let mut rng = Rng(12);
 
-    for n in [1, 2, 3, 31, 32, 33, 63, 64, 65, 100, 128, 200, 256, 1000, 2048] {
+    for n in [
+        1, 2, 3, 31, 32, 33, 63, 64, 65, 100, 128, 200, 256, 1000, 2048,
+    ] {
         for (elem, ops) in [
             (I32, vec![Op::Add, Op::Xor, Op::UMin, Op::SMax, Op::Mul]),
             (Scalar::I64, vec![Op::Add, Op::SMin]),
@@ -447,10 +503,7 @@ fn extremes_of_special_numbers() {
             b.store(y, zero, v);
 
             let f = b.finish();
-            let mem = [
-                floats((0..64).map(|k| row[k * 7 % row.len()])),
-                vec![0; 4],
-            ];
+            let mem = [floats((0..64).map(|k| row[k * 7 % row.len()])), vec![0; 4]];
             let want = to_floats(&interpret(&f, [1, 1, 1], &mem, &[])[1])[0];
             let (g, _) = yo_opt::optimize(&f, device.caps(), yo_opt::Level::Full).unwrap();
             let code = compile(device, &g);
@@ -624,8 +677,18 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 let elem = Scalar::int(rng.pick(&[1, 3, 8, 16, 24, 32, 48, 64]));
                 let [p, q] = [v, w].map(|v| b.resize(v, true, elem));
                 let op = rng.pick(&[
-                    Op::Add, Op::Sub, Op::Mul, Op::MulHiU, Op::MulHiS, Op::And, Op::Or, Op::Xor,
-                    Op::UMin, Op::SMax, Op::SAddSat, Op::USubSat,
+                    Op::Add,
+                    Op::Sub,
+                    Op::Mul,
+                    Op::MulHiU,
+                    Op::MulHiS,
+                    Op::And,
+                    Op::Or,
+                    Op::Xor,
+                    Op::UMin,
+                    Op::SMax,
+                    Op::SAddSat,
+                    Op::USubSat,
                 ]);
                 let out = b.binary(op, p, q);
                 b.resize(out, rng.below(2) == 0, I32)
@@ -748,7 +811,8 @@ fn functions_are_close() {
         (Op::Pow, |x| x.powf(1.5)),
     ];
 
-    for flags in [Flags::NONE, Flags::AFN] {
+    // Vulkan only asks for eleven digits of a sine.
+    for (flags, share) in [(Flags::NONE, 2e-7), (Flags::AFN, 5e-4)] {
         for (op, exact) in cases {
             let mut b = Builder::new("function");
             let x = ptr(&mut b, "x", Scalar::F32);
@@ -763,11 +827,13 @@ fn functions_are_close() {
             let code = compile(device, &f);
             let grid = [xs.len() as u32, 1, 1];
             let out = launch(device, &*code, grid, &[floats(xs.iter().copied())], &[]);
+            // The error of a power grows with the logarithm.
+            let share = if op == Op::Pow { 5e-6 } else { share };
             for (&x, y) in xs.iter().zip(to_floats(&out[0])) {
                 let want = exact(f64::from(x));
                 let error = (f64::from(y) - want).abs();
                 let ok = want.is_nan() && y.is_nan()
-                    || error <= 2e-5 * want.abs().max(0.01)
+                    || error <= share * want.abs().max(1.0)
                     || f64::from(y) == want
                     || want.abs() > 3.4e38 && y.is_infinite();
                 assert!(ok, "{op:?} {flags:?} of {x} is {want}, not {y}\n{f}");
@@ -780,10 +846,10 @@ fn functions_are_close() {
 fn powers_have_the_special_cases_of_ieee() {
     let Some(device) = device() else { return };
     let (inf, nan) = (f32::INFINITY, f32::NAN);
-    let vals = [0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, -3.0, 2.5, inf, -inf, nan, 1e9];
-    let pairs: Vec<(f32, f32)> = (vals.iter())
-        .flat_map(|&x| vals.map(|y| (x, y)))
-        .collect();
+    let vals = [
+        0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, -3.0, 2.5, inf, -inf, nan, 1e9,
+    ];
+    let pairs: Vec<(f32, f32)> = (vals.iter()).flat_map(|&x| vals.map(|y| (x, y))).collect();
 
     let mut b = Builder::new("pow");
     let (x, y) = (ptr(&mut b, "x", Scalar::F32), ptr(&mut b, "y", Scalar::F32));
@@ -802,6 +868,9 @@ fn powers_have_the_special_cases_of_ieee() {
         let want = x.powf(y);
         let near = (got - want).abs() <= 1e-5 * want.abs();
         let same = got == want && got.is_sign_negative() == want.is_sign_negative();
-        assert!(same || near || got.is_nan() && want.is_nan(), "{x}^{y} is {want}, not {got}");
+        assert!(
+            same || near || got.is_nan() && want.is_nan(),
+            "{x}^{y} is {want}, not {got}"
+        );
     }
 }

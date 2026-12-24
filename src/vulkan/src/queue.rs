@@ -16,9 +16,9 @@ use rustc_hash::FxHashMap;
 use yo_device::{Error, Mem, Result};
 
 use crate::{
+    code::Program,
     gpu::{Gpu, failed},
-    kernel::Program,
-    memory::{Block, Heap, Live},
+    heap::{Block, Heap, Live},
 };
 
 /// Launches of a batch after which it is submitted. The benchmark `launch` compares

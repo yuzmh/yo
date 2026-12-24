@@ -4,22 +4,22 @@
 //! that were lowered for its capabilities to SPIR-V, without a compiler in between,
 //! and runs them on a queue of its own.
 //!
-//! - `spirv` writes modules, `emit` translates kernels, `arith` the operations on
-//!   numbers, `double` two that need more care, and `access` those on memory.
-//! - `gpu` finds and opens devices, `memory` divides their memory, `kernel` compiles,
+//! - `spv` writes modules, `emit` translates kernels, `num` the operations on
+//!   numbers, `f64` two that need more care, and `mem` those on memory.
+//! - `gpu` finds and opens devices, `heap` divides their memory, `code` compiles,
 //!   and `queue` records and submits work.
-//! - `device` joins them behind the contract of [`yo_device`].
+//! - `dev` joins them behind the contract of [`yo_device`].
 
-mod access;
-mod arith;
-mod device;
-mod double;
+mod code;
+mod dev;
 mod emit;
+mod f64;
 mod gpu;
-mod kernel;
-mod memory;
+mod heap;
+mod mem;
+mod num;
 mod queue;
-mod spirv;
+mod spv;
 
-pub use device::{Vulkan, devices};
-pub use kernel::Kernel;
+pub use code::Kernel;
+pub use dev::{Vulkan, devices};

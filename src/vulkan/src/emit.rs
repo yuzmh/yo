@@ -22,9 +22,9 @@ use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Class as Kind, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Val};
 
 use crate::{
-    access::{ALIGNED, Cell},
-    arith::room,
-    spirv::{Capability, Class, ENTRY, Id, Module, Spv},
+    mem::{ALIGNED, Cell},
+    num::room,
+    spv::{Capability, Class, ENTRY, Id, Module, Spv},
 };
 
 /// Bytes in front of the arguments in push constants.

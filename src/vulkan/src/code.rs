@@ -14,7 +14,7 @@ use yo_yl::{Func, Param};
 use crate::{
     emit::{Shader, emit},
     gpu::{Gpu, failed},
-    spirv,
+    spv,
 };
 
 /// Sizes of the workgroups that points of a grid share. A launch takes the one with
@@ -292,7 +292,7 @@ impl Code for Kernel {
     /// Lists the instructions of SPIR-V. Its operands are plain numbers; other tools
     /// show more of [`words`](Kernel::words).
     fn text(&self) -> String {
-        spirv::list(&self.words)
+        spv::list(&self.words)
     }
 
     fn bytes(&self) -> usize {

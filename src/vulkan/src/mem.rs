@@ -10,9 +10,9 @@
 use yo_yl::{Access, Flags, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
 
 use crate::{
-    arith::room,
     emit::{Emitter, WORKGROUP},
-    spirv::{Capability, Class, Id, Spv},
+    num::room,
+    spv::{Capability, Class, Id, Spv},
 };
 
 // Decorations.

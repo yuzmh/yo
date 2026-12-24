@@ -9,8 +9,8 @@ use yo_device::{Caps, Code, Device, Error, Mem, Result};
 use yo_yl::{Access, Func, Param, ParamKind};
 
 use crate::{
+    code::{Cache, Kernel},
     gpu::{self, Gpu},
-    kernel::{Cache, Kernel},
     queue::{Queue, Use},
 };
 
