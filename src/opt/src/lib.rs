@@ -6,6 +6,7 @@ mod cast;
 mod cmp;
 mod copy;
 mod cost;
+mod div;
 mod flow;
 mod int;
 pub mod lang;

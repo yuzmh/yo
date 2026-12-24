@@ -5,6 +5,7 @@
 //! - Functions of single precision become the polynomials of [`math`]. Those of half
 //!   precision go through single precision. Those of double precision stay: a CPU
 //!   calls its C library for each lane, and other backends have to refuse them.
+//! - Quotients and remainders by constants become products on GPUs, see [`div`].
 //! - Elements of less than a byte are read from, and combined into, larger ones.
 //!
 //! Each is a pass of its own, which only runs if it has something to do.
@@ -15,7 +16,7 @@ use yo_ana::Facts;
 use yo_device::{Caps, Kind};
 use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::{copy::rebuild, math};
+use crate::{copy::rebuild, div, math};
 
 /// Returns an equivalent kernel that only needs what the device has.
 pub fn lower(f: &Func, caps: &Caps) -> Func {
@@ -27,6 +28,7 @@ pub fn lower(f: &Func, caps: &Caps) -> Func {
 pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
     let mut soft = false;
     let mut functions = false;
+    let mut quotients = false;
     let mut packed = false;
 
     f.walk(Blk::ENTRY, &mut |v| {
@@ -35,6 +37,7 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 
         soft |= is_soft_math(f, v, caps);
         functions |= elem != Scalar::F64 && lacks_function(inst, caps);
+        quotients |= caps.kind == Kind::Gpu && div::is_by_const(f, v);
         packed |= packed_ty(f, v).is_some();
     });
 
@@ -47,6 +50,10 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 
     if functions {
         out = Cow::Owned(expand_functions(&out, caps));
+    }
+
+    if quotients {
+        out = Cow::Owned(div::expand(&out));
     }
 
     if packed {

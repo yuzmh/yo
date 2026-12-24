@@ -24,6 +24,14 @@ fn cpu() -> Caps {
     }
 }
 
+fn gpu() -> Caps {
+    Caps {
+        kind: Kind::Gpu,
+        max_threads: 256,
+        ..cpu()
+    }
+}
+
 fn ptr(b: &mut Builder, name: &str, elem: Scalar) -> Val {
     let mut p = Param::ptr(name, elem, Access::ReadWrite);
     p.kind = ParamKind::Ptr {
@@ -275,6 +283,196 @@ fn bytes(elem: Scalar, vals: &[u64]) -> Vec<u8> {
     vals.iter()
         .flat_map(|v| v.to_le_bytes()[..size].to_vec())
         .collect()
+}
+
+/// Divides all values by a constant in every way, with a limit if they have one.
+fn check_quotients(elem: Scalar, d: u64, vals: &[u64], limit: Option<u64>) {
+    let bits = elem.bits();
+    let signed = |v: u64| (v << (64 - bits)) as i64 >> (64 - bits);
+    let mask = elem.mask();
+
+    let mut b = Builder::new("div");
+    let x = ptr(&mut b, "x", elem);
+    let y = ptr(&mut b, "y", elem);
+
+    let count = vals.len() as u32;
+    let t = b.tile(Scalar::I32, &[count]);
+    let at = b.iota(t);
+    let mut v = b.load(t.with(elem), x, at);
+    let by = b.int(t.with(elem), d as i64);
+
+    if let Some(limit) = limit {
+        let limit = b.int(t.with(elem), limit as i64);
+        v = b.binary(Op::UMin, v, limit);
+    }
+
+    let mut outs = Vec::new();
+
+    // Numbers without a remainder.
+    for (div, rem) in [(Op::UDiv, Op::URem), (Op::SDiv, Op::SRem)] {
+        let r = b.binary(rem, v, by);
+        let whole = b.binary(Op::Sub, v, r);
+
+        outs.push(b.binary(div, v, by));
+        outs.push(r);
+        outs.push(b.elem(div, &[whole, by], Flags::EXACT));
+    }
+
+    // Comparisons need a remainder of their own, or else use the one above.
+    for (rem, rest) in [
+        (Op::URem, 0),
+        (Op::SRem, 0),
+        (Op::URem, 1),
+        (Op::URem, d - 1),
+    ] {
+        for op in [Op::Eq, Op::Ne] {
+            let r = b.binary(rem, v, by);
+            let rest = b.int(t.with(elem), rest as i64);
+            let c = b.binary(op, r, rest);
+            outs.push(b.cast(Op::Zext, c, elem));
+        }
+    }
+
+    let total = outs.len();
+
+    for (k, v) in outs.into_iter().enumerate() {
+        let first = b.int(t, (k * vals.len()) as i64);
+        let at = b.binary(Op::Add, at, first);
+        b.store(y, at, v);
+    }
+
+    // The least number has no quotient by -1.
+    let vals: Vec<u64> = (vals.iter())
+        .map(|&v| {
+            let least = signed(v & mask) == signed(1 << (bits - 1));
+
+            if signed(d) == -1 && least { 1 } else { v }
+        })
+        .collect();
+
+    let size = bits as usize / 8;
+    let out = total * vals.len() * size;
+    let (g, bad) = lowered(&b.finish(), &gpu(), &bytes(elem, &vals), out);
+
+    let text = g.to_string();
+    let left = ["udiv", "sdiv", "urem", "srem"]
+        .iter()
+        .any(|op| text.contains(op));
+    assert!(!left, "{text}");
+
+    if let Some(at) = bad {
+        let (k, at) = (at / size / vals.len(), at / size % vals.len());
+
+        panic!("case {k} of {:x} by {d:x} in {elem}\n{g}", vals[at]);
+    }
+}
+
+#[test]
+fn bytes_are_divided_by_all_constants() {
+    let vals: Vec<u64> = (0..256).collect();
+
+    for d in 1..256 {
+        check_quotients(Scalar::I8, d, &vals, None);
+    }
+}
+
+/// Returns the numbers where a wrong factor shows first: around the multiples of the
+/// divisor that are closest to the limits, and some others.
+fn hard(elem: Scalar, d: u64, seed: u64) -> Vec<u64> {
+    let mask = elem.mask();
+    let half = mask >> 1;
+    let size = d.min((!d + 1) & mask);
+    let mut out = vec![0, 1, half, half + 1, mask];
+
+    for d in [d, size] {
+        for top in [mask, half, half + 1, 1 << (elem.bits() / 2)] {
+            for k in 0..3 {
+                let v = (top / d).wrapping_sub(k).wrapping_mul(d);
+                out.extend([v.wrapping_sub(1), v, v.wrapping_add(1)]);
+                out.extend([!v, v.wrapping_neg(), 1u64.wrapping_sub(v)]);
+            }
+        }
+    }
+
+    let noise = noise(32 * 8, seed);
+    let words = noise.as_chunks().0.iter().map(|&w| u64::from_le_bytes(w));
+    out.extend(words.enumerate().map(|(k, w)| w >> (k % 64)));
+
+    for v in &mut out {
+        *v &= mask;
+    }
+
+    out
+}
+
+#[test]
+fn words_are_divided_by_constants() {
+    for elem in [Scalar::I16, Scalar::I32, Scalar::I64] {
+        let bits = elem.bits();
+        let mask = elem.mask();
+
+        // Small ones, those around powers of two, and others of all sizes.
+        let mut all: Vec<u64> = (1..66).collect();
+        all.extend([100, 125, 625, 641, 1000, 10_000, 28_672]);
+
+        for k in 6..bits {
+            all.extend([(1 << k) - 1, 1 << k, (1 << k) + 1, 3 << (k - 1)]);
+        }
+
+        let noise = noise(100 * 8, bits.into());
+        let words = noise.as_chunks().0.iter().map(|&w| u64::from_le_bytes(w));
+        all.extend(words.enumerate().map(|(k, w)| w >> (k as u32 % bits)));
+
+        for d in all {
+            for d in [d & mask, d.wrapping_neg() & mask] {
+                if d != 0 {
+                    check_quotients(elem, d, &hard(elem, d, d), None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn known_limits_make_quotients_one_product() {
+    for d in [3, 7, 11, 100, 641, 6700] {
+        for limit in [255, 65_535, 1 << 20, i32::MAX as u64] {
+            let mut vals = hard(Scalar::I32, d, d);
+            vals.extend(vals.clone().iter().map(|v| v % (limit + 1)));
+            vals.extend((0..4 * d).map(|k| limit - k % limit));
+
+            check_quotients(Scalar::I32, d, &vals, Some(limit));
+        }
+    }
+
+    let mut b = Builder::new("limit");
+    let x = ptr(&mut b, "x", Scalar::I32);
+    let i = b.group_id(0);
+    let v = b.load(Ty::I32, x, i);
+    let mask = b.int(Ty::I32, 0xFFFF);
+    let v = b.binary(Op::And, v, mask);
+    let seven = b.int(Ty::I32, 7);
+    let q = b.binary(Op::UDiv, v, seven);
+    b.store(x, i, q);
+
+    let (g, _) = simp(&lower(&b.finish(), &gpu()));
+    let text = g.to_string();
+    assert!(
+        text.contains("mulhi_u") && !text.contains("shr") && !text.contains("sub"),
+        "{text}"
+    );
+}
+
+#[test]
+fn processors_keep_divisions() {
+    let mut b = Builder::new("keep");
+    let x = ptr(&mut b, "x", Scalar::I32);
+    let i = b.group_id(0);
+    let seven = b.int(Ty::I32, 7);
+    let q = b.binary(Op::UDiv, i, seven);
+    b.store(x, i, q);
+
+    assert!(lower(&b.finish(), &cpu()).to_string().contains("udiv"));
 }
 
 /// Checks that an operation on numbers of type `from` gives small floats that are
