@@ -43,6 +43,10 @@ pub fn live(f: &Func) -> Vec<bool> {
         work: Vec::new(),
     };
 
+    // Stores to memory of the kernel's own matter only if something reads it. The
+    // verifier makes sure that all accesses name the `Alloc` itself.
+    let mut stores = Vec::new();
+
     // The instruction that owns each block.
     let mut owners = vec![Val::NONE; f.block_count()];
 
@@ -53,7 +57,9 @@ pub fn live(f: &Func) -> Vec<bool> {
             owners[b.idx()] = v;
         }
 
-        if inst.op.has(Class::WRITE) {
+        if matches!(inst.op, Op::Store | Op::StoreMask) && is_own(f, f.args(v)[0]) {
+            stores.push((f.args(v)[0], v));
+        } else if inst.op.has(Class::WRITE) {
             marks.add(v);
         }
     });
@@ -74,6 +80,17 @@ pub fn live(f: &Func) -> Vec<bool> {
             if !replace(&mut runs[home.idx()], true) && owner != Val::NONE {
                 marks.add(owner);
             }
+        }
+
+        // Only the first read of some memory finds its stores.
+        if inst.op.has(Class::READ) && !args.is_empty() && is_own(f, args[0]) {
+            stores.retain(|&(ptr, store)| {
+                if ptr == args[0] {
+                    marks.add(store);
+                }
+
+                ptr != args[0]
+            });
         }
 
         match inst.op {
@@ -128,6 +145,11 @@ pub fn live(f: &Func) -> Vec<bool> {
     }
 
     marks.live
+}
+
+/// Returns whether a kernel reserved the memory behind a pointer itself.
+fn is_own(f: &Func, ptr: Val) -> bool {
+    f.inst(ptr).op == Op::Alloc
 }
 
 /// Returns the block of each instruction.

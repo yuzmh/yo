@@ -4,7 +4,7 @@
 
 mod kernels;
 
-use kernels::{add, add_points, count, matmul, median, numbers, softmax, sum};
+use kernels::{add, add_points, count, dot8, matmul, median, numbers, softmax, sum};
 use yo_cpu::Cpu;
 use yo_device::{Device, Mem};
 use yo_opt::{Level, optimize};
@@ -102,8 +102,19 @@ fn main() {
             rust,
         );
 
+        let points = bits / 8 / 4096;
+        let rust = || rust::sum8(bytes(xs), zs, 4096);
+        row(&cpu, "sum of 8 bits", &count(8, 4096), points, one, rust);
+        let rust = || rust::dot8(bytes(xs), bytes(ys), zs, 4096);
+        row(&cpu, "dot of 8 bits", &dot8(4096), points, both, rust);
+
+        // The second one does not fit into registers.
         let rust = || rust::matmul(xs, ys, zs, 256, 256);
-        row(&cpu, "matmul, 4x16x256", &matmul(256), 256, both, rust);
+        let f = matmul(4, 16, 256);
+        row(&cpu, "matmul, 4x16x256", &f, 256, both, rust);
+        let rust = || rust::matmul(xs, ys, zs, 256, 256);
+        let f = matmul(16, 32, 256);
+        row(&cpu, "matmul, 16x32x256", &f, 32, both, rust);
     }
 }
 
@@ -192,6 +203,24 @@ mod rust {
                 .map(|x| u32::from(x & 15) + u32::from(x >> 4))
                 .sum();
             *z = f32::from_bits(sum);
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub fn sum8(x: &[u8], z: &mut [f32], n: usize) {
+        for (z, x) in z.iter_mut().zip(x.chunks_exact(n)) {
+            let sum: u32 = x.iter().map(|&x| u32::from(x)).sum();
+            *z = f32::from_bits(sum);
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub fn dot8(x: &[u8], y: &[u8], z: &mut [f32], n: usize) {
+        for ((z, x), y) in z.iter_mut().zip(x.chunks_exact(n)).zip(y.chunks_exact(n)) {
+            let sum: i32 = (x.iter().zip(y))
+                .map(|(&x, &y)| i32::from(x as i8) * i32::from(y as i8))
+                .sum();
+            *z = f32::from_bits(sum as u32);
         }
     }
 

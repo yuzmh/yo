@@ -4,7 +4,8 @@ use yo_device::{Caps, Kind, Result};
 use yo_yl::{Blk, Func};
 
 use crate::{
-    Stats, compact, distribute, low::lowered, pack::pack, simp, unroll::unroll, ver::version,
+    Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, unroll::unroll,
+    ver::version,
 };
 
 /// How much a kernel is optimized before it goes to a backend.
@@ -64,9 +65,13 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
         f = run(&distribute(&f, caps)?, &mut report);
     }
 
-    if caps.kind == Kind::Gpu
-        && let Some(new) = unroll(&f)
-    {
+    // Loops fit the registers of a CPU, and the accesses of a GPU.
+    let looped = match caps.kind {
+        Kind::Cpu => jam(&f, caps),
+        Kind::Gpu => unroll(&f),
+    };
+
+    if let Some(new) = looped {
         f = run(&new, &mut report);
     }
 

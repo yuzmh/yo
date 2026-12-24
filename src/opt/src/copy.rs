@@ -25,9 +25,9 @@ pub(crate) struct Copier<'f> {
     args: Vec<Val>,
 }
 
-/// Decides about each instruction that is no loop or condition. Returns the value
-/// that takes its place, or `None` to copy it. An instruction without a result is
-/// dropped with [`Val::NONE`].
+/// Decides about each instruction. Returns the value that takes its place, or `None` to
+/// copy it. An instruction without a result is dropped with [`Val::NONE`]. A loop or
+/// condition is, too, after its results got their names with [`Copier::set`].
 pub(crate) type Replace<'a> = &'a mut dyn FnMut(&mut Copier<'_>, Val) -> Option<Val>;
 
 /// Copies a kernel.
@@ -100,7 +100,10 @@ impl<'f> Copier<'f> {
             let op = src.inst(v).op;
 
             if op.has(Class::FLOW) && op != Op::Yield {
-                self.flow(v, replace);
+                if replace(self, v).is_none() {
+                    self.flow(v, replace);
+                }
+
                 continue;
             }
 

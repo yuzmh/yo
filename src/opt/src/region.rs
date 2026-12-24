@@ -11,8 +11,9 @@ use yo_yl::{Class, Flags, Inst, MAX_RANK, Op, Shape, Space, Ty, Val};
 
 use crate::{
     place::{Memo, Pos},
-    split::lanes,
+    split::{Fold, lanes},
     tile::{Home, Region, Tiles, unsupported},
+    wait::How,
 };
 
 /// The most vectors that a loop with a sum handles in each iteration.
@@ -54,12 +55,13 @@ impl Tiles<'_> {
         };
         let src = self.src;
 
-        // Tiles that this region reads from memory have to be there.
-        let is_far = |&v: &Val| src.args(v).iter().any(|&a| self.is_far(v, a));
-
-        if self.seen.written && region.items.iter().any(is_far) {
-            self.barrier();
-        }
+        // Memory of the kernel, and tiles that this region reads from memory.
+        let mut touches = region.touches.clone();
+        region
+            .items
+            .iter()
+            .for_each(|&v| self.far_reads(v, &mut touches));
+        self.before(&touches);
 
         if self.plan.is_straight(src.shape(region.ty)) {
             self.straight(&region)
@@ -90,19 +92,53 @@ impl Tiles<'_> {
 
             if self.is_sum(v) {
                 self.map[v.idx()] = self.combine(src.inst(v), &places, own);
+            } else if self.is_total(v) {
+                self.folded(v, own.collect());
             } else if self.escapes(v) {
                 self.keep(v, own.collect());
             }
         }
 
-        for &v in &region.items {
-            let op = src.inst(v).op;
-
-            self.seen.read |= op.has(Class::READ);
-            self.seen.written |= op.has(Class::WRITE);
-        }
-
         Ok(())
+    }
+
+    /// Combines the copies of a tile into the elements of a reduction that needs no
+    /// memory.
+    fn folded(&mut self, v: Val, parts: Vec<Val>) {
+        let inst = self.src.inst(v);
+
+        match self.fold_of(v).expect("a reduction of whole parts") {
+            Fold::Rows(count) => {
+                let rows = parts.chunks(count).map(|row| {
+                    let sum = row[1..].iter().fold(row[0], |a, &b| self.join(inst, a, b));
+
+                    self.over_group(Op::SubReduce, inst, sum)
+                });
+
+                self.homes[v.idx()].elems = Some(rows.collect());
+            }
+
+            Fold::Cols(count) => {
+                let cols = (0..count).map(|k| {
+                    let mut col = parts.iter().skip(k).step_by(count).copied();
+                    let first = col.next().expect("a tile has parts");
+
+                    col.fold(first, |a, b| self.join(inst, a, b))
+                });
+
+                let cols = cols.collect();
+                self.keep(v, cols);
+            }
+        }
+    }
+
+    /// Combines a value of all threads, which are one subgroup.
+    fn over_group(&mut self, op: Op, inst: &Inst, v: Val) -> Val {
+        let new = Inst::new(op, self.b.ty(v), &[v])
+            .with_sub(inst.sub)
+            .with_flags(real_flags(inst));
+
+        self.b.push(new)
     }
 
     /// Emits a nest of loops over the parts.
@@ -214,14 +250,14 @@ impl Tiles<'_> {
                 all = self.join(inst, all, wide);
             }
 
-            let all = self.across(inst.monoid(), all);
+            let all = self.across(inst, all);
             self.map[sum.v.idx()] = self.join(inst, all, sum.rest);
         }
 
         for (v, buf) in nest.stored {
             self.homes[v.idx()] = Home {
-                copies: None,
                 buf: Some(buf),
+                ..Home::default()
             };
         }
 
@@ -233,7 +269,7 @@ impl Tiles<'_> {
     fn step(&mut self, nest: &mut Nest, len: u32, slot: usize) -> Result<()> {
         let rank = nest.shape.dims().len();
         let flat = self.ravel(&nest.coords[..rank], &nest.shape.strides());
-        let pos = Pos::new(nest.region.ty, flat, nest.coords, len);
+        let pos = self.pos(nest.region.ty, flat, nest.coords, len);
 
         let mut memo = Memo::default();
         self.part(nest.region, &pos, &mut memo)?;
@@ -249,7 +285,7 @@ impl Tiles<'_> {
             if len == self.plan.lanes {
                 sum.wide[slot] = self.join(inst, sum.wide[slot], part);
             } else {
-                let part = self.across(inst.monoid(), part);
+                let part = self.across(inst, part);
                 sum.rest = self.join(inst, sum.rest, part);
             }
         }
@@ -271,7 +307,7 @@ impl Tiles<'_> {
                     memo.insert(v, old);
                 }
 
-                Op::Reduce if self.is_sum(v) => {
+                Op::Reduce if self.is_total(v) => {
                     let part = self.eval(src.args(v)[0], pos, memo);
                     memo.insert(v, part);
                 }
@@ -294,7 +330,8 @@ impl Tiles<'_> {
 
     /// Returns whether something outside of the last region uses its tile `v`.
     fn escapes(&self, v: Val) -> bool {
-        let outside = |u: &Val| self.after[u.idx()] != self.regions;
+        // Who computes a tile again does so later, too.
+        let outside = |u: &Val| self.after[u.idx()] != self.regions || self.lazy.has(*u);
 
         self.src.ty(v).is_tile() && self.users[v.idx()].iter().any(outside)
     }
@@ -316,7 +353,7 @@ impl Tiles<'_> {
             let sum = if pos.lanes == places[0].lanes {
                 &mut wide
             } else {
-                part = self.across(op, part);
+                part = self.across(inst, part);
                 &mut rest
             };
 
@@ -326,7 +363,7 @@ impl Tiles<'_> {
             });
         }
 
-        let mut out = self.across(op, wide.expect("a tile has parts"));
+        let mut out = self.across(inst, wide.expect("a tile has parts"));
 
         if let Some(rest) = rest {
             out = self.join(inst, out, rest);
@@ -334,36 +371,29 @@ impl Tiles<'_> {
 
         // The plan makes a group one subgroup if there are sums.
         if self.plan.threads > 1 {
-            let ty = self.b.ty(out);
-            out = self
-                .b
-                .push(Inst::new(Op::SubReduce, ty, &[out]).with_sub(op as u8));
+            out = self.over_group(Op::SubReduce, inst, out);
         }
 
         out
     }
 
-    /// Combines the lanes of a vector.
-    pub(crate) fn across(&mut self, op: Op, v: Val) -> Val {
+    /// Combines the lanes of a vector by the operation of a reduction.
+    pub(crate) fn across(&mut self, inst: &Inst, v: Val) -> Val {
         if self.b.ty(v).is_scalar() {
-            v
-        } else {
-            self.b.reduce(op, v, 1)
+            return v;
         }
+
+        let out = self.b.reduce(inst.monoid(), v, 1);
+        self.b.func_mut().inst_mut(out).flags = real_flags(inst);
+
+        out
     }
 
     /// Combines two values by the operation of a reduction or scan.
     pub(crate) fn join(&mut self, inst: &Inst, a: Val, b: Val) -> Val {
         let op = inst.monoid();
 
-        // The flags of integers mean something else.
-        let flags = if op.has(Class::FLOAT) {
-            inst.flags
-        } else {
-            Flags::NONE
-        };
-
-        self.b.elem(op, &[a, b], flags)
+        self.b.elem(op, &[a, b], real_flags(inst))
     }
 
     /// Combines each element with those before it in its row.
@@ -379,10 +409,19 @@ impl Tiles<'_> {
         let from = src.args(v)[0];
 
         if self.plan.threads > 1 {
-            self.reuse();
+            self.await_far(&[from]);
+            let mut parts = self.copies(from);
+
+            if row.is_multiple_of(self.plan.threads) && self.plan.subgroup == self.plan.threads {
+                self.scan_rows(inst, &mut parts, (row / self.plan.threads) as usize);
+                self.keep(v, parts);
+
+                return Ok(());
+            }
+
             let buf = self.alloc(Space::Shared, ty.elem(), shape.len());
             let places = self.places(ty);
-            let mut parts = self.copies(from);
+            self.own(buf, How::Write);
 
             // Each step doubles how many elements a part covers.
             let mut reach = 1;
@@ -414,6 +453,7 @@ impl Tiles<'_> {
             return Ok(());
         }
 
+        self.await_far(&[from]);
         let buf = self.alloc(Space::Private, ty.elem(), shape.len());
         let (zero, next) = (self.int(0), self.int(1));
         let (hi, step) = (self.int(shape.len()), self.int(row));
@@ -424,7 +464,8 @@ impl Tiles<'_> {
         let (cols, i, sum) = self.b.open([start, end, next], &[none]);
 
         let coords = self.unravel(i, &shape);
-        let x = self.far(from, &Pos::new(ty, i, coords, 1));
+        let pos = self.pos(ty, i, coords, 1);
+        let x = self.far(from, &pos);
         let sum = self.join(inst, sum[0], x);
         self.b.store(buf, i, sum);
 
@@ -438,6 +479,41 @@ impl Tiles<'_> {
         }
 
         Ok(())
+    }
+
+    /// Scans rows of `count` copies each, where the threads of a copy are a subgroup.
+    fn scan_rows(&mut self, inst: &Inst, parts: &mut [Val], count: usize) {
+        for row in parts.chunks_mut(count) {
+            // The sum of all copies before.
+            let mut before = None;
+
+            for (k, part) in row.iter_mut().enumerate() {
+                let own = *part;
+                *part = self.over_group(Op::SubScan, inst, own);
+
+                if let Some(before) = before {
+                    *part = self.join(inst, before, *part);
+                }
+
+                if k + 1 < count {
+                    let sum = self.over_group(Op::SubReduce, inst, own);
+                    before = Some(match before {
+                        Some(before) => self.join(inst, before, sum),
+                        None => sum,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Returns the flags for the operation that a reduction repeats. Those of integers mean
+/// something else.
+fn real_flags(inst: &Inst) -> Flags {
+    if inst.monoid().has(Class::FLOAT) {
+        inst.flags
+    } else {
+        Flags::NONE
     }
 }
 

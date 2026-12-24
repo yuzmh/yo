@@ -1,9 +1,13 @@
 //! Arithmetic on many narrow elements in one word.
 //!
 //! Elements of 1, 2 or 4 bits lie side by side in memory. A tile of them that is
-//! read and written in whole words needs no unpacking for logic, and sums only need
-//! care at the top bit of each element. This pass finds stores, and sums of
-//! Booleans, whose inputs can stay packed, and computes them on words of 32 bits.
+//! read and written in whole words needs no unpacking for logic, for choices between and
+//! comparisons of Booleans, and sums only need care at the top bit of each element. This
+//! pass finds stores and reductions whose inputs can stay packed, and computes them on
+//! words of 32 bits.
+//!
+//! The words of a tile have its shape, with a shorter last dimension. If that does not
+//! consist of whole words, they have one dimension for all elements.
 
 use std::cell::OnceCell;
 
@@ -97,18 +101,20 @@ impl Packer<'_> {
                 ok.then_some(data)
             }
 
-            Op::Reduce if inst.monoid() == Op::Add && f.inst(args[0]).op == Op::Zext => {
-                let data = f.args(args[0])[0];
-                let ty = f.ty(data);
+            Op::Reduce if args.iter().all(|&a| f.ty(a).is_tile()) => {
+                let sum = Sum::of(f, v)?;
+                let ty = f.ty(sum.data);
 
-                let ok = inst.ty.is_scalar()
-                    && inst.ty.elem().bits() >= 16
-                    && ty.elem() == Scalar::BOOL
-                    && f.count(ty).is_multiple_of(WORD)
-                    && f.inst(data).op != Op::Const
-                    && self.can_pack(data);
+                // The words have the last dimension apart, or none.
+                let last = f.shape(ty).dims().len() as u32 - 1;
+                let whole = inst.ty.is_scalar() || has_rows(f, ty) && inst.imm() >> last & 1 == 1;
 
-                ok.then_some(data)
+                let ok = whole
+                    && f.inst(sum.data).op != Op::Const
+                    && (f.count(ty) * ty.elem().bits()).is_multiple_of(WORD)
+                    && self.can_pack(sum.data);
+
+                ok.then_some(sum.data)
             }
 
             _ => None,
@@ -134,6 +140,22 @@ impl Packer<'_> {
                 Op::Const | Op::Splat => true,
                 Op::And | Op::Or | Op::Xor => self.can_pack(args[0]) && self.can_pack(args[1]),
                 Op::Add | Op::Sub => bits > 1 && self.can_pack(args[0]) && self.can_pack(args[1]),
+
+                // Comparisons of Booleans are logic, and so are choices between them.
+                Op::Eq | Op::Ne | Op::Ult | Op::Ule if f.ty(args[0]).elem() == Scalar::BOOL => {
+                    self.can_pack(args[0]) && self.can_pack(args[1])
+                }
+
+                Op::Select if bits == 1 => args.iter().all(|&a| self.can_pack(a)),
+
+                // Whole rows repeat.
+                Op::Broadcast => {
+                    let from = f.ty(args[0]);
+                    let row = |ty| f.shape(ty).dims().last();
+
+                    row(from) == row(inst.ty) && has_rows(f, from) && self.can_pack(args[0])
+                }
+
                 Op::Load => self.is_dense(args[1], bits),
                 _ => false,
             };
@@ -149,16 +171,12 @@ impl Packer<'_> {
         let shape = f.shape(f.ty(index));
         let per_word = WORD / bits;
 
-        let Some(steps) = strides(f, index) else {
-            return false;
-        };
-
         let consecutive = shape
             .dims()
             .iter()
             .zip(shape.strides())
-            .zip(steps)
-            .all(|((&d, want), step)| d == 1 || step == i64::from(want));
+            .zip(strides(f, index))
+            .all(|((&d, want), step)| d == 1 || step == Some(i64::from(want)));
 
         consecutive
             && shape.len().is_multiple_of(per_word)
@@ -182,11 +200,79 @@ impl Packer<'_> {
     }
 }
 
+/// A sum of packed elements that became wide numbers.
+struct Sum {
+    /// The packed tile.
+    data: Val,
+
+    /// What the sum is multiplied by.
+    scale: u64,
+
+    /// What each element adds to that.
+    base: u64,
+
+    /// Whether the elements have a sign.
+    signed: bool,
+}
+
+impl Sum {
+    /// Returns what the reduction `v` adds, if it is such a sum. A sum of 32 bits with its
+    /// upper bits cut off wraps like one of fewer bits, and never wraps itself.
+    fn of(f: &Func, v: Val) -> Option<Self> {
+        let from = f.args(v)[0];
+        let args = f.args(from);
+
+        let sum = |data, signed| Self {
+            data,
+            scale: 1,
+            base: 0,
+            signed,
+        };
+
+        let out = match (f.inst(v).monoid(), f.inst(from).op) {
+            (Op::Add, Op::Zext) => sum(args[0], false),
+            (Op::Add, Op::Sext) => sum(args[0], true),
+
+            // `a` where it is true and `b` elsewhere is `b + (a - b) * x`.
+            (Op::Add, Op::Select) => {
+                let (a, b) = (f.bits(args[1])?, f.bits(args[2])?);
+
+                Self {
+                    scale: a.wrapping_sub(b),
+                    base: b,
+                    ..sum(args[0], false)
+                }
+            }
+
+            _ => return None,
+        };
+
+        matches!(f.ty(out.data).elem().bits(), 1 | 2 | 4).then_some(out)
+    }
+}
+
+/// Returns whether the last dimension of a tile consists of whole words.
+fn has_rows(f: &Func, ty: Ty) -> bool {
+    let row = f.shape(ty).dims().last();
+
+    row.is_some_and(|d| (d * ty.elem().bits()).is_multiple_of(WORD))
+}
+
 /// Returns the type of the words that hold a tile.
 fn word_ty(c: &mut Copier<'_>, ty: Ty) -> Ty {
-    let count = c.src.count(ty) * ty.elem().bits() / WORD;
+    let bits = ty.elem().bits();
 
-    c.b.tile(Scalar::I32, &[count])
+    if !has_rows(c.src, ty) {
+        let count = c.src.count(ty) * bits / WORD;
+
+        return c.b.tile(Scalar::I32, &[count]);
+    }
+
+    let mut dims = c.src.shape(ty).dims().to_vec();
+    let row = dims.last_mut().expect("a tile has dimensions");
+    *row = *row * bits / WORD;
+
+    c.b.tile(Scalar::I32, &dims)
 }
 
 /// Repeats the bits of an element over a word.
@@ -249,16 +335,56 @@ fn word(c: &mut Copier<'_>, v: Val, words: &Words) -> Val {
             c.b.splat(x, to)
         }
 
+        Op::Broadcast => {
+            let x = get(c, args[0], words);
+
+            c.b.broadcast(x, to)
+        }
+
+        Op::Select => {
+            let [mask, x, y] = [args[0], args[1], args[2]].map(|a| get(c, a, words));
+
+            // Where the mask is set, the difference turns `y` into `x`.
+            let differ = c.b.binary(Op::Xor, x, y);
+            let differ = c.b.binary(Op::And, differ, mask);
+
+            c.b.binary(Op::Xor, y, differ)
+        }
+
         op => {
             let [x, y] = [args[0], args[1]].map(|a| get(c, a, words));
 
             match op {
                 Op::Add => add(c, x, y, bits),
                 Op::Sub => sub(c, x, y, bits),
+                Op::Ne => c.b.binary(Op::Xor, x, y),
+
+                Op::Eq => {
+                    let differ = c.b.binary(Op::Xor, x, y);
+                    not(c, differ)
+                }
+
+                Op::Ult => {
+                    let no = not(c, x);
+                    c.b.binary(Op::And, no, y)
+                }
+
+                Op::Ule => {
+                    let no = not(c, x);
+                    c.b.binary(Op::Or, no, y)
+                }
+
                 _ => c.b.binary(op, x, y),
             }
         }
     }
+}
+
+/// Returns words with all bits the other way.
+fn not(c: &mut Copier<'_>, x: Val) -> Val {
+    let ones = c.b.bits(c.b.ty(x), u64::MAX);
+
+    c.b.binary(Op::Xor, x, ones)
 }
 
 /// Returns words with only the top bit of each element, and words with all others.
@@ -294,25 +420,85 @@ fn sub(c: &mut Copier<'_>, x: Val, y: Val, bits: u32) -> Val {
 
     let guard = c.b.binary(Op::Or, x, high);
     let sum = c.b.binary(Op::Sub, guard, low_y);
-    let ones = c.b.bits(ty, u64::MAX);
-    let same = c.b.binary(Op::Xor, differ, ones);
+    let same = not(c, differ);
     let tops = c.b.binary(Op::And, same, high);
 
     c.b.binary(Op::Xor, sum, tops)
 }
 
-/// Writes words, or counts their ones. Returns what takes the place of the root.
-fn finish(c: &mut Copier<'_>, root: Val, x: Val, words: &Words) -> Val {
+/// Adds the elements of each word, up to a sum of 255.
+fn total(c: &mut Copier<'_>, x: Val, bits: u32) -> Val {
+    if bits == 1 {
+        return c.b.unary(Op::Popcnt, x);
+    }
+
+    let ty = c.b.ty(x);
+    let mut out = x;
+    let mut width = bits;
+
+    // Neighbors add up to one number of twice the width.
+    while width < 8 {
+        let low = c.b.bits(ty, repeat((1 << width) - 1, 2 * width));
+        let by = c.b.bits(ty, u64::from(width));
+
+        let odd = c.b.binary(Op::LShr, out, by);
+        let odd = c.b.binary(Op::And, odd, low);
+        let even = c.b.binary(Op::And, out, low);
+
+        out = c.b.binary(Op::Add, even, odd);
+        width *= 2;
+    }
+
+    // The product has the sum of all bytes in the upper one.
+    let ones = c.b.bits(ty, repeat(1, 8));
+    let by = c.b.bits(ty, 24);
+    let out = c.b.binary(Op::Mul, out, ones);
+
+    c.b.binary(Op::LShr, out, by)
+}
+
+/// Adds the elements of words for a reduction.
+fn reduce(c: &mut Copier<'_>, root: Val, mut data: Val) -> Val {
     let src = c.src;
     let inst = src.inst(root);
+    let sum = Sum::of(src, root).expect("checked before");
+    let ty = src.ty(sum.data);
+    let bits = ty.elem().bits();
 
+    // With the sign flipped, an element is larger by its weight.
+    let mut base = sum.base;
+
+    if sum.signed {
+        let sign = repeat(1 << (bits - 1), bits);
+        let sign = c.b.bits(c.b.ty(data), sign);
+
+        data = c.b.binary(Op::Xor, data, sign);
+        base = base.wrapping_sub(1 << (bits - 1));
+    }
+
+    let words = total(c, data, bits);
+    let axes = if has_rows(src, ty) { inst.imm() } else { 1 };
+    let out = c.b.reduce(Op::Add, words, axes);
+    let out = c.b.resize(out, false, inst.ty.elem());
+
+    // Each result has the same number of elements.
+    let to = c.b.ty(out);
+    let count = u64::from(src.count(ty) / src.count(inst.ty));
+    let scale = c.b.bits(to, sum.scale);
+    let base = c.b.bits(to, base.wrapping_mul(count));
+
+    let out = c.b.binary(Op::Mul, out, scale);
+
+    c.b.binary(Op::Add, out, base)
+}
+
+/// Writes words, or adds their elements. Returns what takes the place of the root.
+fn finish(c: &mut Copier<'_>, root: Val, x: Val, words: &Words) -> Val {
+    let src = c.src;
     let data = get(c, x, words);
 
-    if inst.op == Op::Reduce {
-        let ones = c.b.unary(Op::Popcnt, data);
-        let sum = c.b.reduce(Op::Add, ones, 1);
-
-        return c.b.resize(sum, false, inst.ty.elem());
+    if src.inst(root).op == Op::Reduce {
+        return reduce(c, root, data);
     }
 
     let args = src.args(root);

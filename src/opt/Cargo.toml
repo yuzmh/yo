@@ -19,5 +19,9 @@ yo-yl.workspace = true
 workspace = true
 
 [[bench]]
+name = "gain"
+harness = false
+
+[[bench]]
 name = "simp"
 harness = false

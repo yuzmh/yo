@@ -23,7 +23,7 @@ fn all() -> [(&'static str, Func); 7] {
         ("softmax", softmax(1024)),
         ("xor of 1 bit", add(Scalar::BOOL, Op::Xor, 8192)),
         ("sum of 4 bits", count(4, 4096)),
-        ("matmul", matmul(256)),
+        ("matmul", matmul(4, 16, 256)),
     ]
 }
 
