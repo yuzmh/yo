@@ -151,7 +151,8 @@ fn blocks_of_a_product_stay_in_registers() {
 
     let (_, g) = find("matmul", &gpu());
     assert_eq!(count(&g, Op::Alloc) + count(&g, Op::Barrier), 0, "{g}");
-    assert_eq!(count(&g, Op::Load), 2, "{g}");
+    // Four iterations read neighbors together, and a second loop does what is left.
+    assert_eq!(count(&g, Op::Load), 4 * 2 + 2, "{g}");
 
     // Sums of products need no memory for the products.
     for caps in [cpu(), gpu()] {
@@ -180,7 +181,9 @@ fn threads_read_a_transposed_tile_in_place() {
     let (_, g) = find("transpose", &gpu());
 
     assert_eq!(count(&g, Op::Alloc) + count(&g, Op::Barrier), 0, "{g}");
-    assert_eq!((count(&g, Op::Load), count(&g, Op::Store)), (1, 1), "{g}");
+    // Each thread has four elements that are neighbors where it writes.
+    assert_eq!(g.threads, 64, "{g}");
+    assert_eq!((count(&g, Op::Load), count(&g, Op::Store)), (4, 4), "{g}");
 }
 
 #[test]
