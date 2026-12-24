@@ -1,8 +1,7 @@
 # Threads, shared memory and barriers
 
 The kernels so far work on tiles: the group computes all of its elements together,
-and Yo decides how the work is split. For a GPU, and for code that needs to control the
-work itself, a kernel can use *threads* instead. Such a kernel is written for one
+and Yo decides how the work is split. For code that needs to control the work itself, a kernel can use *threads* instead. Such a kernel is written for one
 thread, and the group runs many of them side by side.
 
 This kernel moves the value of each thread to the thread before it, within its group.
@@ -24,17 +23,15 @@ so `x` has `2 * T` elements.
 ## Which devices have threads
 
 The number of threads that a device allows is `dev.max_threads`. The reference device
-and the CPU have 1, so a kernel with more threads fails there:
+and the CPU both have 1, so a kernel with more threads fails there:
 
 ```python
 dev = yo.device("cpu")
 assert dev.max_threads == 1
 ```
 
-On a Vulkan device a group can have up to `max_threads` threads, which depends on the
-GPU. The kernel is the same. Only the value of `T` changes. Launching `rotate` with a
-`T` above `max_threads` raises `yo.Error`, which says how many threads the device
-runs, as in "at most 1 threads, not 8".
+Launching a kernel with a `T` above `max_threads` raises `yo.Error`, which says how many
+threads the device runs, as in "at most 1 threads, not 8".
 
 The examples here use `T=1`, which every device has, so that they run anywhere.
 
@@ -71,8 +68,8 @@ kernel that has `yl.group(threads=...)` cannot use tiles at all. Index the array
 `yl.barrier()` waits until all threads of the group have arrived. It also makes the
 writes that the threads did before it visible to each other. Put a barrier between a
 write to shared memory and any read of it by another thread. Each thread must reach
-the same barrier. A barrier that only some threads reach is undefined, and it can hang
-the GPU.
+the same barrier. A barrier that only some threads reach is undefined, and it can hang the device.
+
 
 ## Shared and private memory
 
@@ -97,10 +94,9 @@ then the functions below work within each subgroup:
 | `yl.sub_scan(x, op)`     | the combination of `x` over this thread and the threads before it |
 
 `op` is as in [Reductions and scans](reductions.md), and `"add"` by default. A scan
-includes its own thread. A subgroup needs a device with that subgroup size, and the
-software driver lavapipe has subgroups of 8 threads only.
+includes its own thread. A subgroup needs a device with that subgroup size.
 
-<!-- skip: needs a GPU with 64 threads per group and subgroups of 32 -->
+<!-- skip: needs a device with 64 threads per group and subgroups of 32 -->
 ```python
 @yl.kernel
 def sums(y: yl.ptr(yl.i32)):
@@ -119,6 +115,6 @@ Use tiles unless you need one of these:
 - barriers and atomic operations between the threads of a group;
 - subgroup operations, which the hardware does in one step.
 
-The kernels that use threads have to be checked on a GPU. A wrong barrier or a wrong
-index in shared memory is hard to find on the reference device, because it runs one
-thread at a time.
+A wrong barrier or a wrong index in shared memory is hard to find on the reference
+device, because it runs one thread at a time. Check such kernels on a device that
+runs more threads.

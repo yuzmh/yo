@@ -8,7 +8,6 @@
 | CPU kernels           | LLVM 23 with its headers and `llvm-config`                             |
 | the Python package    | Python 3.11 or newer, and `maturin` 1.9 or newer                      |
 | arrays and NumPy      | `numpy`, optional: arrays can be made from lists without it           |
-| GPU kernels           | a Vulkan 1.3 driver and loader; for tests without a GPU, lavapipe     |
 | LLVR                  | the sibling crate, in a folder next to this repository as `../llvr`   |
 
 LLVR provides the LLVM bindings. The crates `yo-llvm` and `yo-cpu` depend on it by
@@ -72,21 +71,9 @@ Run the tests of the workspace from its root:
 cargo test --workspace
 ```
 
-## Vulkan
-
-Yo finds Vulkan through the usual loader. To choose which driver the loader uses,
-set `VK_DRIVER_FILES` to the ICD file of that driver. For example, the software
-driver lavapipe is found with:
-
-```sh
-export VK_DRIVER_FILES=/path/to/lvp_icd.json
-```
-
-Devices are named `vulkan:0`, `vulkan:1` and so on, in the order the loader gives
-them.
 
 ## Caches
 
-Yo keeps compiled CPU code and Vulkan pipeline caches on disk. They go to
+Yo keeps compiled CPU code on disk. They go to
 `$XDG_CACHE_HOME/yo`, or to `$HOME/.cache/yo` if `XDG_CACHE_HOME` is not set to an
 absolute path. See [How it works](how/backends.md#caches) for what is kept.

@@ -1,9 +1,9 @@
 # Yo
 
-Yo runs compute kernels on CPUs and on Vulkan devices. You write a kernel in Python.
+Yo runs compute kernels on CPUs. You write a kernel in Python.
 Yo traces it once for each combination of types and constants it is called with,
-optimizes the result with rewrite rules, and compiles it to machine code with LLVM
-or to SPIR-V for a GPU. The compiler and the runtime are written in Rust. Rust can
+optimizes the result with rewrite rules, and compiles it to machine code with LLVM.
+The compiler and the runtime are written in Rust. Rust can
 use them without Python.
 
 A kernel is an ordinary Python function with annotated parameters:
@@ -56,7 +56,6 @@ in detail.
 
 ## Status
 
-Yo is young. It has one CPU backend, which compiles with LLVM 23, and one GPU backend
-for Vulkan 1.3. Its tests run kernels on the reference interpreter and the CPU, and
-on Vulkan where a driver is present. GPUs other than a Radeon RX 6600 and the software
-driver lavapipe have not been tested.
+Yo is young. It has one backend, for CPUs, which compiles with LLVM 23. Devices are
+`ref`, the interpreter that reports mistakes, and `cpu`.
+
