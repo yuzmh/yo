@@ -75,10 +75,28 @@ pub struct Expr {
     pub root: Src,
 }
 
+/// What stands after an operator.
+#[derive(Default)]
+pub struct Words {
+    /// Flags that a pattern needs, or a result gets.
+    pub flags: Vec<Ident>,
+
+    /// Flags that a result gets if the whole pattern has them.
+    pub keep: Vec<Ident>,
+}
+
+impl PartialEq for Words {
+    fn eq(&self, other: &Self) -> bool {
+        let text = |l: &[Ident]| l.iter().map(Ident::to_string).collect::<Vec<_>>();
+
+        text(&self.flags) == text(&other.flags) && text(&self.keep) == text(&other.keep)
+    }
+}
+
 /// An operation.
 pub struct Step {
     pub op: Ident,
-    pub flags: Vec<Ident>,
+    pub words: Words,
     pub args: Vec<Src>,
 }
 
@@ -103,7 +121,14 @@ pub enum Src {
 type Mode = char;
 
 /// Words that choose the mode of an operator.
-const MODES: [&str; 3] = ["u", "s", "f"];
+///
+/// Sums, differences and products are the same with and without sign. In a result, `u`
+/// and `s` give them the flags `nuw` and `nsw` if every such operation of the pattern
+/// has them, and `us` gives both.
+const MODES: [&str; 4] = ["u", "s", "us", "f"];
+
+/// The operators that may promise not to wrap.
+const WRAP: [&str; 4] = ["+", "-", "*", "<<"];
 
 /// Words that ask an operator for a flag, or give it one.
 const FLAGS: [&str; 11] = [
@@ -190,7 +215,10 @@ pub fn catalog(input: TokenStream) -> Result<Catalog> {
     if let [.., TokenTree::Punct(colon), TokenTree::Ident(word)] = &head[..]
         && colon.as_char() == ':'
     {
-        mode = mode_of(word)?;
+        mode = match word.to_string().as_str() {
+            "f" => 'f',
+            _ => return fail(word.span(), "expected `f` for floating-point numbers"),
+        };
         head.truncate(head.len() - 2);
     }
 
@@ -212,16 +240,6 @@ pub fn catalog(input: TokenStream) -> Result<Catalog> {
         name,
         rules: items.rules,
     })
-}
-
-/// Reads the word after a colon.
-fn mode_of(word: &Ident) -> Result<Mode> {
-    let text = word.to_string();
-
-    match MODES.iter().find(|m| **m == text) {
-        Some(m) => Ok(m.chars().next().expect("one letter")),
-        None => fail(word.span(), "expected `u`, `s` or `f`"),
-    }
 }
 
 /// Takes the tokens before a separator, and the separator.
@@ -369,14 +387,20 @@ impl Items {
 
     /// Reads `name(params) = body`.
     fn define(&mut self, tokens: Vec<TokenTree>, span: Span) -> Result<()> {
-        let [TokenTree::Ident(name), TokenTree::Group(params), TokenTree::Punct(_), body @ ..] =
-            &tokens[..]
+        let [
+            TokenTree::Ident(name),
+            TokenTree::Group(params),
+            TokenTree::Punct(_),
+            body @ ..,
+        ] = &tokens[..]
         else {
             return fail(span, "expected `let name(params) = expression;`");
         };
 
         let params = split(params.stream().into_iter().collect(), ',');
-        let params = params.into_iter().map(|p| TokenStream::from_iter(p).to_string());
+        let params = params
+            .into_iter()
+            .map(|p| TokenStream::from_iter(p).to_string());
 
         let def = Def {
             params: params.collect(),
@@ -504,16 +528,20 @@ fn spell(tokens: &[TokenTree]) -> String {
         width = is_width && !width;
 
         // Signs, the parts of an operator, and what has a word after it.
-        let next = tokens.get(k + 1).map(ToString::to_string).unwrap_or_default();
+        let next = tokens
+            .get(k + 1)
+            .map(ToString::to_string)
+            .unwrap_or_default();
         let words = MODES.contains(&next.as_str()) || FLAGS.contains(&next.as_str());
         let sign = operand && !joint && text != "," && !is_width;
 
-        joint = p.spacing() == Spacing::Joint && matches!(tokens.get(k + 1),
+        joint = p.spacing() == Spacing::Joint
+            && matches!(tokens.get(k + 1),
             Some(TokenTree::Punct(n)) if INFIX.iter().any(|(i, ..)| **i == format!("{text}{next}"))
                 || text == "=" && n.as_char() == '>');
 
         tight = sign || width || words || joint || text == ".";
-        operand = !is_width || width;
+        operand = text != "." && (!is_width || width);
     }
 
     out
@@ -708,7 +736,7 @@ impl<'a> Parser<'a> {
 
             // The dot tells the words of an operator of a family from its own.
             self.punct(".");
-            let (mode, flags) = self.modifiers()?;
+            let (mode, words) = self.modifiers(text);
             let op = Ident::new(pick(names, mode), span);
 
             if text == "?" {
@@ -719,7 +747,7 @@ impl<'a> Parser<'a> {
                 }
 
                 let other = self.expr(level)?;
-                left = self.push(op, flags, vec![left, then, other]);
+                left = self.push(op, words, vec![left, then, other]);
                 continue;
             }
 
@@ -731,22 +759,29 @@ impl<'a> Parser<'a> {
                 vec![left, right]
             };
 
-            left = self.push(op, flags, args);
+            left = self.push(op, words, args);
         }
     }
 
-    /// Reads the words after an operator, or after the dot of a function.
-    fn modifiers(&mut self) -> Result<(Mode, Vec<Ident>)> {
+    /// Reads the words after the operator `op`, or after the dot of a function.
+    fn modifiers(&mut self, op: &str) -> (Mode, Words) {
         let mut mode = self.items.mode;
-        let mut flags = Vec::new();
+        let mut words = Words::default();
 
         while let Some(name) = self.name(0).cloned() {
             let text = name.to_string();
 
-            if MODES.contains(&text.as_str()) {
-                mode = mode_of(&name)?;
+            if let Some(m) = MODES.iter().find(|m| **m == text) {
+                mode = m.chars().next().expect("a letter");
+
+                // These do not depend on the sign, and tell which flags they keep.
+                for (sign, flag) in [('u', "nuw"), ('s', "nsw")] {
+                    if WRAP.contains(&op) && text.contains(sign) {
+                        words.keep.push(Ident::new(flag, name.span()));
+                    }
+                }
             } else if FLAGS.contains(&text.as_str()) {
-                flags.push(name);
+                words.flags.push(name);
             } else {
                 break;
             }
@@ -758,7 +793,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        Ok((mode, flags))
+        (mode, words)
     }
 
     /// Reads an operand with its signs.
@@ -776,12 +811,12 @@ impl<'a> Parser<'a> {
                 });
             }
 
-            let (mode, flags) = self.modifiers()?;
+            let (mode, words) = self.modifiers("-");
             let x = self.unary()?;
 
             return Ok(match mode {
-                'f' => self.push(op("fneg"), flags, vec![x]),
-                _ => self.push(op("sub"), flags, vec![Src::Int(0), x]),
+                'f' => self.push(op("fneg"), words, vec![x]),
+                _ => self.push(op("sub"), words, vec![Src::Int(0), x]),
             });
         }
 
@@ -789,7 +824,7 @@ impl<'a> Parser<'a> {
             if self.punct(text) {
                 let x = self.unary()?;
 
-                return Ok(self.push(op("xor"), Vec::new(), vec![x, Src::Int(with)]));
+                return Ok(self.push(op("xor"), Words::default(), vec![x, Src::Int(with)]));
             }
         }
 
@@ -844,10 +879,10 @@ impl<'a> Parser<'a> {
         }
 
         let has_words = self.punct(".");
-        let (mode, flags) = if has_words {
-            self.modifiers()?
+        let (mode, words) = if has_words {
+            self.modifiers("")
         } else {
-            (self.items.mode, Vec::new())
+            (self.items.mode, Words::default())
         };
 
         if let Some(TokenTree::Group(g)) = self.tokens.get(self.at)
@@ -856,7 +891,7 @@ impl<'a> Parser<'a> {
             let g = g.clone();
             self.at += 1;
 
-            return self.call(name, mode, flags, &g);
+            return self.call(name, mode, words, &g);
         }
 
         if has_words {
@@ -884,7 +919,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads the operands of a function or definition.
-    fn call(&mut self, name: Ident, mode: Mode, flags: Vec<Ident>, g: &Group) -> Result<Src> {
+    fn call(&mut self, name: Ident, mode: Mode, words: Words, g: &Group) -> Result<Src> {
         let mut args = Vec::new();
 
         for a in split(g.stream().into_iter().collect(), ',') {
@@ -913,7 +948,7 @@ impl<'a> Parser<'a> {
             None => name,
         };
 
-        Ok(self.push(op, flags, args))
+        Ok(self.push(op, words, args))
     }
 
     /// Returns what a name stands for. In a pattern an unknown one is a variable,
@@ -963,7 +998,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Appends an operation, unless an equal one exists, and returns its result.
-    fn push(&mut self, op: Ident, mut flags: Vec<Ident>, args: Vec<Src>) -> Src {
+    fn push(&mut self, op: Ident, mut words: Words, args: Vec<Src>) -> Src {
         let name = op.to_string();
 
         if self.in_pattern && !PLAIN.contains(&name.as_str()) {
@@ -975,19 +1010,18 @@ impl<'a> Parser<'a> {
                 _ => true,
             };
 
-            flags.extend(self.items.under.iter().filter(fits).cloned());
+            words
+                .flags
+                .extend(self.items.under.iter().filter(fits).cloned());
         }
 
-        let words = |flags: &[Ident]| flags.iter().map(Ident::to_string).collect::<Vec<_>>();
-        let same = |s: &Step| {
-            s.args == args && s.op.to_string() == name && words(&s.flags) == words(&flags)
-        };
+        let same = |s: &Step| s.args == args && s.op.to_string() == name && s.words == words;
 
         if let Some(k) = self.steps.iter().position(same) {
             return Src::Step(k);
         }
 
-        self.steps.push(Step { op, flags, args });
+        self.steps.push(Step { op, words, args });
 
         Src::Step(self.steps.len() - 1)
     }

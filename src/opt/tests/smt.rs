@@ -276,7 +276,7 @@ impl Script {
                 .map(|(k, &a)| Self::source(t, a, Typed::arg(s.op, k, from), &steps))
                 .collect();
 
-            let v = self.op(s.op, s.flags, from.bits(), to.bits(), &args);
+            let v = self.op(s.op, t.needs(s.op, s.flags), from.bits(), to.bits(), &args);
             steps.push(v);
         }
 
@@ -295,7 +295,7 @@ impl Script {
                 .map(|(k, &a)| Self::source(t, a, Typed::arg(c.op, k, from), &steps))
                 .collect();
 
-            let v = self.op(c.op, c.flags, from.bits(), to.bits(), &args);
+            let v = self.op(c.op, t.gets(c), from.bits(), to.bits(), &args);
             steps.push(v);
         }
 
@@ -359,10 +359,15 @@ fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
 
         for widths in sets {
             for choice in types.choices(rule, widths) {
-                script.ask(&Typed::new(rule, &types, &choice));
+                let mut typed = Typed::new(rule, &types, &choice);
                 let most = choice.values().map(|t| t.bits()).max().unwrap_or(1);
 
-                asked.push((format!("{catalog}.{}", rule.name), most));
+                for given in typed.givens() {
+                    typed.given = given;
+                    script.ask(&typed);
+
+                    asked.push((format!("{catalog}.{}", rule.name), most));
+                }
             }
         }
     }

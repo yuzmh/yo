@@ -415,7 +415,11 @@ impl<'a, H: Host> Search<'a, H> {
             }
         }
 
-        if costly { Found::Costly } else { Found::Nothing }
+        if costly {
+            Found::Costly
+        } else {
+            Found::Nothing
+        }
     }
 
     /// Puts the operands of the value in a slot into their own slots.
@@ -557,7 +561,11 @@ impl<O> Default for Draft<O> {
 impl<O: Copy + Eq + 'static> Draft<O> {
     /// Adds a path for every order of the operands of a rule.
     fn add<H: Host<Op = O>>(&mut self, rule: &'static Rule<O>, id: u32) {
-        assert!(rule.vars.len() <= MAX_VARS, "{}: too many variables", rule.name);
+        assert!(
+            rule.vars.len() <= MAX_VARS,
+            "{}: too many variables",
+            rule.name
+        );
         assert!(
             rule.from.steps.len() <= MAX_VARS,
             "{}: too many operations",
@@ -675,7 +683,8 @@ impl<O: Copy + Eq + 'static> Draft<O> {
         }
 
         let path = self.paths.len();
-        self.ops.extend(ops.iter().map(|&(slot, op)| (path, slot, op)));
+        self.ops
+            .extend(ops.iter().map(|&(slot, op)| (path, slot, op)));
 
         let mut inner = [0; MAX_VARS];
         let below = at.iter().filter(|&&s| s != NONE && s != 0);
@@ -832,10 +841,14 @@ impl<O: Copy + Eq + 'static> Draft<O> {
             }
         }
 
-        let questions = self.tests.into_iter().enumerate().map(|(t, test)| Question {
-            others: mask(&|p| !self.paths[p].asks.contains(&Ask::Test(t as u16))),
-            test,
-        });
+        let questions = self
+            .tests
+            .into_iter()
+            .enumerate()
+            .map(|(t, test)| Question {
+                others: mask(&|p| !self.paths[p].asks.contains(&Ask::Test(t as u16))),
+                test,
+            });
 
         Table {
             all: mask(&|_| true),

@@ -466,14 +466,18 @@ impl Rewriter<'_> {
         let root = self.dst.ty(v);
         let mut steps = [Val::NONE; STEPS];
 
-        // Relaxed arithmetic stays as relaxed as the strictest operation was.
+        // Relaxed arithmetic stays as relaxed as the strictest operation was, and
+        // integers do not wrap if nothing did.
         let mut relaxed = Flags::FAST;
+        let mut kept = Flags::NSW | Flags::NUW;
 
         for &inner in [v].iter().chain(found.inner()) {
             let inst = self.dst.inst(inner);
 
             if is_relaxed(inst.op) {
                 relaxed.0 &= inst.flags.0;
+            } else if may_wrap(inst.op) {
+                kept.0 &= inst.flags.0;
             }
         }
 
@@ -487,7 +491,7 @@ impl Rewriter<'_> {
             let flags = if is_relaxed(call.op) {
                 relaxed
             } else {
-                Flags(call.flags)
+                Flags(call.flags | call.keep & kept.0)
             };
 
             let ty = root.with(self.elem(call.ty, found));
@@ -545,11 +549,10 @@ impl Rewriter<'_> {
                 flag(shared == 0, Flags::DISJOINT)
             }
 
-            Op::Shl => {
-                let Some(by) = self.dst.bits(args[1]).filter(|&by| by < 64) else {
-                    return;
-                };
+            // The largest distance moves the largest number the farthest.
+            Op::Shl if fact(1).max < 64 => {
                 let (max, mask) = (fact(0).max, inst.ty.elem().mask());
+                let by = fact(1).max;
 
                 flag(max <= mask >> by, Flags::NUW) | flag(max <= mask >> 1 >> by, Flags::NSW)
             }
@@ -609,6 +612,11 @@ impl Rewriter<'_> {
 /// Returns whether the flags of an operation relax floating-point arithmetic.
 fn is_relaxed(op: Op) -> bool {
     op.has(Class::FLOAT) && !op.has(Class::CAST)
+}
+
+/// Returns whether an operation can promise not to wrap.
+fn may_wrap(op: Op) -> bool {
+    matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Shl)
 }
 
 /// Returns which ways of wrapping are impossible for a sum, difference or product.

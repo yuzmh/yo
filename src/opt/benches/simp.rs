@@ -9,6 +9,8 @@
 
 #[path = "../tests/rand/mod.rs"]
 mod rand;
+// Other benchmarks need the rest of it.
+#[allow(dead_code)]
 #[path = "../../yl/benches/time/mod.rs"]
 mod time;
 
@@ -178,9 +180,15 @@ fn main() {
         let all = CATALOGS.iter().flat_map(|(_, c)| *c);
         Matcher::new::<View<'static>>(all)
     });
-    println!("{} rules, compiled in {:.0} us\n", rules().len(), start / 1e3);
+    println!(
+        "{} rules, compiled in {:.0} us\n",
+        rules().len(),
+        start / 1e3
+    );
 
-    println!("              insts  compact     simp    again    ops  small guards  again  per search");
+    println!(
+        "              insts  compact     simp    again    ops  small guards  again  per search"
+    );
 
     let sets: [(&str, Vec<Func>); 2] = [
         ("random", (0..200).map(random).collect()),

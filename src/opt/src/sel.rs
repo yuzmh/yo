@@ -26,14 +26,14 @@ rules! {
     // Conditions on equality.
     x == y ? x : y => y;
     x != y ? x : y => x;
-    x == 0 ? 0 : x * y => x * y;
+    x == 0 ? 0 : x * y => x *us y;
 
     // An operation on one arm moves out if the other is neutral for it.
-    for (o, id) in [(+, 0), (-, 0), (|, 0), (^, 0), (&, -1)] {
+    for (o, id) in [(+us, 0), (-us, 0), (|, 0), (^, 0), (&, -1)] {
         c ? x o y : x => x o (c ? y : id);
     }
 
-    for o in [+, *] {
+    for o in [+us, *us] {
         c ? x o y : x o z => x o (c ? y : z);
     }
 
@@ -62,14 +62,14 @@ rules! {
             min(~x, ~y) => ~max(x, y);
         }
 
-        min.s(x, y) + max.s(x, y) => x + y;
+        min.s(x, y) + max.s(x, y) => x +us y;
     }
 
     // Order without sign, where both signs are known.
     for min in [min, max] {
         min.s(x, y) if 0 <=s x, 0 <=s y => min(x, y);
-        min(x +nuw z, y +nuw z) => min(x, y) + z;
-        min.s(x +nsw z, y +nsw z) => min.s(x, y) + z;
+        min(x +nuw z, y +nuw z) => min(x, y) +us z;
+        min.s(x +nsw z, y +nsw z) => min.s(x, y) +us z;
     }
 
     // The limits of the type.
@@ -105,9 +105,9 @@ rules! {
     x - sub_sat(x, y) => min(x, y);
 
     // Absolute value and sign.
-    max.s(-x, --x) => max.s(x, -x);
-    x <s 0 ? -x : x => max.s(x, -x);
-    -1 <s x ? x : -x => max.s(x, -x);
-    0 <=s x ? x : -x => max.s(x, -x);
+    max.s(-x, --x) => max.s(x, -us x);
+    x <s 0 ? -x : x => max.s(x, -s x);
+    -1 <s x ? x : -x => max.s(x, -s x);
+    0 <=s x ? x : -x => max.s(x, -s x);
     x <s 0 ? -1 : 0 if |x| == |root| => x >>s |x| - 1;
 }

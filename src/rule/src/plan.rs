@@ -37,6 +37,9 @@ pub struct Call<O> {
     /// The flags that it gets.
     pub flags: u8,
 
+    /// The flags that it gets if the whole pattern has them.
+    pub keep: u8,
+
     /// The type of the result.
     pub ty: Type,
 
@@ -119,13 +122,14 @@ impl<O: Copy> Plan<O> {
             }
 
             // A width has the type of its variable if nothing else says more.
-            let width = |k: usize| {
-                typed(k).iter().find_map(|a| match *a {
-                    Src::Bits(v) => Some(Type::Of(v)),
-                    _ => None,
-                })
-            };
-            let hint = (0..steps.len()).find_map(|k| Some((k, width(k)?)).filter(|_| args[k].is_none()));
+            let hint = (0..steps.len())
+                .filter(|&k| args[k].is_none())
+                .find_map(|k| {
+                    typed(k).iter().find_map(|a| match *a {
+                        Src::Bits(v) => Some((k, Type::Of(v))),
+                        _ => None,
+                    })
+                });
 
             match hint {
                 Some((k, ty)) => args[k] = Some(ty),
@@ -133,19 +137,23 @@ impl<O: Copy> Plan<O> {
             }
         }
 
-        let calls = steps.iter().zip(out.iter().zip(&args)).map(|(s, (ty, arg))| {
-            let mut args = [Src::Var(0); 3];
-            args[..s.args.len()].copy_from_slice(s.args);
+        let calls = steps
+            .iter()
+            .zip(out.iter().zip(&args))
+            .map(|(s, (ty, arg))| {
+                let mut args = [Src::Var(0); 3];
+                args[..s.args.len()].copy_from_slice(s.args);
 
-            Some(Call {
-                op: s.op,
-                flags: s.flags,
-                ty: (*ty)?,
-                arg: (*arg)?,
-                args,
-                len: s.args.len() as u8,
-            })
-        });
+                Some(Call {
+                    op: s.op,
+                    flags: s.flags,
+                    keep: s.keep,
+                    ty: (*ty)?,
+                    arg: (*arg)?,
+                    args,
+                    len: s.args.len() as u8,
+                })
+            });
 
         Some(Self {
             calls: calls.collect::<Option<_>>()?,

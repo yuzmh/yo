@@ -46,6 +46,10 @@ pub struct Step<O: 'static> {
     /// The flags that it needs in a pattern, and gets in a result.
     pub flags: u8,
 
+    /// The flags that it gets in a result if all operations of the pattern that can
+    /// have them do.
+    pub keep: u8,
+
     /// The operands, of which there are up to three.
     pub args: &'static [Src],
 }

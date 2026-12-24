@@ -1,6 +1,6 @@
 //! From rules to the tokens of their data.
 
-use proc_macro::{Group, Literal, TokenStream, TokenTree};
+use proc_macro::{Group, Ident, Literal, TokenStream, TokenTree};
 
 use crate::parse::{Catalog, Error, Expr, Guard, Kind, Rule, Src};
 
@@ -115,19 +115,27 @@ fn expr(e: &Expr) -> TokenStream {
         let args: Vec<String> = s.args.iter().map(|&a| source(a)).collect();
 
         // The names keep their place, so the compiler points at unknown ones.
-        let flags = s.flags.iter().map(|f| {
-            let name = TokenTree::from(f.clone()).into();
-            fill("| flag::$", &mut [name].into_iter())
-        });
+        let flags = |words: &[Ident]| {
+            let each = words.iter().map(|f| {
+                let name = TokenTree::from(f.clone()).into();
+                fill("| flag::$", &mut [name].into_iter())
+            });
+
+            each.collect()
+        };
 
         let mut parts = [
             TokenTree::from(s.op.clone()).into(),
-            flags.collect(),
+            flags(&s.words.flags),
+            flags(&s.words.keep),
             plain(&args.join(", ")),
         ]
         .into_iter();
 
-        fill("Step { op: op::$, flags: 0 $, args: &[$] },", &mut parts)
+        fill(
+            "Step { op: op::$, flags: 0 $, keep: 0 $, args: &[$] },",
+            &mut parts,
+        )
     });
 
     let mut parts = [steps.collect(), plain(&source(e.root))].into_iter();

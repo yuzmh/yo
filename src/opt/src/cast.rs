@@ -14,15 +14,15 @@ rules! {
     trunc(trunc(x)) => trunc(x);
     sext(x) if 0 <=s x => zext(x);
 
-    for ext in [zext, sext] {
+    for (ext, add) in [(zext, +), (sext, +u)] {
         // Widening and cutting again.
         trunc(ext(x)) if |x| == |root| => x;
         trunc(ext(x)) if |x| < |root| => ext(x);
         trunc(ext(x)) if |root| < |x| => trunc(x);
 
         // Narrow arithmetic where only the lower bits matter.
-        for o in [+, -, *] {
-            trunc(ext(x) o ext(y)) if |x| == |root|, |y| == |root| => x o y;
+        for (o, own) in [(+, add), (-, -u), (*, *)] {
+            trunc(ext(x) o ext(y)) if |x| == |root|, |y| == |root| => x own y;
         }
 
         // Equality of extended values.
@@ -63,8 +63,8 @@ rules! {
     zext(c) * x if |c| == 1 => c ? x : 0;
     sext(c) & x if |c| == 1 => c ? x : 0;
     sext(c) | x if |c| == 1 => c ? -1 : x;
-    x + sext(c) if |c| == 1 => x - zext(c);
-    x - sext(c) if |c| == 1 => x + zext(c);
+    x + sext(c) if |c| == 1 => x -s zext(c);
+    x - sext(c) if |c| == 1 => x +s zext(c);
     -zext(c) if |c| == 1 => sext(c);
     -sext(c) if |c| == 1 => zext(c);
     ~sext(c) if |c| == 1 => sext(!c);

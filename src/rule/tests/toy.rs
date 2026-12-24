@@ -119,7 +119,11 @@ impl Host for Toy {
     }
 
     fn is_shared(&self, v: usize) -> bool {
-        self.0.iter().map(|i| i.2.iter().filter(|a| **a == v).count()).sum::<usize>() > 1
+        self.0
+            .iter()
+            .map(|i| i.2.iter().filter(|a| **a == v).count())
+            .sum::<usize>()
+            > 1
     }
 
     fn prove(&self, plan: &Plan<Op>, vars: &[usize]) -> bool {

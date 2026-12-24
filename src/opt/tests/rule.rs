@@ -4,7 +4,7 @@ mod check;
 
 use check::{Typed, Types, is_real};
 use yo_opt::CATALOGS;
-use yo_rule::Rule;
+use yo_rule::{Kind, Rule, Src};
 use yo_yl::{Class, Flags, Op, Scalar, eval, f64_to_f16};
 
 /// Returns every rule with the name of its catalog.
@@ -17,33 +17,49 @@ fn exhaust(rule: &'static Rule<Op>, types: &Types, widths: &[u32]) -> Result<u64
     let mut hits = 0;
 
     for choice in types.choices(rule, widths) {
-        let t = Typed::new(rule, types, &choice);
-        let inputs = t.inputs();
-        let bits: u32 = inputs.iter().map(|&v| t.types[v].bits()).sum();
+        let mut t = Typed::new(rule, types, &choice);
 
-        if bits > 18 {
-            continue;
+        for given in t.givens() {
+            t.given = given;
+            hits += run(&t)?;
+        }
+    }
+
+    Ok(hits)
+}
+
+/// Runs a rule with types for all integers.
+fn run(t: &Typed) -> Result<u64, String> {
+    let mut hits = 0;
+
+    let inputs = t.inputs();
+    let bits: u32 = inputs.iter().map(|&v| t.types[v].bits()).sum();
+
+    if bits > 18 {
+        return Ok(0);
+    }
+
+    let mut vals = vec![0; t.types.len()];
+
+    for mut code in 0..1u64 << bits {
+        for &v in &inputs {
+            vals[v] = code & t.types[v].mask();
+            code >>= t.types[v].bits();
         }
 
-        let mut vals = vec![0; t.types.len()];
+        let Some(from) = t.from(&mut vals).filter(|_| t.applies(&vals)) else {
+            continue;
+        };
 
-        for mut code in 0..1u64 << bits {
-            for &v in &inputs {
-                vals[v] = code & t.types[v].mask();
-                code >>= t.types[v].bits();
-            }
+        hits += 1;
 
-            let Some(from) = t.from(&mut vals).filter(|_| t.applies(&vals)) else {
-                continue;
-            };
+        let to = t.eval(&t.to, &vals);
 
-            hits += 1;
-
-            let to = t.eval(&t.to, &vals);
-
-            if to != Some(from) {
-                return Err(format!("{:?} = {vals:?} becomes {to:?}", t.types));
-            }
+        if to != Some(from) {
+            let (types, given) = (&t.types, t.given);
+            return Err(format!(
+                "{types:?} = {vals:?} becomes {to:?} with flags {given}"
+            ));
         }
     }
 
@@ -80,12 +96,72 @@ fn integer_rules_hold_for_all_small_numbers() {
     );
 }
 
+/// Returns whether an operand of a result only depends on constants.
+fn folds(rule: &Rule<Op>, src: Src) -> bool {
+    match src {
+        Src::Var(v) => rule.vars[v as usize].kind == Kind::Const,
+        Src::Lit(_) | Src::Bits(_) => true,
+        Src::Step(k) => rule.to.steps[k as usize]
+            .args
+            .iter()
+            .all(|&a| folds(rule, a)),
+    }
+}
+
+/// Returns whether an operation of a result may keep a flag that it does not ask for.
+fn could_keep(rule: &'static Rule<Op>, types: &Types, step: usize, flag: u8) -> bool {
+    types.choices(rule, &[1, 2, 3, 4]).iter().all(|choice| {
+        let mut t = Typed::new(rule, types, choice);
+        t.to.calls[step].keep |= flag;
+
+        [flag, 3].into_iter().all(|given| {
+            t.given = given;
+            run(&t).is_ok()
+        })
+    })
+}
+
+#[test]
+fn no_rule_drops_a_flag_that_it_could_keep() {
+    let mut bad = Vec::new();
+
+    for (catalog, rule) in all() {
+        let types = Types::new(rule);
+
+        if is_real(&types) || !rule.from.steps.iter().any(|s| check::may_wrap(s.op)) {
+            continue;
+        }
+
+        for (k, step) in rule.to.steps.iter().enumerate() {
+            // What only has constants vanishes.
+            if step.args.iter().all(|&a| folds(rule, a)) {
+                continue;
+            }
+
+            for (flag, name) in [(Flags::NUW.0, "nuw"), (Flags::NSW.0, "nsw")] {
+                let has = (step.flags | step.keep) & flag != 0;
+
+                if check::may_wrap(step.op) && !has && could_keep(rule, &types, k, flag) {
+                    let (rule, op) = (rule.name, step.op);
+                    bad.push(format!("{catalog}: {rule}    {op:?} {k} could keep {name}"));
+                }
+            }
+        }
+    }
+
+    assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
+}
+
 #[test]
 fn names_are_unique() {
     let mut names: Vec<_> = all().map(|(c, r)| (c, r.name)).collect();
     names.sort_unstable();
 
-    let twice: Vec<_> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]).collect();
+    let twice: Vec<_> = names
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
     assert!(twice.is_empty(), "twice: {twice:#?}");
 
     println!("{} rules", names.len());
@@ -94,7 +170,10 @@ fn names_are_unique() {
 #[test]
 fn no_rule_stands_in_the_way_of_another() {
     let over = yo_opt::rules().shadowed();
-    let list: Vec<_> = over.iter().map(|(a, b)| format!("{}  after  {}", a.name, b.name)).collect();
+    let list: Vec<_> = over
+        .iter()
+        .map(|(a, b)| format!("{}  after  {}", a.name, b.name))
+        .collect();
 
     assert!(list.is_empty(), "never apply:\n{}", list.join("\n"));
 }

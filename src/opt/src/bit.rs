@@ -50,9 +50,9 @@ rules! {
     (x & y) ^ (x ^ y) => x | y;
     (x | y) & ~(x & y) => x ^ y;
     (x | y) - (x & y) => x ^ y;
-    (x & y) + (x | y) => x + y;
+    (x & y) + (x | y) => x +us y;
     (x ^ y) + (x & y) => x | y;
-    (x ^ y) + ((x & y) << 1) => x + y;
+    (x ^ y) + ((x & y) << 1) => x +us y;
     (x + y) - (x & y) => x | y;
     (x + y) - (x | y) => x & y;
     (x | y) - (x ^ y) => x & y;
@@ -103,7 +103,7 @@ rules! {
     -1 >>s x => -1;
 
     // Two shifts in the same direction.
-    for (o, end) in [(<<, 0), (>>, 0), (>>s, x >>s |x| - 1)] {
+    for (o, end) in [(<<us, 0), (>>, 0), (>>s, x >>s |x| - 1)] {
         x o C o D if C < |x|, D < |x|, C < |x| - D => x o C + D;
         x o C o D if C < |x|, D < |x|, C >= |x| - D => end;
     }
@@ -122,19 +122,22 @@ rules! {
 
     // Shifts back and forth by different distances.
     x >> C << D if C < |x|, D < C => (x >> C - D) & -1 << D;
-    x >> C << D if D < |x|, C < D => (x << D - C) & -1 << D;
-    x << C >> D if C < |x|, D < C => (x << C - D) & -1 >> D;
+    x >> C << D if D < |x|, C < D => (x <<us D - C) & -1 << D;
+    x << C >> D if C < |x|, D < C => (x <<us C - D) & -1 >> D;
     x << C >> D if D < |x|, C < D => (x >> D - C) & -1 >> D;
 
     // Logic with a constant moves out of shifts, where masks meet.
-    for s in [<<, >>] {
-        for o in [&, |, ^] {
-            (x o C) s D if D < |x| => (x s D) o (C s D);
-            (x s z) o (y s z) => (x o y) s z;
-        }
+    for o in [&, |, ^] {
+        (x o C) >> D if D < |x| => (x >> D) o (C >> D);
+        (x >> z) o (y >> z) => (x o y) >> z;
+        (x << z) o (y << z) => (x o y) <<us z;
     }
 
-    (x + C) << D if D < |x| => (x << D) + (C << D);
+    for (o, s) in [(&, <<), (|, <<u), (^, <<)] {
+        (x o C) << D if D < |x| => (x s D) o (C s D);
+    }
+
+    (x + C) << D if D < |x| => (x <<u D) +u (C << D);
 
     // Rotations.
     x << C | y >> D if C != 0, C < |x|, D == |x| - C => fshl(x, y, C);
@@ -159,7 +162,7 @@ rules! {
     popcnt(bitrev(x)) => popcnt(x);
     popcnt(turn(x, y)) => popcnt(x);
     popcnt(x & y) + popcnt(x & ~y) => popcnt(x);
-    popcnt(x & y) + popcnt(x | y) => popcnt(x) + popcnt(y);
+    popcnt(x & y) + popcnt(x | y) => popcnt(x) +u popcnt(y);
     popcnt(x) + popcnt(~x) => |x|;
     popcnt(~x & x + -1) => ctz(x);
     popcnt(x) if x <= 1 => x;

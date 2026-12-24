@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use yo_opt::lang::{View, literal};
-use yo_rule::{Expr, Guard, Kind as VarKind, Lit, Plan, Rule, Src, Type};
+use yo_rule::{Call, Expr, Guard, Kind as VarKind, Lit, Plan, Rule, Src, Type};
 use yo_yl::{Class, Flags, Op, Scalar, eval};
 
 /// What a type can be.
@@ -224,6 +224,9 @@ pub struct Typed {
     /// The types of the operands and result of each step of the pattern.
     pub steps: Vec<(Scalar, Scalar)>,
 
+    /// Flags of integers that every operation of the pattern has that can.
+    pub given: u8,
+
     pub to: Plan<Op>,
     pub guards: Vec<Plan<Op>>,
 }
@@ -242,6 +245,7 @@ impl Typed {
             rule,
             types: t.vars.iter().map(|&c| ty(c)).collect(),
             steps: t.steps.iter().map(|&(a, b)| (ty(a), ty(b))).collect(),
+            given: 0,
             to: plan(&rule.to, true),
             guards: (rule.guards.iter())
                 .filter_map(|g| match g {
@@ -277,6 +281,28 @@ impl Typed {
         }
     }
 
+    /// Returns every choice of [`given`](Self::given) that makes a difference.
+    pub fn givens(&self) -> Vec<u8> {
+        let keep = self.to.calls.iter().fold(0, |all, c| all | c.keep);
+
+        (0..4).filter(|g| g & !keep == 0).collect()
+    }
+
+    /// Returns the flags of an operation of the pattern.
+    pub fn needs(&self, op: Op, flags: u8) -> u8 {
+        flags | if may_wrap(op) { self.given } else { 0 }
+    }
+
+    /// Returns the flags of an operation of the result. What the pattern asks for
+    /// counts as given.
+    pub fn gets(&self, call: &Call<Op>) -> u8 {
+        let steps = self.rule.from.steps.iter();
+        let own = steps.filter(|s| may_wrap(s.op));
+        let all = own.fold(!0, |all, s| all & (s.flags | self.given));
+
+        call.flags | call.keep & all
+    }
+
     /// Evaluates the pattern, and sets the variables that it computes. Returns `None`
     /// for poison.
     pub fn from(&self, vals: &mut [u64]) -> Option<u64> {
@@ -288,7 +314,7 @@ impl Typed {
                 .map(|(k, &a)| self.source(a, Self::arg(s.op, k, from), vals, &steps))
                 .collect();
 
-            steps.push(step(s.op, s.flags, from, to, &args));
+            steps.push(step(s.op, self.needs(s.op, s.flags), from, to, &args));
         }
 
         for (slot, var) in vals.iter_mut().zip(self.rule.vars) {
@@ -312,7 +338,7 @@ impl Typed {
                 .map(|(k, &a)| self.source(a, Self::arg(c.op, k, from), vals, &steps))
                 .collect();
 
-            steps.push(step(c.op, c.flags, from, to, &args));
+            steps.push(step(c.op, self.gets(c), from, to, &args));
         }
 
         self.source(plan.root, self.types[0], vals, &steps)
@@ -332,6 +358,11 @@ impl Typed {
             Src::Bits(v) => Some(u64::from(self.types[v as usize].bits()) & ty.mask()),
         }
     }
+}
+
+/// Returns whether an operation can promise not to wrap.
+pub fn may_wrap(op: Op) -> bool {
+    matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Shl)
 }
 
 /// Evaluates one operation, where flags of integers may give poison.
