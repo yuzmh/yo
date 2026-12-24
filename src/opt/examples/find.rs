@@ -82,7 +82,7 @@ fn sample(k: usize) -> [u64; 2] {
         [EDGES[k % 8], EDGES[k / 8]]
     } else {
         // Half of the second numbers can be distances of shifts.
-        let mask = if k % 2 == 0 { 7 } else { 255 };
+        let mask = if k.is_multiple_of(2) { 7 } else { 255 };
 
         [(k * 151 + 43) as u64 & 255, (k * 89 + 11) as u64 * 7 & mask]
     }
