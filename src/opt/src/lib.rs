@@ -8,6 +8,7 @@ mod copy;
 mod cost;
 mod div;
 mod flow;
+mod hoist;
 mod int;
 pub mod lang;
 mod lazy;

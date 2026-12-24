@@ -21,24 +21,23 @@ pub fn alias(f: &Func, p: Val, q: Val) -> Alias {
         return Alias::Must;
     }
 
-    // Two allocations differ, and nothing else leads to one.
-    if is_unique(f, p) || is_unique(f, q) {
+    // Nothing else leads to an allocation. A pointer to memory of the kernel that is chosen
+    // while it runs may be any parameter.
+    let is_alloc = |v: Val| f.inst(v).op == Op::Alloc;
+    let is_param = |v: Val| f.inst(v).op == Op::Param;
+    let differ = is_param(p) && is_param(q) && (is_noalias(f, p) || is_noalias(f, q));
+
+    if is_alloc(p) || is_alloc(q) || differ {
         Alias::No
     } else {
         Alias::May
     }
 }
 
-/// Returns whether no other pointer leads to the same memory.
-fn is_unique(f: &Func, ptr: Val) -> bool {
-    let inst = f.inst(ptr);
-
-    match inst.op {
-        Op::Alloc => true,
-        Op::Param => matches!(
-            f.params[inst.imm() as usize].kind,
-            ParamKind::Ptr { noalias: true, .. }
-        ),
-        _ => false,
-    }
+/// Returns whether no other parameter leads to the same memory.
+fn is_noalias(f: &Func, param: Val) -> bool {
+    matches!(
+        f.params[f.inst(param).imm() as usize].kind,
+        ParamKind::Ptr { noalias: true, .. }
+    )
 }

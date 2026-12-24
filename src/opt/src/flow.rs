@@ -9,6 +9,7 @@ use yo_yl::{Blk, Class, Inst, Op, Scalar, Ty, Val};
 
 use crate::{
     cost,
+    hoist::{Slot, Still},
     simp::{Frame, Rewriter},
 };
 
@@ -17,6 +18,24 @@ const ARM: usize = 8;
 
 /// The most instructions that unrolling a short loop may give.
 const UNROLL: u64 = 96;
+
+/// What is needed to end a loop.
+struct End<'a> {
+    /// The old loop.
+    old: Val,
+
+    /// The number of its results that stay.
+    count: usize,
+
+    /// The places that it keeps in registers.
+    still: &'a Still,
+
+    /// Whether it runs at all.
+    runs: Val,
+
+    /// The pointers that the group wrote through before.
+    dirty: Vec<Val>,
+}
 
 impl Rewriter<'_> {
     /// Copies the instructions of a block into the current frame, and returns what
@@ -73,6 +92,7 @@ impl Rewriter<'_> {
     fn enter(&mut self, is_loop: bool, params: &[Ty]) -> Blk {
         let at = self.dst.add_block(params);
         self.sync();
+        self.memory.unread.clear();
         self.frames.push(Frame::new(at, is_loop));
 
         let depth = self.depth() as u16;
@@ -87,6 +107,7 @@ impl Rewriter<'_> {
     /// Closes the current block, and forgets what only holds inside.
     fn leave(&mut self) {
         let frame = self.frames.pop().expect("a block is open");
+        self.memory.unread.clear();
 
         for key in frame.keys {
             self.numbers.remove(&key);
@@ -164,9 +185,11 @@ impl Rewriter<'_> {
         keep
     }
 
-    /// Opens the body of a loop with copies of the given old parameters.
-    fn open(&mut self, params: &[Val]) -> Blk {
-        let types: Vec<Ty> = params.iter().map(|&p| self.src.ty(p)).collect();
+    /// Opens the body of a loop with copies of the given old parameters. The places in
+    /// `still` follow them.
+    fn open(&mut self, params: &[Val], still: &Still) -> Blk {
+        let own = params.iter().map(|&p| self.src.ty(p));
+        let types: Vec<Ty> = own.chain(still.slots.iter().map(|s| s.ty)).collect();
         let body = self.enter(true, &types);
 
         for (new, &old) in self.dst.block(body).params().zip(params) {
@@ -174,7 +197,37 @@ impl Rewriter<'_> {
             self.set(old, new);
         }
 
+        let carried = self.dst.block(body).params().skip(params.len());
+        let slots = still.slots.iter().zip(carried);
+        let slots = slots.map(|(&slot, now)| Slot { now, ..slot });
+        self.memory.slots.extend(slots);
+
         body
+    }
+
+    /// Ends the body of a loop, whose values follow in `ends`, and appends the loop. Its
+    /// first `count` results are those of the old loop. The others go to the places in
+    /// `still`.
+    fn close(&mut self, op: Op, init: &[Val], mut ends: Vec<Val>, body: Blk, end: End<'_>) -> Val {
+        let open = self.memory.slots.len() - end.still.slots.len();
+        ends.extend(self.memory.slots.drain(open..).map(|s| s.now));
+
+        self.end(&ends);
+        self.leave();
+        self.memory.dirty = end.dirty;
+        self.clobber(end.old);
+
+        let skip = ends.len() - end.count - end.still.slots.len();
+        let types: Vec<Ty> = ends[skip..].iter().map(|&v| self.dst.ty(v)).collect();
+        let new = self.push_flow(op, init, &[body], &types);
+
+        let last = self.dst.results(new).skip(end.count);
+
+        for (slot, v) in end.still.slots.iter().zip(last) {
+            self.put(slot, v, end.runs);
+        }
+
+        new
     }
 
     /// Copies a `Loop`, whose first parameter is the counter.
@@ -194,35 +247,60 @@ impl Rewriter<'_> {
         let end = src.terminator(old).expect("verified");
         let params: Vec<Val> = src.block(old).params().collect();
 
+        let mut still = self.still(v);
+        let runs = if still.is_empty() {
+            self.constant(Ty::BOOL, 1)
+        } else {
+            self.emit(Inst::new(Op::Slt, Ty::BOOL, &bounds[..2]), 0)
+        };
+        let loads = self.fetch(&mut still, runs);
+        let dirty = self.memory.dirty.clone();
         self.clobber(v);
 
         let keep = self.carried(v, &params[1..], src.args(end), &args[3..]);
         let mut init = bounds.to_vec();
         init.extend(keep.iter().map(|&k| self.get(args[3 + k])));
+        init.extend(still.slots.iter().map(|s| s.now));
 
         let mut kept = vec![params[0]];
         kept.extend(keep.iter().map(|&k| params[1 + k]));
 
-        let body = self.open(&kept);
+        let body = self.open(&kept, &still);
+        self.expect(&loads);
 
         // The bounds may be known better than in the old kernel.
         let counter = self.map[params[0].idx()].idx();
         let last = hi.smax.saturating_sub(1).max(lo.smin);
         let range = Fact::srange(lo.elem, lo.smin, last);
         self.facts[counter] = self.facts[counter].meet(&range);
+        self.below(self.map[params[0].idx()], bounds[1], lo.smin >= 0);
 
         let ends = self.block(old);
         let ends: Vec<Val> = keep.iter().map(|&k| ends[k]).collect();
 
-        self.end(&ends);
-        self.leave();
-        self.clobber(v);
-
-        let types: Vec<Ty> = kept[1..].iter().map(|&p| src.ty(p)).collect();
-        let new = self.push_flow(Op::Loop, &init, &[body], &types);
+        let end = End {
+            old: v,
+            count: keep.len(),
+            still: &still,
+            runs,
+            dirty,
+        };
+        let new = self.close(Op::Loop, &init, ends, body, end);
         self.dst.inst_mut(new).flags = src.inst(v).flags;
 
         self.finish(v, new, &keep);
+    }
+
+    /// Notes that a counter is less than the end of its loop.
+    fn below(&mut self, counter: Val, end: Val, is_positive: bool) {
+        let yes = self.constant(Ty::BOOL, 1);
+
+        for op in [Op::Slt, Op::Ult] {
+            if op == Op::Slt || is_positive {
+                let less = Inst::new(op, Ty::BOOL, &[counter, end]);
+                self.note(self.depth(), (less, 0), yes);
+            }
+        }
     }
 
     /// Returns how often the body of a loop runs, if that is never, once, or so
@@ -295,24 +373,33 @@ impl Rewriter<'_> {
         let end = src.terminator(old).expect("verified");
         let params: Vec<Val> = src.block(old).params().collect();
 
+        // The body runs at least once.
+        let mut still = self.still(v);
+        let runs = self.constant(Ty::BOOL, 1);
+        let loads = self.fetch(&mut still, runs);
+        let dirty = self.memory.dirty.clone();
         self.clobber(v);
 
         let keep = self.carried(v, &params, &src.args(end)[1..], args);
-        let init: Vec<Val> = keep.iter().map(|&k| self.get(args[k])).collect();
+        let mut init: Vec<Val> = keep.iter().map(|&k| self.get(args[k])).collect();
+        init.extend(still.slots.iter().map(|s| s.now));
         let kept: Vec<Val> = keep.iter().map(|&k| params[k]).collect();
 
-        let body = self.open(&kept);
+        let body = self.open(&kept, &still);
+        self.expect(&loads);
         let all = self.block(old);
 
         let mut ends = vec![all[0]];
         ends.extend(keep.iter().map(|&k| all[1 + k]));
 
-        self.end(&ends);
-        self.leave();
-        self.clobber(v);
-
-        let types: Vec<Ty> = kept.iter().map(|&p| src.ty(p)).collect();
-        let new = self.push_flow(Op::Repeat, &init, &[body], &types);
+        let end = End {
+            old: v,
+            count: keep.len(),
+            still: &still,
+            runs,
+            dirty,
+        };
+        let new = self.close(Op::Repeat, &init, ends, body, end);
 
         self.finish(v, new, &keep);
     }
@@ -382,6 +469,7 @@ impl Rewriter<'_> {
     /// has no `yield` yet, and the values that it gives for the results in `keep`.
     fn arm(&mut self, old: Blk, cond: Val, truth: bool, keep: &[usize]) -> (Blk, Vec<Val>) {
         let epochs = self.epochs.clone();
+        let dirty = self.memory.dirty.clone();
 
         let new = self.enter(false, &[]);
         self.assume(cond, truth);
@@ -389,6 +477,7 @@ impl Rewriter<'_> {
         self.leave();
 
         self.epochs = epochs;
+        self.memory.dirty = dirty;
 
         (new, keep.iter().map(|&k| ends[k]).collect())
     }
