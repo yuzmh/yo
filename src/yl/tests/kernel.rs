@@ -202,6 +202,32 @@ fn half_precision_rounds_once() {
 }
 
 #[test]
+fn integers_become_small_floats_with_one_rounding() {
+    let convert = |op, from, to, v: i64| eval(op, from, to, &[v as u64 & from.mask()]);
+    let middle = (1i64 << 62) + (1 << 54);
+
+    // Double precision takes both neighbors for the middle, which goes to even.
+    for (v, bits) in [
+        (middle - 1, 0x5E80),
+        (middle, 0x5E80),
+        (middle + 1, 0x5E81),
+        (-middle, 0xDE80),
+        (-middle - 1, 0xDE81),
+        (i64::MIN, 0xDF00),
+        (0, 0),
+    ] {
+        let got = convert(Op::SToF, Scalar::I64, Scalar::BF16, v);
+        assert_eq!(got, Some(bits), "{v}");
+    }
+
+    let unsigned = |to, v| convert(Op::UToF, Scalar::I64, to, v);
+    assert_eq!(unsigned(Scalar::BF16, -1), Some(0x5F80));
+    assert_eq!(unsigned(Scalar::F16, -1), Some(0x7C00));
+    assert_eq!(unsigned(Scalar::F16, 65_519), Some(0x7BFF));
+    assert_eq!(unsigned(Scalar::F32, (1 << 24) + 1), Some(0x4B80_0000));
+}
+
+#[test]
 fn small_integers_match_wide_arithmetic() {
     let t = Scalar::int(4);
     let s = |v: u64| (v as i64) << 60 >> 60;
