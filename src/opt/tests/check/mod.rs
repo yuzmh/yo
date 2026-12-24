@@ -206,6 +206,7 @@ impl Types {
             self.narrower.iter().all(|&(a, b)| bits(a) < bits(b))
                 && rule.guards.iter().all(|g| match *g {
                     Guard::Width(a, rel, b) => rel.holds(size(a), size(b)),
+                    Guard::Is(v, ty) => m[&self.find(self.vars[v as usize])].code() == ty,
                     Guard::Holds(_) => true,
                 })
         });
@@ -250,7 +251,7 @@ impl Typed {
             guards: (rule.guards.iter())
                 .filter_map(|g| match g {
                     Guard::Holds(e) => Some(plan(e, false)),
-                    Guard::Width(..) => None,
+                    Guard::Width(..) | Guard::Is(..) => None,
                 })
                 .collect(),
         }
@@ -269,6 +270,7 @@ impl Typed {
         match ty {
             Type::Of(v) => self.types[v as usize],
             Type::Truth => Scalar::BOOL,
+            Type::Is(code) => Scalar::from_code(code),
         }
     }
 
@@ -397,6 +399,7 @@ fn step(op: Op, flags: u8, from: Scalar, to: Scalar, args: &[Option<u64>]) -> Op
         Op::Shl => (fits(s(a) << b), ua << b < 1 << w, true),
         Op::LShr | Op::AShr => (true, true, a >> b << b == a),
         Op::UDiv => (true, true, a % b == 0),
+        Op::SDiv => (true, true, s(a) % s(b) == 0),
         _ => (true, true, true),
     };
 

@@ -3,6 +3,9 @@
 use yo_rule::{Found, Host, Kind, Lit, Matcher, Plan, Sort, Src, rules};
 
 mod lang {
+    /// This language has one type.
+    pub mod ty {}
+
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Op {
         Num,
@@ -112,6 +115,10 @@ impl Host for Toy {
 
     fn is_lit(&self, v: usize, lit: Lit) -> bool {
         self.op(v) == Op::Num && lit == Lit::Int(self.0[v].3)
+    }
+
+    fn ty(&self, _: usize) -> u8 {
+        0
     }
 
     fn bits(&self, _: usize) -> u32 {

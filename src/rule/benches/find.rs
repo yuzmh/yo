@@ -62,6 +62,10 @@ impl Host for Program {
         lit == Lit::Int(self.0[v as usize].2)
     }
 
+    fn ty(&self, _: u32) -> u8 {
+        0
+    }
+
     fn bits(&self, _: u32) -> u32 {
         32
     }
@@ -99,6 +103,7 @@ fn pattern(rng: &mut Rng, depth: u32, steps: &mut Vec<Step<Op>>) -> Src {
         op,
         flags: 0,
         keep: 0,
+        ty: None,
         args: Vec::leak(args.to_vec()),
     });
 
@@ -125,6 +130,7 @@ fn catalog(rng: &mut Rng, count: usize) -> Vec<Rule<Op>> {
                 op: 2,
                 flags: 0,
                 keep: 0,
+                ty: None,
                 args: Vec::leak(vec![Src::Var(3), Src::Lit(Lit::Int(rng.below(9) as i64))]),
             };
 
