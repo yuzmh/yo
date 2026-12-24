@@ -22,19 +22,18 @@ pub const ENTRY: &str = "yo_entry";
 /// # Contract
 ///
 /// The first `x` is below the last. The grid has at least one point, and at most
-/// `i32::MAX` in each dimension. Scratch memory has [`scratch`] bytes, is aligned to
+/// `i32::MAX` in each dimension. Scratch memory has [`scratch`](crate::scratch) bytes, is aligned to
 /// 64 bytes, and nothing else uses it during the call.
 pub type Entry = unsafe extern "C" fn(*const u64, *const [u32; 3], u32, u32, u32, u32, *mut u8);
 
 /// Changes with the source of this crate, so that stored code is not used with another
 /// version of the translation.
-pub const VERSION: u64 = hash(
-    include_bytes!("body.rs"),
-    hash(include_bytes!("module.rs"), 0),
-);
+pub const VERSION: u64 = {
+    let head = hash(include_bytes!("unit.rs"), 0);
+    let body = hash(include_bytes!("body.rs"), head);
 
-/// The most bytes of private memory that a kernel has on its stack.
-const STACK: usize = 16 << 10;
+    hash(include_bytes!("mem.rs"), body)
+};
 
 const fn hash(bytes: &[u8], seed: u64) -> u64 {
     let mut out = seed ^ 0xCBF2_9CE4_8422_2325;
@@ -45,49 +44,6 @@ const fn hash(bytes: &[u8], seed: u64) -> u64 {
     }
 
     out
-}
-
-/// Where the memory of an `alloc` is.
-#[derive(Clone, Copy)]
-pub(crate) enum Place {
-    Stack,
-    /// At a byte offset in the scratch memory.
-    Scratch(usize),
-}
-
-/// Returns the bytes that one element of private memory takes. Nothing else sees this
-/// memory, so narrow elements are not packed.
-pub(crate) fn cell(elem: Scalar) -> u32 {
-    elem.bits().next_power_of_two().max(8) / 8
-}
-
-/// Finds a place for each `alloc`, and returns the size of the scratch memory.
-pub(crate) fn places(f: &Func) -> (Vec<(Val, Place)>, usize) {
-    let mut out = Vec::new();
-    let (mut stack, mut heap) = (0, 0);
-    f.walk(Blk::ENTRY, &mut |v| {
-        let inst = f.inst(v);
-        if inst.op != Op::Alloc {
-            return;
-        }
-
-        let bytes = inst.imm() as usize * cell(Scalar::from_code(inst.sub)) as usize;
-        let bytes = bytes.next_multiple_of(64);
-        if stack + bytes <= STACK {
-            stack += bytes;
-            out.push((v, Place::Stack));
-        } else {
-            out.push((v, Place::Scratch(heap)));
-            heap += bytes;
-        }
-    });
-
-    (out, heap)
-}
-
-/// Returns the bytes of scratch memory that [`ENTRY`] needs for a kernel.
-pub fn scratch(f: &Func) -> usize {
-    places(f).1
 }
 
 pub(crate) fn failed(e: llvr::Error) -> Error {
@@ -105,7 +61,7 @@ pub fn translate<'c>(ctx: &'c Context, f: &Func) -> Result<Module<'c>> {
     let module = with_groups(ctx, f)?;
     let kernel = declare(ctx, &module, f, &facts)?;
 
-    Body::new(ctx, &module, f, &facts, kernel)?.run()?;
+    Body::new(ctx, &module, f, &facts, kernel).run()?;
     entry(ctx, &module, f, kernel)?;
 
     Ok(module)

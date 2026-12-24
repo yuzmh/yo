@@ -9,31 +9,33 @@
 //! around it.
 
 use llvr::{
-    At, Attr, Block, Builder, Context, FastMath, FloatPred, Function, GepFlags, Instruction,
-    IntPred, Metadata, Module, Ordering, RmwOp, SyncScope, TempMetadata, Type, TypeKind, Value,
-    intrinsic as intr,
+    Block, Builder, Context, FastMath, FloatPred, Function, Instruction, IntPred, Metadata, Module,
+    TempMetadata, Type, Value, intrinsic as intr,
 };
 use yo_ana::Facts;
 use yo_device::{Error, Result};
-use yo_yl::{Blk, Class, Flags, Func, Inst, Op, ParamKind, Scalar, Ty, Val};
+use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::module::{Place, cell, failed, places, type_of};
+use crate::{
+    mem::Place,
+    unit::{failed, type_of},
+};
 
 /// The state of a translation.
 pub(crate) struct Body<'m, 'f> {
-    ctx: &'m Context,
-    f: &'f Func,
-    facts: &'f Facts,
-    kernel: Function<'m>,
-    b: Builder<'m>,
-    vals: Vec<Option<Value<'m>>>,
+    pub(crate) ctx: &'m Context,
+    pub(crate) f: &'f Func,
+    pub(crate) facts: &'f Facts,
+    pub(crate) kernel: Function<'m>,
+    pub(crate) b: Builder<'m>,
+    pub(crate) vals: Vec<Option<Value<'m>>>,
     /// The index of the grid point.
     point: [Value<'m>; 3],
-    places: Vec<(Val, Place)>,
+    pub(crate) places: Vec<(Val, Place)>,
     /// The access groups of parallel loops that no instruction has yet.
     groups: std::vec::IntoIter<Metadata<'m>>,
     /// The groups of the grid and the parallel loops around the current place.
-    around: Vec<Metadata<'m>>,
+    pub(crate) around: Vec<Metadata<'m>>,
 }
 
 impl<'m, 'f> Body<'m, 'f> {
@@ -43,7 +45,7 @@ impl<'m, 'f> Body<'m, 'f> {
         f: &'f Func,
         facts: &'f Facts,
         kernel: Function<'m>,
-    ) -> Result<Self> {
+    ) -> Self {
         let mut vals = vec![None; f.len()];
         for (slot, v) in vals.iter_mut().zip(kernel.params().take(f.params.len())) {
             *slot = Some(v);
@@ -51,7 +53,7 @@ impl<'m, 'f> Body<'m, 'f> {
 
         let groups = module.named_meta("yo.groups").map(|m| m.nodes());
 
-        Ok(Self {
+        Self {
             ctx,
             f,
             facts,
@@ -62,7 +64,7 @@ impl<'m, 'f> Body<'m, 'f> {
             places: Vec::new(),
             groups: groups.unwrap_or_default().into_iter(),
             around: Vec::new(),
-        })
+        }
     }
 
     /// Generates the loop over the points of a row.
@@ -102,7 +104,7 @@ impl<'m, 'f> Body<'m, 'f> {
     }
 
     /// Returns a parameter of the function that the kernel does not have.
-    fn extra(&self, k: u32) -> Value<'m> {
+    pub(crate) fn extra(&self, k: u32) -> Value<'m> {
         let at = self.f.params.len() as u32 + k;
 
         self.kernel.param(at).expect("the function has it")
@@ -112,16 +114,16 @@ impl<'m, 'f> Body<'m, 'f> {
         self.groups.next().expect("each parallel loop has a group")
     }
 
-    fn here(&self) -> Block<'m> {
+    pub(crate) fn here(&self) -> Block<'m> {
         self.b.block().expect("the builder has a place")
     }
 
-    fn ty(&self, ty: Ty) -> Type<'m> {
+    pub(crate) fn ty(&self, ty: Ty) -> Type<'m> {
         type_of(self.ctx, ty)
     }
 
     /// Returns the LLVM value of a value.
-    fn get(&self, v: Val) -> Value<'m> {
+    pub(crate) fn get(&self, v: Val) -> Value<'m> {
         match self.f.bits(v) {
             Some(bits) => self.constant(self.f.ty(v), bits),
             None => self.vals[v.idx()].expect("the kernel is verified"),
@@ -137,18 +139,23 @@ impl<'m, 'f> Body<'m, 'f> {
         same(to, to.scalar().from_bits(&[bits]))
     }
 
-    fn index(&self, k: u32) -> Value<'m> {
+    pub(crate) fn index(&self, k: u32) -> Value<'m> {
         self.ctx.i64().val(k.into())
     }
 
     /// Calls an intrinsic of LLVM.
-    fn call(&self, name: &str, types: &[Type<'m>], args: &[Value<'m>]) -> Result<Value<'m>> {
+    pub(crate) fn call(
+        &self,
+        name: &str,
+        types: &[Type<'m>],
+        args: &[Value<'m>],
+    ) -> Result<Value<'m>> {
         self.b.intrinsic(name, types, args, "").map_err(failed)
     }
 
     /// Returns a new instruction to set its flags. The builder gives a constant or an
     /// operand instead if the operation does nothing.
-    fn fresh(&self, v: Value<'m>, args: &[Value<'m>]) -> Option<Instruction<'m>> {
+    pub(crate) fn fresh(&self, v: Value<'m>, args: &[Value<'m>]) -> Option<Instruction<'m>> {
         if args.contains(&v) {
             return None;
         }
@@ -418,7 +425,7 @@ impl<'m, 'f> Body<'m, 'f> {
         Ok(Some(out))
     }
 
-    fn lanes(&self, elem: Type<'m>, of: impl Iterator<Item = u32>) -> Value<'m> {
+    pub(crate) fn lanes(&self, elem: Type<'m>, of: impl Iterator<Item = u32>) -> Value<'m> {
         let vals: Vec<Value> = of.map(|k| elem.val(k.into())).collect();
 
         Value::const_vector(&vals)
@@ -433,7 +440,7 @@ impl<'m, 'f> Body<'m, 'f> {
     }
 
     /// Returns a lane, or a scalar itself.
-    fn lane(&self, v: Value<'m>, k: u32) -> Value<'m> {
+    pub(crate) fn lane(&self, v: Value<'m>, k: u32) -> Value<'m> {
         if v.ty().is_vector() {
             self.b.extract_elem(v, self.index(k), "")
         } else {
@@ -441,7 +448,7 @@ impl<'m, 'f> Body<'m, 'f> {
         }
     }
 
-    fn integer(&self, inst: &Inst, args: &[Value<'m>]) -> Result<Value<'m>> {
+    pub(crate) fn integer(&self, inst: &Inst, args: &[Value<'m>]) -> Result<Value<'m>> {
         let b = &self.b;
         let (x, y) = (args[0], args.get(1).copied().unwrap_or(args[0]));
         let ty = [x.ty()];
@@ -573,7 +580,7 @@ impl<'m, 'f> Body<'m, 'f> {
         b.trunc(up, ty, "")
     }
 
-    fn float(&self, inst: &Inst, args: &[Value<'m>]) -> Result<Value<'m>> {
+    pub(crate) fn float(&self, inst: &Inst, args: &[Value<'m>]) -> Result<Value<'m>> {
         let b = &self.b;
         let (x, y) = (args[0], args.get(1).copied().unwrap_or(args[0]));
         let ty = [x.ty()];
@@ -754,7 +761,7 @@ impl<'m, 'f> Body<'m, 'f> {
 }
 
 /// Returns an integer constant, in every lane of a vector.
-fn repeat<'m>(ty: Type<'m>, bits: u64) -> Value<'m> {
+pub(crate) fn repeat<'m>(ty: Type<'m>, bits: u64) -> Value<'m> {
     same(ty, ty.scalar().val(bits))
 }
 

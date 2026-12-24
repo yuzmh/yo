@@ -9,9 +9,58 @@ use llvr::{
     Value, intrinsic as intr,
 };
 use yo_device::{Error, Result};
-use yo_yl::{Flags, Inst, Op, ParamKind, Scalar, Ty, Val};
+use yo_yl::{Blk, Flags, Func, Inst, Op, ParamKind, Scalar, Ty, Val};
 
-use crate::{body::{Body, repeat}, module::{Place, cell, failed, places}};
+use crate::{
+    body::{Body, repeat},
+    unit::failed,
+};
+
+/// The most bytes of private memory that a kernel has on its stack.
+const STACK: usize = 16 << 10;
+
+/// Where the memory of an `alloc` is.
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    Stack,
+    /// At a byte offset in the scratch memory.
+    Scratch(usize),
+}
+
+/// Returns the bytes that one element of private memory takes. Nothing else sees this
+/// memory, so narrow elements are not packed.
+fn cell(elem: Scalar) -> u32 {
+    elem.bits().next_power_of_two().max(8) / 8
+}
+
+/// Finds a place for each `alloc`, and returns the size of the scratch memory.
+fn places(f: &Func) -> (Vec<(Val, Place)>, usize) {
+    let mut out = Vec::new();
+    let (mut stack, mut heap) = (0, 0);
+    f.walk(Blk::ENTRY, &mut |v| {
+        let inst = f.inst(v);
+        if inst.op != Op::Alloc {
+            return;
+        }
+
+        let bytes = inst.imm() as usize * cell(Scalar::from_code(inst.sub)) as usize;
+        let bytes = bytes.next_multiple_of(64);
+        if stack + bytes <= STACK {
+            stack += bytes;
+            out.push((v, Place::Stack));
+        } else {
+            out.push((v, Place::Scratch(heap)));
+            heap += bytes;
+        }
+    });
+
+    (out, heap)
+}
+
+/// Returns the bytes of scratch memory that [`ENTRY`] needs for a kernel.
+pub fn scratch(f: &Func) -> usize {
+    places(f).1
+}
 
 /// Memory that elements of one type are read from or written to.
 struct Cells<'m> {
@@ -29,7 +78,7 @@ struct Cells<'m> {
 
 impl<'m> Body<'m, '_> {
     /// Reserves the memory of every `alloc`, which each grid point uses anew.
-    fn allocate(&mut self) -> Result<()> {
+    pub(crate) fn allocate(&mut self) -> Result<()> {
         let (places, _) = places(self.f);
         let i8 = self.ctx.i8();
 
@@ -61,7 +110,7 @@ impl<'m> Body<'m, '_> {
 
     /// Returns the memory of an `alloc`. What an earlier grid point left there is
     /// undefined, which allows LLVM to forget it.
-    fn alloc(&self, v: Val) -> Result<Value<'m>> {
+    pub(crate) fn alloc(&self, v: Val) -> Result<Value<'m>> {
         let ptr = self.get(v);
         let place = self.places.iter().find(|(a, _)| *a == v);
         if matches!(place, Some((_, Place::Stack))) {
@@ -237,7 +286,7 @@ impl<'m> Body<'m, '_> {
         }
     }
 
-    fn load(&mut self, inst: &Inst, args: &[Val]) -> Result<Value<'m>> {
+    pub(crate) fn load(&mut self, inst: &Inst, args: &[Val]) -> Result<Value<'m>> {
         let to = self.ty(inst.ty);
         let lanes = inst.ty.lanes();
         let cells = self.cells(args[0], inst.ty.elem())?;
@@ -307,7 +356,7 @@ impl<'m> Body<'m, '_> {
         exit
     }
 
-    fn store(&mut self, inst: &Inst, args: &[Val]) -> Result<()> {
+    pub(crate) fn store(&mut self, inst: &Inst, args: &[Val]) -> Result<()> {
         let ty = self.f.ty(args[2]);
         let cells = self.cells(args[0], ty.elem())?;
         let near = self.f.ty(args[1]).is_scalar();
@@ -343,7 +392,7 @@ impl<'m> Body<'m, '_> {
     /// Changes elements atomically, one after another.
     ///
     /// Nothing else is ordered by it, since grid points share only what atomics change.
-    fn atomic(&mut self, inst: &Inst, args: &[Val]) -> Result<Value<'m>> {
+    pub(crate) fn atomic(&mut self, inst: &Inst, args: &[Val]) -> Result<Value<'m>> {
         let elem = inst.ty.elem();
         let cells = self.cells(args[0], elem)?;
         if cells.bits != elem.bits() || cells.bits < 8 || elem == Scalar::BF16 {

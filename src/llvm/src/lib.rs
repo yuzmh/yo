@@ -22,6 +22,7 @@
 
 mod body;
 mod mem;
-mod module;
+mod unit;
 
-pub use module::{ENTRY, Entry, VERSION, scratch, translate};
+pub use mem::scratch;
+pub use unit::{ENTRY, Entry, VERSION, translate};

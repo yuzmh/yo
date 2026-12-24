@@ -322,10 +322,8 @@ fn check(cpu: &Cpu, seed: u64) {
             Err(e) if e.0.contains("carries") => continue,
             Err(e) => panic!("seed {seed}: {e}\n{f}"),
         };
-        let t0 = std::time::Instant::now();
         let code = (cpu.compile(&g)).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\n{g}"));
 
-        if t0.elapsed().as_millis() > 700 { eprintln!("SLOW {seed} {level:?} {elem} n={n} insts={} {:?}", g.len(), t0.elapsed()); }
         let bufs = mem.each_ref().map(|m| {
             let buf = cpu.alloc(m.len()).unwrap();
             cpu.write(buf, 0, m).unwrap();
