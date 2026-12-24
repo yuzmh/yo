@@ -17,7 +17,9 @@ read-only from here.
 
 - Trees are flat: `src/<crate>/src/<name>.rs`, without folders below.
 - Names are short, singular and of one word: `split.rs`, not `tile_partitioning.rs`.
-- One responsibility per file. About 400 lines are comfortable, 1,000 the limit.
+- One file is one thing, as a whole. Do not split a thing only because it is long: the
+  limit is 1,000 lines, and a file of 900 lines about one thing is fine. Fragments that
+  only make sense together belong in one file.
 - `lib.rs` has only documentation, declarations and re-exports.
 
 ## Imports
@@ -43,7 +45,8 @@ Code has to breathe. A reader sees the steps of a function from its shape.
 - Fields with documentation are separated by blank lines.
 - A long chain or nested call becomes named steps.
 - A function that does several things becomes several functions, if each has a good
-  name. About 50 lines are a sign to look for one.
+  name and makes sense alone. A long function with clear steps is better than pieces
+  that are called once and have to be read together.
 - Early returns and `let else` instead of nesting.
 
 Not like this:
