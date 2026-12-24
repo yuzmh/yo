@@ -4,6 +4,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 EXAMPLES = pathlib.Path(__file__).parents[1] / "examples"
 
@@ -29,4 +30,9 @@ def test_readme():
     blocks = re.findall(r"^```python\n(.*?)^```$", text, re.M | re.S)
     assert blocks
 
-    exec(compile("\n".join(blocks), "README.md", "exec"), {"__name__": "readme"})
+    # Kernels with loops need a file, as Yo reads their source.
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / "readme.py"
+        path.write_text("\n".join(blocks))
+
+        assert "kernel add" in output(path)
