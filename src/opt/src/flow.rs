@@ -425,13 +425,13 @@ impl Rewriter<'_> {
             return;
         }
 
-        let keep: Vec<usize> = (src.results(v).enumerate())
+        let mut keep: Vec<usize> = (src.results(v).enumerate())
             .filter(|(_, r)| self.live[r.idx()])
             .map(|(k, _)| k)
             .collect();
 
-        let (then, a) = self.arm(then, cond, true, &keep);
-        let (other, b) = self.arm(other, cond, false, &keep);
+        let (then, mut a) = self.arm(then, cond, true, &keep);
+        let (other, mut b) = self.arm(other, cond, false, &keep);
         self.clobber(v);
 
         if self.is_cheap(then) && self.is_cheap(other) {
@@ -457,6 +457,18 @@ impl Rewriter<'_> {
             }
 
             return;
+        }
+
+        // What both arms give stands before them.
+        for k in (0..keep.len())
+            .rev()
+            .filter(|&k| a[k] == b[k])
+            .collect::<Vec<_>>()
+        {
+            let result = src.results(v).nth(keep.remove(k)).expect("it is kept");
+            self.set(result, a.remove(k));
+            b.remove(k);
+            self.stats.flow += 1;
         }
 
         for (at, ends) in [(then, &a), (other, &b)] {
