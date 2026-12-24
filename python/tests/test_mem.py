@@ -198,6 +198,34 @@ def test_threads():
             assert y.tolist() == [16 * g + (t + 1) % 16 for g in range(2) for t in range(16)]
 
 
+def test_negative_indices():
+    """An array that starts inside of another one has elements on both sides."""
+
+    @yl.kernel
+    def one(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        i = yl.group_id(0)
+        y[i] = x[i - 10]
+
+    @yl.kernel
+    def tile(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32), B: yl.const):
+        i = yl.range(B)
+        y[i] = x[i - 10]
+
+    want = np.arange(74, dtype=np.int32)
+
+    for dev in DEVICES:
+        # The interpreter allows only what an array has itself.
+        if dev.name == "ref":
+            continue
+
+        x, y, z = dev.array(want), dev.empty(64, yl.i32), dev.empty(64, yl.i32)
+        one[64](x[10:], y)
+        tile[4](x[10:], z, B=16)
+
+        assert (y.numpy() == want[:64]).all()
+        assert (z.numpy() == want[:64]).all()
+
+
 def test_subgroups():
     @yl.kernel
     def sums(y: yl.ptr(yl.i32)):
