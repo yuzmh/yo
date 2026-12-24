@@ -1,6 +1,4 @@
-//! Timing and allocation counting shared by the benchmarks of the workspace.
-
-#![allow(dead_code)]
+//! Timing and allocation counting for the benchmarks.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -19,6 +17,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         COUNT.fetch_add(1, Relaxed);
         BYTES.fetch_add(layout.size(), Relaxed);
+
         // SAFETY: the caller upholds the contract of `alloc`.
         unsafe { System.alloc(layout) }
     }
@@ -31,6 +30,7 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         COUNT.fetch_add(1, Relaxed);
         BYTES.fetch_add(size.saturating_sub(layout.size()), Relaxed);
+
         // SAFETY: the caller upholds the contract of `realloc`.
         unsafe { System.realloc(ptr, layout, size) }
     }
@@ -43,6 +43,7 @@ static ALLOC: Counting = Counting;
 pub fn allocs<R>(f: impl FnOnce() -> R) -> (usize, usize) {
     let (count, bytes) = (COUNT.load(Relaxed), BYTES.load(Relaxed));
     let out = f();
+
     let spent = (COUNT.load(Relaxed) - count, BYTES.load(Relaxed) - bytes);
     drop(out);
 
@@ -52,16 +53,20 @@ pub fn allocs<R>(f: impl FnOnce() -> R) -> (usize, usize) {
 /// Returns the median nanoseconds of `f` for each of `n` items.
 pub fn median<R>(n: usize, mut f: impl FnMut() -> R) -> f64 {
     let samples = (4_000_000 / n.max(1)).clamp(9, 401);
+
     let mut times: Vec<f64> = (0..samples)
         .map(|_| {
             let start = Instant::now();
             let out = std::hint::black_box(f());
             let time = start.elapsed().as_nanos() as f64;
+
+            // Freeing the result does not count.
             drop(out);
 
             time
         })
         .collect();
+
     times.sort_by(f64::total_cmp);
 
     times[samples / 2] / n as f64
