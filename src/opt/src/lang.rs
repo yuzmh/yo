@@ -2,9 +2,8 @@
 
 use yo_ana::Fact;
 use yo_rule::{Expr, Host, Lit, Src};
-use yo_yl::{Class, Flags, Func, Scalar, Ty, Val};
-
 pub use yo_yl::Op;
+use yo_yl::{Class, Flags, Func, Scalar, Ty, Val};
 
 /// Lowercase names of the operations that rules use.
 #[allow(missing_docs, non_upper_case_globals)]

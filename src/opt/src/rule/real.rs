@@ -3,6 +3,9 @@
 //! Rules without flags are exact: they keep every rounding, zero and infinity. The
 //! others name what they need. NaNs have no payload that counts.
 
+// ln 2 has to be the literal that users write.
+#![allow(clippy::approx_constant)]
+
 use yo_rule::rules;
 
 rules! {

@@ -23,7 +23,6 @@ pub use facts::{Facts, refine, trips};
 pub use mem::{Alias, access, alias};
 pub use real::Real;
 pub use shape::strides;
-
 use yo_yl::{Blk, Class, Func, Op, Val};
 
 /// Returns how many operands name each value.

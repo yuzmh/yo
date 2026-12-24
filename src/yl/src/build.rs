@@ -328,4 +328,44 @@ impl Builder {
 
         self.func.results(v).collect()
     }
+
+    /// Starts a counted loop whose body follows in the current block. Returns the
+    /// counter and the carried values. [`close`](Self::close) ends it.
+    pub fn open(&mut self, bounds: [Val; 3], init: &[Val]) -> (Open, Val, Vec<Val>) {
+        let mut types = vec![self.ty(bounds[0])];
+        types.extend(init.iter().map(|&v| self.ty(v)));
+        let inner = self.func.add_block(&types);
+        let mut params = self.func.block(inner).params();
+        let counter = params.next().expect("a loop has a counter");
+        let mut args = bounds.to_vec();
+        args.extend_from_slice(init);
+        let open = Open {
+            outer: self.enter(inner),
+            inner,
+            args,
+        };
+
+        (open, counter, params.collect())
+    }
+
+    /// Ends a loop, and returns the final values of what it carries.
+    pub fn close(&mut self, open: Open, next: &[Val]) -> Vec<Val> {
+        let types: Vec<Ty> = open.args[3..].iter().map(|&v| self.ty(v)).collect();
+        self.ret(next);
+        self.enter(open.outer);
+        let v = self
+            .func
+            .push_flow(open.outer, Op::Loop, &open.args, &[open.inner], &types);
+
+        self.func.results(v).collect()
+    }
+}
+
+/// A loop whose body is not complete.
+#[derive(Debug)]
+#[must_use = "a loop has to be closed"]
+pub struct Open {
+    outer: Blk,
+    inner: Blk,
+    args: Vec<Val>,
 }

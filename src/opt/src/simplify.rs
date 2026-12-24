@@ -49,6 +49,21 @@ pub struct Stats {
 }
 
 impl Stats {
+    /// Adds the counts of another run.
+    pub fn add(&mut self, other: &Self) {
+        self.rules
+            .resize(other.rules.len().max(self.rules.len()), 0);
+        for (a, b) in self.rules.iter_mut().zip(&other.rules) {
+            *a += b;
+        }
+        self.rounds += other.rounds;
+        self.numbered += other.numbered;
+        self.folded += other.folded;
+        self.loads += other.loads;
+        self.hoisted += other.hoisted;
+        self.flow += other.flow;
+    }
+
     fn work(&self) -> u64 {
         u64::from(self.numbered + self.folded + self.loads + self.flow)
             + self.rules.iter().map(|&n| u64::from(n)).sum::<u64>()
@@ -587,12 +602,16 @@ impl Rewriter<'_> {
         let results: Vec<Val> = src.results(v).collect();
         let mut keep = Vec::new();
         for (k, &p) in params.iter().enumerate() {
+            if !self.live[p.idx()] && !self.live[results[k].idx()] {
+                // Its first value may have no copy either.
+                continue;
+            }
             if next[k] == p || next[k] == init[k] {
                 let new = self.get(init[k]);
                 self.set(p, new);
                 self.set(results[k], new);
                 self.stats.flow += 1;
-            } else if self.live[p.idx()] || self.live[results[k].idx()] {
+            } else {
                 keep.push(k);
             }
         }
@@ -626,7 +645,12 @@ impl Rewriter<'_> {
             && (n <= 1 || n * size <= UNROLL && !nested(&body))
         {
             self.stats.flow += 1;
-            let mut state: Vec<Val> = args[3..].iter().map(|&a| self.get(a)).collect();
+            let results: Vec<Val> = src.results(v).collect();
+            let mut state: Vec<Val> = Vec::with_capacity(results.len());
+            for (k, &a) in args[3..].iter().enumerate() {
+                let used = self.live[params[k + 1].idx()] || self.live[results[k].idx()];
+                state.push(if used { self.get(a) } else { Val::NONE });
+            }
             let ty = self.dst.ty(bounds[0]);
             for k in 0..n {
                 let step = src.bits(args[2]).unwrap_or(0);
@@ -640,7 +664,7 @@ impl Rewriter<'_> {
                 }
                 state = self.block(body);
             }
-            for (r, s) in src.results(v).zip(state) {
+            for (r, s) in results.into_iter().zip(state) {
                 if s != Val::NONE {
                     self.set(r, s);
                 }

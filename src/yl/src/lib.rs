@@ -46,7 +46,7 @@ mod print;
 mod ty;
 mod verify;
 
-pub use build::Builder;
+pub use build::{Builder, Open};
 pub use fold::eval;
 pub use func::{Access, Blk, Block, Func, Inst, Param, ParamKind, Val};
 pub use half::{f16_to_f32, f32_to_bf16, f32_to_f16, f64_to_f16};
