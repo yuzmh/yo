@@ -9,6 +9,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+yo-mac.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "find"
+harness = false

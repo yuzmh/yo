@@ -1,12 +1,11 @@
 //! Yolang for the rewrite engine: names of operations, and matching.
 
-use yo_ana::{Fact, Real};
-use yo_rule::{Expr, Host, Lit, Src};
+use yo_ana::Fact;
+use yo_rule::{Host, Lit, Plan, Sort, Src, Type};
 pub use yo_yl::Op;
-use yo_yl::{Class, Flags, Func, Scalar, Ty, Val, eval};
+use yo_yl::{Class, Flags, Func, Scalar, Val, eval};
 
-/// The most steps of a guard or of the result of a rule.
-pub const STEPS: usize = 8;
+use crate::cost;
 
 /// Lowercase names of the operations that rules use.
 // Rules write `add(x, y)`, and `Op::Add` has the documentation.
@@ -53,9 +52,15 @@ pub mod flag {
 }
 
 /// A kernel with facts about its values, for matching.
-pub(crate) struct View<'a> {
-    pub(crate) func: &'a Func,
-    pub(crate) facts: &'a [Fact],
+pub struct View<'a> {
+    /// The kernel.
+    pub func: &'a Func,
+
+    /// What is known about each value.
+    pub facts: &'a [Fact],
+
+    /// How many users each value has.
+    pub uses: &'a [u32],
 }
 
 impl Host for View<'_> {
@@ -63,6 +68,7 @@ impl Host for View<'_> {
     type Val = Val;
 
     const OPS: usize = Op::ALL.len();
+    const CONST: Op = Op::Const;
 
     fn index(op: Op) -> usize {
         op as usize
@@ -70,6 +76,22 @@ impl Host for View<'_> {
 
     fn commutes(op: Op) -> bool {
         op.has(Class::COMM)
+    }
+
+    fn sort(op: Op) -> Sort {
+        if op == Op::Select {
+            Sort::Choice
+        } else if op.has(Class::CMP) {
+            Sort::Truth
+        } else if op.has(Class::CAST) {
+            Sort::Cast
+        } else {
+            Sort::Same
+        }
+    }
+
+    fn cost(op: Op) -> u32 {
+        cost(op)
     }
 
     fn op(&self, v: Val) -> Op {
@@ -84,10 +106,6 @@ impl Host for View<'_> {
         self.func.args(v)
     }
 
-    fn is_const(&self, v: Val) -> bool {
-        self.func.inst(v).op == Op::Const
-    }
-
     fn is_lit(&self, v: Val, lit: Lit) -> bool {
         let bits = self.func.bits(v);
 
@@ -98,139 +116,86 @@ impl Host for View<'_> {
         self.func.ty(v).elem().bits()
     }
 
-    fn prove(&self, expr: &Expr<Op>, vars: &[Val]) -> bool {
-        self.evaluate(expr, vars)
-            .is_some_and(|fact| fact.known() == Some(1))
+    fn is_shared(&self, v: Val) -> bool {
+        self.uses[v.idx()] > 1
+    }
+
+    fn prove(&self, plan: &Plan<Op>, vars: &[Val]) -> bool {
+        let truth = if plan.is_const {
+            self.number(plan, plan.root, Type::Truth, vars)
+        } else {
+            let fact = self.fact(plan, plan.root, Type::Truth, vars);
+            fact.and_then(|f| f.known())
+        };
+
+        truth == Some(1)
     }
 }
 
 impl View<'_> {
-    /// Returns what is known about the result of a guard, or `None` if its types or
-    /// literals do not fit.
-    fn evaluate(&self, expr: &Expr<Op>, vars: &[Val]) -> Option<Fact> {
-        // Comparisons say how wide their operands are, so the type of the root is
-        // only needed for literals without a neighbor.
-        let types = infer(expr, None, |k| self.func.ty(vars[k as usize]))?;
-        let mut facts = [Fact::any(Scalar::BOOL); STEPS];
+    /// Returns the type of an element of a plan.
+    fn elem(&self, ty: Type, vars: &[Val]) -> Scalar {
+        match ty {
+            Type::Of(v) => self.func.ty(vars[v as usize]).elem(),
+            Type::Truth => Scalar::BOOL,
+        }
+    }
 
-        for (k, step) in expr.steps.iter().enumerate() {
-            let (ty, arg) = (types[k].0.elem(), types[k].1.elem());
-            let mut args = [Fact::any(Scalar::BOOL); 3];
+    /// Returns the value of an operand whose variables are constants, or `None` if
+    /// it has none.
+    fn number(&self, plan: &Plan<Op>, src: Src, ty: Type, vars: &[Val]) -> Option<u64> {
+        let call = match src {
+            Src::Var(v) => return self.func.bits(vars[v as usize]),
+            Src::Lit(lit) => return literal(lit, self.elem(ty, vars)),
+            Src::Bits(v) => return Some(self.width(v, vars) & self.elem(ty, vars).mask()),
+            Src::Step(k) => &plan.calls[k as usize],
+        };
 
-            for (slot, &src) in args.iter_mut().zip(step.args()) {
-                *slot = match src {
-                    Src::Var(v) => self.facts[vars[v as usize].idx()],
-                    Src::Step(s) => facts[s as usize],
-                    Src::Lit(lit) => Fact::exact(arg, literal(lit, arg)?),
-                    Src::Bits(v) => Fact::exact(arg, u64::from(self.bits(vars[v as usize]))),
-                };
-            }
+        let mut args = [0; 3];
 
-            // The same number twice says more than two equal facts.
-            let same = step.op == Op::FEq && step.args()[0] == step.args()[1];
-
-            facts[k] = if same {
-                Fact::truth((!args[0].real.may(Real::NAN)).then_some(true))
-            } else {
-                Fact::transfer(step.op, Flags::NONE, ty, &args[..step.args().len()])
-            };
+        for (slot, &a) in args.iter_mut().zip(call.args()) {
+            *slot = self.number(plan, a, call.arg, vars)?;
         }
 
-        match expr.root {
-            Src::Step(k) => Some(facts[k as usize]),
-            _ => None,
+        let (from, to) = (self.elem(call.arg, vars), self.elem(call.ty, vars));
+
+        eval(call.op, from, to, &args[..call.args().len()])
+    }
+
+    /// Returns what is known about an operand, or `None` if a literal does not fit
+    /// its type.
+    fn fact(&self, plan: &Plan<Op>, src: Src, ty: Type, vars: &[Val]) -> Option<Fact> {
+        let elem = self.elem(ty, vars);
+
+        let call = match src {
+            Src::Var(v) => return Some(self.facts[vars[v as usize].idx()]),
+            Src::Lit(lit) => return Some(Fact::exact(elem, literal(lit, elem)?)),
+            Src::Bits(v) => return Some(Fact::exact(elem, self.width(v, vars))),
+            Src::Step(k) => &plan.calls[k as usize],
+        };
+
+        let mut args = [Fact::any(Scalar::BOOL); 3];
+
+        for (slot, &a) in args.iter_mut().zip(call.args()) {
+            *slot = self.fact(plan, a, call.arg, vars)?;
         }
+
+        let to = self.elem(call.ty, vars);
+        let args = &args[..call.args().len()];
+
+        Some(Fact::transfer(call.op, Flags::NONE, to, args))
+    }
+
+    fn width(&self, v: u8, vars: &[Val]) -> u64 {
+        u64::from(self.bits(vars[v as usize]))
     }
 }
 
 /// Returns the bits of a literal, if the type can hold it.
-pub(crate) fn literal(lit: Lit, elem: Scalar) -> Option<u64> {
+pub fn literal(lit: Lit, elem: Scalar) -> Option<u64> {
     match lit {
         Lit::Int(v) if elem.is_int() => Some(v as u64 & elem.mask()),
         Lit::Real(v) if elem.is_float() => eval(Op::FCast, Scalar::F64, elem, &[v.to_bits()]),
         _ => None,
     }
-}
-
-/// Returns for each step the type of its result, and that of its operands, which is
-/// also the type of literals among them. Entries after the last step say nothing.
-///
-/// Conversions name the type of their result, or have that of the root. Returns
-/// `None` if a type stays unknown.
-///
-/// # Panics
-///
-/// If the expression has more than [`STEPS`] steps.
-pub fn infer(
-    expr: &Expr<Op>,
-    root: Option<Ty>,
-    var: impl Fn(u8) -> Ty,
-) -> Option<[(Ty, Ty); STEPS]> {
-    let count = expr.steps.len();
-    let mut args = [None; STEPS];
-
-    // The type of the result of a step, from that of its operands.
-    let result = |k: usize, arg: Option<Ty>| {
-        let step = &expr.steps[k];
-
-        if step.op.has(Class::CMP) {
-            return arg.map(|ty| ty.with(Scalar::BOOL));
-        }
-
-        if !step.op.has(Class::CAST) {
-            return arg;
-        }
-
-        match step.ty {
-            Some(v) => arg.map(|ty| ty.with(var(v).elem())),
-            None => root.filter(|_| k + 1 == count),
-        }
-    };
-
-    // First, types go up from the variables.
-    for (k, step) in expr.steps.iter().enumerate() {
-        let known = |src: &Src| match *src {
-            Src::Var(v) => Some(var(v)),
-            Src::Step(s) => result(s as usize, args[s as usize]),
-            Src::Lit(_) | Src::Bits(_) => None,
-        };
-
-        // A width says its type if nothing else does.
-        let width = |src: &Src| match *src {
-            Src::Bits(v) => Some(var(v)),
-            _ => None,
-        };
-
-        // The condition of a choice has another type than the choices.
-        let skip = usize::from(step.op == Op::Select);
-        let below = step.args()[skip..].iter().find_map(known);
-
-        // Only the last step gives the root, and not all have its type.
-        let like_root = !step.op.has(Class::CMP) && !step.op.has(Class::CAST);
-        let above = root.filter(|_| like_root && k + 1 == count);
-
-        args[k] = below
-            .or_else(|| step.args().iter().find_map(width))
-            .or(above);
-    }
-
-    // Then they go down, as an operation on literals alone learns its type from its
-    // user.
-    for (k, step) in expr.steps.iter().enumerate().rev() {
-        let ty = args[k]?;
-
-        for src in step.args() {
-            if let Src::Step(s) = *src {
-                args[s as usize].get_or_insert(ty);
-            }
-        }
-    }
-
-    let mut out = [(Ty::VOID, Ty::VOID); STEPS];
-
-    for (k, slot) in out.iter_mut().enumerate().take(count) {
-        *slot = (result(k, args[k])?, args[k]?);
-    }
-
-    Some(out)
 }

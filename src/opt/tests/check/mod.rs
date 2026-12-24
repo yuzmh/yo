@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use yo_opt::lang::infer;
-use yo_rule::{Expr, Guard, Lit, Pat, Rule, Src};
-use yo_yl::{Class, Flags, Op, Scalar, Ty, eval, f64_to_f16};
+use yo_opt::lang::{View, literal};
+use yo_rule::{Call, Expr, Guard, Kind as VarKind, Lit, Plan, Rule, Src, Type};
+use yo_yl::{Class, Flags, Op, Scalar, eval};
 
 /// What a type can be.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,11 +24,11 @@ pub struct Types {
     parent: Vec<usize>,
     kind: Vec<Option<Kind>>,
 
-    /// The class of each variable, with `root` among them.
-    pub vars: BTreeMap<&'static str, usize>,
+    /// The class of each variable.
+    vars: Vec<usize>,
 
-    /// The class of the operands and result of each node, in preorder.
-    nodes: Vec<(usize, usize)>,
+    /// The class of the operands and result of each step of the pattern.
+    steps: Vec<(usize, usize)>,
 
     /// Classes where the first is narrower than the second.
     pub narrower: Vec<(usize, usize)>,
@@ -39,8 +39,22 @@ impl Types {
     pub fn new(rule: &Rule<Op>) -> Self {
         let mut out = Self::default();
 
-        let root = out.visit(&rule.from);
-        out.vars.insert("root", root);
+        for _ in rule.vars {
+            let c = out.fresh(None);
+            out.vars.push(c);
+        }
+
+        for step in rule.from.steps {
+            let classes: Vec<usize> = step.args.iter().map(|&a| out.source(a)).collect();
+            let classes = out.step(step.op, &classes);
+            out.steps.push(classes);
+        }
+
+        for (k, var) in rule.vars.iter().enumerate() {
+            if let VarKind::Step(s) = var.kind {
+                out.join(out.steps[s as usize].1, out.vars[k]);
+            }
+        }
 
         out
     }
@@ -86,79 +100,65 @@ impl Types {
         self.kind[a] = kind;
     }
 
-    /// Adds the classes of a pattern, and returns that of its result.
-    fn visit(&mut self, pat: &Pat<Op>) -> usize {
-        match *pat {
-            Pat::Var(name) | Pat::Const(name) => {
-                if let Some(&c) = self.vars.get(name) {
-                    return c;
-                }
-
-                let c = self.fresh(None);
-                self.vars.insert(name, c);
-
-                c
-            }
-
-            Pat::Lit(_) | Pat::Bits(_) => self.fresh(None),
-            Pat::Node { op, args, .. } => {
-                let at = self.nodes.len();
-                self.nodes.push((0, 0));
-
-                let classes: Vec<usize> = args.iter().map(|a| self.visit(a)).collect();
-                let inner = if op == Op::Select {
-                    let b = self.fresh(Some(Kind::Bool));
-                    self.join(b, classes[0]);
-                    1
-                } else {
-                    0
-                };
-
-                for &c in &classes[inner + 1..] {
-                    self.join(classes[inner], c);
-                }
-
-                let arg = classes[inner];
-
-                let kind = if op.has(Class::FLOAT) {
-                    Some(Kind::Float)
-                } else if op.has(Class::INT) {
-                    Some(Kind::Int)
-                } else {
-                    None
-                };
-
-                if let Some(kind) = kind.filter(|_| self.kind[self.find(arg)].is_none()) {
-                    let k = self.fresh(Some(kind));
-                    self.join(k, arg);
-                }
-
-                let out = if op.has(Class::CMP) {
-                    self.fresh(Some(Kind::Bool))
-                } else if op.has(Class::CAST) {
-                    let to = match op {
-                        Op::SToF | Op::UToF | Op::FCast => Kind::Float,
-                        _ => Kind::Int,
-                    };
-
-                    let out = self.fresh(Some(to));
-
-                    match op {
-                        Op::Zext | Op::Sext => self.narrower.push((arg, out)),
-                        Op::Trunc => self.narrower.push((out, arg)),
-                        _ => {}
-                    }
-
-                    out
-                } else {
-                    arg
-                };
-
-                self.nodes[at] = (arg, out);
-
-                out
-            }
+    /// Returns the class of an operand.
+    fn source(&mut self, src: Src) -> usize {
+        match src {
+            Src::Var(v) => self.vars[v as usize],
+            Src::Step(k) => self.steps[k as usize].1,
+            Src::Lit(_) | Src::Bits(_) => self.fresh(None),
         }
+    }
+
+    /// Returns the class of the operands of an operation, and that of its result.
+    fn step(&mut self, op: Op, classes: &[usize]) -> (usize, usize) {
+        let mut classes = classes;
+
+        if op == Op::Select {
+            let truth = self.fresh(Some(Kind::Bool));
+            self.join(truth, classes[0]);
+            classes = &classes[1..];
+        }
+
+        let arg = classes[0];
+
+        for &c in &classes[1..] {
+            self.join(arg, c);
+        }
+
+        let kind = if op.has(Class::FLOAT) {
+            Some(Kind::Float)
+        } else if op.has(Class::INT) {
+            Some(Kind::Int)
+        } else {
+            None
+        };
+
+        if let Some(kind) = kind.filter(|_| self.kind[self.find(arg)].is_none()) {
+            let k = self.fresh(Some(kind));
+            self.join(k, arg);
+        }
+
+        if op.has(Class::CMP) {
+            return (arg, self.fresh(Some(Kind::Bool)));
+        }
+
+        if !op.has(Class::CAST) {
+            return (arg, arg);
+        }
+
+        let to = match op {
+            Op::SToF | Op::UToF | Op::FCast => Kind::Float,
+            _ => Kind::Int,
+        };
+        let out = self.fresh(Some(to));
+
+        match op {
+            Op::Zext | Op::Sext => self.narrower.push((arg, out)),
+            Op::Trunc => self.narrower.push((out, arg)),
+            _ => {}
+        }
+
+        (arg, out)
     }
 
     /// Returns the classes that need a type, each once.
@@ -197,10 +197,15 @@ impl Types {
         out.retain(|m| {
             let bits = |c: usize| m[&self.find(c)].bits();
 
+            let size = |s: Src| match s {
+                Src::Bits(v) => bits(self.vars[v as usize]),
+                Src::Lit(Lit::Int(n)) => n as u32,
+                _ => unreachable!("neither a width nor a number"),
+            };
+
             self.narrower.iter().all(|&(a, b)| bits(a) < bits(b))
                 && rule.guards.iter().all(|g| match *g {
-                    Guard::Width(a, rel, b) => rel.holds(bits(self.vars[a]), bits(self.vars[b])),
-                    Guard::Fixed(a, rel, n) => rel.holds(bits(self.vars[a]), n),
+                    Guard::Width(a, rel, b) => rel.holds(size(a), size(b)),
                     Guard::Holds(_) => true,
                 })
         });
@@ -211,126 +216,153 @@ impl Types {
 
 /// A rule with types, ready to run.
 pub struct Typed {
-    /// The variables, with `root` as the last.
-    pub names: Vec<&'static str>,
+    pub rule: &'static Rule<Op>,
 
-    /// The type of each variable.
+    /// The type of each variable, of which the first is the root.
     pub types: Vec<Scalar>,
-    pub root: Scalar,
 
-    /// The types of the operands and result of each node, in preorder.
-    pub nodes: Vec<(Scalar, Scalar)>,
-    pub to: Expr<Op>,
-    pub guards: Vec<Expr<Op>>,
-}
+    /// The types of the operands and result of each step of the pattern.
+    pub steps: Vec<(Scalar, Scalar)>,
 
-/// Returns the bits of a literal.
-pub fn literal(lit: Lit, t: Scalar) -> u64 {
-    match lit {
-        Lit::Int(v) => v as u64 & t.mask(),
-        Lit::Real(v) => match t {
-            Scalar::F16 => u64::from(f64_to_f16(v)),
-            Scalar::F64 => v.to_bits(),
-            _ => u64::from((v as f32).to_bits()),
-        },
-    }
+    /// Flags of integers that every operation of the pattern has that can.
+    pub given: u8,
+
+    pub to: Plan<Op>,
+    pub guards: Vec<Plan<Op>>,
 }
 
 impl Typed {
     /// Gives the chosen types to the classes of a rule.
-    pub fn new(rule: &Rule<Op>, t: &Types, choice: &BTreeMap<usize, Scalar>) -> Self {
-        // `root` is the last name, since it is no input.
-        let mut names: Vec<_> = t.vars.keys().copied().filter(|n| *n != "root").collect();
-        names.push("root");
-
+    pub fn new(rule: &'static Rule<Op>, t: &Types, choice: &BTreeMap<usize, Scalar>) -> Self {
         let ty = |c: usize| choice[&t.find(c)];
+        let plan = |e: &Expr<Op>, like_root| {
+            let plan = Plan::new::<View<'static>>(e, like_root);
+
+            plan.unwrap_or_else(|| panic!("{}: no types", rule.name))
+        };
 
         Self {
-            types: names.iter().map(|n| ty(t.vars[n])).collect(),
-            root: ty(t.vars["root"]),
-            nodes: t.nodes.iter().map(|&(a, b)| (ty(a), ty(b))).collect(),
-            to: Expr::new(&rule.to, &names),
+            rule,
+            types: t.vars.iter().map(|&c| ty(c)).collect(),
+            steps: t.steps.iter().map(|&(a, b)| (ty(a), ty(b))).collect(),
+            given: 0,
+            to: plan(&rule.to, true),
             guards: (rule.guards.iter())
                 .filter_map(|g| match g {
-                    Guard::Holds(p) => Some(Expr::new(p, &names)),
-                    _ => None,
+                    Guard::Holds(e) => Some(plan(e, false)),
+                    Guard::Width(..) => None,
                 })
                 .collect(),
-            names,
         }
     }
 
-    /// Returns the number of inputs.
-    pub fn inputs(&self) -> usize {
-        self.names.len() - 1
+    /// Returns the variables that the pattern does not compute.
+    pub fn inputs(&self) -> Vec<usize> {
+        let vars = self.rule.vars.iter().enumerate();
+        let free = vars.filter(|(_, v)| !matches!(v.kind, VarKind::Step(_)));
+
+        free.map(|(k, _)| k).collect()
     }
 
-    /// Evaluates the pattern, or returns `None` for poison.
-    pub fn from(&self, pat: &Pat<Op>, vals: &[u64]) -> Option<u64> {
-        self.tree(pat, vals, &mut 0, self.root)
+    /// Returns the type that a type of a plan stands for.
+    pub fn ty(&self, ty: Type) -> Scalar {
+        match ty {
+            Type::Of(v) => self.types[v as usize],
+            Type::Truth => Scalar::BOOL,
+        }
     }
 
-    fn tree(&self, pat: &Pat<Op>, vals: &[u64], at: &mut usize, t: Scalar) -> Option<u64> {
-        match *pat {
-            Pat::Var(n) | Pat::Const(n) => {
-                Some(vals[self.names.iter().position(|m| *m == n).unwrap()])
-            }
+    /// Returns the type of operand `k` of a step whose operands have type `arg`.
+    pub fn arg(op: Op, k: usize, arg: Scalar) -> Scalar {
+        if op == Op::Select && k == 0 {
+            Scalar::BOOL
+        } else {
+            arg
+        }
+    }
 
-            Pat::Lit(lit) => Some(literal(lit, t)),
-            Pat::Bits(_) => unreachable!("widths are no patterns"),
-            Pat::Node {
-                op, flags, args, ..
-            } => {
-                let (from, to) = self.nodes[*at];
-                *at += 1;
+    /// Returns every choice of [`given`](Self::given) that makes a difference.
+    pub fn givens(&self) -> Vec<u8> {
+        let keep = self.to.calls.iter().fold(0, |all, c| all | c.keep);
 
-                let mut out = [None; 3];
+        (0..4).filter(|g| g & !keep == 0).collect()
+    }
 
-                for (k, a) in args.iter().enumerate() {
-                    let t = if op == Op::Select && k == 0 {
-                        Scalar::BOOL
-                    } else {
-                        from
-                    };
+    /// Returns the flags of an operation of the pattern.
+    pub fn needs(&self, op: Op, flags: u8) -> u8 {
+        flags | if may_wrap(op) { self.given } else { 0 }
+    }
 
-                    out[k] = self.tree(a, vals, at, t);
-                }
+    /// Returns the flags of an operation of the result. What the pattern asks for
+    /// counts as given.
+    pub fn gets(&self, call: &Call<Op>) -> u8 {
+        let steps = self.rule.from.steps.iter();
+        let own = steps.filter(|s| may_wrap(s.op));
+        let all = own.fold(!0, |all, s| all & (s.flags | self.given));
 
-                step(op, flags, from, to, &out[..args.len()])
+        call.flags | call.keep & all
+    }
+
+    /// Evaluates the pattern, and sets the variables that it computes. Returns `None`
+    /// for poison.
+    pub fn from(&self, vals: &mut [u64]) -> Option<u64> {
+        let mut steps: Vec<Option<u64>> = Vec::new();
+
+        for (s, &(from, to)) in self.rule.from.steps.iter().zip(&self.steps) {
+            let args = s.args.iter().enumerate();
+            let args: Vec<_> = args
+                .map(|(k, &a)| self.source(a, Self::arg(s.op, k, from), vals, &steps))
+                .collect();
+
+            steps.push(step(s.op, self.needs(s.op, s.flags), from, to, &args));
+        }
+
+        for (slot, var) in vals.iter_mut().zip(self.rule.vars) {
+            if let VarKind::Step(k) = var.kind {
+                *slot = steps[k as usize]?;
             }
         }
+
+        Some(vals[0])
     }
 
     /// Evaluates a result or guard.
-    pub fn expr(&self, expr: &Expr<Op>, vals: &[u64], root: Option<Scalar>) -> Option<u64> {
-        let var = |k: u8| Ty::scalar(self.types[k as usize]);
-        let types = infer(expr, root.map(Ty::scalar), var)
-            .unwrap_or_else(|| panic!("no types for {:?} {expr:?}", self.names));
-
+    pub fn eval(&self, plan: &Plan<Op>, vals: &[u64]) -> Option<u64> {
         let mut steps: Vec<Option<u64>> = Vec::new();
 
-        let source = |src: Src, t: Scalar, steps: &[Option<u64>]| match src {
-            Src::Var(k) => Some(vals[k as usize]),
-            Src::Step(k) => steps[k as usize],
-            Src::Lit(lit) => Some(literal(lit, t)),
-            Src::Bits(k) => Some(u64::from(self.types[k as usize].bits()) & t.mask()),
-        };
+        for c in &plan.calls {
+            let (from, to) = (self.ty(c.arg), self.ty(c.ty));
 
-        for (s, (ty, arg)) in expr.steps.iter().zip(&types) {
-            let mut args = [None; 3];
+            let args = c.args().iter().enumerate();
+            let args: Vec<_> = args
+                .map(|(k, &a)| self.source(a, Self::arg(c.op, k, from), vals, &steps))
+                .collect();
 
-            for (slot, &a) in args.iter_mut().zip(s.args()) {
-                *slot = source(a, arg.elem(), &steps);
-            }
-
-            let n = s.args().len();
-            let v = step(s.op, s.flags, arg.elem(), ty.elem(), &args[..n]);
-
-            steps.push(v);
+            steps.push(step(c.op, self.gets(c), from, to, &args));
         }
 
-        source(expr.root, root.unwrap_or(Scalar::BOOL), &steps)
+        self.source(plan.root, self.types[0], vals, &steps)
     }
+
+    /// Returns whether every guard is true.
+    pub fn applies(&self, vals: &[u64]) -> bool {
+        self.guards.iter().all(|g| self.eval(g, vals) == Some(1))
+    }
+
+    /// Returns the value of an operand of type `ty`.
+    fn source(&self, src: Src, ty: Scalar, vals: &[u64], steps: &[Option<u64>]) -> Option<u64> {
+        match src {
+            Src::Var(v) => Some(vals[v as usize]),
+            Src::Step(k) => steps[k as usize],
+            Src::Lit(lit) => Some(literal(lit, ty).expect("the literal fits its type")),
+            Src::Bits(v) => Some(u64::from(self.types[v as usize].bits()) & ty.mask()),
+        }
+    }
+}
+
+/// Returns whether an operation can promise not to wrap.
+pub fn may_wrap(op: Op) -> bool {
+    matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Shl)
 }
 
 /// Evaluates one operation, where flags of integers may give poison.

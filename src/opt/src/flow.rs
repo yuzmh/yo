@@ -43,7 +43,7 @@ impl Rewriter<'_> {
 
                 _ => {
                     let inst = self.copy(v);
-                    let new = self.emit(inst, 0);
+                    let new = self.emit_unless(self.is_calm(v), inst, 0);
                     self.set(v, new);
                 }
             }
@@ -73,7 +73,12 @@ impl Rewriter<'_> {
     fn enter(&mut self, is_loop: bool, params: &[Ty]) -> Blk {
         let at = self.dst.add_block(params);
         self.sync();
-        self.frames.push(Frame::new(at, is_loop));
+
+        let is_old = self.frames[self.depth()].is_old;
+        self.frames.push(Frame {
+            is_old,
+            ..Frame::new(at, is_loop)
+        });
 
         let depth = self.depth() as u16;
 
@@ -210,6 +215,7 @@ impl Rewriter<'_> {
         let last = hi.smax.saturating_sub(1).max(lo.smin);
         let range = Fact::srange(lo.elem, lo.smin, last);
         self.facts[counter] = self.facts[counter].meet(&range);
+        self.compare(params[0], self.map[params[0].idx()]);
 
         let ends = self.block(old);
         let ends: Vec<Val> = keep.iter().map(|&k| ends[k]).collect();
@@ -426,6 +432,9 @@ impl Rewriter<'_> {
     pub(crate) fn assume(&mut self, cond: Val, truth: bool) {
         let mut facts = refine(&self.dst, cond, truth, |v| self.facts[v.idx()]);
         facts.push((cond, Fact::truth(Some(truth))));
+
+        let is_old = self.is_same(cond);
+        self.frames.last_mut().expect("a block is open").is_old &= is_old;
 
         for (v, fact) in facts {
             if self.dst.inst(v).op == Op::Const {

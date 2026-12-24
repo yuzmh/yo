@@ -1,5 +1,4 @@
 //! Transformations and lowering of Yolang.
-#![recursion_limit = "256"]
 
 mod bit;
 mod cast;
