@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::compile::lock;
+use crate::jit::lock;
 
 /// How long a worker looks for work before it sleeps. Waking it takes about as long, so
 /// at worst this doubles the time.

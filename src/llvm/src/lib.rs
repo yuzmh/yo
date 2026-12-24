@@ -21,6 +21,7 @@
 //! ```
 
 mod body;
+mod mem;
 mod module;
 
 pub use module::{ENTRY, Entry, VERSION, scratch, translate};

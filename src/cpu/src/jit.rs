@@ -10,7 +10,7 @@ use std::{
 
 use llvr::{
     Buffer, CodeGenLevel, Context, FileType, LLJIT, MachineOpts, PassOpts, Pipeline, RelocModel,
-    Target, TargetMachine, Verify,
+    Target, TargetMachine, Verify, orc::Generator,
 };
 use yo_device::{Code, Error, Result};
 use yo_llvm::{ENTRY, Entry, scratch, translate};
@@ -113,18 +113,11 @@ impl Compiler {
     /// Loads an object file into a library of its own, since all have the same symbol.
     fn link(self: &Arc<Self>, f: &Func, object: &[u8]) -> Result<Kernel> {
         let spare = lock(&self.spare).pop();
-        let (name, lib) = match spare {
-            Some(name) => {
-                let lib = self.jit.dylib(&name);
-                (name, lib.ok_or_else(|| Error::new("a library is lost"))?)
-            }
-
-            None => {
-                let name = format!("yo{}", self.libs.fetch_add(1, Ordering::Relaxed));
-                let lib = self.jit.add_dylib(&name).map_err(failed)?;
-                (name, lib)
-            }
+        let name = match spare {
+            Some(name) => name,
+            None => self.library().map_err(failed)?,
         };
+        let lib = (self.jit.dylib(&name)).ok_or_else(|| Error::new("a library is lost"))?;
 
         let found = lib
             .add_object(Buffer::new(object, "kernel"))
@@ -150,6 +143,15 @@ impl Compiler {
             lib: name,
             compiler: self.clone(),
         })
+    }
+
+    /// Creates a library that finds functions such as `memset` and `pow` in this process.
+    fn library(&self) -> llvr::Result<String> {
+        let name = format!("yo{}", self.libs.fetch_add(1, Ordering::Relaxed));
+        let lib = self.jit.add_bare_dylib(&name)?;
+        lib.attach(Generator::process(&self.jit, |_| true)?);
+
+        Ok(name)
     }
 
     /// Frees the code in a library, and keeps the library for another kernel.

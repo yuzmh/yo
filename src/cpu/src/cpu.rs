@@ -18,7 +18,7 @@ use yo_yl::{Func, ParamKind};
 
 use crate::{
     cache::Cache,
-    compile::{Compiler, Kernel, failed, lock},
+    jit::{Compiler, Kernel, failed, lock},
     pool::Pool,
 };
 

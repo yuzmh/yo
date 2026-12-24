@@ -29,8 +29,8 @@
 //! ```
 
 mod cache;
-mod compile;
-mod device;
+mod cpu;
+mod jit;
 mod pool;
 
-pub use device::Cpu;
+pub use cpu::Cpu;
