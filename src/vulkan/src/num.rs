@@ -727,6 +727,7 @@ impl Emitter<'_> {
 impl Emitter<'_> {
     fn float_op(&mut self, op: Op, flags: Flags, elem: Scalar, args: &[Id]) -> Id {
         let ty = self.ty(elem);
+        let caps = &self.target.caps;
 
         let native = match op {
             Op::FAdd => return self.arithmetic(Spv::FAdd, flags, elem, args),
@@ -745,6 +746,15 @@ impl Emitter<'_> {
 
             Op::Exp | Op::Exp2 | Op::Log | Op::Log2 | Op::Sin | Op::Cos | Op::Tanh | Op::Pow => {
                 return self.function(op, elem, args);
+            }
+
+            // The device may round the product, unless a wider type holds it.
+            Op::Fma if elem == Scalar::F16 && !flags.has(Flags::CONTRACT) && caps.f64 => {
+                let args = [0, 1, 2].map(|k| self.convert(elem, Scalar::F64, args[k]));
+                let double = self.ty(Scalar::F64);
+                let out = self.m.glsl(Glsl::Fma, double, &args);
+
+                return self.float_cast(Scalar::F64, elem, out);
             }
 
             Op::Fma => Glsl::Fma,

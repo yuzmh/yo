@@ -3,7 +3,7 @@
 mod check;
 
 use check::{Typed, Types, is_real};
-use yo_opt::CATALOGS;
+use yo_opt::{CATALOGS, DIVISIONS};
 use yo_rule::{Kind, Rule, Src};
 use yo_yl::{Class, Flags, Op, Scalar, eval, f64_to_f16};
 
@@ -68,10 +68,13 @@ fn run(t: &Typed) -> Result<u64, String> {
 
 #[test]
 fn integer_rules_hold_for_all_small_numbers() {
+    let (name, rules) = DIVISIONS;
+    let lowering = rules.iter().map(|r| (name, r));
+
     let mut bad = Vec::new();
     let mut count = 0;
 
-    for (catalog, rule) in all() {
+    for (catalog, rule) in all().chain(lowering) {
         let types = Types::new(rule);
         if is_real(&types) {
             continue;

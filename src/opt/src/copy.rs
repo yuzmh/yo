@@ -5,6 +5,8 @@
 
 use yo_yl::{Blk, Builder, Class, Func, Op, Ty, Val};
 
+use crate::unroll::join;
+
 /// Copies a kernel while a pass replaces instructions.
 pub(crate) struct Copier<'f> {
     /// The kernel that is copied.
@@ -13,6 +15,9 @@ pub(crate) struct Copier<'f> {
     /// The copy so far.
     pub b: Builder,
 
+    /// Loops that [`join`] copies instead.
+    pub joined: Vec<Val>,
+
     /// The new name of each value that has a copy.
     map: Vec<Val>,
 
@@ -20,9 +25,9 @@ pub(crate) struct Copier<'f> {
     args: Vec<Val>,
 }
 
-/// Decides about each instruction that is no loop or condition. Returns the value
-/// that takes its place, or `None` to copy it. An instruction without a result is
-/// dropped with [`Val::NONE`].
+/// Decides about each instruction. Returns the value that takes its place, or `None` to
+/// copy it. An instruction without a result is dropped with [`Val::NONE`]. A loop or
+/// condition is, too, after its results got their names with [`Copier::set`].
 pub(crate) type Replace<'a> = &'a mut dyn FnMut(&mut Copier<'_>, Val) -> Option<Val>;
 
 /// Copies a kernel.
@@ -45,6 +50,7 @@ impl<'f> Copier<'f> {
         Self {
             src: f,
             b: Builder::on(f.like(), Blk::ENTRY),
+            joined: Vec::new(),
             map,
             args: Vec::new(),
         }
@@ -56,6 +62,11 @@ impl<'f> Copier<'f> {
             Some(bits) => self.b.bits(self.src.ty(v), bits),
             None => self.map[v.idx()],
         }
+    }
+
+    /// Names the copy of a value.
+    pub fn set(&mut self, old: Val, new: Val) {
+        self.map[old.idx()] = new;
     }
 
     /// Returns the new names of the operands of an instruction.
@@ -89,7 +100,10 @@ impl<'f> Copier<'f> {
             let op = src.inst(v).op;
 
             if op.has(Class::FLOW) && op != Op::Yield {
-                self.flow(v, replace);
+                if replace(self, v).is_none() {
+                    self.flow(v, replace);
+                }
+
                 continue;
             }
 
@@ -115,6 +129,11 @@ impl<'f> Copier<'f> {
 
     /// Copies a loop or condition with its blocks.
     fn flow(&mut self, v: Val, replace: Replace<'_>) {
+        if self.joined.contains(&v) {
+            join(self, v);
+            return;
+        }
+
         let src = self.src;
         let inst = src.inst(v);
 

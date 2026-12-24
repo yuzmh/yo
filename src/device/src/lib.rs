@@ -4,11 +4,12 @@
 //! runs kernels that were lowered for these capabilities.
 //!
 //! A kernel gets one word for each parameter: the address of a buffer, or the bits
-//! of a number, widened with zeros.
+//! of a number, widened with zeros. This holds for kernels that Yo compiles, and for
+//! those that somebody wrote by hand as a [`Source`].
 
 use std::{any::Any, fmt};
 
-use yo_yl::Func;
+use yo_yl::{Func, Param};
 
 /// What kind of device runs a kernel.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -107,6 +108,41 @@ pub trait Code: Any + Send + Sync {
     fn bytes(&self) -> usize;
 }
 
+/// The language of a [`Source`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Lang {
+    /// A module of SPIR-V in words of the host.
+    Spirv,
+
+    /// Text for `dxc`, or for `glslc` if that is missing.
+    Hlsl,
+
+    /// Text for `glslc`.
+    Glsl,
+}
+
+/// A kernel that somebody wrote by hand.
+///
+/// The device documents how the code gets its arguments, and what it must not do.
+#[derive(Clone, Copy, Debug)]
+pub struct Source<'a> {
+    /// The name in messages.
+    pub name: &'a str,
+
+    /// The language of the code.
+    pub lang: Lang,
+
+    /// The code.
+    pub code: &'a [u8],
+
+    /// What a launch takes. The access of a pointer tells which launches have to wait
+    /// for each other, so it must not claim less than the code does.
+    pub params: &'a [Param],
+
+    /// The subgroup size that the code relies on, or 0.
+    pub subgroup: u32,
+}
+
 /// A device that runs kernels.
 ///
 /// Launches may return before the kernel ends. They take effect in order, and
@@ -129,6 +165,15 @@ pub trait Device: Send + Sync {
 
     /// Compiles a lowered kernel.
     fn compile(&self, func: &Func) -> Result<Box<dyn Code>>;
+
+    /// Makes a kernel from code that somebody wrote by hand.
+    fn load(&self, source: &Source<'_>) -> Result<Box<dyn Code>> {
+        let (name, lang, device) = (source.name, source.lang, &self.caps().name);
+
+        Err(Error::new(format!(
+            "{name}: unsupported: {lang:?} on {device}"
+        )))
+    }
 
     /// Runs a kernel for every point of a grid.
     ///

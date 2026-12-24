@@ -18,7 +18,9 @@ use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val, eval};
 
 use crate::{
     lang::{View, literal},
-    logic, rules, sum,
+    logic,
+    mem::Memory,
+    rules, sum,
 };
 
 /// How far below a value the search for a cheaper sum or logic looks.
@@ -150,6 +152,7 @@ fn sweep(f: &Func, matcher: &Matcher<Op>, stats: &mut Stats, past: Past) -> (Fun
         numbers: FxHashMap::default(),
         epochs: FxHashMap::default(),
         epoch: 0,
+        memory: Memory::new(f),
         frames: vec![Frame::new(Blk::ENTRY, false)],
         fuel: 64 * f.len() as u32 + 4096,
         matcher,
@@ -258,6 +261,9 @@ pub(crate) struct Rewriter<'a> {
 
     /// The last state that was given out.
     pub(crate) epoch: u32,
+
+    /// What else is known about memory.
+    pub(crate) memory: Memory,
 
     /// The open blocks, from the outermost to the current one.
     pub(crate) frames: Vec<Frame>,
@@ -654,6 +660,7 @@ impl Rewriter<'_> {
         match ty {
             Type::Of(k) => self.dst.ty(found.vars()[k as usize]).elem(),
             Type::Truth => Scalar::BOOL,
+            Type::Is(code) => Scalar::from_code(code),
         }
     }
 

@@ -183,12 +183,13 @@ impl<'m> Body<'m, '_> {
             ty = self.ctx.i8();
         }
 
-        // Negative elements do not exist.
-        let flags = if always {
-            GepFlags::INBOUNDS | GepFlags::NUW
-        } else {
-            GepFlags::NONE
+        // A pointer into a buffer has elements on both sides.
+        let flags = match (always, fact.smin >= 0) {
+            (true, true) => GepFlags::INBOUNDS | GepFlags::NUW,
+            (true, false) => GepFlags::INBOUNDS,
+            _ => GepFlags::NONE,
         };
+
         let ptr = b.gep(ty, cells.ptr, &[at], flags, "");
         let align = (cells.bits << fact.trailing().min(16)) / 8;
 

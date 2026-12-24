@@ -5,7 +5,7 @@
 //! whether all elements are inside, and runs a copy without masks if they are.
 
 use yo_ana::strides;
-use yo_yl::{Blk, Class, Func, Op, Val};
+use yo_yl::{Blk, Class, Func, MAX_RANK, Op, Val};
 
 use crate::copy::Copier;
 
@@ -105,8 +105,10 @@ fn bounds(f: &Func, mask: Val, out: &mut Vec<Check>) -> bool {
 
         Op::Ult | Op::Slt => {
             let check = (args[0], args[1]);
-            let grows = strides(f, check.0).is_some_and(|s| s.iter().all(|&s| s >= 0));
-            let flat = strides(f, check.1).is_some_and(|s| s.iter().all(|&s| s == 0));
+            let grows = strides(f, check.0)
+                .iter()
+                .all(|s| s.is_some_and(|s| s >= 0));
+            let flat = strides(f, check.1) == [Some(0); MAX_RANK];
 
             if grows && flat && !out.contains(&check) {
                 out.push(check);
@@ -123,7 +125,7 @@ fn bounds(f: &Func, mask: Val, out: &mut Vec<Check>) -> bool {
 fn inside(c: &mut Copier<'_>, (index, extent): Check) -> Val {
     let src = c.src;
     let dims = src.shape(src.ty(index)).dims();
-    let steps = strides(src, index).expect("checked before");
+    let steps = strides(src, index).map(|s| s.expect("checked before"));
     let reach = dims.iter().zip(steps).map(|(&d, s)| i64::from(d - 1) * s);
 
     let first = c.first(index);

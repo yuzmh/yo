@@ -11,7 +11,7 @@ use std::{
 use yo_device::{Code, Device, Mem};
 use yo_opt::{Level, optimize};
 use yo_vulkan::{Kernel, Vulkan, devices};
-use yo_yl::{Arg, Func, Machine, verify};
+use yo_yl::{Arg, Func, Machine, Scalar, verify};
 
 /// Returns the place of the device for tests, or `None` if there is none.
 ///
@@ -40,6 +40,39 @@ pub fn device() -> Option<&'static Vulkan> {
     });
 
     DEVICE.as_ref()
+}
+
+/// How kernels are compiled for a comparison.
+pub const LEVELS: [Level; 2] = [Level::None, Level::Full];
+
+/// Whether the groups of the device are too small for the tiles of a kernel. Subgroups of
+/// 32 threads hold all tiles of these tests.
+#[allow(dead_code, reason = "not every test file uses it")]
+pub fn is_too_large(device: &Vulkan, f: &Func) -> bool {
+    let caps = device.caps();
+    let lacks = |e: yo_device::Error| e.0.contains("too large for a group");
+
+    caps.subgroups.1 < 32
+        && LEVELS
+            .iter()
+            .any(|&l| optimize(f, caps, l).is_err_and(lacks))
+}
+
+/// Returns a number with zero in place of one below the normal range, as devices compute
+/// that do not keep those.
+#[allow(dead_code, reason = "not every test file uses it")]
+pub fn flushed(elem: Scalar, bits: u64) -> u64 {
+    let digits = match elem {
+        Scalar::F16 => 10,
+        Scalar::F32 => 23,
+        Scalar::F64 => 52,
+        _ => return bits,
+    };
+
+    let sign = 1 << (elem.bits() - 1);
+    let is_small = bits & (sign - 1) < 1 << digits;
+
+    if is_small { bits & sign } else { bits }
 }
 
 /// Compiles a kernel, and lets the validator of Khronos check the module.
@@ -130,7 +163,7 @@ pub fn interpret(f: &Func, grid: [u32; 3], mem: &[Vec<u8>], rest: &[u64]) -> Vec
 pub fn compare(device: &Vulkan, f: &Func, grid: [u32; 3], mem: &[Vec<u8>], rest: &[u64]) {
     let want = interpret(f, grid, mem, rest);
 
-    for level in [Level::None, Level::Full] {
+    for level in LEVELS {
         let (g, _) = optimize(f, device.caps(), level).unwrap_or_else(|e| panic!("{e}\n{f}"));
         verify(&g).unwrap_or_else(|e| panic!("{e}\n{f}\n{g}"));
 

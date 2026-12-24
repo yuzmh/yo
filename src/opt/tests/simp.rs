@@ -5,7 +5,8 @@ mod rand;
 use rand::{Rng, random};
 use yo_opt::simp;
 use yo_yl::{
-    Access, Arg, Blk, Builder, Flags, Func, Machine, Op, Param, Scalar, Trap, Ty, Val, verify,
+    Access, Arg, Blk, Builder, Class, Flags, Func, Machine, Op, Param, Scalar, Trap, Ty, Val,
+    verify,
 };
 
 /// Runs a kernel on numbers that depend on the seed, and returns the memory.
@@ -219,4 +220,56 @@ fn conditions_teach_their_arms() {
 
     let (f, _) = simp(&b.finish());
     assert!(!f.to_string().contains("and"), "{f}");
+}
+
+#[test]
+fn control_flow_without_a_purpose_goes() {
+    let mut b = Builder::new("f");
+    let p = b.param(Param::ptr("p", Scalar::I32, Access::ReadWrite));
+    let n = b.param(Param::scalar("n", Scalar::I32));
+    let c = b.param(Param::scalar("c", Scalar::BOOL));
+    let [zero, one, five] = [0, 1, 5].map(|v| b.int(Ty::I32, v));
+
+    // Only one of the sums has a user.
+    let out = b.for_loop([zero, n, one], &[zero, one], Flags::NONE, |b, i, s| {
+        vec![b.binary(Op::Add, s[0], i), b.binary(Op::Mul, s[1], i)]
+    });
+    b.store(p, zero, out[0]);
+
+    // Nothing needs this loop, and this one runs once.
+    b.for_loop([zero, n, one], &[zero], Flags::NONE, |b, i, s| {
+        vec![b.binary(Op::Xor, s[0], i)]
+    });
+    b.for_loop([zero, one, one], &[], Flags::NONE, |b, i, _| {
+        b.store(p, one, i);
+        vec![]
+    });
+
+    // One result is equal in both arms, and nothing needs the other one.
+    let out = b.branch(
+        c,
+        |b| {
+            b.store(p, five, n);
+            vec![n, zero]
+        },
+        |_| vec![n, one],
+    );
+    let two = b.int(Ty::I32, 2);
+    b.store(p, two, out[0]);
+
+    // Empty arms.
+    b.branch(c, |_| vec![], |_| vec![]);
+
+    let (f, _) = simp(&b.finish());
+    verify(&f).unwrap();
+
+    let mut flow = Vec::new();
+
+    f.walk(Blk::ENTRY, &mut |v| {
+        if f.inst(v).op.has(Class::FLOW) && f.inst(v).op != Op::Yield {
+            flow.push((f.inst(v).op, f.results(v).len()));
+        }
+    });
+
+    assert_eq!(flow, [(Op::Loop, 1), (Op::If, 0)], "{f}");
 }
