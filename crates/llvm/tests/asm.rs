@@ -6,10 +6,12 @@ use llvr::{
 use yo_llvm::translate;
 use yo_yl::{Access, Builder, Flags, Op, Param, Scalar, Ty, Val, word};
 
-/// Processors with AVX2, with products of bytes, and with vectors of 512 bits.
+/// Processors with AVX2, with products of bytes, and with vectors of 512 bits. The last
+/// also compresses bytes.
 const ZEN: (&str, &str) = ("znver3", "+ssse3,+avx2");
 const LAKE: (&str, &str) = ("alderlake", "+ssse3,+avx2,+avxvnni");
 const WIDE: (&str, &str) = ("skylake-avx512", "+ssse3,+avx2,+avx512f,+avx512vl");
+const LATE: (&str, &str) = ("znver5", "+ssse3,+avx2,+avx512f,+avx512vl,+avx512vbmi2");
 
 /// Returns the code of a kernel that reads vectors of a type from three buffers, and
 /// writes what `body` makes of them.
@@ -162,4 +164,31 @@ fn moves_of_lanes() {
     let text = asm(ZEN, words, compress);
     expect(&text, &[("vperm", 1), ("vpextr", 0)]);
     expect(&asm(WIDE, words, compress), &[("vpcompressd", 1)]);
+}
+
+/// LLVM 23 crashes with some of these moves for vectors of 512 bits, and uses stores that
+/// need an aligned place for others. No processor of that kind is needed to see it.
+#[test]
+fn moves_of_lanes_in_wide_registers() {
+    let types = [8, 16, 32, 64].map(Scalar::int);
+
+    for elem in types {
+        for lanes in [2, 3, 8, 11, 16, 64] {
+            let ty = Ty::vector(elem, lanes);
+
+            for cpu in [WIDE, LATE] {
+                let text = asm(cpu, ty, |b, [x, y, _]| {
+                    let zero = b.bits(b.ty(y), 0);
+                    let mask = b.binary(Op::Slt, y, zero);
+                    b.compress(x, mask)
+                });
+
+                // A place that depends on a count has an index register.
+                let wrong = (text.lines())
+                    .filter(|l| l.contains("vmovdqa") || l.contains("vmovap"))
+                    .any(|l| l.contains("mm") && l.contains("(%rsp,%"));
+                assert!(!wrong, "{ty:?} on {}:\n{text}", cpu.0);
+            }
+        }
+    }
 }

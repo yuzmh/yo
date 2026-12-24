@@ -20,7 +20,7 @@ const TABLE: &str = "yo.compress";
 /// The most bits of a vector in one register, for those that look up lanes.
 const REGISTER: u32 = 256;
 
-/// The same for the vectors of ARM.
+/// The bits of a register of ARM, whose instruction takes up to four of them as a table.
 const NEON: u32 = 128;
 
 /// Bits.
@@ -283,6 +283,11 @@ impl<'m> Body<'m, '_> {
         }
     }
 
+    /// Returns the width that lanes of a width are moved with, of whole bytes.
+    fn whole(&self, width: u32) -> u32 {
+        width.next_power_of_two().max(8)
+    }
+
     /// Returns the lanes of a table that an index names.
     pub(crate) fn lookup(&self, table: Value<'m>, index: Value<'m>) -> Result<Value<'m>> {
         let b = &self.b;
@@ -300,20 +305,22 @@ impl<'m> Body<'m, '_> {
         let lanes = table.ty().len() as u32;
         let elem = table.ty().scalar();
 
-        if elem.is_int() && elem.bits() < 8 {
-            let wide = self.ctx.i8().vector(lanes);
+        let width = self.width(elem);
+
+        if width != self.whole(width) {
+            let wide = self.ctx.int(self.whole(width)).vector(lanes);
             let out = self.lookup(b.zext(table, wide, ""), index)?;
 
             return Ok(b.trunc(out, self.like(index.ty(), elem), ""));
         }
 
-        let bytes = self.has("+neon") && self.width(elem) == 8;
+        let neon = self.has("+neon");
         let size = lanes.next_power_of_two();
         let own = index.ty().scalar().bits();
-        let most = if bytes { NEON } else { REGISTER };
+        let most = if neon { 4 * NEON } else { REGISTER };
 
         // Halves of a table that no register holds are looked up on their own.
-        if size * self.width(elem) > most && size > 2 {
+        if size * width > most && size > 2 {
             let half = size / 2;
             let low = self.part(table, 0, half);
 
@@ -330,7 +337,7 @@ impl<'m> Body<'m, '_> {
             return Ok(b.select(far, high, low, ""));
         }
 
-        if bytes {
+        if neon {
             return self.lookup_bytes(table, index);
         }
 
@@ -338,8 +345,7 @@ impl<'m> Body<'m, '_> {
         // with others on processors with AVX-512.
         let table = self.part(table, 0, size);
         let count = index.ty().len() as u32;
-        let bits = self.width(elem).next_power_of_two();
-        let shape = self.ctx.int(bits).vector(size);
+        let shape = self.ctx.int(width).vector(size);
 
         let parts: Vec<Value> = (0..count.div_ceil(size))
             .map(|k| {
@@ -375,54 +381,80 @@ impl<'m> Body<'m, '_> {
         }
     }
 
-    /// Returns the bytes of a table of at most 16 that an index names, on ARM.
+    /// Returns the lanes of a table in at most four registers that an index names, on ARM.
     ///
-    /// LLVM 23 turns the plain code for it into reads and writes of wrong places.
+    /// Its instruction moves bytes, so lanes of every width become bytes. LLVM 23 makes
+    /// code that reads and writes wrong places of the plain form, or goes through memory.
     fn lookup_bytes(&self, table: Value<'m>, index: Value<'m>) -> Result<Value<'m>> {
+        let b = &self.b;
         let i8 = self.ctx.i8();
+        let elem = table.ty().scalar();
         let count = index.ty().len() as u32;
+        let bytes = self.width(elem) / 8;
 
-        let small = i8.vector(count);
-        let index = self.resize_index(index, small);
-
-        let table = self.part(table, 0, NEON / 8);
-        let lanes = if count <= 8 { 8 } else { 16 };
-        let parts: Result<Vec<Value>> = (0..count.div_ceil(lanes))
+        // The table has one, two or four registers.
+        let step = NEON / 8 / bytes;
+        let regs = (table.ty().len() as u32).next_power_of_two().div_ceil(step);
+        let name = format!("llvm.aarch64.neon.tbl{regs}");
+        let tables: Vec<Value> = (0..regs)
             .map(|k| {
-                let index = self.part(index, k * lanes, lanes);
-                self.call(
-                    "llvm.aarch64.neon.tbl1",
-                    &[i8.vector(lanes)],
-                    &[table, index],
-                )
+                let one = self.part(table, k * step, step);
+                b.bitcast(one, i8.vector(NEON / 8), "")
             })
             .collect();
 
-        Ok(self.join(&parts?, small))
+        // Each lane becomes the numbers of its bytes.
+        let all = i8.vector(count * bytes);
+        let index = self.resize_index(index, i8.vector(count));
+        let from = self.lanes(self.ctx.i32(), (0..count * bytes).map(|k| k / bytes));
+        let index = b.shuffle(index, index.ty().poison(), from, "");
+        let index = b.mul(index, repeat(all, bytes.into()), "");
+        let within = self.lanes(i8, (0..count * bytes).map(|k| k % bytes));
+        let index = b.add(index, within, "");
+
+        let lanes = if count * bytes <= 8 { 8 } else { 16 };
+        let parts: Result<Vec<Value>> = (0..(count * bytes).div_ceil(lanes))
+            .map(|k| {
+                let index = self.part(index, k * lanes, lanes);
+                let args = [&tables[..], &[index]].concat();
+
+                self.call(&name, &[i8.vector(lanes)], &args)
+            })
+            .collect();
+        let out = self.join(&parts?, all);
+
+        Ok(b.bitcast(out, elem.vector(count), ""))
     }
 
     /// Returns how much memory [`Body::compress`] needs for a type, in bytes.
     pub(crate) fn compress_bytes(&self, ty: Ty) -> u32 {
-        let elem = self.ty(ty).scalar();
-        let spread = ty.lanes() > PART && !self.compresses(elem, ty.lanes());
+        let width = self.whole(self.width(self.ty(ty).scalar()));
+        let step = self.compress_step(width);
 
-        if spread {
+        if ty.lanes() > step {
             // A store after the last lane has a whole part.
-            (ty.lanes() + PART) * self.width(elem).max(8).div_ceil(8)
+            (ty.lanes() + step) * width / 8
         } else {
             0
         }
     }
 
-    /// Returns whether the processor has an instruction for it.
-    fn compresses(&self, elem: Type<'m>, lanes: u32) -> bool {
-        let known = match self.width(elem) {
+    /// Returns whether the processor has an instruction for lanes of a width.
+    fn compresses(&self, width: u32) -> bool {
+        match width {
             32 | 64 => self.has("+avx512f"),
             8 | 16 => self.has("+avx512vbmi2"),
             _ => false,
-        };
+        }
+    }
 
-        known && (self.width(elem) * lanes >= 512 || self.has("+avx512vl"))
+    /// Returns how many lanes of a width are compressed at once.
+    fn compress_step(&self, width: u32) -> u32 {
+        if self.compresses(width) {
+            512 / width
+        } else {
+            PART
+        }
     }
 
     /// Moves the lanes where a mask is true to the front, before zeros.
@@ -435,67 +467,82 @@ impl<'m> Body<'m, '_> {
         }
 
         let (elem, lanes) = (ty.scalar(), ty.len() as u32);
+        let width = self.width(elem);
 
-        // Lanes of the mask, which are false behind the last one.
-        let choose = |first: u32, count: u32| {
-            let from = (first..first + count).map(|k| k.min(lanes));
-            let from = self.lanes(self.ctx.i32(), from);
-
-            b.shuffle(mask, mask.ty().null(), from, "")
-        };
-
-        if self.compresses(elem, lanes) {
-            // LLVM 23 crashes with some vectors that do not fill a register.
-            let full = lanes.next_power_of_two().max(128 / self.width(elem));
-            let wide = elem.vector(full);
-            let v = self.part(v, 0, full);
-            let mask = choose(0, full);
-
-            let name = intr::EXPERIMENTAL_VECTOR_COMPRESS;
-            let out = self.call(name, &[wide], &[v, mask, wide.null()])?;
-
-            return Ok(self.part(out, 0, lanes));
-        }
-
-        if elem.is_int() && elem.bits() < 8 {
-            let wide = self.ctx.i8().vector(lanes);
+        if width != self.whole(width) {
+            let wide = self.ctx.int(self.whole(width)).vector(lanes);
             let out = self.compress(b.zext(v, wide, ""), mask)?;
 
             return Ok(b.trunc(out, ty, ""));
         }
 
-        let part = |k: u32| -> Result<[Value<'m>; 2]> {
-            let mask = choose(k * PART, PART);
+        let step = self.compress_step(width);
+        let part = |first: u32, count: u32| -> Result<[Value<'m>; 2]> {
+            // Lanes of the mask behind the last one are false.
+            let from = (first..first + count).map(|k| k.min(lanes));
+            let from = self.lanes(self.ctx.i32(), from);
+            let mask = b.shuffle(mask, mask.ty().null(), from, "");
 
-            self.compress_part(self.part(v, k * PART, PART), mask)
+            self.compress_part(self.part(v, first, count), mask)
         };
 
-        if lanes <= PART {
-            let [out, _] = part(0)?;
+        if lanes <= step {
+            // Shorter registers are enough for few lanes if the processor can use them.
+            // LLVM 23 crashes with some vectors that do not fill one.
+            let short = self.compresses(width) && self.has("+avx512vl");
+            let count = if short {
+                lanes.next_power_of_two().max(128 / width)
+            } else {
+                step
+            };
+            let [out, _] = part(0, count)?;
+
             return Ok(self.part(out, 0, lanes));
         }
 
-        // Each part goes behind the lanes of those before it, over their zeros.
+        // Each part goes behind the lanes of those before it, over their zeros. LLVM 23
+        // would do the same for a vector of several registers, but with stores that need
+        // an aligned place.
         let room = self.room.expect("it was reserved");
         b.store(ty.null(), room);
 
         let i32 = self.ctx.i32();
         let mut at = i32.val(0);
 
-        for k in 0..lanes.div_ceil(PART) {
-            let [out, count] = part(k)?;
+        for first in (0..lanes).step_by(step as usize) {
+            let [out, count] = part(first, step)?;
             let to = b.inbounds_gep(elem, room, &[b.zext(at, self.ctx.i64(), "")], "");
             let new = b.store(out, to);
-            new.set_align(self.width(elem) / 8);
+            new.set_align(width / 8);
             at = b.add(at, count, "");
         }
 
         Ok(b.load(ty, room, ""))
     }
 
-    /// Compresses eight lanes, and counts those that the mask selects.
+    /// Compresses the lanes of one register, and counts those that the mask selects.
+    /// Without an instruction for it, there are eight of them.
     fn compress_part(&self, v: Value<'m>, mask: Value<'m>) -> Result<[Value<'m>; 2]> {
         let b = &self.b;
+        let ty = v.ty();
+
+        if self.compresses(self.width(ty.scalar())) {
+            // A register has at most 64 lanes.
+            let (i32, i64) = (self.ctx.i32(), self.ctx.i64());
+            let bits = b.bitcast(mask, self.ctx.int(ty.len() as u32), "");
+            let bits = if ty.len() < 64 {
+                b.zext(bits, i64, "")
+            } else {
+                bits
+            };
+            let count = self.call(intr::CTPOP, &[i64], &[bits])?;
+
+            let name = intr::EXPERIMENTAL_VECTOR_COMPRESS;
+            let out = self.call(name, &[ty], &[v, mask, ty.null()])?;
+
+            return Ok([out, b.trunc(count, i32, "")]);
+        }
+
         let (i8, i32) = (self.ctx.i8(), self.ctx.i32());
         let bits = b.bitcast(mask, i8, "");
         let wide = b.zext(bits, i32, "");

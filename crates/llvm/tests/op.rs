@@ -288,7 +288,7 @@ fn conversions_agree() {
 
 #[test]
 fn moves_of_lanes_agree() {
-    let types = [1, 4, 8, 16, 32, 64].map(Scalar::int);
+    let types = [1, 4, 7, 8, 16, 32, 33, 64].map(Scalar::int);
 
     for elem in types.into_iter().chain([Scalar::F32, Scalar::F64]) {
         for lanes in [2, 3, 5, 8, 11, 16, 32, 64] {
