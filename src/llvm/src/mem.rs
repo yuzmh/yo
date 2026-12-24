@@ -57,7 +57,7 @@ fn places(f: &Func) -> (Vec<(Val, Place)>, usize) {
     (out, heap)
 }
 
-/// Returns the bytes of scratch memory that [`ENTRY`] needs for a kernel.
+/// Returns the bytes of scratch memory that [`ENTRY`](crate::ENTRY) needs for a kernel.
 pub fn scratch(f: &Func) -> usize {
     places(f).1
 }
