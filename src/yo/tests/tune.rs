@@ -16,6 +16,9 @@ fn put(device: &Device, value: i64) -> Result<Arc<Kernel>> {
     device.compile(&b.finish())
 }
 
+/// A launch that is never reached.
+type Launch = fn() -> Result<()>;
+
 fn data(device: &Device) -> Array {
     device.array(Scalar::I32, 1).unwrap()
 }
@@ -89,10 +92,12 @@ fn impossible_spaces_are_errors() {
         .run(&device, &[], |_| Ok((put(&device, 1)?, || Ok(()))));
     assert!(found.is_err());
 
-    let found = Tuner::new("broken").axis("A", [1]).remember(false);
-    let found = found.run(&device, &[], |_| -> Result<(_, fn() -> Result<()>)> {
+    fn failed() -> Result<(Arc<Kernel>, Launch)> {
         Err(Error::new("this one"))
-    });
+    }
+
+    let tuner = Tuner::new("broken").axis("A", [1]).remember(false);
+    let found = tuner.run(&device, &[], |_| failed());
     assert_eq!(found.unwrap_err().0, "this one");
 }
 
