@@ -3,11 +3,11 @@
 use std::{fs, path::PathBuf, process, sync::Arc, thread};
 
 use yo_cpu::Cpu;
-use yo_device::{Device, Mem};
+use yo_device::{Device, Level, Mem};
 use yo_yl::{Access, Builder, Func, Inst, Op, Param, ParamKind, Scalar, Space, Ty};
 
 fn cpu() -> Cpu {
-    Cpu::with_cache(None).unwrap()
+    Cpu::with_cache(None, Level::Balanced).unwrap()
 }
 
 /// Adds a number to each element.
@@ -293,7 +293,7 @@ fn code_is_kept_on_disk() {
         assert_eq!(words(cpu, mem), [2]);
     };
 
-    run(&Cpu::with_cache(Some(dir.0.clone())).unwrap());
+    run(&Cpu::with_cache(Some(dir.0.clone()), Level::Balanced).unwrap());
     let files = dir.files();
     assert_eq!(files.len(), 1);
     let good = fs::read(&files[0]).unwrap();
@@ -303,20 +303,20 @@ fn code_is_kept_on_disk() {
     flipped[good.len() / 2] ^= 1;
     for bad in [&good[..good.len() / 2], &good[..10], &[], &flipped] {
         fs::write(&files[0], bad).unwrap();
-        run(&Cpu::with_cache(Some(dir.0.clone())).unwrap());
+        run(&Cpu::with_cache(Some(dir.0.clone()), Level::Balanced).unwrap());
         assert_eq!(fs::read(&files[0]).unwrap(), good);
     }
 
     let time = |path: &PathBuf| fs::metadata(path).unwrap().modified().unwrap();
     let before = time(&files[0]);
-    run(&Cpu::with_cache(Some(dir.0.clone())).unwrap());
+    run(&Cpu::with_cache(Some(dir.0.clone()), Level::Balanced).unwrap());
     assert_eq!(time(&files[0]), before, "the file was not used");
 }
 
 #[test]
 fn kernels_do_not_share_files() {
     let dir = Folder::new("apart");
-    let cpu = Cpu::with_cache(Some(dir.0.clone())).unwrap();
+    let cpu = Cpu::with_cache(Some(dir.0.clone()), Level::Balanced).unwrap();
     thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
@@ -340,6 +340,6 @@ fn kernels_do_not_share_files() {
 
 #[test]
 fn a_folder_that_cannot_exist_does_not_matter() {
-    let cpu = Cpu::with_cache(Some("/proc/nothing/here".into())).unwrap();
+    let cpu = Cpu::with_cache(Some("/proc/nothing/here".into()), Level::Balanced).unwrap();
     assert!(cpu.compile(&add()).is_ok());
 }

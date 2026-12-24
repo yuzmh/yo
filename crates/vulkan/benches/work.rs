@@ -31,7 +31,7 @@ impl Bench<'_> {
     /// Runs a kernel at both levels. `size` counts what a launch does, in units of
     /// `unit`.
     fn run(&self, name: &str, f: &Func, grid: [u32; 3], size: f64, unit: &str) {
-        for level in [Level::None, Level::Full] {
+        for level in [Level::None, Level::Balanced] {
             let (g, _) = match optimize(f, self.device.caps(), level) {
                 Ok(out) => out,
 

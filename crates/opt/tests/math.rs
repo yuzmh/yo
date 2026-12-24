@@ -397,7 +397,7 @@ fn optimized_expansions_give_the_same_bits() {
 
     let f = b.finish();
     let simple = lower(&f, &cpu());
-    let (full, _) = optimize(&f, &cpu(), Level::Full).unwrap();
+    let (full, _) = optimize(&f, &cpu(), Level::Balanced).unwrap();
     let (x, y) = pairs(0);
 
     for (a, b) in run(&simple, &x, &y).into_iter().zip(run(&full, &x, &y)) {

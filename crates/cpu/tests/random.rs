@@ -338,7 +338,7 @@ fn check(cpu: &Cpu, seed: u64) {
         .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}"));
     let want = plain(elem, &machine.mem[1]);
 
-    for level in [Level::None, Level::Full] {
+    for level in [Level::None, Level::Balanced] {
         let g = match optimize(&f, cpu.caps(), level) {
             Ok((g, _)) => g,
             Err(e) if e.0.contains("carries") => continue,
@@ -373,14 +373,15 @@ fn check(cpu: &Cpu, seed: u64) {
 #[test]
 fn random_kernels_agree() {
     let count = std::env::var("YO_FUZZ").map_or(600, |n| n.parse().expect("a number"));
-    let cpu = Cpu::with_cache(None).unwrap();
+    let cpus = [Level::Balanced, Level::Max].map(|l| Cpu::with_cache(None, l).unwrap());
 
     std::thread::scope(|s| {
         for part in 0..3 {
-            let cpu = &cpu;
+            let cpus = &cpus;
+
             s.spawn(move || {
                 for seed in (part..count).step_by(3) {
-                    check(cpu, seed);
+                    check(&cpus[seed as usize / 3 % 2], seed);
                 }
             });
         }

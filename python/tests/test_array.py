@@ -17,7 +17,12 @@ EVERY = [yl.u1, yl.u2, yl.u4, *INTS, *FLOATS, yl.bf16]
 def test_devices():
     dev = DEVICES[0]
     assert yo.device(dev.name) == dev
-    assert yo.device(dev.name) != yo.device(dev.name, optimize=False)
+    assert yo.device(dev.name) != yo.device(dev.name, level="none")
+    assert yo.device(dev.name) == yo.device(dev.name, level="balanced")
+    assert repr(yo.device(dev.name, level="max")).endswith('level="max")')
+
+    with raises(ValueError, "there are"):
+        yo.device(dev.name, level="fast")
     assert len({dev, yo.device(dev.name)}) == 1
     assert dev.kind in ("cpu", "gpu") and dev.description
 

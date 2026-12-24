@@ -387,7 +387,7 @@ fn a_pointer_that_reads_sees_what_another_writes() {
 
     let f = b.finish();
 
-    for level in [Level::None, Level::Full] {
+    for level in [Level::None, Level::Balanced] {
         let (g, _) = optimize(&f, device.caps(), level).unwrap();
         let code = compile(device, &g);
 
@@ -617,7 +617,7 @@ fn extremes_of_special_numbers() {
             let mem = [floats((0..64).map(|k| row[k * 7 % row.len()])), vec![0; 4]];
 
             let want = to_floats(&interpret(&f, [1, 1, 1], &mem, &[])[1])[0];
-            let (g, _) = yo_opt::optimize(&f, device.caps(), yo_opt::Level::Full).unwrap();
+            let (g, _) = yo_opt::optimize(&f, device.caps(), yo_opt::Level::Balanced).unwrap();
             let code = compile(device, &g);
             let got = to_floats(&launch(device, &*code, [1, 1, 1], &mem, &[])[1])[0];
 

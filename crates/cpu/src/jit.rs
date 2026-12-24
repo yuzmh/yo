@@ -12,15 +12,22 @@ use llvr::{
     Buffer, CodeGenLevel, Context, FileType, LLJIT, MachineOpts, PassOpts, Pipeline, RelocModel,
     Target, TargetMachine, Verify, orc::Generator,
 };
-use yo_device::{Code, Error, Result};
+use yo_device::{Code, Error, Level, Result};
 use yo_llvm::{ENTRY, Entry, scratch, translate};
 use yo_yl::Func;
 
 use crate::cache::{Cache, key};
 
-/// The passes of LLVM. In the benchmark `compile`, O3 takes up to twice as long for code
-/// that is no faster, and code of O1 is up to four times slower.
-const PASSES: &str = "default<O2>";
+/// Returns the passes of LLVM, and how hard it tries to choose instructions.
+///
+/// In the benchmark `compile`, O3 takes up to twice as long for code that is seldom
+/// faster, so it is left to those who ask for it. Code of O1 is up to four times slower.
+fn pipeline(level: Level) -> (&'static str, CodeGenLevel) {
+    match level {
+        Level::None | Level::Balanced => ("default<O2>", CodeGenLevel::Default),
+        Level::Max => ("default<O3>", CodeGenLevel::Aggressive),
+    }
+}
 
 pub(crate) fn failed(e: llvr::Error) -> Error {
     Error::new(format!("LLVM: {e}"))
@@ -34,6 +41,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Compiles kernels and owns their code.
 pub(crate) struct Compiler {
     jit: LLJIT,
+    level: Level,
     /// Machines that no thread uses. One takes 0.2 ms to create.
     machines: Mutex<Vec<TargetMachine>>,
     cache: Option<Cache>,
@@ -61,12 +69,15 @@ pub(crate) struct Kernel {
 }
 
 impl Compiler {
-    pub fn new(cache: Option<Cache>, tag: &str) -> Result<Self> {
+    pub fn new(cache: Option<Cache>, tag: &str, level: Level) -> Result<Self> {
+        let (passes, _) = pipeline(level);
+
         Ok(Self {
             jit: LLJIT::new().map_err(failed)?,
+            level,
             machines: Mutex::default(),
             cache,
-            tag: format!("{tag} {PASSES}"),
+            tag: format!("{tag} {passes}"),
             features: Target::host_features().to_string(),
             spare: Mutex::default(),
             libs: AtomicUsize::new(0),
@@ -96,7 +107,7 @@ impl Compiler {
         let spare = lock(&self.machines).pop();
         let machine = match spare {
             Some(machine) => machine,
-            None => machine(&self.features)?,
+            None => machine(&self.features, self.level)?,
         };
 
         let ctx = Context::new();
@@ -107,7 +118,7 @@ impl Compiler {
             module.verify().map_err(failed)?;
         }
 
-        let passes = Pipeline::from(PASSES);
+        let passes = Pipeline::from(pipeline(self.level).0);
         let out = passes
             .run(&mut module, Some(&machine), &PassOpts::new())
             .and_then(|()| machine.emit(&mut module, kind))
@@ -170,13 +181,13 @@ impl Compiler {
 }
 
 /// Describes the processor of this computer.
-fn machine(features: &str) -> Result<TargetMachine> {
+fn machine(features: &str, level: Level) -> Result<TargetMachine> {
     Target::init_native().map_err(failed)?;
 
     let opts = MachineOpts {
         cpu: &Target::host_cpu(),
         features,
-        level: CodeGenLevel::Default,
+        level: pipeline(level).1,
         reloc: RelocModel::Pic,
         ..MachineOpts::default()
     };

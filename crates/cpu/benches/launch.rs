@@ -13,7 +13,7 @@ use yo_opt::{Level, optimize};
 use yo_yl::Builder;
 
 fn main() {
-    let cpu = Cpu::with_cache(None).unwrap();
+    let cpu = Cpu::with_cache(None, Level::Balanced).unwrap();
 
     let empty = cpu.compile(&Builder::new("empty").finish()).unwrap();
     for n in [1, 1000] {
@@ -21,7 +21,7 @@ fn main() {
         println!("empty kernel, {n:>5} points {time:>10.0} ns");
     }
 
-    let (f, _) = optimize(&add_points(), cpu.caps(), Level::Full).unwrap();
+    let (f, _) = optimize(&add_points(), cpu.caps(), Level::Balanced).unwrap();
     let code = cpu.compile(&f).unwrap();
     let mem = [0; 3].map(|_| numbers(&cpu, 1 << 22));
     let args = mem.map(|m| m.addr);

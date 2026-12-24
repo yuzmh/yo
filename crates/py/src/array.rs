@@ -47,13 +47,27 @@ impl<'py> FromPyObject<'_, 'py> for Dims {
 /// Opens a device.
 ///
 /// The names are "ref", an interpreter to test and debug kernels, "cpu", and
-/// "vulkan:0" and so on. The same name always gives the same device. Kernels are
-/// not optimized with `optimize=False`, which helps to find out whether the
-/// optimizer breaks one.
+/// "vulkan:0" and so on. The same name and level always give the same device.
+///
+/// The level says how much work goes into fast code: "balanced" has everything that
+/// pays for most kernels, and LLVM runs O2. With "max" LLVM runs O3, which compiles for
+/// longer and makes only some kernels faster; a GPU knows no difference. "none" leaves
+/// out the optimizer of Yo, which helps to find out whether it breaks a kernel.
 #[pyfunction]
-#[pyo3(signature = (name="ref", *, optimize=true))]
-pub fn device(py: Python<'_>, name: &str, optimize: bool) -> PyResult<Device> {
-    let level = if optimize { Level::Full } else { Level::None };
+#[pyo3(signature = (name="ref", *, level="balanced"))]
+pub fn device(py: Python<'_>, name: &str, level: &str) -> PyResult<Device> {
+    let level = match level {
+        "none" => Level::None,
+        "balanced" => Level::Balanced,
+        "max" => Level::Max,
+
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "no level \"{level}\": there are \"none\", \"balanced\" and \"max\""
+            )));
+        }
+    };
+
     let device = py.detach(|| yo::open(name, level)).map_err(raise)?;
 
     Ok(Device(device))
@@ -191,8 +205,9 @@ impl Device {
 
     fn __repr__(&self) -> String {
         let rest = match self.0.level() {
-            Level::Full => "",
-            Level::None => ", optimize=False",
+            Level::Balanced => "",
+            Level::None => ", level=\"none\"",
+            Level::Max => ", level=\"max\"",
         };
 
         format!("yo.device(\"{}\"{rest})", self.0.name())

@@ -13,7 +13,7 @@ use std::{
 
 use llvr::{Target, rt};
 use rustc_hash::FxHashMap;
-use yo_device::{Caps, Code, Device, Error, Kind, Mem, Result};
+use yo_device::{Caps, Code, Device, Error, Kind, Level, Mem, Result};
 use yo_yl::{Func, ParamKind};
 
 use crate::{
@@ -57,22 +57,23 @@ struct Buffer {
 unsafe impl Send for Buffer {}
 
 impl Cpu {
-    /// Returns the processor. Compiled kernels are kept in the cache folder of the user.
-    pub fn new() -> Result<Self> {
-        Self::open(Cache::of_user())
+    /// Returns the processor, for which LLVM optimizes as the level says. Compiled kernels
+    /// are kept in the cache folder of the user.
+    pub fn new(level: Level) -> Result<Self> {
+        Self::open(Cache::of_user(), level)
     }
 
     /// Returns the processor, with compiled kernels in a folder, or only in memory.
-    pub fn with_cache(dir: Option<PathBuf>) -> Result<Self> {
-        Self::open(dir.map(Cache::at))
+    pub fn with_cache(dir: Option<PathBuf>, level: Level) -> Result<Self> {
+        Self::open(dir.map(Cache::at), level)
     }
 
-    fn open(cache: Option<Cache>) -> Result<Self> {
+    fn open(cache: Option<Cache>, level: Level) -> Result<Self> {
         Target::init_native().map_err(failed)?;
         let caps = caps();
 
         Ok(Self {
-            compiler: Arc::new(Compiler::new(cache, &caps.tag)?),
+            compiler: Arc::new(Compiler::new(cache, &caps.tag, level)?),
             caps,
             pool: Pool::new(),
             buffers: Mutex::default(),

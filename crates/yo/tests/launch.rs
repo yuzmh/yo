@@ -6,7 +6,7 @@ use yo::{Arg, Array, Device, Level, access, open, overlaps};
 use yo_yl::{Access, Builder, Flags, Func, Op, Param, ParamKind, Scalar, Space, Ty};
 
 fn device() -> Device {
-    open("ref", Level::Full).unwrap()
+    open("ref", Level::Balanced).unwrap()
 }
 
 /// Returns `y[i] = x[i] + n`, for a tile of eight elements in each group.
@@ -62,7 +62,7 @@ fn contents(array: &Array) -> Vec<i32> {
 fn launches_run_each_group() {
     let vals: Vec<i32> = (0..24).collect();
 
-    for level in [Level::None, Level::Full] {
+    for level in [Level::None, Level::Balanced] {
         let device = open("ref", level).unwrap();
         let x = numbers(&device, &vals);
         let y = numbers(&device, &[0; 24]);
@@ -86,9 +86,9 @@ fn launches_run_each_group() {
 fn names_lead_to_one_device() {
     let device = device();
 
-    assert!(device.is(&open("ref", Level::Full).unwrap()));
+    assert!(device.is(&open("ref", Level::Balanced).unwrap()));
     assert!(!device.is(&open("ref", Level::None).unwrap()));
-    assert!(open("tpu", Level::Full).is_err_and(|e| e.0.contains("`tpu`")));
+    assert!(open("tpu", Level::Balanced).is_err_and(|e| e.0.contains("`tpu`")));
 }
 
 #[test]

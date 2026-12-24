@@ -74,7 +74,7 @@ fn compare(f: &Func, grid: u32, mem: &[Vec<u8>], rest: &[Arg]) -> (Func, Report)
 
     let want = run(f);
 
-    let [_, full] = [Level::None, Level::Full].map(|level| {
+    let [_, full] = [Level::None, Level::Balanced].map(|level| {
         let (g, report) = optimize(f, &cpu(), level).unwrap();
         verify(&g).unwrap_or_else(|e| panic!("{e}\n{f}\n{g}"));
         assert!(run(&g) == want, "{level:?}\n{f}\n{g}");

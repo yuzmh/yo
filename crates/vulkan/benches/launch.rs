@@ -141,7 +141,7 @@ fn copies(device: &Vulkan) {
 }
 
 fn stages(device: &Vulkan) {
-    for level in [Level::None, Level::Full] {
+    for level in [Level::None, Level::Balanced] {
         // Neighbors of 1 in single precision, others in each run.
         let mut salt = std::process::id().wrapping_mul(1 << 8) % (1 << 23);
         let mut fresh = || {

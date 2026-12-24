@@ -5,7 +5,7 @@
 //!
 //! ```
 //! use yo_cpu::Cpu;
-//! use yo_device::Device;
+//! use yo_device::{Device, Level};
 //! use yo_yl::{Access, Builder, Op, Param, Scalar, Ty};
 //!
 //! let mut b = Builder::new("double");
@@ -15,7 +15,7 @@
 //! let w = b.binary(Op::Add, v, v);
 //! b.store(x, i, w);
 //!
-//! let cpu = Cpu::with_cache(None)?;
+//! let cpu = Cpu::with_cache(None, Level::Balanced)?;
 //! let code = cpu.compile(&b.finish())?;
 //! let mem = cpu.alloc(4)?;
 //! cpu.write(mem, 0, &21i32.to_ne_bytes())?;

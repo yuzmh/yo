@@ -52,8 +52,8 @@ fn kernel(elem: Scalar, body: impl Fn(&mut Builder, Val, Val) -> Val) -> Func {
 
 /// Runs a kernel on bits of numbers, each of `size` bytes.
 fn run(f: &Func, size: usize, args: [&[u64]; 2]) -> Vec<u64> {
-    let cpu = Cpu::with_cache(None).unwrap();
-    let (g, _) = optimize(f, cpu.caps(), Level::Full).unwrap();
+    let cpu = Cpu::with_cache(None, Level::Balanced).unwrap();
+    let (g, _) = optimize(f, cpu.caps(), Level::Balanced).unwrap();
     let code = cpu.compile(&g).unwrap();
     let bytes = args[0].len().next_multiple_of(TILE) * size;
 

@@ -43,7 +43,7 @@ pub fn device() -> Option<&'static Vulkan> {
 }
 
 /// How kernels are compiled for a comparison.
-pub const LEVELS: [Level; 2] = [Level::None, Level::Full];
+pub const LEVELS: [Level; 2] = [Level::None, Level::Balanced];
 
 /// Whether the groups of the device are too small for the tiles of a kernel. Subgroups of
 /// 32 threads hold all tiles of these tests.

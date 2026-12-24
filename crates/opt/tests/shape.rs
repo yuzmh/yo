@@ -12,7 +12,7 @@ use yo_yl::{Arg, Blk, Func, Machine, Op, ParamKind, Scalar, verify};
 fn find(name: &str, caps: &Caps) -> (Func, Func) {
     let all = kernels();
     let (_, f) = all.into_iter().find(|k| k.0 == name).expect("a kernel");
-    let (g, _) = optimize(&f, caps, Level::Full).unwrap();
+    let (g, _) = optimize(&f, caps, Level::Balanced).unwrap();
     verify(&g).unwrap_or_else(|e| panic!("{e}\n{g}"));
 
     (f, g)
@@ -109,7 +109,7 @@ fn kernels_compute_the_same() {
                 ..cpu()
             },
         ] {
-            let (g, _) = optimize(&f, &caps, Level::Full).unwrap();
+            let (g, _) = optimize(&f, &caps, Level::Balanced).unwrap();
 
             // The bounds are reached in the last case only, or never.
             for (extent, grid) in [

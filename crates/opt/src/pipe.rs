@@ -1,23 +1,12 @@
 //! The passes in order.
 
-use yo_device::{Caps, Kind, Result};
+use yo_device::{Caps, Kind, Level, Result};
 use yo_yl::{Blk, Func};
 
 use crate::{
     Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, unroll::unroll,
     ver::version,
 };
-
-/// How much a kernel is optimized before it goes to a backend.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Level {
-    /// Only what the backend needs. This measures what the rest is worth.
-    None,
-
-    /// Everything.
-    #[default]
-    Full,
-}
 
 /// What the passes did.
 #[derive(Clone, Debug, Default)]

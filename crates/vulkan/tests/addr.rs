@@ -261,7 +261,7 @@ fn check(make: impl Fn(i64) -> Func, elem: Scalar, seed: u64) {
     let bufs = [0, 1, 2].map(|_| device.alloc(bytes).unwrap());
     let args = bufs.map(|b| b.addr + middle(elem) * u64::from(elem.bits()) / 8);
 
-    for level in [Level::None, Level::Full] {
+    for level in [Level::None, Level::Balanced] {
         for (buf, data) in bufs.iter().zip(&mem) {
             device.write(*buf, 0, data).unwrap();
         }

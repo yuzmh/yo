@@ -325,7 +325,7 @@ fn large_grids_take_several_dispatches() {
         compare(&device, &f, grid, &[vec![0; count as usize * 4]], &[]);
     }
 
-    let (f, _) = optimize(&places(64), device.caps(), Level::Full).unwrap();
+    let (f, _) = optimize(&places(64), device.caps(), Level::Balanced).unwrap();
     let code: Box<dyn Code> = device.compile(&f).unwrap();
     let mem = device.alloc(256).unwrap();
 

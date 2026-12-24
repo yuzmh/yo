@@ -127,7 +127,7 @@ fn loops(f: &Func) -> Vec<usize> {
 /// Optimizes a kernel for a CPU.
 fn cpu(f: &Func) -> Func {
     verify(f).unwrap();
-    let (g, _) = optimize(f, &kern::cpu(), Level::Full).unwrap();
+    let (g, _) = optimize(f, &kern::cpu(), Level::Balanced).unwrap();
     verify(&g).unwrap_or_else(|e| panic!("{e}\n{f}\n{g}"));
 
     g

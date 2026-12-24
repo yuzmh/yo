@@ -43,16 +43,16 @@ fn best<R>(mut f: impl FnMut() -> R) -> f64 {
 
 fn main() {
     let dir = std::env::temp_dir().join(format!("yo-bench-{}", process::id()));
-    let cpu = Cpu::with_cache(Some(dir.clone())).unwrap();
-    let plain = Cpu::with_cache(None).unwrap();
+    let cpu = Cpu::with_cache(Some(dir.clone()), Level::Balanced).unwrap();
+    let plain = Cpu::with_cache(None, Level::Balanced).unwrap();
 
     println!("microseconds            yo    translate       cold       cached");
     for (name, f) in all() {
-        let (g, _) = optimize(&f, cpu.caps(), Level::Full).unwrap();
+        let (g, _) = optimize(&f, cpu.caps(), Level::Balanced).unwrap();
         let ctx = Context::new();
         cpu.compile(&g).unwrap();
 
-        let yo = best(|| optimize(&f, cpu.caps(), Level::Full).unwrap());
+        let yo = best(|| optimize(&f, cpu.caps(), Level::Balanced).unwrap());
         let ir = best(|| yo_llvm::translate(&ctx, &g, &Target::host_features()).unwrap());
         let cold = best(|| plain.compile(&g).unwrap());
         let hit = best(|| cpu.compile(&g).unwrap());
@@ -73,7 +73,7 @@ fn pipelines(cpu: &Cpu) {
         println!("microseconds        passes      codegen          run");
 
         for (name, f) in all() {
-            let (g, _) = optimize(&f, cpu.caps(), Level::Full).unwrap();
+            let (g, _) = optimize(&f, cpu.caps(), Level::Balanced).unwrap();
             for level in [
                 CodeGenLevel::Less,
                 CodeGenLevel::Default,

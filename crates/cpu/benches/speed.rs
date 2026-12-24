@@ -14,7 +14,7 @@ use yo_yl::{Func, Op, Scalar};
 const N: usize = 1 << 18;
 
 fn main() {
-    let cpu = Cpu::with_cache(None).unwrap();
+    let cpu = Cpu::with_cache(None, Level::Balanced).unwrap();
     let mem = [0; 3].map(|_| numbers(&cpu, N));
     let [x, y, z] = mem.map(|m| m.addr as *mut f32);
     let many = N as u32;
@@ -120,7 +120,7 @@ fn main() {
 
 fn row(cpu: &Cpu, name: &str, f: &Func, points: u32, mem: &[Mem], rust: impl FnMut()) {
     print!("{name:<18}");
-    for level in [Level::Full, Level::None] {
+    for level in [Level::Balanced, Level::None] {
         let (g, _) = optimize(f, cpu.caps(), level).unwrap();
         let code = cpu.compile(&g).unwrap();
         let args: Vec<u64> = mem.iter().map(|m| m.addr).collect();

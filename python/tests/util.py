@@ -10,7 +10,7 @@ import yo.lang as yl
 
 #: Every test runs with and without the optimizer, so that it checks both.
 NAME = os.environ.get("YO_DEVICE", "ref")
-DEVICES = [yo.device(NAME), yo.device(NAME, optimize=False)]
+DEVICES = [yo.device(NAME), yo.device(NAME, level="none")]
 
 #: GPUs have groups of threads, but no functions of double precision.
 IS_GPU = DEVICES[0].kind == "gpu"

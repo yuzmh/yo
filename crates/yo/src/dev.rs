@@ -14,12 +14,12 @@ use crate::{Array, Kernel, sim::Sim};
 /// Connects to the backend with a name such as `cpu` or `vulkan:0`.
 ///
 /// This is the only place that knows the backends.
-fn connect(name: &str) -> Result<Arc<dyn yo_device::Device>> {
+fn connect(name: &str, level: Level) -> Result<Arc<dyn yo_device::Device>> {
     let index = name.strip_prefix("vulkan:").and_then(|n| n.parse().ok());
 
     match (name, index) {
         ("ref", _) => Ok(Arc::new(Sim::new())),
-        ("cpu", _) => Ok(Arc::new(Cpu::new()?)),
+        ("cpu", _) => Ok(Arc::new(Cpu::new(level)?)),
         (_, Some(index)) => Ok(Arc::new(Vulkan::open(index)?)),
 
         _ => Err(Error::new(format!(
@@ -54,7 +54,7 @@ pub fn open(name: &str, level: Level) -> Result<Device> {
     let inner = Arc::new(Inner {
         name: name.into(),
         level,
-        raw: connect(name)?,
+        raw: connect(name, level)?,
         kernels: Mutex::default(),
     });
     opened.push((name.into(), level, Arc::downgrade(&inner)));

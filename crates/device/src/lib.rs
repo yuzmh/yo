@@ -21,6 +21,22 @@ pub enum Kind {
     Gpu,
 }
 
+/// How much work goes into fast code.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Level {
+    /// Yo does only what the backend needs. This helps to find out whether its optimizer
+    /// breaks a kernel, and what it is worth.
+    None,
+
+    /// Everything that pays for most kernels. LLVM runs its pipeline O2.
+    #[default]
+    Balanced,
+
+    /// As `Balanced`, but LLVM runs O3 and tries harder to choose instructions. Kernels
+    /// take longer to compile, and only some are faster. A GPU knows no difference.
+    Max,
+}
+
 /// What a device can do.
 #[derive(Clone, Debug)]
 pub struct Caps {

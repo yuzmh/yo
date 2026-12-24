@@ -92,7 +92,7 @@ fn timed(f: &Func, caps: &Caps) -> (Func, f64) {
 
     for _ in 0..30 {
         let start = Instant::now();
-        let (g, _) = optimize(f, caps, Level::Full).unwrap_or_else(|e| panic!("{e}\n{f}"));
+        let (g, _) = optimize(f, caps, Level::Balanced).unwrap_or_else(|e| panic!("{e}\n{f}"));
 
         least = least.min(start.elapsed().as_secs_f64() * 1e6);
         out = Some(g);

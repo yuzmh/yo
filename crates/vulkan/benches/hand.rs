@@ -75,7 +75,7 @@ impl Bench {
         let more: Vec<u64> = args.iter().chain(pair.numbers).copied().collect();
 
         let mut all: Vec<Turn<'_>> = vec![(hand, pair.grid, &more)];
-        for level in [Level::None, Level::Full] {
+        for level in [Level::None, Level::Balanced] {
             let (g, _) = optimize(&pair.func, self.device.caps(), level).unwrap();
             all.push((self.device.compile(&g).unwrap(), pair.points, &args));
         }

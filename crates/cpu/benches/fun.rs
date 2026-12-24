@@ -37,7 +37,7 @@ fn main() {
         return;
     }
 
-    let cpu = Cpu::with_cache(None).unwrap();
+    let cpu = Cpu::with_cache(None, Level::Balanced).unwrap();
     let mem = [0; 3].map(|_| numbers(&cpu, 2 * N));
     println!("nanoseconds per element       yo       rust       hand");
 
@@ -48,7 +48,7 @@ fn main() {
 
 /// Prints the time of a kernel on `N` elements, and that of other code.
 fn row(cpu: &Cpu, name: &str, f: &Func, mem: &[Mem], rust: impl FnMut(), hand: Option<f64>) {
-    let (g, _) = optimize(f, cpu.caps(), Level::Full).unwrap();
+    let (g, _) = optimize(f, cpu.caps(), Level::Balanced).unwrap();
     let code = cpu.compile(&g).unwrap();
     let args: Vec<u64> = mem.iter().map(|m| m.addr).collect();
 

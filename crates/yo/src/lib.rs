@@ -15,7 +15,7 @@
 //! let v = b.binary(Op::Add, v, v);
 //! b.store(x, i, v);
 //!
-//! let device = open("ref", Level::Full)?;
+//! let device = open("ref", Level::Balanced)?;
 //! let x = device.array(Scalar::I32, 4)?;
 //! x.fill(21)?;
 //!
