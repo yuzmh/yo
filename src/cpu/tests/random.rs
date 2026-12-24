@@ -252,7 +252,11 @@ impl Random {
             11 => {
                 // A table of eight numbers, and the lower bits of an index.
                 let (v, op) = (self.any(), self.elem.is_float());
-                let (min, add) = if op { (Op::FMin, Op::FAdd) } else { (Op::UMin, Op::Xor) };
+                let (min, add) = if op {
+                    (Op::FMin, Op::FAdd)
+                } else {
+                    (Op::UMin, Op::Xor)
+                };
                 let least = self.b.reduce(min, v, 3);
                 let table = Ty::vector(self.elem, 8);
                 let least = self.b.splat(least, table);

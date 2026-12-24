@@ -1,8 +1,6 @@
 //! Functions of integers and lanes, against plain Rust.
 
-use yo_yl::{
-    Access, Arg, Builder, Func, Machine, Op, Param, Scalar, Ty, Val, verify, word,
-};
+use yo_yl::{Access, Arg, Builder, Func, Machine, Op, Param, Scalar, Ty, Val, verify, word};
 
 /// Returns numbers that look random, after some at the limits.
 fn numbers(count: usize, seed: u64) -> Vec<u64> {
@@ -38,7 +36,11 @@ fn run(
     m.run(&f, [1, 1, 1], &[Arg::Mem(0, 0), Arg::Mem(1, 0)])
         .unwrap_or_else(|e| panic!("{e}\n{f}"));
 
-    let words = m.mem[1].as_chunks().0.iter().map(|&b| u64::from_le_bytes(b));
+    let words = m.mem[1]
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&b| u64::from_le_bytes(b));
     let words: Vec<u64> = words.collect();
 
     words.chunks(lanes as usize).map(<[u64]>::to_vec).collect()
@@ -132,7 +134,11 @@ fn averages_and_distances() {
         );
         check(
             signs,
-            |b, v| [0, 1, 5].map(|by| word::round_shift(b, v[0], by, signs)).to_vec(),
+            |b, v| {
+                [0, 1, 5]
+                    .map(|by| word::round_shift(b, v[0], by, signs))
+                    .to_vec()
+            },
             |_, x, _| vec![x, x + 1 >> 1, x + 16 >> 5],
         );
     }
@@ -233,12 +239,16 @@ fn hashes_mix() {
     for elem in [Scalar::I32, Scalar::I64] {
         let bits = elem.bits();
         let base = numbers(64, 9);
-        let near: Vec<u64> = (base.iter().zip(0..)).map(|(v, k)| v ^ 1 << (k % bits)).collect();
+        let near: Vec<u64> = (base.iter().zip(0..))
+            .map(|(v, k)| v ^ 1 << (k % bits))
+            .collect();
         let out = run(elem, &[base, near], |b, v| {
             v.iter().map(|&v| word::mix(b, v)).collect()
         });
 
-        let differ: u32 = (out[0].iter().zip(&out[1])).map(|(a, b)| (a ^ b).count_ones()).sum();
+        let differ: u32 = (out[0].iter().zip(&out[1]))
+            .map(|(a, b)| (a ^ b).count_ones())
+            .sum();
         let part = f64::from(differ) / f64::from(64 * bits);
         assert!((0.46..0.54).contains(&part), "{elem}: {part}");
     }
@@ -281,7 +291,10 @@ fn random_numbers_have_their_distribution() {
     let out = run(Scalar::I32, &|b, v| word::normal(b, [v[0], v[1]]).to_vec());
 
     for lanes in &out {
-        let vals: Vec<f64> = lanes.iter().map(|&v| f32::from_bits(v as u32).into()).collect();
+        let vals: Vec<f64> = lanes
+            .iter()
+            .map(|&v| f32::from_bits(v as u32).into())
+            .collect();
         let mean = vals.iter().sum::<f64>() / 4096.0;
         let square = vals.iter().map(|v| v * v).sum::<f64>() / 4096.0;
 
@@ -330,7 +343,9 @@ fn lanes_move() {
         let chosen: Vec<bool> = args[1].iter().map(|v| v >> 15 & 1 == 1).collect();
         let mut front: Vec<u64> = (0..n).filter(|&k| chosen[k]).map(word).collect();
         front.resize(n, 0);
-        let back: Vec<u64> = (0..n).map(|k| if chosen[k] { word(k) } else { 0 }).collect();
+        let back: Vec<u64> = (0..n)
+            .map(|k| if chosen[k] { word(k) } else { 0 })
+            .collect();
         let turned: Vec<u64> = args[1].iter().rev().map(|v| v & 0xFFFF).collect();
 
         assert_eq!(out, [front, back, turned]);

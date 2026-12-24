@@ -168,7 +168,11 @@ fn dot(op: Op, a: u64, b: u64) -> u64 {
     let byte = |signed: bool, v: u64, k: u32| {
         let byte = v >> (8 * k) & 0xFF;
 
-        if signed { sext(Scalar::I8, byte) } else { byte as i64 }
+        if signed {
+            sext(Scalar::I8, byte)
+        } else {
+            byte as i64
+        }
     };
 
     (0..4)

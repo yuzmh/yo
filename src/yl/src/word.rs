@@ -317,7 +317,13 @@ fn exchange(b: &mut Builder, vals: &mut [Val], x: usize, y: usize, less: Op) {
 pub fn shuffle(b: &mut Builder, x: Val, y: Val, lanes: &[u32]) -> Val {
     let n = b.ty(x).lanes();
     let lanes: Vec<Val> = (lanes.iter())
-        .map(|&k| if k < n { b.lane(x, k) } else { b.lane(y, k - n) })
+        .map(|&k| {
+            if k < n {
+                b.lane(x, k)
+            } else {
+                b.lane(y, k - n)
+            }
+        })
         .collect();
 
     b.vector(&lanes)
@@ -361,4 +367,3 @@ fn before(b: &mut Builder, v: Val, zero: Val, step: u32) -> Val {
 
     shuffle(b, v, zero, &lanes)
 }
-

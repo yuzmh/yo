@@ -2,9 +2,7 @@
 
 mod jit;
 
-use yo_yl::{
-    Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval, word,
-};
+use yo_yl::{Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval, word};
 
 /// The operations that work on each element.
 fn elementwise() -> impl Iterator<Item = Op> {
@@ -337,7 +335,10 @@ fn move_lanes(elem: Scalar, lanes: u32) {
     }
 
     let f = b.finish();
-    let bytes = [jit::noise(8 * 64 * 4, u64::from(lanes)), vec![0; 8 * 64 * 4 * 7]];
+    let bytes = [
+        jit::noise(8 * 64 * 4, u64::from(lanes)),
+        vec![0; 8 * 64 * 4 * 7],
+    ];
     jit::compare(&f, [4, 1, 1], &bytes, &[]);
 }
 

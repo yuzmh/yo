@@ -507,10 +507,7 @@ impl Math<'_> {
         let p = self.poly(r, &EXPM1);
         let q = self.fma(square, p, r);
 
-        Power {
-            q,
-            n: self.bits(t),
-        }
+        Power { q, n: self.bits(t) }
     }
 
     /// Returns `2^(n + more)`, which has to be a normal number.
@@ -558,10 +555,11 @@ impl Math<'_> {
         let rest = self.with(Op::FSub, t, 0.25);
         let e = self.fma(t, q, rest);
 
+        // None of these is infinite, unless the result is.
         let half = self.op(Op::FAdd, e, e);
-        let (four, one) = (self.real(4.0), self.real(1.0));
-        let below = self.fma(e, four, one);
-        let more = self.op(Op::FDiv, half, below);
+        let above = self.with(Op::FMul, e, 0.5);
+        let below = self.with(Op::FAdd, e, 0.25);
+        let more = self.op(Op::FDiv, above, below);
         let out = self.op(Op::FAdd, half, more);
 
         self.signed(out, x)
@@ -903,7 +901,10 @@ impl Math<'_> {
     }
 
     fn cospi(&mut self, x: Val) -> Val {
-        self.wave(x, 1)
+        let out = self.wave(x, 1);
+
+        // Every zero is positive.
+        self.with(Op::FAdd, out, 0.0)
     }
 }
 
@@ -988,10 +989,8 @@ impl Math<'_> {
         let least = self.b.select(steep, a, b);
 
         // Powers of two keep the squares within the range.
-        let ([high, down], [low, up]) = self.pick(
-            ([60, -66], [-40, 88]),
-            ([500, -600], [-400, 600]),
-        );
+        let ([high, down], [low, up]) =
+            self.pick(([60, -66], [-40, 88]), ([500, -600], [-400, 600]));
         let [high, low] = [high, low].map(|e| self.real(2f64.powi(e)));
         let big = self.op(Op::FLt, high, most);
         let small = self.op(Op::FLt, most, low);
@@ -1079,6 +1078,7 @@ impl Math<'_> {
 
         let end = self.real(f64::NEG_INFINITY);
         let end = self.op(Op::FEq, x, end);
+        let zero = self.real(-0.0);
 
         self.b.select(end, zero, out)
     }

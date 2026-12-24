@@ -85,7 +85,8 @@ fn pipelines(cpu: &Cpu) {
 
                 for _ in 0..5 {
                     let ctx = Context::new();
-                    let mut module = yo_llvm::translate(&ctx, &g, &Target::host_features()).unwrap();
+                    let mut module =
+                        yo_llvm::translate(&ctx, &g, &Target::host_features()).unwrap();
                     module.set_triple(&machine.triple());
                     machine.layout().apply(&mut module);
 

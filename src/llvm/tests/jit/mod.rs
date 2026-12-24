@@ -2,9 +2,7 @@
 
 #![allow(dead_code, reason = "each test uses a part of this")]
 
-use llvr::{
-    Context, LLJIT, PassOpts, Pipeline, SafeModule, Target, TargetMachine, Verify,
-};
+use llvr::{Context, LLJIT, PassOpts, Pipeline, SafeModule, Target, TargetMachine, Verify};
 use yo_llvm::{ENTRY, Entry, scratch, translate};
 use yo_yl::{Arg, Func, Machine, verify};
 
