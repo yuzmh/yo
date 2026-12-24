@@ -7,6 +7,7 @@ rules! {
     /// Equality, order, and the logic between them.
     pub static CMP;
 
+    // A value and itself.
     eq_self { eq(x, x) => 1 }
     ne_self { ne(x, x) => 0 }
     ult_self { ult(x, x) => 0 }
@@ -22,7 +23,7 @@ rules! {
     not_slt { xor(slt(x, y), 1) => sle(y, x) }
     not_sle { xor(sle(x, y), 1) => slt(y, x) }
 
-    // Booleans.
+    // Equality of Booleans.
     eq_bool_one { eq(x, 1) if [bits(x) == 1] => x }
     eq_bool_zero { eq(x, 0) if [bits(x) == 1] => xor(x, 1) }
     ne_bool_zero { ne(x, 0) if [bits(x) == 1] => x }
@@ -40,17 +41,27 @@ rules! {
     ult_ones { ult(x, -1) => ne(x, -1) }
     ones_ule { ule(-1, x) => eq(x, -1) }
 
-    // Strict comparisons with constants.
+    // Constants prefer strict comparisons.
     ule_const { ule(x, #c) if [ne(#c, -1)] => ult(x, add(#c, 1)) }
     const_ule { ule(#c, x) if [ne(#c, 0)] => ult(sub(#c, 1), x) }
-    sle_const { sle(x, #c) if [slt(#c, sub(lshr(-1, 1), 0)), ult(1, bits(x))]
-        => slt(x, add(#c, 1)) }
-    const_sle { sle(#c, x) if [slt(add(shl(1, sub(bits(x), 1)), 0), #c), ult(1, bits(x))]
-        => slt(sub(#c, 1), x) }
+
+    sle_const {
+        sle(x, #c)
+        if [slt(#c, sub(lshr(-1, 1), 0)), ult(1, bits(x))]
+        => slt(x, add(#c, 1))
+    }
+
+    const_sle {
+        sle(#c, x)
+        if [slt(add(shl(1, sub(bits(x), 1)), 0), #c), ult(1, bits(x))]
+        => slt(sub(#c, 1), x)
+    }
+
+    // Order without sign, where both signs are known.
     slt_nonneg { slt(x, y) if [sle(0, x), sle(0, y)] => ult(x, y) }
     sle_nonneg { sle(x, y) if [sle(0, x), sle(0, y)] => ule(x, y) }
 
-    // Arithmetic on both sides.
+    // Equality of sums and differences.
     eq_add { eq(add(x, #c), #d) => eq(x, sub(#d, #c)) }
     ne_add { ne(add(x, #c), #d) => ne(x, sub(#d, #c)) }
     eq_add_same { eq(add(x, z), add(y, z)) => eq(x, y) }
@@ -63,12 +74,16 @@ rules! {
     ne_sub_const { ne(sub(#c, x), #d) => ne(x, sub(#c, #d)) }
     eq_sub_self { eq(sub(x, y), x) => eq(y, 0) }
     eq_neg { eq(sub(0, x), sub(0, y)) => eq(x, y) }
+
+    // Equality of `xor`.
     eq_xor { eq(xor(x, #c), #d) => eq(x, xor(#c, #d)) }
     ne_xor { ne(xor(x, #c), #d) => ne(x, xor(#c, #d)) }
     eq_xor_zero { eq(xor(x, y), 0) => eq(x, y) }
     ne_xor_zero { ne(xor(x, y), 0) => ne(x, y) }
     eq_xor_same { eq(xor(x, z), xor(y, z)) => eq(x, y) }
     eq_xor_self { eq(xor(x, y), x) => eq(y, 0) }
+
+    // Equality of products, reversals and shifts.
     eq_mul_odd { eq(mul(x, #c), 0) if [eq(and(#c, 1), 1)] => eq(x, 0) }
     ne_mul_odd { ne(mul(x, #c), 0) if [eq(and(#c, 1), 1)] => ne(x, 0) }
     eq_mul_nuw { eq(mul.nuw(x, #c), 0) if [ne(#c, 0)] => eq(x, 0) }
@@ -77,11 +92,15 @@ rules! {
     ne_shl_nuw { ne(shl.nuw(x, #c), 0) => ne(x, 0) }
     eq_lshr { eq(lshr(x, #c), 0) if [ult(#c, bits(x))] => ult(x, shl(1, #c)) }
     ne_lshr { ne(lshr(x, #c), 0) if [ult(#c, bits(x))] => ule(shl(1, #c), x) }
+
+    // Logic compared with a constant.
     eq_or_zero { eq(or(x, y), 0) if [bits(x) == 1] => xor(or(x, y), 1) }
     eq_and_pow2 { eq(and(x, #c), #c) if [eq(popcnt(#c), 1)] => ne(and(x, #c), 0) }
     ne_and_pow2 { ne(and(x, #c), #c) if [eq(popcnt(#c), 1)] => eq(and(x, #c), 0) }
     eq_and_sign { eq(and(x, #c), 0) if [eq(#c, shl(1, sub(bits(x), 1)))] => sle(0, x) }
     ne_and_sign { ne(and(x, #c), 0) if [eq(#c, shl(1, sub(bits(x), 1)))] => slt(x, 0) }
+
+    // Counts and quotients that are zero.
     eq_popcnt_zero { eq(popcnt(x), 0) => eq(x, 0) }
     ne_popcnt_zero { ne(popcnt(x), 0) => ne(x, 0) }
     eq_ctz_zero { eq(ctz(x), 0) => ne(and(x, 1), 0) }
@@ -94,17 +113,27 @@ rules! {
     ule_add_same { ule(add.nuw(x, z), add.nuw(y, z)) => ule(x, y) }
     slt_add_same { slt(add.nsw(x, z), add.nsw(y, z)) => slt(x, y) }
     sle_add_same { sle(add.nsw(x, z), add.nsw(y, z)) => sle(x, y) }
-    slt_add_const { slt(add.nsw(x, #c), #d)
+
+    slt_add_const {
+        slt(add.nsw(x, #c), #d)
         if [ult(1, bits(x)), eq(sadd_sat(#d, sub(0, #c)), sub(#d, #c)), ne(#c, sub(0, #c))]
-        => slt(x, sub(#d, #c)) }
+        => slt(x, sub(#d, #c))
+    }
+
     ult_add_const { ult(add.nuw(x, #c), #d) if [ule(#c, #d)] => ult(x, sub(#d, #c)) }
     ult_mul_same { ult(mul.nuw(x, #c), mul.nuw(y, #c)) if [ne(#c, 0)] => ult(x, y) }
     ult_shl_same { ult(shl.nuw(x, z), shl.nuw(y, z)) => ult(x, y) }
+
+    // Order of a sum or difference tells whether it wrapped.
     ult_add_wrap { ult(add(x, y), x) => ult(xor(x, -1), y) }
     ult_sub_wrap { ult(x, sub(x, y)) => ult(x, y) }
     slt_sub_zero { slt(sub.nsw(x, y), 0) => slt(x, y) }
+
+    // Complements turn the order around.
     slt_not { slt(xor(x, -1), xor(y, -1)) => slt(y, x) }
     ult_not { ult(xor(x, -1), xor(y, -1)) => ult(y, x) }
+
+    // Results that are never above or below an operand.
     ult_and { ult(x, and(x, y)) => 0 }
     ule_and { ule(and(x, y), x) => 1 }
     ule_or { ule(x, or(x, y)) => 1 }
@@ -121,6 +150,8 @@ rules! {
     ult_umax { ult(umax(x, y), x) => 0 }
     slt_smin { slt(x, smin(x, y)) => 0 }
     slt_smax { slt(smax(x, y), x) => 0 }
+
+    // Equality with an operand.
     eq_umin { eq(umin(x, y), x) => ule(x, y) }
     eq_umax { eq(umax(x, y), x) => ule(y, x) }
     eq_smin { eq(smin(x, y), x) => sle(x, y) }
@@ -146,25 +177,41 @@ rules! {
     and_slt_ne { and(slt(x, y), ne(x, y)) => slt(x, y) }
     and_ult_eq { and(ult(x, y), eq(x, y)) => 0 }
     or_ult_ne { or(ult(x, y), ne(x, y)) => ne(x, y) }
+
+    // The same comparison of two values with zero.
     and_eq_zero { and(eq(x, 0), eq(y, 0)) if [bits(x) == bits(y)] => eq(or(x, y), 0) }
     or_ne_zero { or(ne(x, 0), ne(y, 0)) if [bits(x) == bits(y)] => ne(or(x, y), 0) }
     and_nonneg { and(sle(0, x), sle(0, y)) if [bits(x) == bits(y)] => sle(0, or(x, y)) }
     or_neg { or(slt(x, 0), slt(y, 0)) if [bits(x) == bits(y)] => slt(or(x, y), 0) }
 
-    // Bounds that hold for several values, or from both sides.
+    // Bounds that hold for several values.
     and_ult_ult { and(ult(x, y), ult(x, z)) => ult(x, umin(y, z)) }
     and_ult_ult_left { and(ult(x, z), ult(y, z)) => ult(umax(x, y), z) }
     or_ult_ult { or(ult(x, y), ult(x, z)) => ult(x, umax(y, z)) }
     and_slt_slt { and(slt(x, y), slt(x, z)) => slt(x, smin(y, z)) }
     and_slt_slt_left { and(slt(x, z), slt(y, z)) => slt(smax(x, y), z) }
     or_slt_slt { or(slt(x, y), slt(x, z)) => slt(x, smax(y, z)) }
+
+    // Bounds from both sides.
     in_bounds { and(sle(0, x), slt(x, y)) if [sle(0, y)] => ult(x, y) }
     in_bounds_gt { and(slt(-1, x), slt(x, y)) if [sle(0, y)] => ult(x, y) }
     out_of_bounds { or(slt(x, 0), sle(y, x)) if [sle(0, y)] => ule(y, x) }
-    in_range { and(sle(#c, x), slt(x, #d)) if [slt(#c, #d)]
-        => ult(sub(x, #c), sub(#d, #c)) }
-    in_range_u { and(ule(#c, x), ult(x, #d)) if [ult(#c, #d)]
-        => ult(sub(x, #c), sub(#d, #c)) }
-    in_range_u_gt { and(ult(#c, x), ult(x, #d)) if [ult(#c, #d), ne(#c, -1)]
-        => ult(sub(x, add(#c, 1)), sub(#d, add(#c, 1))) }
+
+    in_range {
+        and(sle(#c, x), slt(x, #d))
+        if [slt(#c, #d)]
+        => ult(sub(x, #c), sub(#d, #c))
+    }
+
+    in_range_u {
+        and(ule(#c, x), ult(x, #d))
+        if [ult(#c, #d)]
+        => ult(sub(x, #c), sub(#d, #c))
+    }
+
+    in_range_u_gt {
+        and(ult(#c, x), ult(x, #d))
+        if [ult(#c, #d), ne(#c, -1)]
+        => ult(sub(x, add(#c, 1)), sub(#d, add(#c, 1)))
+    }
 }
