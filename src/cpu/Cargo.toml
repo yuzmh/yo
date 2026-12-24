@@ -21,3 +21,15 @@ yo-opt.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "compile"
+harness = false
+
+[[bench]]
+name = "launch"
+harness = false
+
+[[bench]]
+name = "speed"
+harness = false

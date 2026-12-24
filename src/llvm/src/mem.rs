@@ -139,8 +139,7 @@ impl<'m> Body<'m, '_> {
                 align: from
                     .imm()
                     .saturating_mul(size)
-                    .max(1)
-                    .min(64)
+                    .clamp(1, 64)
                     .next_power_of_two(),
                 shared: false,
             });

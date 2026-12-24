@@ -72,7 +72,7 @@ impl Cpu {
         let caps = caps();
 
         Ok(Self {
-            compiler: Arc::new(Compiler::new(cache, caps.tag.clone())?),
+            compiler: Arc::new(Compiler::new(cache, &caps.tag)?),
             caps,
             pool: Pool::new(),
             buffers: Mutex::default(),

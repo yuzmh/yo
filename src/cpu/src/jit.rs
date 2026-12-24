@@ -18,6 +18,10 @@ use yo_yl::Func;
 
 use crate::cache::{Cache, key};
 
+/// The passes of LLVM. In the benchmark `compile`, O3 takes up to twice as long for code
+/// that is no faster, and code of O1 is up to four times slower.
+const PASSES: &str = "default<O2>";
+
 pub(crate) fn failed(e: llvr::Error) -> Error {
     Error::new(format!("LLVM: {e}"))
 }
@@ -55,12 +59,12 @@ pub(crate) struct Kernel {
 }
 
 impl Compiler {
-    pub fn new(cache: Option<Cache>, tag: String) -> Result<Self> {
+    pub fn new(cache: Option<Cache>, tag: &str) -> Result<Self> {
         Ok(Self {
             jit: LLJIT::new().map_err(failed)?,
             machines: Mutex::default(),
             cache,
-            tag,
+            tag: format!("{tag} {PASSES}"),
             spare: Mutex::default(),
             libs: AtomicUsize::new(0),
         })
@@ -100,7 +104,7 @@ impl Compiler {
             module.verify().map_err(failed)?;
         }
 
-        let passes = Pipeline::from("default<O3>");
+        let passes = Pipeline::from(PASSES);
         let out = passes
             .run(&mut module, Some(&machine), &PassOpts::new())
             .and_then(|()| machine.emit(&mut module, kind))
