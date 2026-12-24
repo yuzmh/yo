@@ -501,14 +501,21 @@ impl Tiles<'_> {
         params: impl Iterator<Item = Val>,
         carried: &[Val],
     ) -> Result<Vec<Val>> {
-        // Other threads may still be in the last iteration.
+        let mut writes = false;
+        self.src.walk(body, &mut |v| {
+            let op = self.src.inst(v).op;
+            writes |= op.has(Class::WRITE) && op != Op::Assume;
+        });
+
+        // Other threads may still be in the last iteration. What it left in memory of the
+        // group is never read, only written again.
         let many = self.plan.threads > 1;
-        let last = Seen {
+        let before = self.seen;
+        self.seen = Seen {
             read: many,
-            written: many,
+            written: many && writes || before.written,
             stale: many,
         };
-        let before = std::mem::replace(&mut self.seen, last);
 
         self.gather(params, carried);
         self.block(body)?;
