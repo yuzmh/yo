@@ -13,3 +13,7 @@ yo-mac.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "find"
+harness = false
