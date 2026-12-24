@@ -19,3 +19,11 @@ yo-opt.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "launch"
+harness = false
+
+[[bench]]
+name = "work"
+harness = false
