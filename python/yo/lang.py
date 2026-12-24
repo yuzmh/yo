@@ -33,6 +33,11 @@ Control flow
     ``while`` on traced scalars, run with the kernel. Helpers that have these need
     ``@yl.func``. For elements of tiles there is ``yl.select``.
 
+Variants
+    Python runs the body once for each combination of types, constants, device and
+    layout of the arrays, and the result is kept. So the body has no other effects,
+    and later changes of the variables around it do not show until ``add.clear()``.
+
 What the kernel has to ensure
     Some things cost too much to check, and damage memory or stop the process if they
     are wrong: an index out of bounds without ``boundary=True``, a write that another

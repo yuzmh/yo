@@ -100,6 +100,18 @@ def test_conversion_checks_numbers():
     assert dev.array(np.array([0.1]), dtype=yl.f32).tolist() == [np.float32(0.1)]
 
 
+def test_wrong_shapes():
+    dev = DEVICES[0]
+
+    for wrong in [-1, (2, -1), 1.5, "2", None]:
+        with raises(ValueError, "a shape is a count or several"):
+            dev.zeros(wrong)
+    with raises(ValueError, "too large"):
+        dev.zeros((2**40, 2**40))
+    with raises(yo.Error, "bytes"):
+        dev.zeros(2**50)
+
+
 def test_views_share_memory():
     for dev in DEVICES:
         a = dev.array(np.arange(12, dtype=np.int32))

@@ -30,18 +30,17 @@ pub fn raise(e: yo::Error) -> PyErr {
 }
 
 /// The extents of an array: one number or several.
-#[derive(FromPyObject)]
-pub enum Dims {
-    One(usize),
-    Many(Vec<usize>),
-}
+pub struct Dims(Vec<usize>);
 
-impl Dims {
-    fn list(self) -> Vec<usize> {
-        match self {
-            Self::One(n) => vec![n],
-            Self::Many(list) => list,
-        }
+impl<'py> FromPyObject<'_, 'py> for Dims {
+    type Error = PyErr;
+
+    fn extract(v: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        let one = v.extract().map(|n| vec![n]);
+
+        one.or_else(|_| v.extract()).map(Self).map_err(|_| {
+            PyValueError::new_err(format!("a shape is a count or several, not {}", *v))
+        })
     }
 }
 
@@ -84,7 +83,7 @@ impl Device {
 
     fn filled(&self, py: Python<'_>, dtype: DType, shape: Dims, value: Num) -> PyResult<Array> {
         let bits = dtype.bits(value).map_err(PyValueError::new_err)?;
-        let out = self.reserve(py, dtype, shape.list())?;
+        let out = self.reserve(py, dtype, shape.0)?;
         let data = out.data()?;
         py.detach(|| data.fill(bits)).map_err(raise)?;
 
@@ -148,7 +147,7 @@ impl Device {
     /// A new array with undefined contents.
     #[pyo3(signature = (shape, dtype=DType::F32))]
     fn empty(&self, py: Python<'_>, shape: Dims, dtype: DType) -> PyResult<Array> {
-        self.reserve(py, dtype, shape.list())
+        self.reserve(py, dtype, shape.0)
     }
 
     /// A new array of zeros.

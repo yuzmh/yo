@@ -28,6 +28,7 @@ import ast
 import inspect
 import types
 from collections.abc import Callable, Iterable
+from typing import Any
 
 from yo import _yo
 
@@ -46,7 +47,7 @@ _SCOPES = (
 )
 
 
-def rewrite(func: Callable) -> Callable:
+def rewrite(func: Callable[..., Any]) -> Callable[..., Any]:
     """Returns a function whose control flow works on traced values.
 
     Without anything to rewrite, or without source code, it is the same function.
@@ -85,7 +86,7 @@ def rewrite(func: Callable) -> Callable:
     return new
 
 
-def func(function: Callable) -> Callable:
+def func(function: Callable[..., Any]) -> Callable[..., Any]:
     """Lets the control flow of a helper work on traced values.
 
     A kernel calls its helpers like any Python function, and their operations become
@@ -114,7 +115,7 @@ def _forget_annotations(node: ast.FunctionDef) -> None:
             arg.annotation = None
 
 
-def _compile(node: ast.FunctionDef, func: Callable, shift: int) -> types.CodeType:
+def _compile(node: ast.FunctionDef, func: Callable[..., Any], shift: int) -> types.CodeType:
     """Compiles a function so that it finds the same variables around it."""
     # A function around it makes closures of the variables that were some before.
     names = [*func.__code__.co_freevars, _NATIVE]

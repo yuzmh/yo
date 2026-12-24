@@ -24,100 +24,9 @@ use crate::{
     array::{Array, Device, raise},
     dtype::{DType, Num},
     mem::{Extent, Pointer},
+    param::{ALIGN, Contract},
     trace::{self, Trace, Untraceable, same},
 };
-
-/// The alignment that a variant may rely on if all arrays have it.
-const ALIGN: u64 = 64;
-
-/// What the annotation of a parameter says. `yl.ptr`, `yl.scalar` and `yl.const` make
-/// one.
-#[pyclass(frozen, module = "yo.lang", from_py_object)]
-#[derive(Clone, Debug)]
-pub enum Contract {
-    /// An array, with the types that it may have, or none for all.
-    Ptr {
-        dtypes: Vec<DType>,
-        noalias: bool,
-        align: u32,
-    },
-    /// A number that each launch gives.
-    Scalar {
-        dtype: DType,
-        range: Option<(i64, i64)>,
-    },
-    /// An object that is known while the kernel is compiled.
-    Const {},
-}
-
-#[pymethods]
-impl Contract {
-    fn __repr__(&self) -> String {
-        match self {
-            Self::Ptr { dtypes, .. } => {
-                let names: Vec<_> = dtypes.iter().map(|d| format!("yl.{}", d.name())).collect();
-                format!("yl.ptr({})", names.join(", "))
-            }
-            Self::Scalar { dtype, .. } => format!("yl.scalar(yl.{})", dtype.name()),
-            Self::Const {} => "yl.const".into(),
-        }
-    }
-}
-
-/// The parameter is an array on the device.
-///
-/// It accepts arrays of the given types, or of every type without any. The kernel is
-/// compiled for each. `noalias=True` states that the kernel writes no memory that
-/// this and another parameter share, and `align=64` that the first element is
-/// aligned to so many bytes. Launches check both.
-#[pyfunction]
-#[pyo3(signature = (*dtypes, noalias=false, align=1))]
-pub fn ptr(dtypes: Vec<DType>, noalias: bool, align: u32) -> PyResult<Contract> {
-    if !align.is_power_of_two() || u64::from(align) > ALIGN {
-        return Err(PyValueError::new_err(format!(
-            "arrays are aligned to 1, 2, 4, ... or {ALIGN} bytes, not {align}"
-        )));
-    }
-
-    Ok(Contract::Ptr {
-        dtypes,
-        noalias,
-        align,
-    })
-}
-
-/// The parameter is a number that each launch gives, as with the type alone.
-///
-/// Launches check that an integer is not below `min` and not above `max`, on which
-/// the compiler relies.
-#[pyfunction]
-#[pyo3(signature = (dtype, min=None, max=None))]
-pub fn scalar(dtype: DType, min: Option<i64>, max: Option<i64>) -> PyResult<Contract> {
-    let range = if min.is_none() && max.is_none() {
-        None
-    } else {
-        if dtype.is_float() {
-            return Err(PyTypeError::new_err("only integers have min and max"));
-        }
-
-        // The compiler knows ranges with a sign only.
-        let (least, greatest) = dtype.limits();
-        let most = (1i128 << (dtype.elem.bits() - 1)) - 1;
-        let low = min.map_or(least, i128::from);
-        let high = max.map_or(greatest, i128::from);
-
-        if low > high || low < least || high > most {
-            return Err(PyValueError::new_err(format!(
-                "{low} to {high} is no range of {}: give min and max from {least} to {most}",
-                dtype.name()
-            )));
-        }
-
-        Some((low as i64, high as i64))
-    };
-
-    Ok(Contract::Scalar { dtype, range })
-}
 
 /// One parameter of a kernel.
 struct Param {
@@ -523,25 +432,43 @@ impl Kernel {
         PyValueError::new_err(self.error(format_args!("`{}`: {}", param.name, e.value(py))))
     }
 
+    /// Finds a variant in the cache.
+    fn find(
+        &self,
+        py: Python<'_>,
+        hash: u64,
+        asked: &Asked<'_, '_>,
+    ) -> PyResult<Option<Arc<Variant>>> {
+        // Constants are compared by Python code, which may switch threads or launch
+        // this kernel again. The cache must not be locked then.
+        let known = self.cache().variants.get(&hash).cloned();
+
+        for v in known.into_iter().flatten() {
+            if v.fits(py, asked)? {
+                return Ok(Some(v));
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Finds or compiles a variant.
     fn variant(&self, py: Python<'_>, hash: u64, asked: &Asked<'_, '_>) -> PyResult<Arc<Variant>> {
-        let mut cache = self.cache();
-        if let Some(found) = find(py, &cache, hash, asked)? {
-            cache.hits += 1;
+        if let Some(found) = self.find(py, hash, asked)? {
+            self.cache().hits += 1;
             return Ok(found);
         }
-        cache.misses += 1;
-        drop(cache);
+        self.cache().misses += 1;
 
         let start = Instant::now();
         let new = Arc::new(self.compile_for(py, asked)?);
+        self.cache().seconds += start.elapsed().as_secs_f64();
 
-        let mut cache = self.cache();
-        cache.seconds += start.elapsed().as_secs_f64();
         // Another thread may have been faster.
-        if let Some(found) = find(py, &cache, hash, asked)? {
+        if let Some(found) = self.find(py, hash, asked)? {
             return Ok(found);
         }
+        let mut cache = self.cache();
         cache.variants.entry(hash).or_default().push(new.clone());
 
         Ok(new)
@@ -722,21 +649,6 @@ impl Kernel {
 
         PyTypeError::new_err(format!("kernel `{}`, {place}: {}", self.name, e.value(py)))
     }
-}
-
-fn find(
-    py: Python<'_>,
-    cache: &Cache,
-    hash: u64,
-    asked: &Asked<'_, '_>,
-) -> PyResult<Option<Arc<Variant>>> {
-    for v in cache.variants.get(&hash).into_iter().flatten() {
-        if v.fits(py, asked)? {
-            return Ok(Some(v.clone()));
-        }
-    }
-
-    Ok(None)
 }
 
 #[pymethods]

@@ -108,11 +108,10 @@ impl Array {
 
     /// Returns whether both have a byte in common.
     pub fn overlaps(&self, other: &Self) -> bool {
-        let (a, b) = (self.addr(), other.addr());
+        let start = self.addr().max(other.addr());
+        let end = |x: &Self| x.addr() + x.bytes() as u64;
 
-        Arc::ptr_eq(&self.memory, &other.memory)
-            && a < b + other.bytes() as u64
-            && b < a + self.bytes() as u64
+        Arc::ptr_eq(&self.memory, &other.memory) && start < end(self).min(end(other))
     }
 
     /// Copies all elements to `out`, after all launches so far.

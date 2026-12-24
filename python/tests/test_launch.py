@@ -1,6 +1,7 @@
 """Launches: arguments, variants, contracts and tuning."""
 
 import threading
+import time
 
 import numpy as np
 from util import DEVICES, raises
@@ -348,6 +349,40 @@ def test_threads_share_a_kernel():
         t.join()
 
     assert not wrong and add.stats.variants == 3
+
+
+def test_constants_may_run_python_code():
+    """The cache is not locked while constants are compared, or threads would hang."""
+
+    class Slow:
+        def __hash__(self):
+            return 1
+
+        def __eq__(self, other):
+            time.sleep(0.001)
+            add[0](a, a, y, B=64)
+            return isinstance(other, Slow)
+
+    @yl.kernel
+    def put(y: yl.ptr(yl.f32), V: yl.const):
+        y[0] = 1.0
+
+    add = kernel()
+    dev = DEVICES[0]
+    a, y = dev.ones(64), dev.empty(64)
+
+    def work():
+        for _ in range(10):
+            put[1](y, V=Slow())
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+
+    assert not any(t.is_alive() for t in threads)
+    assert put.stats.variants == 1
 
 
 def test_annotations_as_text():

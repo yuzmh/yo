@@ -16,6 +16,7 @@ mod flow;
 mod kernel;
 mod lang;
 mod mem;
+mod param;
 mod trace;
 mod val;
 
@@ -28,7 +29,7 @@ mod _yo {
         array::{Array, Device, Error, device},
         dtype::DType,
         flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
-        kernel::{Compiled, Contract, Kernel, Launcher, Stats, kernel, ptr, scalar},
+        kernel::{Compiled, Kernel, Launcher, Stats, kernel},
         lang::{
             abs, add_sat, assume, atomic_add, atomic_and, atomic_cas, atomic_exchange, atomic_max,
             atomic_min, atomic_or, atomic_xor, barrier, bitcast, bitreverse, broadcast_to, cast,
@@ -38,6 +39,7 @@ mod _yo {
             sub_reduce, sub_sat, sub_scan, tanh, thread_id, thread_range, trunc, vector,
         },
         mem::Pointer,
+        param::{Contract, ptr, scalar},
         trace::Untraceable,
         val::Value,
     };

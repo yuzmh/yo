@@ -10,7 +10,7 @@ use yo_yl::{Inst, Op, Ty, Val};
 
 use crate::{
     dtype::DType,
-    trace::{self, Arith, Fault, Operand, Res, Trace, Untraceable},
+    trace::{self, Arith, Fault, Operand, Res, Trace},
 };
 
 /// A value that a kernel computes: a scalar, a vector or a tile.
@@ -420,7 +420,7 @@ impl Value {
 
     /// Fails, which tells the compiler to look at the control flow of the kernel.
     fn __bool__(&self) -> PyResult<bool> {
-        Err(Untraceable::new_err(
+        Err(trace::untraceable(
             "a traced value has no truth value while Python runs. In the kernel itself, and \
              in helpers with @yl.func, `if`, `while`, `and`, `or` and `not` work on scalars, \
              unless they contain `return`, `break` or `continue`. Elsewhere use yl.select, \

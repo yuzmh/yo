@@ -102,6 +102,16 @@ pub fn with<T>(py: Python<'_>, f: impl FnOnce(&mut Trace) -> Res<T>) -> PyResult
     })
 }
 
+/// Returns the error for Python code that needs the value of something traced. It has
+/// the kernel traced again, if there is one.
+pub fn untraceable(text: &'static str) -> PyErr {
+    if is_active() {
+        Untraceable::new_err(text)
+    } else {
+        PyTypeError::new_err(text)
+    }
+}
+
 /// Returns whether a kernel is being traced on this thread.
 pub fn is_active() -> bool {
     TRACE.with_borrow(Option::is_some)

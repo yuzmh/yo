@@ -28,7 +28,7 @@ use yo_yl::{Blk, Builder, Flags, Op, Ty, Val};
 
 use crate::{
     dtype::{DType, Num},
-    trace::{self, Fault, Operand, Res, Trace, Untraceable, fits, same},
+    trace::{self, Fault, Operand, Res, Trace, fits, same},
     val::Value,
 };
 
@@ -83,7 +83,7 @@ pub struct Loop {
 #[pymethods]
 impl Loop {
     fn __iter__(&self) -> PyResult<()> {
-        Err(Untraceable::new_err(
+        Err(trace::untraceable(
             "yl.loop works in a `for` of the kernel itself, or of a helper with @yl.func, \
              unless the loop contains `return`, `break` or `continue`",
         ))
