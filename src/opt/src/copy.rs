@@ -5,6 +5,8 @@
 
 use yo_yl::{Blk, Builder, Class, Func, Op, Ty, Val};
 
+use crate::unroll::join;
+
 /// Copies a kernel while a pass replaces instructions.
 pub(crate) struct Copier<'f> {
     /// The kernel that is copied.
@@ -12,6 +14,9 @@ pub(crate) struct Copier<'f> {
 
     /// The copy so far.
     pub b: Builder,
+
+    /// Loops that [`join`] copies instead.
+    pub joined: Vec<Val>,
 
     /// The new name of each value that has a copy.
     map: Vec<Val>,
@@ -45,6 +50,7 @@ impl<'f> Copier<'f> {
         Self {
             src: f,
             b: Builder::on(f.like(), Blk::ENTRY),
+            joined: Vec::new(),
             map,
             args: Vec::new(),
         }
@@ -56,6 +62,11 @@ impl<'f> Copier<'f> {
             Some(bits) => self.b.bits(self.src.ty(v), bits),
             None => self.map[v.idx()],
         }
+    }
+
+    /// Names the copy of a value.
+    pub fn set(&mut self, old: Val, new: Val) {
+        self.map[old.idx()] = new;
     }
 
     /// Returns the new names of the operands of an instruction.
@@ -115,6 +126,11 @@ impl<'f> Copier<'f> {
 
     /// Copies a loop or condition with its blocks.
     fn flow(&mut self, v: Val, replace: Replace<'_>) {
+        if self.joined.contains(&v) {
+            join(self, v);
+            return;
+        }
+
         let src = self.src;
         let inst = src.inst(v);
 

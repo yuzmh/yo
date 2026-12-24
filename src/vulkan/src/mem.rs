@@ -4,10 +4,18 @@
 //! of each type that some access needs. Memory of the group is a variable of the
 //! workgroup, that of a thread one of the function.
 //!
+//! Drivers extend an index to 64 bits before they multiply it, as they cannot know that
+//! this makes no difference. But an index that a kernel uses is never negative, and no
+//! buffer has more than 2^32 bytes, so a word counts the bytes before the element. Several
+//! accesses of a block often have indices that only differ by constants. One of them is
+//! the origin, and the others add the constant to its address. Hardware does both sums for
+//! free, and drivers see which accesses are neighbors and join them.
+//!
 //! Masked accesses are conditions. Atomics that the device lacks repeat a
 //! comparison and exchange until no other thread came in between.
 
-use yo_yl::{Access, Flags, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
+use rustc_hash::FxHashMap;
+use yo_yl::{Access, Blk, Flags, Func, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
 
 use crate::{
     emit::{Emitter, WORKGROUP},
@@ -54,8 +62,141 @@ struct Index {
     id: Id,
     bits: u32,
 
-    /// Whether the bytes before the element fit into a word without a sign.
-    is_short: bool,
+    /// The origin that the element is near to, by its number, and the elements between.
+    near: Option<(u32, u32)>,
+}
+
+/// The most bytes between an origin and an element, which all hardware can add for free.
+const REACH: u32 = 2032;
+
+/// The most operations of a sum that are split.
+const STEPS: u32 = 32;
+
+/// Where the accesses of a kernel are, in relation to each other.
+#[derive(Default)]
+pub(crate) struct Origins {
+    /// For each access the number of its origin, and the elements between.
+    near: FxHashMap<Val, (u32, u32)>,
+
+    /// The address of each origin, once some access needed it.
+    addrs: Vec<Option<Id>>,
+}
+
+/// An index as a sum of values with factors, and a constant.
+#[derive(PartialEq, Eq, Default)]
+struct Sum {
+    terms: Vec<(Val, u32)>,
+    constant: u32,
+}
+
+impl Sum {
+    /// Splits an index of 32 bits. All arithmetic wraps.
+    fn new(f: &Func, index: Val) -> Self {
+        let mut out = Self::default();
+        out.add(f, index, 1, &mut { STEPS });
+        out.terms.retain(|t| t.1 != 0);
+        out.terms.sort_unstable();
+
+        out
+    }
+
+    fn add(&mut self, f: &Func, v: Val, by: u32, steps: &mut u32) {
+        let left = *steps > 0;
+        *steps = steps.saturating_sub(1);
+
+        let inst = f.inst(v);
+        let args = f.args(v);
+        let factor = args.get(1).and_then(|&a| f.bits(a)).map(|c| c as u32);
+        let is_sum = inst.op == Op::Add || inst.op == Op::Or && inst.flags.has(Flags::DISJOINT);
+
+        match (inst.op, inst.bits(), factor) {
+            (_, Some(bits), _) => {
+                self.constant = (self.constant).wrapping_add(by.wrapping_mul(bits as u32));
+            }
+
+            (Op::Mul, _, Some(c)) if left => self.add(f, args[0], by.wrapping_mul(c), steps),
+            (Op::Shl, _, Some(c)) if left && c < 32 => self.add(f, args[0], by << c, steps),
+
+            _ if is_sum && left => {
+                self.add(f, args[0], by, steps);
+                self.add(f, args[1], by, steps);
+            }
+
+            _ => match self.terms.iter_mut().find(|t| t.0 == v) {
+                Some(term) => term.1 = term.1.wrapping_add(by),
+                None => self.terms.push((v, by)),
+            },
+        }
+    }
+}
+
+impl Origins {
+    /// Finds the origins of a kernel.
+    pub(crate) fn new(f: &Func) -> Self {
+        let mut out = Self::default();
+        out.block(f, Blk::ENTRY);
+
+        out
+    }
+
+    /// Relates the accesses of a block. All of them happen if one does, so an origin is no
+    /// more out of bounds than any other access.
+    fn block(&mut self, f: &Func, b: Blk) {
+        // The pointer, the size of an element, the sum and the access.
+        let mut all: Vec<(Val, u32, Sum, Val)> = Vec::new();
+
+        for &v in &f.block(b).insts {
+            let inst = f.inst(v);
+            let args = f.args(v);
+
+            let data = match inst.op {
+                Op::Load => f.ty(v),
+                Op::Store => f.ty(args[2]),
+
+                _ => {
+                    inst.blocks().for_each(|b| self.block(f, b));
+                    continue;
+                }
+            };
+
+            let index = f.ty(args[1]);
+            let global = f.inst(args[0]).op == Op::Param;
+
+            if global && index.is_scalar() && index.elem().bits() == 32 {
+                let sum = Sum::new(f, args[1]);
+                all.push((args[0], data.elem().bits().div_ceil(8), sum, v));
+            }
+        }
+
+        // Indices that are certainly not negative have the order of their constants.
+        all.sort_by(|a, b| {
+            let key = |a: &(Val, u32, Sum, Val)| (a.0, a.1);
+            let order = key(a).cmp(&key(b)).then_with(|| a.2.terms.cmp(&b.2.terms));
+
+            order.then((a.2.constant as i32).cmp(&(b.2.constant as i32)))
+        });
+
+        let mut first: Option<&(Val, u32, Sum, Val)> = None;
+
+        for item in &all {
+            let (ptr, size, sum, v) = item;
+
+            let ahead = first.and_then(|(p, s, origin, _)| {
+                let same = (p, s, &origin.terms) == (ptr, size, &sum.terms);
+                let ahead = sum.constant.wrapping_sub(origin.constant);
+
+                (same && ahead <= REACH / size).then_some(ahead)
+            });
+
+            if ahead.is_none() {
+                first = Some(item);
+                self.addrs.push(None);
+            }
+
+            let origin = self.addrs.len() as u32 - 1;
+            self.near.insert(*v, (origin, ahead.unwrap_or(0)));
+        }
+    }
 }
 
 impl Emitter<'_> {
@@ -130,8 +271,8 @@ impl Emitter<'_> {
 
         let zero = self.word(0);
 
-        let (base, at) = if index.is_short {
-            (self.moved(ptr, index.id, elem, cell), zero)
+        let (base, at) = if index.bits == 32 && self.target.short {
+            (self.moved(ptr, index, elem, cell), zero)
         } else {
             (self.base(ptr, elem, cell), index.id)
         };
@@ -162,22 +303,53 @@ impl Emitter<'_> {
     }
 
     /// Returns the address of an element, as that of an array which starts there.
-    ///
-    /// Drivers extend an index to 64 bits before they multiply it, and cannot know that
-    /// this makes no difference. Some hardware adds an offset of 32 bits for free.
-    fn moved(&mut self, ptr: Val, index: Id, elem: Scalar, cell: Cell) -> Id {
+    fn moved(&mut self, ptr: Val, index: Index, elem: Scalar, cell: Cell) -> Id {
+        let long = self.uint(64);
+        let size = elem.bits() / 8;
+
+        let addr = match index.near {
+            Some((origin, ahead)) => {
+                let known = self.origins.addrs[origin as usize];
+                let start = known.unwrap_or_else(|| {
+                    let (word, back) = (self.uint(32), self.word(ahead));
+                    let first = if ahead == 0 {
+                        index.id
+                    } else {
+                        self.m.op(Spv::ISub, word, &[index.id, back])
+                    };
+
+                    self.addr(ptr, first, size)
+                });
+
+                self.origins.addrs[origin as usize] = Some(start);
+                let bytes = self.int(64, u64::from(ahead * size));
+
+                if ahead == 0 {
+                    start
+                } else {
+                    self.m.op(Spv::IAdd, long, &[start, bytes])
+                }
+            }
+
+            None => self.addr(ptr, index.id, size),
+        };
+
+        let ty = self.array_ptr(ptr.idx(), elem, cell);
+
+        self.m.op(Spv::Bitcast, ty, &[addr])
+    }
+
+    /// Returns the address of an element as a number.
+    fn addr(&mut self, ptr: Val, index: Id, size: u32) -> Id {
         let (word, long) = (self.uint(32), self.uint(64));
-        let size = self.word(elem.bits() / 8);
+        let size = self.word(size);
 
         let offset = self.m.op(Spv::IMul, word, &[index, size]);
         self.m.decorate(&[offset, NO_UNSIGNED_WRAP]);
         let offset = self.m.op(Spv::UConvert, long, &[offset]);
         let start = self.m.op(Spv::Bitcast, long, &[self.params[ptr.idx()]]);
-        let sum = self.m.op(Spv::IAdd, long, &[start, offset]);
 
-        let ty = self.array_ptr(ptr.idx(), elem, cell);
-
-        self.m.op(Spv::Bitcast, ty, &[sum])
+        self.m.op(Spv::IAdd, long, &[start, offset])
     }
 
     fn local_place(&mut self, ptr: Val, index: Id, elem: Scalar) -> Place {
@@ -288,8 +460,10 @@ impl Emitter<'_> {
     }
 
     /// Returns the index of a lane. A vector with one index lies side by side.
-    fn index_of(&mut self, index: Val, ty: Ty, k: u32) -> Index {
+    fn index_of(&mut self, v: Val, ty: Ty, k: u32) -> Index {
+        let index = self.f.args(v)[1];
         let from = self.f.ty(index);
+        let side = from.lanes() != ty.lanes();
         let bits = from.elem().bits();
 
         let id = if from.lanes() == ty.lanes() || k == 0 {
@@ -304,7 +478,11 @@ impl Emitter<'_> {
         Index {
             id,
             bits,
-            is_short: bits == 32 && self.target.short && self.facts.get(index).smin >= 0,
+            near: self.origins.near.get(&v).map(|&(origin, ahead)| {
+                let more = if side { k } else { 0 };
+
+                (origin, ahead + more)
+            }),
         }
     }
 
@@ -316,7 +494,7 @@ impl Emitter<'_> {
 
         let mut out = Vec::with_capacity(ty.lanes() as usize);
         for k in 0..ty.lanes() {
-            let index = self.index_of(args[1], ty, k);
+            let index = self.index_of(v, ty, k);
             let Some(&mask) = args.get(2) else {
                 let place = self.place(args[0], index, elem, false);
                 out.push(self.read(place, elem));
@@ -348,7 +526,7 @@ impl Emitter<'_> {
         let elem = ty.elem();
 
         for k in 0..ty.lanes() {
-            let index = self.index_of(args[1], ty, k);
+            let index = self.index_of(v, ty, k);
             let x = self.lane(args[2], k);
             let put = |e: &mut Self| {
                 let place = e.place(args[0], index, elem, false);
@@ -381,7 +559,7 @@ impl Emitter<'_> {
 
         let mut out = Vec::with_capacity(ty.lanes() as usize);
         for k in 0..ty.lanes() {
-            let index = self.index_of(args[1], ty, k);
+            let index = self.index_of(v, ty, k);
             let x = self.lane(args[2], k);
             let new = args.get(3).map(|&a| self.lane(a, k));
             out.push(self.replace(inst, args[0], index, ty.elem(), x, new));

@@ -8,91 +8,19 @@ use std::time::Instant;
 use yo_device::{Device, Mem};
 use yo_opt::{Level, optimize};
 use yo_vulkan::Vulkan;
-use yo_yl::{Access, Builder, Flags, Func, Op, Param, ParamKind, Scalar, Ty, Val};
+use yo_yl::{Access, Builder, Flags, Func, Op, Param, Scalar, Ty};
+
+use crate::kern::{Kernel, matmul};
+
+mod kern;
 
 const F32: Scalar = Scalar::F32;
-const EXACT: Flags = Flags(Flags::NSW.0 | Flags::NUW.0);
 
 /// Bytes of each large buffer.
 const BYTES: usize = 64 << 20;
 
 /// Elements that one group handles.
 const TILE: u32 = 1024;
-
-/// A kernel under construction, with the indices that each group owns.
-struct Kernel {
-    b: Builder,
-    ptrs: Vec<Val>,
-    t: Ty,
-    at: Val,
-}
-
-impl Kernel {
-    /// Starts a kernel. The last buffer is written, the others are read.
-    fn new(name: &str, elems: &[Scalar], tile: u32) -> Self {
-        let mut b = Builder::new(name);
-        let ptrs = (elems.iter().enumerate())
-            .map(|(k, &elem)| {
-                let access = if k + 1 == elems.len() {
-                    Access::ReadWrite
-                } else {
-                    Access::Read
-                };
-
-                let mut param = Param::ptr("p", elem, access);
-                param.kind = ParamKind::Ptr {
-                    access,
-                    noalias: true,
-                    align: 64,
-                };
-                b.param(param)
-            })
-            .collect();
-
-        let t = b.tile(Scalar::I32, &[tile]);
-        let i = b.group_id(0);
-        let size = b.int(Ty::I32, i64::from(tile));
-
-        let base = b.elem(Op::Mul, &[i, size], EXACT);
-        let base = b.splat(base, t);
-
-        let lane = b.iota(t);
-        let at = b.elem(Op::Add, &[base, lane], EXACT);
-
-        Self { b, ptrs, t, at }
-    }
-
-    fn load(&mut self, k: usize, elem: Scalar) -> Val {
-        self.b.load(self.t.with(elem), self.ptrs[k], self.at)
-    }
-
-    fn fast(&mut self, op: Op, args: &[Val]) -> Val {
-        self.b.elem(op, args, Flags::FAST)
-    }
-
-    /// Stores the elements of a tile, or one number for the group.
-    fn finish(mut self, v: Val) -> Func {
-        let to = *self.ptrs.last().expect("there is an output");
-        let at = if self.b.ty(v).is_scalar() {
-            self.b.group_id(0)
-        } else {
-            self.at
-        };
-
-        self.b.store(to, at, v);
-
-        self.b.finish()
-    }
-
-    fn sum(&mut self, op: Op, v: Val) -> Val {
-        let sum = self.b.reduce(op, v, 1);
-        if op.has(yo_yl::Class::FLOAT) {
-            self.b.func_mut().inst_mut(sum).flags = Flags::FAST;
-        }
-
-        sum
-    }
-}
 
 struct Bench<'a> {
     device: &'a Vulkan,
@@ -144,43 +72,6 @@ impl Bench<'_> {
             );
         }
     }
-}
-
-/// Multiplies blocks of 16 x 16 elements of square matrices.
-fn matmul(n: u32) -> Func {
-    let mut k = Kernel::new("matmul", &[F32, F32, F32], 256);
-    let b = &mut k.b;
-    let t = b.tile(Scalar::I32, &[16, 16]);
-    let real = t.with(F32);
-    let lane = b.iota(t);
-    let [sixteen, side] = [16, n].map(|v| b.int(t, i64::from(v)));
-    let mut place = |op: Op, dim: u8| {
-        let i = b.group_id(dim);
-        let size = b.int(Ty::I32, 16);
-        let base = b.elem(Op::Mul, &[i, size], EXACT);
-        let base = b.splat(base, t);
-        let inner = b.binary(op, lane, sixteen);
-        b.elem(Op::Add, &[base, inner], EXACT)
-    };
-    let (row, col) = (place(Op::UDiv, 1), place(Op::URem, 0));
-
-    let start = b.elem(Op::Mul, &[row, side], EXACT);
-    let zero = b.real(real, 0.0);
-    let bounds = [0, n, 1].map(|v| b.int(Ty::I32, i64::from(v)));
-    let ptrs = k.ptrs.clone();
-    let out = b.for_loop(bounds, &[zero], Flags::NONE, |b, i, acc| {
-        let i = b.splat(i, t);
-        let at = b.elem(Op::Add, &[start, i], EXACT);
-        let x = b.load(real, ptrs[0], at);
-        let at = b.elem(Op::Mul, &[i, side], EXACT);
-        let at = b.elem(Op::Add, &[at, col], EXACT);
-        let y = b.load(real, ptrs[1], at);
-        vec![b.elem(Op::Fma, &[x, y, acc[0]], Flags::FAST)]
-    });
-    let at = b.elem(Op::Add, &[start, col], EXACT);
-    b.store(ptrs[2], at, out[0]);
-
-    k.b.finish()
 }
 
 fn main() {
@@ -283,5 +174,11 @@ fn main() {
     let side = 1024;
     let ops = 2.0 * f64::from(side).powi(3);
     let blocks = side / 16;
-    bench.run("matmul", &matmul(side), [blocks, blocks, 1], ops, "FLOP");
+    bench.run(
+        "matmul",
+        &matmul(side, 16),
+        [blocks, blocks, 1],
+        ops,
+        "FLOP",
+    );
 }

@@ -23,13 +23,12 @@
 //! lets the driver remove the sum.
 
 use rustc_hash::FxHashMap;
-use yo_ana::Facts;
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Class as Kind, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Val};
 
 use crate::{
     check::check,
-    mem::{ALIGNED, Cell},
+    mem::{ALIGNED, Cell, Origins},
     num::room,
     spv::{Capability, Class, ENTRY, Id, Module, Spv},
 };
@@ -123,8 +122,8 @@ pub(crate) struct Emitter<'a> {
     pub bases: FxHashMap<(u32, Scalar, Cell), Id>,
     pub params: Vec<Id>,
 
-    /// What is known about each value.
-    pub facts: Facts,
+    /// How accesses to buffers are related.
+    pub origins: Origins,
 
     /// Memory of the group or thread.
     pub allocs: FxHashMap<Val, Id>,
@@ -163,7 +162,7 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         block: ENTRY,
         bases: FxHashMap::default(),
         params: Vec::new(),
-        facts: Facts::new(f),
+        origins: Origins::new(f),
         allocs: FxHashMap::default(),
         atomics,
         shared: 0,
@@ -624,9 +623,15 @@ impl Emitter<'_> {
         let bool = self.bool();
         let [lo, hi, step] = [0, 1, 2].map(|k| self.lane(args[k], 0));
 
-        // The counter may pass the greatest number if the step is not 1. Then the
-        // distance to the end decides whether another iteration follows.
-        let unit = f.bits(args[2]) == Some(1);
+        // The counter may pass the greatest number if the step is not 1, unless the end is
+        // known. Then the distance to the end decides whether another iteration follows.
+        let known = |v: Val| Some((f.bits(v)? << (64 - bits)) as i64 >> (64 - bits));
+        let bounds = [known(args[1]), known(args[2])];
+        let unit = match bounds {
+            [_, Some(1)] => true,
+            [Some(hi), Some(step)] => hi.saturating_add(step) <= (elem.mask() >> 1) as i64,
+            _ => false,
+        };
         let some = (!unit).then(|| self.elem(Op::Slt, Flags::NONE, elem, Scalar::BOOL, &[lo, hi]));
 
         let init = self.all(&args[3..]);
