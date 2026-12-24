@@ -13,10 +13,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use check::{Typed, Types, is_real, literal};
-use yo_opt::{CATALOGS, lang::infer};
-use yo_rule::{Expr, Pat, Rule, Src};
-use yo_yl::{Class, Flags, Op, Scalar, Ty};
+use check::{Typed, Types, is_real};
+use yo_opt::{CATALOGS, lang::literal};
+use yo_rule::{Kind, Plan, Src};
+use yo_yl::{Class, Flags, Op, Scalar};
 
 /// A script under construction. Every operation gets a name, so terms stay small.
 #[derive(Default)]
@@ -254,91 +254,82 @@ impl Script {
         (v, ok)
     }
 
-    /// Defines a pattern, whose operations are numbered in preorder by `at`.
-    fn tree(&mut self, t: &Typed, pat: &Pat<Op>, at: &mut usize, ty: Scalar) -> Term {
-        match *pat {
-            Pat::Var(n) | Pat::Const(n) => (format!("v_{n}"), "true".into()),
-            Pat::Lit(lit) => (bv(literal(lit, ty), ty.bits()), "true".into()),
-            Pat::Bits(_) => unreachable!("widths are no patterns"),
+    /// Returns an operand of type `ty`.
+    fn source(t: &Typed, src: Src, ty: Scalar, steps: &[Term]) -> Term {
+        let number = |bits: u64| (bv(bits, ty.bits()), "true".into());
 
-            Pat::Node {
-                op, flags, args, ..
-            } => {
-                let (from, to) = t.nodes[*at];
-                *at += 1;
-
-                let args: Vec<Term> = (args.iter().enumerate())
-                    .map(|(k, a)| {
-                        let bool = op == Op::Select && k == 0;
-                        self.tree(t, a, at, if bool { Scalar::BOOL } else { from })
-                    })
-                    .collect();
-
-                self.op(op, flags, from.bits(), to.bits(), &args)
-            }
+        match src {
+            Src::Var(v) => (format!("v{v}"), "true".into()),
+            Src::Step(k) => steps[k as usize].clone(),
+            Src::Lit(lit) => number(literal(lit, ty).expect("the literal fits its type")),
+            Src::Bits(v) => number(u64::from(t.types[v as usize].bits()) & ty.mask()),
         }
     }
 
-    /// Defines a result or a guard.
-    fn expr(&mut self, t: &Typed, expr: &Expr<Op>, root: Option<Scalar>) -> Term {
-        let var = |k: u8| Ty::scalar(t.types[k as usize]);
-        let types = infer(expr, root.map(Ty::scalar), var).expect("the rule has types");
-
+    /// Defines the steps of the pattern.
+    fn from(&mut self, t: &Typed) -> Vec<Term> {
         let mut steps: Vec<Term> = Vec::new();
-        let source = |src: Src, ty: Scalar, steps: &[Term]| match src {
-            Src::Var(k) => (format!("v_{}", t.names[k as usize]), "true".into()),
-            Src::Step(k) => steps[k as usize].clone(),
-            Src::Lit(lit) => (bv(literal(lit, ty), ty.bits()), "true".into()),
 
-            Src::Bits(k) => {
-                let bits = u64::from(t.types[k as usize].bits()) & ty.mask();
-                (bv(bits, ty.bits()), "true".into())
-            }
-        };
-
-        for (s, (ty, arg)) in expr.steps.iter().zip(&types) {
-            let args: Vec<Term> = (s.args().iter())
-                .map(|&a| source(a, arg.elem(), &steps))
+        for (s, &(from, to)) in t.rule.from.steps.iter().zip(&t.steps) {
+            let args = s.args.iter().enumerate();
+            let args: Vec<Term> = args
+                .map(|(k, &a)| Self::source(t, a, Typed::arg(s.op, k, from), &steps))
                 .collect();
 
-            let v = self.op(s.op, s.flags, arg.elem().bits(), ty.elem().bits(), &args);
+            let v = self.op(s.op, t.needs(s.op, s.flags), from.bits(), to.bits(), &args);
             steps.push(v);
         }
 
-        source(expr.root, root.unwrap_or(Scalar::BOOL), &steps)
+        steps
+    }
+
+    /// Defines a result or a guard.
+    fn plan(&mut self, t: &Typed, plan: &Plan<Op>) -> Term {
+        let mut steps: Vec<Term> = Vec::new();
+
+        for c in &plan.calls {
+            let (from, to) = (t.ty(c.arg), t.ty(c.ty));
+
+            let args = c.args().iter().enumerate();
+            let args: Vec<Term> = args
+                .map(|(k, &a)| Self::source(t, a, Typed::arg(c.op, k, from), &steps))
+                .collect();
+
+            let v = self.op(c.op, t.gets(c), from.bits(), to.bits(), &args);
+            steps.push(v);
+        }
+
+        Self::source(t, plan.root, t.types[0], &steps)
     }
 
     /// Asks for a counterexample of a rule.
-    fn ask(&mut self, rule: &Rule<Op>, t: &Typed) {
+    fn ask(&mut self, t: &Typed) {
         self.text.push_str("(push)\n");
-        for (n, ty) in t.names.iter().zip(&t.types).take(t.inputs()) {
-            writeln!(self.text, "(declare-const v_{n} (_ BitVec {}))", ty.bits()).unwrap();
+
+        for v in t.inputs() {
+            let w = t.types[v].bits();
+            writeln!(self.text, "(declare-const v{v} (_ BitVec {w}))").unwrap();
         }
 
-        let from = self.tree(t, &rule.from, &mut 0, t.root);
-        let w = t.root.bits();
+        let steps = self.from(t);
 
-        writeln!(
-            self.text,
-            "(define-fun v_root () (_ BitVec {w}) {})",
-            from.0
-        )
-        .unwrap();
-        writeln!(self.text, "(assert {})", from.1).unwrap();
+        // A pattern may be no poison although a step below is, but then a guard or
+        // result that names the step says nothing.
+        for (v, var) in t.rule.vars.iter().enumerate() {
+            if let Kind::Step(k) = var.kind {
+                let (w, (term, ok)) = (t.types[v].bits(), &steps[k as usize]);
+                writeln!(self.text, "(define-fun v{v} () (_ BitVec {w}) {term})").unwrap();
+                writeln!(self.text, "(assert {ok})").unwrap();
+            }
+        }
 
         for g in &t.guards {
-            let g = self.expr(t, g, None);
-            writeln!(self.text, "(assert (and {} (= {} (_ bv1 1))))", g.1, g.0).unwrap();
+            let (term, ok) = self.plan(t, g);
+            writeln!(self.text, "(assert (and {ok} (= {term} (_ bv1 1))))").unwrap();
         }
 
-        let to = self.expr(t, &t.to, Some(t.root));
-
-        writeln!(
-            self.text,
-            "(assert (not (and {} (= {} {}))))",
-            to.1, from.0, to.0
-        )
-        .unwrap();
+        let (to, ok) = self.plan(t, &t.to);
+        writeln!(self.text, "(assert (not (and {ok} (= v0 {to}))))").unwrap();
 
         self.text.push_str("(check-sat)\n(pop)\n");
     }
@@ -368,10 +359,15 @@ fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
 
         for widths in sets {
             for choice in types.choices(rule, widths) {
-                script.ask(rule, &Typed::new(rule, &types, &choice));
+                let mut typed = Typed::new(rule, &types, &choice);
                 let most = choice.values().map(|t| t.bits()).max().unwrap_or(1);
 
-                asked.push((format!("{catalog}.{}", rule.name), most));
+                for given in typed.givens() {
+                    typed.given = given;
+                    script.ask(&typed);
+
+                    asked.push((format!("{catalog}.{}", rule.name), most));
+                }
             }
         }
     }

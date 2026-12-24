@@ -4,7 +4,7 @@
 //! distances, so this collects a whole sum as `c1 * x1 + c2 * x2 + .. + c`, merges
 //! equal terms, and builds it again if that saves work.
 
-use yo_yl::{Func, Inst, Op, Scalar, Ty, Val};
+use yo_yl::{Flags, Func, Inst, Op, Scalar, Ty, Val};
 
 use crate::{cost, simp::Rewriter};
 
@@ -23,8 +23,15 @@ struct Sum<'a> {
 
     constant: u64,
 
+    /// Whether every operation is a sum or product that promises not to wrap without
+    /// sign. Then no part of the sum wraps, in whatever order it is built.
+    nuw: bool,
+
     /// The cost of the operations that nothing else uses.
     old: u32,
+
+    /// Whether a part has another user.
+    blocked: bool,
 }
 
 impl Sum<'_> {
@@ -39,11 +46,15 @@ impl Sum<'_> {
 
         // What has another user stays, so looking into it saves nothing.
         if !root && self.uses[v.idx()] > 1 {
+            self.blocked |= matches!(f.inst(v).op, Op::Add | Op::Sub | Op::Mul | Op::Shl);
+
             return self.term(v, by);
         }
 
         let inst = f.inst(v);
         let args = f.args(v);
+        let nuw = self.nuw;
+        self.nuw &= inst.flags.has(Flags::NUW) && inst.op != Op::Sub;
 
         match inst.op {
             Op::Add => {
@@ -60,6 +71,7 @@ impl Sum<'_> {
 
             Op::Mul | Op::Shl => {
                 let Some(c) = f.bits(args[1]) else {
+                    self.nuw = nuw;
                     return self.term(v, by);
                 };
                 self.old += cost(inst.op);
@@ -71,7 +83,11 @@ impl Sum<'_> {
                 }
             }
 
-            _ => self.term(v, by),
+            _ => {
+                self.nuw = nuw;
+
+                self.term(v, by)
+            }
         }
     }
 
@@ -118,20 +134,28 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         terms: [(Val::NONE, 0); TERMS],
         len: 0,
         constant: 0,
+        nuw: true,
         old: 0,
+        blocked: false,
     };
 
-    if !sum.add(v, 1, true) {
-        return None;
-    }
+    let fits = sum.add(v, 1, true);
 
     let Sum {
         mut terms,
         len,
         constant,
+        nuw,
         old,
+        blocked,
         ..
     } = sum;
+
+    rw.blocked |= blocked;
+
+    if !fits {
+        return None;
+    }
 
     let elem = inst.ty.elem();
     let constant = constant & elem.mask();
@@ -163,7 +187,14 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         return None;
     }
 
-    Some(build(rw, inst.ty, terms, constant, depth))
+    let positive = |&(_, c): &(Val, u64)| !signed(elem, c).0;
+    let flags = if nuw && terms.iter().all(positive) {
+        Flags::NUW
+    } else {
+        Flags::NONE
+    };
+
+    Some(build(rw, inst.ty, terms, constant, flags, depth))
 }
 
 /// Emits a sum whose negative terms come last.
@@ -172,14 +203,16 @@ fn build(
     ty: Ty,
     terms: &[(Val, u64)],
     mut constant: u64,
+    flags: Flags,
     depth: u32,
 ) -> Val {
     let mut out: Option<Val> = None;
+    let inst = |op, a, b| Inst::new(op, ty, &[a, b]).with_flags(flags);
 
     for &(x, c) in terms {
         let (negative, c) = signed(ty.elem(), c);
         let c = rw.constant(ty, c);
-        let x = rw.emit(Inst::new(Op::Mul, ty, &[x, c]), depth + 1);
+        let x = rw.emit(inst(Op::Mul, x, c), depth + 1);
         rw.uses[x.idx()] += 1;
 
         let new = match (out, negative) {
@@ -188,11 +221,11 @@ fn build(
             (None, true) => {
                 // Nothing is positive, so the constant takes the first place.
                 let base = rw.constant(ty, std::mem::take(&mut constant));
-                rw.emit(Inst::new(Op::Sub, ty, &[base, x]), depth + 1)
+                rw.emit(inst(Op::Sub, base, x), depth + 1)
             }
 
-            (Some(sum), false) => rw.emit(Inst::new(Op::Add, ty, &[sum, x]), depth + 1),
-            (Some(sum), true) => rw.emit(Inst::new(Op::Sub, ty, &[sum, x]), depth + 1),
+            (Some(sum), false) => rw.emit(inst(Op::Add, sum, x), depth + 1),
+            (Some(sum), true) => rw.emit(inst(Op::Sub, sum, x), depth + 1),
         };
 
         rw.uses[new.idx()] += 1;
@@ -202,7 +235,7 @@ fn build(
     let c = rw.constant(ty, constant);
 
     match out {
-        Some(sum) if constant != 0 => rw.emit(Inst::new(Op::Add, ty, &[sum, c]), depth + 1),
+        Some(sum) if constant != 0 => rw.emit(inst(Op::Add, sum, c), depth + 1),
         Some(sum) => sum,
         None => c,
     }

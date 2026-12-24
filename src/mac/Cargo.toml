@@ -1,0 +1,15 @@
+[package]
+name = "yo-mac"
+description = "The syntax of rewrite rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

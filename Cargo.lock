@@ -354,6 +354,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yo-mac"
+version = "0.1.0"
+
+[[package]]
 name = "yo-opt"
 version = "0.1.0"
 dependencies = [
@@ -377,6 +381,9 @@ dependencies = [
 [[package]]
 name = "yo-rule"
 version = "0.1.0"
+dependencies = [
+ "yo-mac",
+]
 
 [[package]]
 name = "yo-vulkan"
