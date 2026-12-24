@@ -413,7 +413,7 @@ impl<'m, 'f> Body<'m, 'f> {
                 let (to, v) = (self.get(args[0]), self.get(args[1]));
                 self.b.insert_elem(to, v, self.index(inst.imm()), "")
             }
-            Op::Lookup => self.lookup(self.get(args[0]), self.get(args[1])),
+            Op::Lookup => self.lookup(self.get(args[0]), self.get(args[1]))?,
             Op::Compress => self.compress(self.get(args[0]), self.get(args[1]))?,
             Op::Reduce => self.reduce(inst, self.get(args[0]))?,
 

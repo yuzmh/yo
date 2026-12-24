@@ -314,7 +314,15 @@ fn move_lanes(elem: Scalar, lanes: u32) {
 
     let mut out = vec![b.compress(v, mask), word::expand(&mut b, v, mask)];
 
-    for (count, index) in [(1, 32), (3, 8), (8, 8), (16, 32), (32, 8)] {
+    for (count, index) in [
+        (1, 32),
+        (3, 8),
+        (8, 8),
+        (8, 16),
+        (16, 32),
+        (16, 16),
+        (32, 8),
+    ] {
         let raw = b.load(Ty::vector(Scalar::I64, count), x, from);
         let most = b.int(b.ty(raw), lanes.into());
         let at = b.binary(Op::URem, raw, most);
@@ -322,7 +330,7 @@ fn move_lanes(elem: Scalar, lanes: u32) {
         out.push(b.lookup(v, at));
     }
 
-    let rows = b.int(Ty::I32, 7);
+    let rows = b.int(Ty::I32, 9);
     let mut to = b.binary(Op::Mul, from, rows);
 
     for v in out {
@@ -335,7 +343,7 @@ fn move_lanes(elem: Scalar, lanes: u32) {
     let f = b.finish();
     let bytes = [
         jit::noise(8 * 64 * 4, u64::from(lanes)),
-        vec![0; 8 * 64 * 4 * 7],
+        vec![0; 8 * 64 * 4 * 9],
     ];
     jit::compare(&f, [4, 1, 1], &bytes, &[]);
 }

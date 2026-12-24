@@ -3,6 +3,8 @@
 //! LLVM finds most instructions in plain code. Here are the others: products of parts,
 //! which it only finds in some shapes, and moves of lanes that depend on data.
 
+use std::cmp::Ordering;
+
 use llvr::{IntPred, Linkage, Type, Value, intrinsic as intr};
 use yo_device::Result;
 use yo_yl::{Op, Scalar, Ty, Val};
@@ -17,6 +19,9 @@ const TABLE: &str = "yo.compress";
 
 /// The most bits of a vector in one register, for those that look up lanes.
 const REGISTER: u32 = 256;
+
+/// The same for the vectors of ARM.
+const NEON: u32 = 128;
 
 /// Bits.
 impl<'m> Body<'m, '_> {
@@ -279,28 +284,36 @@ impl<'m> Body<'m, '_> {
     }
 
     /// Returns the lanes of a table that an index names.
-    pub(crate) fn lookup(&self, table: Value<'m>, index: Value<'m>) -> Value<'m> {
+    pub(crate) fn lookup(&self, table: Value<'m>, index: Value<'m>) -> Result<Value<'m>> {
         let b = &self.b;
 
         if !table.ty().is_vector() {
-            return match index.ty().is_vector() {
+            return Ok(match index.ty().is_vector() {
                 true => self.splat(table, index.ty().len() as u32),
                 false => table,
-            };
+            });
         }
         if !index.ty().is_vector() {
-            return b.extract_elem(table, index, "");
+            return Ok(b.extract_elem(table, index, ""));
         }
 
         let lanes = table.ty().len() as u32;
         let elem = table.ty().scalar();
-        // LLVM 23 reads the wrong bytes on ARM if a table has fewer than eight.
-        let least = if self.width(elem) == 8 { 8 } else { 1 };
-        let size = lanes.next_power_of_two().max(least);
+
+        if elem.is_int() && elem.bits() < 8 {
+            let wide = self.ctx.i8().vector(lanes);
+            let out = self.lookup(b.zext(table, wide, ""), index)?;
+
+            return Ok(b.trunc(out, self.like(index.ty(), elem), ""));
+        }
+
+        let bytes = self.has("+neon") && self.width(elem) == 8;
+        let size = lanes.next_power_of_two();
         let own = index.ty().scalar().bits();
+        let most = if bytes { NEON } else { REGISTER };
 
         // Halves of a table that no register holds are looked up on their own.
-        if size * self.width(elem) > REGISTER && size > 2 {
+        if size * self.width(elem) > most && size > 2 {
             let half = size / 2;
             let low = self.part(table, 0, half);
 
@@ -310,24 +323,36 @@ impl<'m> Body<'m, '_> {
 
             let high = self.part(table, half, half);
             let rest = b.and(index, repeat(index.ty(), u64::from(half) - 1), "");
-            let [low, high] = [low, high].map(|part| self.lookup(part, rest));
+            let (low, high) = (self.lookup(low, rest)?, self.lookup(high, rest)?);
             let bit = b.and(index, repeat(index.ty(), u64::from(half)), "");
             let far = b.icmp(IntPred::Ne, bit, repeat(index.ty(), 0), "");
 
-            return b.select(far, high, low, "");
+            return Ok(b.select(far, high, low, ""));
         }
 
-        // LLVM knows the instructions if all vectors have the same lanes.
+        if bytes {
+            return self.lookup_bytes(table, index);
+        }
+
+        // LLVM knows the instructions if all vectors have the same shape. Version 23 fails
+        // with others on processors with AVX-512.
         let table = self.part(table, 0, size);
         let count = index.ty().len() as u32;
+        let bits = self.width(elem).next_power_of_two();
+        let shape = self.ctx.int(bits).vector(size);
+
         let parts: Vec<Value> = (0..count.div_ceil(size))
             .map(|k| {
+                // Lanes that nobody reads repeat others.
+                let from = (0..size).map(|j| (k * size + j) % count);
+                let from = self.lanes(self.ctx.i32(), from);
+                let index = b.shuffle(index, index.ty().poison(), from, "");
+                let index = self.resize_index(index, shape);
+
                 let mut out = table.ty().poison();
 
                 for j in 0..size {
-                    // Lanes that nobody reads repeat others.
-                    let from = (k * size + j) % count;
-                    let at = b.extract_elem(index, self.index(from), "");
+                    let at = b.extract_elem(index, self.index(j), "");
                     let one = b.extract_elem(table, at, "");
                     out = b.insert_elem(out, one, self.index(j), "");
                 }
@@ -336,7 +361,44 @@ impl<'m> Body<'m, '_> {
             })
             .collect();
 
-        self.join(&parts, self.like(index.ty(), elem))
+        Ok(self.join(&parts, self.like(index.ty(), elem)))
+    }
+
+    /// Returns an index, which is within its table, as lanes of another width.
+    fn resize_index(&self, index: Value<'m>, to: Type<'m>) -> Value<'m> {
+        let (old, new) = (index.ty().scalar().bits(), to.scalar().bits());
+
+        match old.cmp(&new) {
+            Ordering::Less => self.b.zext(index, to, ""),
+            Ordering::Equal => index,
+            Ordering::Greater => self.b.trunc(index, to, ""),
+        }
+    }
+
+    /// Returns the bytes of a table of at most 16 that an index names, on ARM.
+    ///
+    /// LLVM 23 turns the plain code for it into reads and writes of wrong places.
+    fn lookup_bytes(&self, table: Value<'m>, index: Value<'m>) -> Result<Value<'m>> {
+        let i8 = self.ctx.i8();
+        let count = index.ty().len() as u32;
+
+        let small = i8.vector(count);
+        let index = self.resize_index(index, small);
+
+        let table = self.part(table, 0, NEON / 8);
+        let lanes = if count <= 8 { 8 } else { 16 };
+        let parts: Result<Vec<Value>> = (0..count.div_ceil(lanes))
+            .map(|k| {
+                let index = self.part(index, k * lanes, lanes);
+                self.call(
+                    "llvm.aarch64.neon.tbl1",
+                    &[i8.vector(lanes)],
+                    &[table, index],
+                )
+            })
+            .collect();
+
+        Ok(self.join(&parts?, small))
     }
 
     /// Returns how much memory [`Body::compress`] needs for a type, in bytes.
@@ -374,9 +436,25 @@ impl<'m> Body<'m, '_> {
 
         let (elem, lanes) = (ty.scalar(), ty.len() as u32);
 
+        // Lanes of the mask, which are false behind the last one.
+        let choose = |first: u32, count: u32| {
+            let from = (first..first + count).map(|k| k.min(lanes));
+            let from = self.lanes(self.ctx.i32(), from);
+
+            b.shuffle(mask, mask.ty().null(), from, "")
+        };
+
         if self.compresses(elem, lanes) {
+            // LLVM 23 crashes with some vectors that do not fill a register.
+            let full = lanes.next_power_of_two().max(128 / self.width(elem));
+            let wide = elem.vector(full);
+            let v = self.part(v, 0, full);
+            let mask = choose(0, full);
+
             let name = intr::EXPERIMENTAL_VECTOR_COMPRESS;
-            return self.call(name, &[ty], &[v, mask, ty.null()]);
+            let out = self.call(name, &[wide], &[v, mask, wide.null()])?;
+
+            return Ok(self.part(out, 0, lanes));
         }
 
         if elem.is_int() && elem.bits() < 8 {
@@ -386,11 +464,8 @@ impl<'m> Body<'m, '_> {
             return Ok(b.trunc(out, ty, ""));
         }
 
-        // The lanes behind the last one are false.
-        let none = mask.ty().null();
         let part = |k: u32| -> Result<[Value<'m>; 2]> {
-            let from = (0..PART).map(|j| (k * PART + j).min(lanes));
-            let mask = b.shuffle(mask, none, self.lanes(self.ctx.i32(), from), "");
+            let mask = choose(k * PART, PART);
 
             self.compress_part(self.part(v, k * PART, PART), mask)
         };
@@ -435,7 +510,7 @@ impl<'m> Body<'m, '_> {
         // Lanes without a source have the number of one that does not exist.
         let some = b.icmp(IntPred::Ult, from, repeat(row, PART.into()), "");
         let from = b.and(from, repeat(row, u64::from(PART) - 1), "");
-        let out = self.lookup(v, from);
+        let out = self.lookup(v, from)?;
         let out = b.select(some, out, v.ty().null(), "");
 
         Ok([out, count])

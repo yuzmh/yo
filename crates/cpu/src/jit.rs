@@ -29,6 +29,18 @@ fn pipeline(level: Level) -> (&'static str, CodeGenLevel) {
     }
 }
 
+/// Returns the features of the processor.
+fn features() -> String {
+    let mut all = Target::host_features().to_string();
+
+    // LLVM does not tell on each system, but every ARM processor of 64 bits has them.
+    if cfg!(target_arch = "aarch64") {
+        all.push_str(",+neon");
+    }
+
+    all
+}
+
 pub(crate) fn failed(e: llvr::Error) -> Error {
     Error::new(format!("LLVM: {e}"))
 }
@@ -78,7 +90,7 @@ impl Compiler {
             machines: Mutex::default(),
             cache,
             tag: format!("{tag} {passes}"),
-            features: Target::host_features().to_string(),
+            features: features(),
             spare: Mutex::default(),
             libs: AtomicUsize::new(0),
         })
