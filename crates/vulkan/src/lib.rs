@@ -12,6 +12,19 @@
 //! - `load` turns shaders that somebody wrote by hand into modules, and checks them.
 //! - `dev` joins them behind the contract of [`yo_device`].
 //!
+//! # Why not LLVM
+//!
+//! LLVM has a backend for SPIR-V, but in version 23.1.7 it cannot compile these kernels:
+//!
+//! - Yo passes buffers by address, and LLVM lacks the capability and the memory model
+//!   for that: `inttoptr` gives a module that `spirv-val` rejects. The change that adds
+//!   them, llvm/llvm-project#216919, is not merged.
+//! - Even with descriptors, a comparison and exchange, a vector read from an array of
+//!   numbers, and an integer read from an array of floats end the process, as do
+//!   saturating sums and counts of leading zeros.
+//! - Relaxed atomics are rejected by `spirv-val`. Those that acquire and release are fine,
+//!   if they name the scope `device` or `workgroup`.
+//!
 //! # Shaders by hand
 //!
 //! [`Device::load`](yo_device::Device::load) makes a kernel from a module of SPIR-V, or
