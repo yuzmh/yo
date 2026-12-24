@@ -636,9 +636,15 @@ impl Emitter<'_> {
         let bounds = [known(args[1]), known(args[2])];
         let unit = match bounds {
             [_, Some(1)] => true,
-            [Some(hi), Some(step)] => hi.saturating_add(step) <= (elem.mask() >> 1) as i64,
+            [Some(hi), Some(step)] => {
+                let most = (elem.mask() >> 1) as i64;
+
+                hi.checked_add(step).is_some_and(|last| last <= most)
+            }
+
             _ => false,
         };
+
         let some = (!unit).then(|| self.elem(Op::Slt, Flags::NONE, elem, Scalar::BOOL, &[lo, hi]));
 
         let init = self.all(&args[3..]);

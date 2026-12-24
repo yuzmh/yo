@@ -7,10 +7,11 @@
 use yo_device::{Code, Device, Lang, Mem, Source};
 use yo_opt::{Level, optimize};
 use yo_vulkan::Vulkan;
-use yo_yl::{Access, Func, Param, Scalar};
+use yo_yl::{Func, Param, Scalar};
 
-use crate::kern::{F32, matmul};
+use crate::kern::matmul;
 
+#[allow(dead_code, reason = "not every benchmark uses all of it")]
 mod kern;
 
 /// Bytes of each buffer.
@@ -41,6 +42,9 @@ struct Pair {
     unit: &'static str,
 }
 
+/// Code, its grid and its arguments.
+type Turn<'a> = (Box<dyn Code>, [u32; 3], &'a [u64]);
+
 struct Bench {
     device: Vulkan,
     mem: [Mem; 3],
@@ -53,18 +57,14 @@ impl Bench {
             return;
         }
 
-        let text = match std::env::var("GPU_HLSL") {
-            Ok(path) => std::fs::read_to_string(path).unwrap(),
-            Err(_) => pair.code.into(),
-        };
         let buffers = pair.func.params.len();
-        let mut params: Vec<Param> = (pair.func.params.iter()).cloned().collect();
+        let mut params = pair.func.params.clone();
         params.extend(pair.numbers.iter().map(|_| Param::scalar("n", Scalar::I32)));
 
         let hand = self.device.load(&Source {
             name: pair.name,
             lang: Lang::Hlsl,
-            code: text.as_bytes(),
+            code: pair.code.as_bytes(),
             params: &params,
             subgroup: pair.subgroup,
         });
@@ -74,7 +74,7 @@ impl Bench {
         let args: Vec<u64> = self.mem[first..].iter().map(|m| m.addr).collect();
         let more: Vec<u64> = args.iter().chain(pair.numbers).copied().collect();
 
-        let mut all: Vec<(Box<dyn Code>, [u32; 3], &[u64])> = vec![(hand, pair.grid, &more)];
+        let mut all: Vec<Turn<'_>> = vec![(hand, pair.grid, &more)];
         for level in [Level::None, Level::Full] {
             let (g, _) = optimize(&pair.func, self.device.caps(), level).unwrap();
             all.push((self.device.compile(&g).unwrap(), pair.points, &args));
@@ -131,21 +131,18 @@ fn main() {
 
     println!("{:<18} {:>8} {:>8} {:>8}", "", "hand", "none", "full");
 
-    bench.run(&Pair {
-        name: "matmul",
-        code: include_str!("../hlsl/matmul.hlsl"),
-        grid: [16, 16, 1],
-        numbers: &[1024],
-        subgroup: 32,
-        func: matmul(1024, std::env::var("T").map_or(16, |t| t.parse().unwrap())),
-        points: [1024 / std::env::var("T").map_or(16, |t| t.parse::<u32>().unwrap()); 2]
-            .map(|x| x)
-            .into_iter()
-            .chain([1])
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap(),
-        size: 2.0 * 1024_f64.powi(3),
-        unit: "FLOP/s",
-    });
+    // The shader has tiles of 64 x 64 elements. Yo gets several.
+    for (name, tile) in [("matmul 16", 16), ("matmul 32", 32), ("matmul 64", 64)] {
+        bench.run(&Pair {
+            name,
+            code: include_str!("../hlsl/matmul.hlsl"),
+            grid: [16, 16, 1],
+            numbers: &[1024],
+            subgroup: 32,
+            func: matmul(1024, tile),
+            points: [1024 / tile, 1024 / tile, 1],
+            size: 2.0 * 1024_f64.powi(3),
+            unit: "FLOP/s",
+        });
+    }
 }

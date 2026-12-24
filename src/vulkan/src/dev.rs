@@ -6,7 +6,7 @@ use std::{
 };
 
 use yo_device::{Caps, Code, Device, Error, Mem, Result, Source};
-use yo_yl::{Access, Func, Param, ParamKind};
+use yo_yl::{Access, Func, Param, ParamKind, Scalar};
 
 use crate::{
     code::{Cache, Kernel},
@@ -55,6 +55,19 @@ impl Vulkan {
 
 /// Launches.
 impl Vulkan {
+    /// Whether arithmetic on a floating-point type keeps numbers below the normal range.
+    /// Other devices may take them, and results like them, for zeros.
+    pub fn keeps_denormals(&self, elem: Scalar) -> bool {
+        // Those that the device lacks are computed in single precision.
+        let elem = match elem {
+            Scalar::BF16 => Scalar::F32,
+            Scalar::F16 if !self.caps().f16 => Scalar::F32,
+            elem => elem,
+        };
+
+        self.gpu.target.controls.denorm[elem.bits() as usize / 32]
+    }
+
     /// Runs a kernel several times, one after another, and returns the seconds that the
     /// device needed for each on average, by its own clock.
     ///
@@ -124,6 +137,13 @@ impl Vulkan {
                 reads: access != Access::Write,
                 writes: access != Access::Read,
             });
+        }
+
+        // The numbers of groups have a sign in kernels.
+        if grid.iter().any(|&n| n > i32::MAX as u32) {
+            return wrong(format!(
+                "the grid {grid:?} is larger than numbers of 32 bits permit"
+            ));
         }
 
         let (pipeline, groups) = kernel.fit(grid, self.most_groups, &self.cache)?;

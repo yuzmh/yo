@@ -4,15 +4,18 @@
 //! of each type that some access needs. Memory of the group is a variable of the
 //! workgroup, that of a thread one of the function.
 //!
-//! Drivers extend an index to 64 bits before they multiply it, as they cannot know that
-//! this makes no difference. No buffer has more than 2^32 bytes, so if an index is known
-//! not to be negative, a word counts the bytes before the element. A negative one would
-//! lead 2^32 bytes too far, which resets the GPU and ends the desktop. Several accesses of a block often have indices that only differ by constants. One of them is
-//! the origin, and the others add the constant to its address. Hardware does both sums for
-//! free, and drivers see which accesses are neighbors and join them.
+//! An index has a sign, as a pointer may lead into the middle of a buffer. Drivers extend
+//! it to 64 bits before they multiply it. No buffer has more than 2^32 bytes, so if an
+//! index is known not to be negative, a word counts the bytes before the element, which is
+//! cheaper. For a negative one that would lead 2^32 bytes too far.
+//!
+//! Several accesses of a block often have indices that only differ by constants. One of
+//! them is the origin, and the others add the constant to its address. Hardware does both
+//! sums for free, and drivers see which accesses are neighbors and join them.
 //!
 //! Masked accesses are conditions. Atomics that the device lacks repeat a
-//! comparison and exchange until no other thread came in between.
+//! comparison and exchange until no other thread came in between. Elements of less than a
+//! word do so with the word around them.
 
 use rustc_hash::FxHashMap;
 use yo_ana::Facts;
@@ -661,10 +664,19 @@ impl Emitter<'_> {
     /// Returns what takes the place of an element.
     fn replaced(&mut self, inst: &Inst, elem: Scalar, old: Id, x: Id, new: Option<Id>) -> Id {
         let Some(new) = new else {
-            return if inst.monoid() == Op::Select {
+            let op = inst.monoid();
+
+            // Single precision has more than twice the digits of the small types, so that
+            // rounding its results again gives the right ones.
+            return if op == Op::Select {
                 x
+            } else if elem.is_float() && !self.is_real(elem) {
+                let args = [old, x].map(|v| self.single(elem, v));
+                let out = self.elem(op, Flags::NONE, Scalar::F32, Scalar::F32, &args);
+
+                self.half(elem, out)
             } else {
-                self.elem(inst.monoid(), Flags::NONE, elem, elem, &[old, x])
+                self.elem(op, Flags::NONE, elem, elem, &[old, x])
             };
         };
 
@@ -676,6 +688,42 @@ impl Emitter<'_> {
         let same = self.m.op(Spv::IEqual, bool, &[a, b]);
 
         self.m.op(Spv::Select, ty, &[same, new, old])
+    }
+
+    /// Converts a small float that the device only moves to single precision.
+    fn single(&mut self, elem: Scalar, x: Id) -> Id {
+        if elem == Scalar::F16 {
+            return self.elem(Op::FCast, Flags::NONE, elem, Scalar::F32, &[x]);
+        }
+
+        // The bits of bfloat16 are the upper half.
+        let (word, sixteen) = (self.uint(32), self.word(16));
+        let bits = self.m.op(Spv::ShiftLeftLogical, word, &[x, sixteen]);
+
+        self.with_bits(Scalar::F32, bits)
+    }
+
+    /// Rounds a number of single precision to a small float, ties to even.
+    fn half(&mut self, elem: Scalar, x: Id) -> Id {
+        if elem == Scalar::F16 {
+            return self.elem(Op::FCast, Flags::NONE, Scalar::F32, elem, &[x]);
+        }
+
+        let word = self.uint(32);
+        let [one, sixteen, below, quiet] = [1, 16, 0x7FFF, 0x7FC0].map(|c| self.word(c));
+        let bits = self.bits_of(Scalar::F32, x);
+
+        // Adding just below one half rounds up. An odd result makes ties round to even.
+        let odd = self.m.op(Spv::ShiftRightLogical, word, &[bits, sixteen]);
+        let odd = self.m.op(Spv::BitwiseAnd, word, &[odd, one]);
+        let sum = self.m.op(Spv::IAdd, word, &[bits, below]);
+        let sum = self.m.op(Spv::IAdd, word, &[sum, odd]);
+        let out = self.m.op(Spv::ShiftRightLogical, word, &[sum, sixteen]);
+
+        // The sum could carry a NaN into the sign.
+        let nan = self.elem(Op::FNe, Flags::NONE, Scalar::F32, Scalar::BOOL, &[x, x]);
+
+        self.m.op(Spv::Select, word, &[nan, quiet, out])
     }
 
     /// Replaces an element that is a part of a word, or alone in one.
@@ -695,29 +743,12 @@ impl Emitter<'_> {
         let global = self.f.ty(ptr).elem().space() == Some(Space::Global);
 
         let (place, shift) = if global {
-            // The lowest bits of the index choose the part.
-            let per = 32 / bits;
-            let ty = self.uint(index.bits);
-            let log = self.word(per.ilog2());
-            let at = self.m.op(Spv::ShiftRightLogical, ty, &[index.id, log]);
-
-            let low = if index.bits == 64 {
-                self.m.op(Spv::UConvert, word, &[index.id])
-            } else {
-                index.id
-            };
-
-            let (mask, width) = (self.word(per - 1), self.word(bits));
-            let part = self.m.op(Spv::BitwiseAnd, word, &[low, mask]);
-            let shift = self.m.op(Spv::IMul, word, &[part, width]);
-
-            let at = Index { id: at, ..index };
-            (self.place(ptr, at, Scalar::I32, true), shift)
+            self.part(ptr, index, bits)
         } else {
-            (self.local_place(ptr, index.id, elem), self.word(0))
+            (self.local_place(ptr, index.id, elem).ptr, self.word(0))
         };
 
-        self.replace_loop(place.ptr, 32, scope, |e, w| {
+        self.replace_loop(place, 32, scope, |e, w| {
             let mask = e.word(elem.mask() as u32);
             let part = e.m.op(Spv::ShiftRightLogical, word, &[w, shift]);
             let part = e.m.op(Spv::BitwiseAnd, word, &[part, mask]);
@@ -729,6 +760,55 @@ impl Emitter<'_> {
             let change = e.m.op(Spv::ShiftLeftLogical, word, &[change, shift]);
             (e.m.op(Spv::BitwiseXor, word, &[w, change]), old)
         })
+    }
+
+    /// Returns the address of the word around an element of a buffer, and the first bit of
+    /// the element in it. The heap only gives out whole words.
+    fn part(&mut self, ptr: Val, index: Index, bits: u32) -> (Id, Id) {
+        let (word, long) = (self.uint(32), self.uint(64));
+
+        let at = if index.bits == 64 {
+            index.id
+        } else {
+            self.m.op(Spv::SConvert, long, &[index.id])
+        };
+
+        // The byte, and the place in it of elements that share one.
+        let (byte, inner) = if bits < 8 {
+            let per = 8 / bits;
+            let log = self.word(per.ilog2());
+            let byte = self.m.op(Spv::ShiftRightArithmetic, long, &[at, log]);
+
+            let low = self.m.op(Spv::UConvert, word, &[at]);
+            let mask = self.word(per - 1);
+            let low = self.m.op(Spv::BitwiseAnd, word, &[low, mask]);
+            let width = self.word(bits);
+
+            (byte, self.m.op(Spv::IMul, word, &[low, width]))
+        } else {
+            let size = self.int(64, u64::from(bits / 8));
+
+            (self.m.op(Spv::IMul, long, &[at, size]), self.word(0))
+        };
+
+        let start = self.m.op(Spv::Bitcast, long, &[self.params[ptr.idx()]]);
+        let addr = self.m.op(Spv::IAdd, long, &[start, byte]);
+
+        let mask = self.int(64, !3);
+        let around = self.m.op(Spv::BitwiseAnd, long, &[addr, mask]);
+
+        let low = self.m.op(Spv::UConvert, word, &[addr]);
+        let (three, eight) = (self.word(3), self.word(8));
+        let low = self.m.op(Spv::BitwiseAnd, word, &[low, three]);
+        let shift = self.m.op(Spv::IMul, word, &[low, eight]);
+        let shift = self.m.op(Spv::IAdd, word, &[shift, inner]);
+
+        let array = self.array_ptr(ptr.idx(), Scalar::I32, Cell::Bits);
+        let base = self.m.op(Spv::Bitcast, array, &[around]);
+        let ty = self.m.pointer(Class::Physical, word);
+        let zero = self.word(0);
+
+        (self.m.op(Spv::AccessChain, ty, &[base, zero, zero]), shift)
     }
 
     /// Changes a word until no other thread did so in between. `f` returns the new

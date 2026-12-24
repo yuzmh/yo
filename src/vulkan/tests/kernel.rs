@@ -4,7 +4,7 @@ mod run;
 
 use std::thread;
 
-use run::{Rng, compare, compile, device, interpret, launch};
+use run::{Rng, compare, compile, device, flushed, interpret, is_too_large, launch};
 use yo_device::Device;
 use yo_opt::{Level, optimize};
 use yo_vulkan::Vulkan;
@@ -154,11 +154,18 @@ fn loops_count_as_the_interpreter_does() {
         (Scalar::I64, i64::MAX - 10, i64::MAX, 3),
     ];
 
-    for (elem, lo, hi, step) in cases {
+    let all = cases.iter().flat_map(|&case| [(case, false), (case, true)]);
+
+    for ((elem, lo, hi, step), known) in all {
         let mut b = Builder::new("loop");
         let x = ptr(&mut b, "x", Scalar::I64);
-        // Bounds that the driver cannot see.
-        let bounds = [(); 3].map(|()| b.param(Param::scalar("n", elem)));
+        // Bounds that the driver cannot see, or that the backend knows.
+        let params = [(); 3].map(|()| b.param(Param::scalar("n", elem)));
+        let bounds = if known {
+            [lo, hi, step].map(|v| b.int(Ty::scalar(elem), v))
+        } else {
+            params
+        };
         let init = b.int(Ty::I64, 1);
         let out = b.for_loop(bounds, &[init, init], Flags::NONE, |b, i, c| {
             let i = b.resize(i, true, Scalar::I64);
@@ -308,6 +315,7 @@ fn atomics_lose_nothing() {
         I32,
         Scalar::I64,
         Scalar::F16,
+        Scalar::BF16,
         Scalar::F32,
         Scalar::F64,
     ] {
@@ -317,13 +325,7 @@ fn atomics_lose_nothing() {
             }
 
             let mut b = Builder::new("atomic");
-            let mut param = Param::ptr("x", elem, Access::ReadWrite);
-
-            if let ParamKind::Ptr { align, .. } = &mut param.kind {
-                *align = 8;
-            }
-
-            let x = b.param(param);
+            let x = ptr(&mut b, "x", elem);
             let i = b.group_id(0);
             let (five, three) = (b.int(Ty::I32, 5), b.int(Ty::I32, 3));
 
@@ -334,7 +336,16 @@ fn atomics_lose_nothing() {
             let one = b.int(Ty::I32, 1);
             let v = b.binary(Op::Add, v, one);
 
-            let v = if elem.is_float() {
+            let v = if elem == Scalar::BF16 {
+                // The upper half of single precision.
+                let v = b.cast(Op::UToF, v, Scalar::F32);
+                let v = b.cast(Op::Bitcast, v, I32);
+                let sixteen = b.int(Ty::I32, 16);
+                let v = b.binary(Op::LShr, v, sixteen);
+                let v = b.cast(Op::Trunc, v, Scalar::I16);
+
+                b.cast(Op::Bitcast, v, elem)
+            } else if elem.is_float() {
                 b.cast(Op::UToF, v, elem)
             } else {
                 b.resize(v, false, elem)
@@ -563,7 +574,12 @@ fn sums_over_any_number_of_threads() {
                     bits.to_le_bytes()[..size].to_vec()
                 })
                 .collect();
-            compare(device, &b.finish(), [3, 1, 1], &[mem], &[]);
+
+            let f = b.finish();
+
+            if !is_too_large(device, &f) {
+                compare(device, &f, [3, 1, 1], &[mem], &[]);
+            }
         }
     }
 }
@@ -605,7 +621,12 @@ fn extremes_of_special_numbers() {
             let code = compile(device, &g);
             let got = to_floats(&launch(device, &*code, [1, 1, 1], &mem, &[])[1])[0];
 
-            let same = got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan();
+            let bits = [got, want].map(|v| match device.keeps_denormals(Scalar::F32) {
+                true => u64::from(v.to_bits()),
+                false => flushed(Scalar::F32, u64::from(v.to_bits())),
+            });
+
+            let same = bits[0] == bits[1] || got.is_nan() && want.is_nan();
             assert!(same, "{op:?} of {row:?} is {want}, not {got}");
         }
     }
@@ -738,9 +759,11 @@ fn random_kernels_on_tiles() {
                     let mem = [Rng(seed + 5).bytes(bytes), vec![7; bytes]];
                     println!("seed {seed}");
 
-                    match yo_opt::distribute(&f, device.caps()) {
-                        Err(e) if e.0.contains("carries") => continue,
-                        _ => compare(device, &f, [3, 1, 1], &mem, &[]),
+                    let is_carried = yo_opt::distribute(&f, device.caps())
+                        .is_err_and(|e| e.0.contains("carries"));
+
+                    if !is_carried && !is_too_large(device, &f) {
+                        compare(device, &f, [3, 1, 1], &mem, &[]);
                     }
                 }
             });
@@ -749,14 +772,18 @@ fn random_kernels_on_tiles() {
 }
 
 /// A kernel on numbers of several types, with nested blocks.
-fn random_numbers(seed: u64) -> Func {
+///
+/// With `zeros`, quotients may have a divisor of zero. The driver llvmpipe gives 0 for those
+/// whose divisor it finds to be the constant 0, also in a shader of `glslc`, where infinity
+/// is right.
+fn random_numbers(seed: u64, zeros: bool) -> Func {
     let mut rng = Rng(seed * 0x9E37_79B9 + 5);
     let mut b = Builder::new("numbers");
     let (x, y) = (ptr(&mut b, "x", I32), ptr(&mut b, "y", I32));
     let i = b.group_id(0);
     let v = b.load(Ty::I32, x, i);
     let mut vals = vec![i, v];
-    grow(&mut b, &mut rng, &mut vals, 2);
+    grow(&mut b, &mut rng, &mut vals, 2, zeros);
 
     let mut out = i;
     for &v in vals.iter().rev().take(6) {
@@ -769,7 +796,7 @@ fn random_numbers(seed: u64) -> Func {
 }
 
 /// Adds words that follow from `vals`, through other types and inner blocks.
-fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
+fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize, zeros: bool) {
     for _ in 0..3 + rng.below(5) {
         let (v, w) = (rng.pick(vals), rng.pick(vals));
         let new = match rng.below(if depth == 0 { 6 } else { 9 }) {
@@ -812,6 +839,14 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                     b.cast(Op::SToF, v, Scalar::F32)
                 });
                 let op = rng.pick(&[Op::FAdd, Op::FMul, Op::FMax, Op::FSub, Op::FDiv]);
+
+                let q = if op == Op::FDiv && !zeros {
+                    let one = b.real(Ty::F32, 1.0);
+                    b.binary(Op::FMax, q, one)
+                } else {
+                    q
+                };
+
                 let out = b.binary(op, p, q);
                 b.cast(Op::FToS, out, I32)
             }
@@ -839,7 +874,7 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 b.for_loop(bounds, &[v, w], Flags::NONE, |b, k, c| {
                     let mut inner = vals.clone();
                     inner.extend([k, c[0], c[1]]);
-                    grow(b, rng, &mut inner, depth - 1);
+                    grow(b, rng, &mut inner, depth - 1, zeros);
                     vec![inner[inner.len() - 1], c[0]]
                 })[0]
             }
@@ -851,11 +886,11 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 b.branch(
                     c,
                     |b| {
-                        grow(b, rng, &mut p, depth - 1);
+                        grow(b, rng, &mut p, depth - 1, zeros);
                         vec![p[p.len() - 1]]
                     },
                     |b| {
-                        grow(b, &mut other, &mut q, depth - 1);
+                        grow(b, &mut other, &mut q, depth - 1, zeros);
                         vec![q[q.len() - 1]]
                     },
                 )[0]
@@ -867,7 +902,7 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
                 b.repeat(&[zero, v], |b, c| {
                     let mut inner = vals.clone();
                     inner.extend(c);
-                    grow(b, rng, &mut inner, depth - 1);
+                    grow(b, rng, &mut inner, depth - 1, zeros);
                     let next = b.binary(Op::Add, c[0], one);
                     let go = b.binary(Op::Slt, next, limit);
                     (go, vec![next, inner[inner.len() - 1]])
@@ -883,12 +918,13 @@ fn grow(b: &mut Builder, rng: &mut Rng, vals: &mut Vec<Val>, depth: usize) {
 fn random_kernels_on_numbers() {
     let Some(device) = device() else { return };
     let count = std::env::var("YO_FUZZ").map_or(200, |n| n.parse().unwrap());
+    let zeros = !device.caps().name.contains("llvmpipe");
 
     thread::scope(|s| {
         for part in 0..4 {
             s.spawn(move || {
                 for seed in (part..count).step_by(4) {
-                    let f = random_numbers(seed);
+                    let f = random_numbers(seed, zeros);
                     let mem = [Rng(seed + 5).bytes(400), vec![0; 400]];
                     println!("seed {seed}");
                     compare(device, &f, [100, 1, 1], &mem, &[]);

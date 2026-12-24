@@ -212,6 +212,13 @@ def test_subgroups():
         return
 
     y = dev.empty(192, yl.i32)
+
+    # The software driver only has subgroups of 8 threads.
+    if "llvmpipe" in dev.description:
+        with raises(RuntimeError, "subgroups of 32 threads"):
+            sums[1](y)
+        return
+
     sums[1](y)
     size, steps, last = y.numpy().reshape(3, 64)
     assert (size == 32).all()

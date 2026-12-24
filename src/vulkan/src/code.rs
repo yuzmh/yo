@@ -11,7 +11,7 @@ use std::{
 
 use ash::vk;
 use yo_device::{Code, Error, Result, Source};
-use yo_yl::{Func, Param};
+use yo_yl::{Blk, Func, Op, Param, ParamKind};
 
 use crate::{
     emit::{PART_BITS, emit, is_indirect},
@@ -261,6 +261,31 @@ impl Drop for Program {
     }
 }
 
+/// Returns the parameters of a kernel. Each pointer is as aligned as the widest elements
+/// that the kernel accesses there, which may be words that hold smaller ones, since devices
+/// have no other accesses.
+fn aligned(f: &Func) -> Vec<Param> {
+    let mut out = f.params.clone();
+
+    f.walk(Blk::ENTRY, &mut |v| {
+        let args = f.args(v);
+
+        let elem = match f.inst(v).op {
+            Op::Load | Op::LoadMask => f.ty(v).elem(),
+            Op::Store | Op::StoreMask | Op::Atomic | Op::Cas => f.ty(args[2]).elem(),
+            _ => return,
+        };
+
+        if let Some(param) = out.get_mut(args[0].idx())
+            && let ParamKind::Ptr { align, .. } = &mut param.kind
+        {
+            *align = (*align).max(elem.bits() / 8);
+        }
+    });
+
+    out
+}
+
 /// A kernel for a [`Vulkan`](crate::Vulkan) device.
 pub struct Kernel {
     pub(crate) program: Arc<Program>,
@@ -286,7 +311,7 @@ impl Kernel {
         let out = Self {
             program: Arc::new(Program::new(gpu, &shader.words, entry, f.subgroup)?),
             name: f.name.clone(),
-            params: f.params.clone(),
+            params: aligned(f),
             indirect: shader.indirect,
             packed: shader.packed,
             splits: true,

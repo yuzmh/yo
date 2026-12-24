@@ -2,13 +2,13 @@
 
 mod run;
 
-use std::process::Command;
+use std::{any::Any, process::Command};
 
-use run::{Rng, compare, device, interpret, launch};
+use run::{Rng, compare, device, interpret, launch, place};
 use yo_device::{Code, Device, Lang, Source};
 use yo_opt::{Level, optimize};
-use yo_vulkan::Vulkan;
-use yo_yl::{Access, Builder, Func, Op, Param, Scalar, Ty};
+use yo_vulkan::{Kernel, Vulkan};
+use yo_yl::{Access, Builder, Func, Inst, Op, Param, Scalar, Ty};
 
 /// Stores `x[i] * by + i` in `y` for all elements.
 const STEP: &str = r"
@@ -228,6 +228,41 @@ fn wrong_shaders_are_errors() {
     assert!(text.contains("subgroups of 64"), "{text}");
 }
 
+/// The words of a module are a shader like any other.
+#[test]
+fn modules_are_shaders() {
+    let Some(device) = device() else { return };
+    let code = device.compile(&double()).unwrap();
+    let kernel = (&*code as &dyn Any).downcast_ref::<Kernel>().expect("ours");
+    let words: Vec<u8> = kernel
+        .words()
+        .iter()
+        .flat_map(|w| w.to_ne_bytes())
+        .collect();
+
+    let params = [Param::ptr("x", Scalar::I32, Access::ReadWrite)];
+    let own = device.load(&source(Lang::Spirv, &words, &params)).unwrap();
+    let out = launch(device, &*own, [3, 1, 1], &[bytes(&[5, 6, 7, 8])], &[]);
+
+    assert!(out[0] == bytes(&[10, 12, 14, 8]));
+}
+
+/// A kernel whose groups have two threads, so that its module states their size.
+fn double() -> Func {
+    let mut b = Builder::new("double");
+    b.func_mut().threads = 2;
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::ReadWrite));
+    let i = b.group_id(0);
+    let first = b.push(Inst::new(Op::LocalId, Ty::I32, &[]));
+    let zero = b.int(Ty::I32, 0);
+    let mask = b.binary(Op::Eq, first, zero);
+    let v = b.load(Ty::I32, x, i);
+    let v = b.binary(Op::Add, v, v);
+    b.store_mask(x, i, v, mask);
+
+    b.finish()
+}
+
 #[test]
 fn text_is_no_option() {
     let Some(device) = device() else { return };
@@ -274,9 +309,8 @@ fn places(tile: u32) -> Func {
 
 #[test]
 fn large_grids_take_several_dispatches() {
-    let Ok(mut device) = Vulkan::open(0) else {
-        return;
-    };
+    let Some(place) = place() else { return };
+    let mut device = Vulkan::open(place).expect("the device is listed");
 
     device.limit_groups([3, 2, 1]);
 
@@ -294,8 +328,11 @@ fn large_grids_take_several_dispatches() {
     let (f, _) = optimize(&places(64), device.caps(), Level::Full).unwrap();
     let code: Box<dyn Code> = device.compile(&f).unwrap();
     let mem = device.alloc(256).unwrap();
-    let all = device.launch(&*code, [1 << 30, 1, 1], &[mem.addr]);
-    assert!(all.unwrap_err().to_string().contains("larger than"));
+
+    for groups in [1 << 30, 1 << 31, u32::MAX] {
+        let all = device.launch(&*code, [groups, 1, 1], &[mem.addr]);
+        assert!(all.unwrap_err().to_string().contains("larger than"));
+    }
 }
 
 #[test]
