@@ -5,16 +5,15 @@ import math
 import numpy as np
 from util import DEVICES, GROUPS, IS_GPU, N, check, data, raises
 
-import yo
 import yo.lang as yl
 
 UNSIGNED = [yl.u8, yl.u16, yl.u32, yl.u64]
 SIGNED = [yl.i8, yl.i16, yl.i32, yl.i64]
 
 
-def each(f, *types):
+def each(f, to):
     """Returns a function of arrays that computes each element with numbers of Python."""
-    return np.vectorize(lambda *args: f(*(a.item() for a in args)), otypes=[*types] or None)
+    return np.vectorize(f, otypes=[to])
 
 
 def test_functions_of_floats():
@@ -80,7 +79,7 @@ def test_products_of_parts():
     check(yl.dot2, dot(2, [np.int16] * 2), *vals, types=[yl.i32] * 3, out=yl.i32)
 
     with raises(TypeError, "words"):
-        check(yl.dot4, dot(4, "bb"), *[data(yl.u8)] * 3, types=[yl.u8] * 3, out=yl.u8)
+        check(yl.dot4, lambda a, b, c: a, *[data(yl.u8)] * 3, types=[yl.u8] * 3, out=yl.u8)
 
 
 def test_bits():
@@ -115,7 +114,7 @@ def test_integers_with_room():
     for t in [*UNSIGNED, *SIGNED]:
         a, b = data(t, 1), data(t, 2)
         kind = {"types": [t, t], "out": t}
-        plain = {**kind, "out": yo.DType(t.name.replace("i", "u"))}
+        plain = {**kind, "out": getattr(yl, t.name.replace("i", "u"))}
         mask = 2**t.bits - 1
         whole = np.int64 if t.signed else np.uint64
 
