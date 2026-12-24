@@ -28,7 +28,7 @@ pub mod op {
         fneg FNeg fabs FAbs copysign CopySign sqrt Sqrt
         floor Floor ceil Ceil round Round ftrunc FTrunc
         exp Exp exp2 Exp2 log Log log2 Log2 sin Sin cos Cos tanh Tanh pow Pow
-        feq FEq fne FNe flt FLt fle FLe select Select
+        feq FEq fne FNe flt FLt fle FLe select Select lazy If
         zext Zext sext Sext trunc Trunc stof SToF utof UToF ftos FToS ftou FToU
         fcast FCast bitcast Bitcast
         splat Splat reshape Reshape broadcast Broadcast
@@ -49,6 +49,20 @@ pub mod flag {
         nsw NSW nuw NUW exact EXACT disjoint DISJOINT
         nnan NNAN ninf NINF nsz NSZ arcp ARCP contract CONTRACT reassoc REASSOC afn AFN
     }
+
+    pub const same: u8 = u8::MAX;
+}
+
+/// Names of the types that rules use.
+#[allow(missing_docs, non_upper_case_globals)]
+pub mod ty {
+    use yo_yl::Scalar;
+
+    macro_rules! names {
+        ($($name:ident $ty:ident)*) => { $(pub const $name: u8 = Scalar::$ty.code();)* };
+    }
+
+    names! { i8 I8 i16 I16 i32 I32 i64 I64 f16 F16 bf16 BF16 f32 F32 f64 F64 }
 }
 
 /// A kernel with facts about its values, for matching.
@@ -79,7 +93,7 @@ impl Host for View<'_> {
     }
 
     fn sort(op: Op) -> Sort {
-        if op == Op::Select {
+        if matches!(op, Op::Select | Op::If) {
             Sort::Choice
         } else if op.has(Class::CMP) {
             Sort::Truth
@@ -112,6 +126,10 @@ impl Host for View<'_> {
         bits.is_some() && bits == literal(lit, self.func.ty(v).elem())
     }
 
+    fn ty(&self, v: Val) -> u8 {
+        self.func.ty(v).elem().code()
+    }
+
     fn bits(&self, v: Val) -> u32 {
         self.func.ty(v).elem().bits()
     }
@@ -138,6 +156,7 @@ impl View<'_> {
         match ty {
             Type::Of(v) => self.func.ty(vars[v as usize]).elem(),
             Type::Truth => Scalar::BOOL,
+            Type::Is(code) => Scalar::from_code(code),
         }
     }
 

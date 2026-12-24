@@ -21,6 +21,7 @@ mod region;
 mod rule;
 mod sel;
 mod simp;
+mod small;
 mod split;
 mod sum;
 mod tile;

@@ -11,7 +11,7 @@ use std::{collections::HashMap, iter::Peekable};
 
 use proc_macro::{Delimiter, Group, Ident, Spacing, Span, TokenStream, TokenTree};
 
-use crate::word::{FLAGS, FUNCTIONS, INFIX, MODES, Mode, NAMED, PLAIN, WRAP, pick};
+use crate::word::{FLAGS, FUNCTIONS, INFIX, MODES, Mode, NAMED, PLAIN, SAME, TYPES, WRAP, pick};
 
 /// A message, and the place that it is about.
 pub struct Error {
@@ -30,9 +30,6 @@ fn fail<T>(span: Span, text: impl Into<String>) -> Result<T> {
 
 /// A catalog.
 pub struct Catalog {
-    /// The module with the names of operations and flags.
-    pub lang: TokenStream,
-
     /// Documentation, visibility and `static`.
     pub head: TokenStream,
 
@@ -68,6 +65,9 @@ pub enum Guard {
 
     /// Two widths or numbers are so related.
     Width(Src, &'static str, Src),
+
+    /// The variable has this type.
+    Is(usize, Ident),
 }
 
 /// Operations with operands before their users.
@@ -80,6 +80,9 @@ pub struct Expr {
 /// What stands after an operator.
 #[derive(Default)]
 pub struct Words {
+    /// The type that a conversion names, as code.
+    pub ty: Option<String>,
+
     /// Flags that a pattern needs, or a result gets.
     pub flags: Vec<Ident>,
 
@@ -91,7 +94,9 @@ impl PartialEq for Words {
     fn eq(&self, other: &Self) -> bool {
         let text = |l: &[Ident]| l.iter().map(Ident::to_string).collect::<Vec<_>>();
 
-        text(&self.flags) == text(&other.flags) && text(&self.keep) == text(&other.keep)
+        text(&self.flags) == text(&other.flags)
+            && text(&self.keep) == text(&other.keep)
+            && self.ty == other.ty
     }
 }
 
@@ -124,51 +129,25 @@ struct Def {
     body: Vec<TokenTree>,
 }
 
-/// Reads a catalog.
-pub fn catalog(input: TokenStream) -> Result<Catalog> {
+/// Reads the module with the names of operations and flags, and the catalogs.
+pub fn catalogs(input: TokenStream) -> Result<(TokenStream, Vec<Catalog>)> {
     let mut tokens = input.into_iter().peekable();
-    let Some(TokenTree::Ident(word)) = tokens.next() else {
-        return fail(Span::call_site(), "expected `use <language>;`");
-    };
 
-    if word.to_string() != "use" {
-        return fail(word.span(), "expected `use <language>;`");
+    if tokens.next().is_none_or(|t| t.to_string() != "use") {
+        return fail(Span::call_site(), "expected `use <language>;`");
     }
 
     let lang = until(&mut tokens, ';').into_iter().collect();
-    let mut head = until(&mut tokens, ';');
-
-    // A type after the name is the mode of the catalog.
-    let mut mode = 'u';
-
-    if let [.., TokenTree::Punct(colon), TokenTree::Ident(word)] = &head[..]
-        && colon.as_char() == ':'
-    {
-        mode = match word.to_string().as_str() {
-            "f" => 'f',
-            _ => return fail(word.span(), "expected `f` for floating-point numbers"),
-        };
-        head.truncate(head.len() - 2);
-    }
-
-    let Some(TokenTree::Ident(name)) = head.pop() else {
-        return fail(word.span(), "expected `static <NAME>;`");
-    };
 
     let mut items = Items {
-        mode,
+        mode: 'u',
         defs: HashMap::new(),
         under: Vec::new(),
-        rules: Vec::new(),
+        catalogs: Vec::new(),
     };
     items.read(tokens.collect())?;
 
-    Ok(Catalog {
-        lang,
-        head: head.into_iter().collect(),
-        name,
-        rules: items.rules,
-    })
+    Ok((lang, items.catalogs))
 }
 
 /// Takes the tokens before a separator, and the separator.
@@ -230,7 +209,7 @@ struct Items {
     /// The flags of the open `under` sections.
     under: Vec<Ident>,
 
-    rules: Vec<Rule>,
+    catalogs: Vec<Catalog>,
 }
 
 impl Items {
@@ -265,13 +244,44 @@ impl Items {
                     self.define(until(&mut tokens, ';'), span)?;
                 }
 
+                // Documentation, or the static itself.
+                "#" | "pub" | "static" => self.catalog(until(&mut tokens, ';'), span)?,
+
                 _ => {
                     let rule = until(&mut tokens, ';');
                     let rule = self.rule(rule, span)?;
-                    self.rules.push(rule);
+
+                    let Some(catalog) = self.catalogs.last_mut() else {
+                        return fail(span, "expected `pub static <NAME>;`");
+                    };
+                    catalog.rules.push(rule);
                 }
             }
         }
+
+        Ok(())
+    }
+
+    /// Starts the catalog `pub static NAME` or `pub static NAME: f`, where the last one
+    /// makes floating-point operators the default.
+    fn catalog(&mut self, mut head: Vec<TokenTree>, span: Span) -> Result<()> {
+        let is_real = matches!(&head[..], [.., colon, word]
+            if colon.to_string() == ":" && word.to_string() == "f");
+        self.mode = if is_real { 'f' } else { 'u' };
+
+        if is_real {
+            head.truncate(head.len() - 2);
+        }
+
+        let Some(TokenTree::Ident(name)) = head.pop() else {
+            return fail(span, "expected `pub static <NAME>;`");
+        };
+
+        self.catalogs.push(Catalog {
+            head: head.into_iter().collect(),
+            name,
+            rules: Vec::new(),
+        });
 
         Ok(())
     }
@@ -316,17 +326,20 @@ impl Items {
 
     /// Reads `name(params) = body`.
     fn define(&mut self, tokens: Vec<TokenTree>, span: Span) -> Result<()> {
-        let [
-            TokenTree::Ident(name),
-            TokenTree::Group(params),
-            TokenTree::Punct(_),
-            body @ ..,
-        ] = &tokens[..]
-        else {
-            return fail(span, "expected `let name(params) = expression;`");
+        let (name, params, body) = match &tokens[..] {
+            [
+                TokenTree::Ident(name),
+                TokenTree::Group(params),
+                TokenTree::Punct(_),
+                body @ ..,
+            ] => (name, params.stream(), body),
+            [TokenTree::Ident(name), TokenTree::Punct(_), body @ ..] => {
+                (name, TokenStream::new(), body)
+            }
+            _ => return fail(span, "expected `let name(params) = expression;`"),
         };
 
-        let params = split(params.stream().into_iter().collect(), ',');
+        let params = split(params.into_iter().collect(), ',');
         let params = params
             .into_iter()
             .map(|p| TokenStream::from_iter(p).to_string());
@@ -369,23 +382,7 @@ impl Items {
             return fail(p.span(), "expected an operator, `if` or `=>`");
         }
 
-        while p.word("let") {
-            let name = p.ident()?;
-            reserved(&name)?;
-
-            if !p.punct("=") {
-                return fail(p.span(), "expected `=`");
-            }
-
-            let value = p.expr(0)?;
-            p.locals.push((name.to_string(), value));
-
-            if !p.punct(",") {
-                return fail(p.span(), "expected `,` and the result");
-            }
-        }
-
-        let root = p.expr(0)?;
+        let root = p.body()?;
         let to = p.take(root)?;
 
         if p.at < p.tokens.len() {
@@ -429,7 +426,7 @@ fn spell(tokens: &[TokenTree]) -> String {
             _ => t.to_string(),
         };
 
-        let word = MODES.contains(&text.as_str()) || FLAGS.contains(&text.as_str());
+        let word = is_word(&text);
         let after = |c: &str| out.ends_with(c);
 
         let joined = match t {
@@ -461,7 +458,7 @@ fn spell(tokens: &[TokenTree]) -> String {
             .get(k + 1)
             .map(ToString::to_string)
             .unwrap_or_default();
-        let words = MODES.contains(&next.as_str()) || FLAGS.contains(&next.as_str());
+        let words = is_word(&next);
         let sign = operand && !joint && text != "," && !is_width;
 
         joint = p.spacing() == Spacing::Joint
@@ -476,11 +473,16 @@ fn spell(tokens: &[TokenTree]) -> String {
     out
 }
 
+/// Returns whether a name belongs to the operator before it.
+fn is_word(text: &str) -> bool {
+    text == SAME || MODES.contains(&text) || FLAGS.contains(&text)
+}
+
 /// Returns an error for a name that would change the operator before it.
 fn reserved(name: &Ident) -> Result<()> {
     let text = name.to_string();
 
-    if MODES.contains(&text.as_str()) || FLAGS.contains(&text.as_str()) {
+    if is_word(&text) {
         return fail(name.span(), format!("`{text}` belongs to an operator"));
     }
 
@@ -625,6 +627,20 @@ impl<'a> Parser<'a> {
     /// Reads a condition.
     fn guard(&mut self) -> Result<Guard> {
         let start = self.at;
+
+        if let Some(TokenTree::Punct(p)) = self.tokens.get(start + 1)
+            && p.as_char() == ':'
+        {
+            let name = self.ident()?;
+            let var = self.vars.iter().position(|(n, _)| name.to_string() == *n);
+            self.at += 1;
+
+            return match var {
+                Some(k) => Ok(Guard::Is(k, self.ident()?)),
+                None => fail(name.span(), "only a variable has a known type"),
+            };
+        }
+
         let root = self.expr(0)?;
 
         // Widths alone need no evaluation.
@@ -633,9 +649,9 @@ impl<'a> Parser<'a> {
             && let (Src::Bits(_), Src::Bits(_) | Src::Int(_)) | (Src::Int(_), Src::Bits(_)) = (a, b)
         {
             let rel = match step.op.to_string().as_str() {
-                "eq" => "Eq",
-                "ult" => "Lt",
-                "ule" => "Le",
+                "eq" | "feq" => "Eq",
+                "ult" | "flt" => "Lt",
+                "ule" | "fle" => "Le",
                 _ => return fail(step.op.span(), "widths have no such relation"),
             };
             self.steps.clear();
@@ -648,6 +664,33 @@ impl<'a> Parser<'a> {
         }
 
         self.take(root).map(Guard::Holds)
+    }
+
+    /// Reads `let name = part,` any number of times, and the expression that uses them.
+    fn body(&mut self) -> Result<Src> {
+        let mut goes_on = false;
+
+        while self.word("let") || goes_on {
+            let name = self.ident()?;
+            reserved(&name)?;
+
+            if !self.punct("=") {
+                return fail(self.span(), "expected `=`");
+            }
+
+            let value = self.expr(0)?;
+            self.locals.push((name.to_string(), value));
+
+            if !self.punct(",") {
+                return fail(self.span(), "expected `,` and the result");
+            }
+
+            // More names may follow. Other operators do not have a single `=`.
+            goes_on = matches!(self.tokens.get(self.at + 1),
+                Some(TokenTree::Punct(p)) if p.as_char() == '=' && p.spacing() == Spacing::Alone);
+        }
+
+        self.expr(0)
     }
 
     /// Reads an expression of operators that bind at least as tight as `least`.
@@ -711,6 +754,14 @@ impl<'a> Parser<'a> {
                 }
             } else if FLAGS.contains(&text.as_str()) {
                 words.flags.push(name);
+            } else if text == SAME {
+                words.keep.push(name);
+            } else if op.is_empty() && TYPES.contains(&text.as_str()) {
+                words.ty = Some(format!("Type::Is(ty::{text})"));
+            } else if op.is_empty()
+                && let Some(k) = self.vars.iter().position(|(n, _)| *n == text)
+            {
+                words.ty = Some(format!("Type::Of({k})"));
             } else {
                 break;
             }
@@ -731,20 +782,14 @@ impl<'a> Parser<'a> {
         let op = |name: &str| Ident::new(name, span);
 
         if self.punct("-") {
-            // A negative number is a number.
-            if matches!(self.tokens.get(self.at), Some(TokenTree::Literal(_))) {
-                return Ok(match self.number()? {
-                    Src::Int(v) => Src::Int(-v),
-                    Src::Real(v) => Src::Real((-f64::from_bits(v)).to_bits()),
-                    other => other,
-                });
-            }
-
             let (mode, words) = self.modifiers("-");
             let x = self.unary()?;
 
-            return Ok(match mode {
-                'f' => self.push(op("fneg"), words, vec![x]),
+            // A negative number is a number.
+            return Ok(match (x, mode) {
+                (Src::Int(v), _) => Src::Int(-v),
+                (Src::Real(v), _) => Src::Real((-f64::from_bits(v)).to_bits()),
+                (_, 'f') => self.push(op("fneg"), words, vec![x]),
                 _ => self.push(op("sub"), words, vec![Src::Int(0), x]),
             });
         }
@@ -796,6 +841,12 @@ impl<'a> Parser<'a> {
 
         let name = self.ident()?;
 
+        match name.to_string().as_str() {
+            "inf" => return Ok(Src::Real(f64::INFINITY.to_bits())),
+            "nan" => return Ok(Src::Real(f64::NAN.to_bits())),
+            _ => {}
+        }
+
         if self.punct("@") {
             let value = self.primary()?;
 
@@ -836,12 +887,15 @@ impl<'a> Parser<'a> {
         let at = std::mem::replace(&mut self.at, 0);
         let end = std::mem::replace(&mut self.end, span);
 
-        let out = self.expr(0)?;
+        let count = self.locals.len();
+
+        let out = self.body()?;
 
         if self.at < self.tokens.len() {
             return fail(self.span(), "expected an operator");
         }
 
+        self.locals.truncate(count);
         (self.tokens, self.at, self.end) = (outer, at, end);
 
         Ok(out)
@@ -856,6 +910,16 @@ impl<'a> Parser<'a> {
         }
 
         let text = name.to_string();
+
+        // The powers of the first operand with the others as factors, highest first.
+        if text == "poly" && args.len() > 1 {
+            let next = |out, c| {
+                let fma = Ident::new("fma", name.span());
+                self.push(fma, Words::default(), vec![out, args[0], c])
+            };
+
+            return Ok(args[2..].iter().copied().fold(args[1], next));
+        }
 
         if let Some(def) = self.items.defs.get(&text) {
             if def.params.len() != args.len() {
@@ -894,6 +958,12 @@ impl<'a> Parser<'a> {
             return Ok(Src::Var(k));
         }
 
+        if self.items.defs.contains_key(&text) {
+            let none = Group::new(Delimiter::Parenthesis, TokenStream::new());
+
+            return self.call(name.clone(), self.items.mode, Words::default(), &none);
+        }
+
         if !self.in_pattern {
             return fail(name.span(), format!("`{text}` is not in the pattern"));
         }
@@ -911,7 +981,7 @@ impl<'a> Parser<'a> {
     /// Reads a number without a sign.
     fn number(&mut self) -> Result<Src> {
         let span = self.span();
-        let text = self.tokens[self.at].to_string();
+        let text = self.tokens[self.at].to_string().replace('_', "");
         self.at += 1;
 
         let hex = text.strip_prefix("0x");

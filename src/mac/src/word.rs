@@ -19,6 +19,12 @@ pub const FLAGS: [&str; 11] = [
     "nsw", "nuw", "exact", "disjoint", "nnan", "ninf", "nsz", "arcp", "contract", "reassoc", "afn",
 ];
 
+/// The word that gives an operation of a result all flags of the matched one.
+pub const SAME: &str = "same";
+
+/// Types that a conversion can name.
+pub const TYPES: [&str; 8] = ["i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64"];
+
 /// Infix operators with their precedence, which is that of Rust, and their names for
 /// each mode. Longer ones come first.
 pub const INFIX: [(&str, u8, [&str; 3]); 19] = [
