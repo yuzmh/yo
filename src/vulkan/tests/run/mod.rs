@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    env,
     io::Write,
     process::{Command, Stdio},
     sync::LazyLock,
@@ -9,18 +10,33 @@ use std::{
 
 use yo_device::{Code, Device, Mem};
 use yo_opt::{Level, optimize};
-use yo_vulkan::{Kernel, Vulkan};
+use yo_vulkan::{Kernel, Vulkan, devices};
 use yo_yl::{Arg, Func, Machine, verify};
 
-/// Returns the first device, or tells that there is none.
-pub fn device() -> Option<&'static Vulkan> {
-    static DEVICE: LazyLock<Option<Vulkan>> = LazyLock::new(|| match Vulkan::open(0) {
-        Ok(device) => Some(device),
+/// Returns the place of the device for tests, or `None` if there is none.
+///
+/// Shaders use plain addresses. A wrong one resets a real GPU, which ends the desktop, but
+/// a driver in software only ends the test. So a real GPU takes part only if `YO_GPU` is
+/// set.
+pub fn place() -> Option<usize> {
+    if env::var_os("YO_GPU").is_some() {
+        return Some(0);
+    }
 
-        Err(e) => {
-            println!("skipped, as there is no device: {e}");
-            None
-        }
+    let names = devices().unwrap_or_default();
+
+    names.iter().position(|name| name.contains("llvmpipe"))
+}
+
+/// Returns the device of all tests, or tells that there is none.
+pub fn device() -> Option<&'static Vulkan> {
+    static DEVICE: LazyLock<Option<Vulkan>> = LazyLock::new(|| {
+        let Some(place) = place() else {
+            println!("skipped, as there is no driver in software, and YO_GPU is not set");
+            return None;
+        };
+
+        Some(Vulkan::open(place).expect("the device is listed"))
     });
 
     DEVICE.as_ref()
