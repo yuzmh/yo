@@ -4,32 +4,42 @@ docs_dir: docs
 site_url: https://yuzmh.github.io/yo/
 repo_url: https://github.com/yuzmh/yo
 repo_name: yuzmh/yo
+edit_uri: edit/main/docs/
 strict: true
 
 theme:
   name: material
-  font: false
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
-      accent: indigo
+      primary: black
+      accent: blue
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: indigo
+      primary: black
+      accent: blue
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
   features:
-    - navigation.tabs
-    - navigation.sections
-    - navigation.top
-    - navigation.indexes
+    - content.action.edit
     - content.code.copy
+    - navigation.footer
+    - navigation.indexes
+    - navigation.sections
+    - navigation.tabs
+    - navigation.top
+
+extra_css:
+  - assets/style.css
 
 markdown_extensions:
   - admonition
@@ -45,6 +55,8 @@ markdown_extensions:
 
 plugins:
   - search
+  # Copies the fonts into the site, so that readers do not load them from Google.
+  - privacy
 
 nav:
   - Home: index.md
@@ -91,7 +103,7 @@ nav:
           - yo-device: reference/rust/device.md
           - yo-llvm: reference/rust/llvm.md
           - yo-cpu: reference/rust/cpu.md
-          - yothon: reference/rust/yo.md
+          - yo: reference/rust/yo.md
           - yo-py: reference/rust/py.md
   - Yolang:
       - yolang/index.md

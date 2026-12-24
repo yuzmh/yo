@@ -15,7 +15,7 @@ DOCS = pathlib.Path(__file__).parents[2] / "docs"
 
 #: A fenced block of Python, with the comment before it if it has one.
 BLOCK = re.compile(
-    r"(?:<!-- skip: (?P<skip>[^>]*?) -->\n)?^(?P<indent> *)```python\n(?P<code>.*?)^(?P=indent)```$",
+    r"(?:<!-- skip: (?P<skip>[^>]*?) -->\n+)?^(?P<indent> *)```python\n(?P<code>.*?)^(?P=indent)```$",
     re.M | re.S,
 )
 
