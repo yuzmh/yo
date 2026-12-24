@@ -1,12 +1,23 @@
 //! Copies of kernels with some instructions replaced.
+//!
+//! A pass that changes few instructions calls [`rebuild`]. One that also adds code
+//! around the copy, or copies a block twice, drives a [`Copier`] itself.
 
-use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Ty, Val};
+use yo_yl::{Blk, Builder, Class, Func, Op, Ty, Val};
 
 /// Copies a kernel while a pass replaces instructions.
 pub(crate) struct Copier<'f> {
+    /// The kernel that is copied.
     pub src: &'f Func,
+
+    /// The copy so far.
     pub b: Builder,
-    pub map: Vec<Val>,
+
+    /// The new name of each value that has a copy.
+    map: Vec<Val>,
+
+    /// Space for the operands of one instruction.
+    args: Vec<Val>,
 }
 
 /// Decides about each instruction that is no loop or condition. Returns the value
@@ -23,8 +34,10 @@ pub(crate) fn rebuild(f: &Func, replace: Replace<'_>) -> Func {
 }
 
 impl<'f> Copier<'f> {
+    /// Starts a copy that has the parameters and no instructions.
     pub fn new(f: &'f Func) -> Self {
         let mut map = vec![Val::NONE; f.len()];
+
         for (k, slot) in map.iter_mut().enumerate().take(f.params.len()) {
             *slot = Val(k as u32);
         }
@@ -33,6 +46,7 @@ impl<'f> Copier<'f> {
             src: f,
             b: Builder::on(f.like(), Blk::ENTRY),
             map,
+            args: Vec::new(),
         }
     }
 
@@ -44,16 +58,21 @@ impl<'f> Copier<'f> {
         }
     }
 
+    /// Returns the new names of the operands of an instruction.
     pub fn args(&mut self, v: Val) -> Vec<Val> {
         let src = self.src;
+
         src.args(v).iter().map(|&a| self.get(a)).collect()
     }
 
-    /// Copies one instruction with the given operands.
-    pub fn copy(&mut self, v: Val, args: &[Val]) -> Val {
+    /// Appends the copy of an instruction with the given operands.
+    fn copy(&mut self, v: Val, args: &[Val]) -> Val {
         let inst = self.src.inst(v);
+
         let mut new = self.b.func_mut().make(inst.op, inst.ty, args);
         (new.flags, new.sub) = (inst.flags, inst.sub);
+
+        // Longer lists take the place of the immediate.
         if args.len() <= 2 {
             new = new.with_imm(inst.imm());
         }
@@ -61,51 +80,125 @@ impl<'f> Copier<'f> {
         self.b.push(new)
     }
 
+    /// Copies the instructions of a block to the end of the current one. A block may
+    /// be copied again, which gives its values other names from then on.
     pub fn block(&mut self, from: Blk, replace: Replace<'_>) {
         let src = self.src;
+
         for &v in &src.block(from).insts {
-            let inst = src.inst(v);
-            if inst.op.has(Class::FLOW) && inst.op != Op::Yield {
+            let op = src.inst(v).op;
+
+            if op.has(Class::FLOW) && op != Op::Yield {
                 self.flow(v, replace);
                 continue;
             }
+
             let new = match replace(self, v) {
                 Some(new) => new,
+
                 None => {
-                    let args = self.args(v);
-                    self.copy(v, &args)
+                    // The list is reused, as most instructions come through here.
+                    let mut args = std::mem::take(&mut self.args);
+                    args.clear();
+                    args.extend(src.args(v).iter().map(|&a| self.get(a)));
+
+                    let new = self.copy(v, &args);
+                    self.args = args;
+
+                    new
                 }
             };
+
             self.map[v.idx()] = new;
         }
     }
 
+    /// Copies a loop or condition with its blocks.
     fn flow(&mut self, v: Val, replace: Replace<'_>) {
         let src = self.src;
-        let inst: &Inst = src.inst(v);
+        let inst = src.inst(v);
+
         let args = self.args(v);
         let mut blocks = Vec::new();
-        for b in inst.blocks() {
-            let params: Vec<Val> = src.block(b).params().collect();
-            let types: Vec<Ty> = params.iter().map(|&p| src.ty(p)).collect();
-            let new = self.b.func_mut().add_block(&types);
-            let names: Vec<Val> = self.b.func().block(new).params().collect();
-            for (p, n) in params.into_iter().zip(names) {
-                self.map[p.idx()] = n;
+
+        for from in inst.blocks() {
+            let old = src.block(from).params();
+            let types: Vec<Ty> = src.block(from).params().map(|p| src.ty(p)).collect();
+
+            let to = self.b.func_mut().add_block(&types);
+            let new = self.b.func().block(to).params();
+
+            for (old, new) in old.zip(new) {
+                self.map[old.idx()] = new;
             }
-            let outer = self.b.enter(new);
-            self.block(b, replace);
+
+            let outer = self.b.enter(to);
+            self.block(from, replace);
             self.b.enter(outer);
-            blocks.push(new);
+
+            blocks.push(to);
         }
+
         let types: Vec<Ty> = src.results(v).map(|r| src.ty(r)).collect();
         let at = self.b.block();
         let f = self.b.func_mut();
         let new = f.push_flow(at, inst.op, &args, &blocks, &types);
         f.inst_mut(new).flags = inst.flags;
-        let names: Vec<Val> = f.results(new).collect();
-        for (r, n) in src.results(v).zip(names) {
-            self.map[r.idx()] = n;
+
+        for (old, new) in src.results(v).zip(f.results(new)) {
+            self.map[old.idx()] = new;
         }
+    }
+
+    /// Returns the first element of a tile that is affine in the position, computed
+    /// with scalars. Those without a copy yet get one, so they have to be pure.
+    pub fn first(&mut self, v: Val) -> Val {
+        let src = self.src;
+        let inst = src.inst(v);
+        let ty = Ty::scalar(inst.ty.elem());
+
+        if let Some(bits) = inst.bits() {
+            return self.b.bits(ty, bits);
+        }
+
+        if inst.ty.is_scalar() {
+            return self.scalar(v);
+        }
+
+        let args = src.args(v);
+
+        match inst.op {
+            Op::Iota => self.b.bits(ty, 0),
+            Op::Splat => self.scalar(args[0]),
+            Op::Broadcast | Op::Permute | Op::Reshape => self.first(args[0]),
+
+            op if op.has(Class::CAST) => {
+                let x = self.first(args[0]);
+
+                self.b.cast(op, x, ty.elem())
+            }
+
+            op => {
+                let args: Vec<Val> = args.iter().map(|&a| self.first(a)).collect();
+
+                self.b.elem(op, &args, inst.flags)
+            }
+        }
+    }
+
+    /// Returns the new name of a scalar. If it has none, copies it and what it needs.
+    fn scalar(&mut self, v: Val) -> Val {
+        let src = self.src;
+        let known = self.get(v);
+
+        if known != Val::NONE {
+            return known;
+        }
+
+        let args: Vec<Val> = src.args(v).iter().map(|&a| self.scalar(a)).collect();
+        let new = self.copy(v, &args);
+        self.map[v.idx()] = new;
+
+        new
     }
 }
