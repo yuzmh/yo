@@ -5,7 +5,7 @@
 //! the language of kernels.
 //!
 //! - A [`Kernel`](kernel::Kernel) runs its Python function to compile it. The
-//!   function gets [`Value`](value::Value)s and [`Pointer`](mem::Pointer)s, and
+//!   function gets [`Value`](val::Value)s and [`Pointer`](mem::Pointer)s, and
 //!   each operation on them adds to the [`Trace`](trace::Trace) of the thread.
 //! - Yolang has no signs, so [`DType`](dtype::DType) has them.
 //! - An [`Array`](array::Array) holds memory of a device.
@@ -17,7 +17,7 @@ mod kernel;
 mod lang;
 mod mem;
 mod trace;
-mod value;
+mod val;
 
 #[pyo3::pymodule]
 mod _yo {
@@ -39,7 +39,7 @@ mod _yo {
         },
         mem::Pointer,
         trace::Untraceable,
-        value::Value,
+        val::Value,
     };
 
     #[pymodule_init]

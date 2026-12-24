@@ -8,7 +8,7 @@ use crate::{
     flow::Loop,
     mem::{Extent, Guard, Pointer},
     trace::{self, Arith, Fault, Operand, Res, Trace, fits},
-    value::{Axes, Value, reduce as reduce_value},
+    val::{Axes, Value, reduce as reduce_value},
 };
 
 type Any<'a, 'py> = &'a Bound<'py, PyAny>;

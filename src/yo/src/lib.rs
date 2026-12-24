@@ -29,12 +29,12 @@
 //! ```
 
 mod array;
-mod device;
+mod dev;
 mod kernel;
 mod sim;
 
 pub use array::Array;
-pub use device::{Device, open};
+pub use dev::{Device, open};
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};

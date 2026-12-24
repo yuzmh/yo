@@ -189,7 +189,7 @@ struct Cache {
 /// `add[4](a, b, y, B=256)` runs it for a grid of 4 groups, and `add[4, 2]` for one
 /// with two axes. A call without a grid, from the body of another kernel, puts the
 /// body there.
-#[pyclass(frozen, weakref, module = "yo.lang")]
+#[pyclass(frozen, dict, weakref, module = "yo.lang")]
 pub struct Kernel {
     name: String,
     /// The file and line of the function.
@@ -228,7 +228,13 @@ pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<P
         return Ok(partial.call((this,), Some(&options))?.unbind());
     };
 
-    Ok(Py::new(py, Kernel::new(func.bind(py), flags)?)?.into_any())
+    // The kernel takes the name and documentation of the function.
+    let new = Py::new(py, Kernel::new(func.bind(py), flags)?)?;
+    let new = py
+        .import("functools")?
+        .call_method1("update_wrapper", (new, func))?;
+
+    Ok(new.unbind())
 }
 
 impl Kernel {
@@ -735,23 +741,6 @@ fn find(
 
 #[pymethods]
 impl Kernel {
-    /// The name of the function.
-    #[getter(__name__)]
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The function.
-    #[getter]
-    fn __wrapped__(&self, py: Python<'_>) -> Py<PyAny> {
-        self.func.clone_ref(py)
-    }
-
-    #[getter]
-    fn __doc__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.func.getattr(py, "__doc__")
-    }
-
     /// Returns the kernel with a grid of one to three axes, ready to be launched.
     fn __getitem__(slf: Py<Self>, grid: &Bound<'_, PyAny>) -> PyResult<Launcher> {
         let one = |v: &Bound<'_, PyAny>| {
@@ -1021,10 +1010,12 @@ impl Compiled {
         self.variant.key.dtypes.clone()
     }
 
-    /// Whether the arrays may share memory that the kernel writes.
+    /// Whether some arrays share memory that the kernel writes.
     #[getter]
     fn overlap(&self) -> bool {
-        self.variant.key.overlap != 0
+        let params = &self.variant.kernel.source().params;
+
+        (params.iter()).any(|p| matches!(p.kind, ParamKind::Ptr { noalias: false, .. }))
     }
 
     /// Whether all arrays start at a multiple of 64 bytes.

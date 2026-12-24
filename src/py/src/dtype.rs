@@ -4,13 +4,13 @@
 //! operations.
 
 use pyo3::{
-    exceptions::{PyOverflowError, PyTypeError},
+    exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyBool, PyFloat, PyInt, PyTuple},
+    types::{PyBool, PyFloat, PyInt, PyType},
 };
 use yo_yl::{Op, Scalar, eval};
 
-use crate::{trace, value::Value};
+use crate::{trace, val::Value};
 
 /// The type of an element, such as `yl.f32`.
 ///
@@ -62,6 +62,13 @@ impl DType {
         let known = Self::ALL.iter().find(|(_, t)| *t == self);
 
         known.expect("every type has a name").0
+    }
+
+    /// Returns the type with a name.
+    pub fn named(name: &str) -> Option<Self> {
+        let known = Self::ALL.iter().find(|(n, _)| *n == name);
+
+        known.map(|&(_, dtype)| dtype)
     }
 
     pub fn is_float(self) -> bool {
@@ -172,6 +179,15 @@ impl DType {
 
 #[pymethods]
 impl DType {
+    /// Returns the type with a name.
+    #[new]
+    fn py_new(name: &str) -> PyResult<Self> {
+        Self::named(name).ok_or_else(|| {
+            let names = Self::ALL.map(|(name, _)| name).join(", ");
+            PyValueError::new_err(format!("no type `{name}`: there are {names}"))
+        })
+    }
+
     /// Converts a value to this type, as `yl.cast` does.
     fn __call__(&self, py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Value> {
         trace::with(py, |t| {
@@ -223,11 +239,9 @@ impl DType {
         format!("yl.{}", self.name())
     }
 
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let module = py.import("yo.lang")?;
-        let get = py.import("builtins")?.getattr("getattr")?;
-
-        (get, (module, self.name())).into_pyobject(py)
+    /// Lets `pickle` and `copy` find the type again.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> (Bound<'py, PyType>, (&'static str,)) {
+        (slf.get_type(), (slf.get().name(),))
     }
 }
 

@@ -6,7 +6,7 @@ use yo_yl::{Inst, Op, Scalar, Ty, Val};
 use crate::{
     dtype::{DType, Num},
     trace::{self, Arith, Fault, Operand, Res, Trace, fits},
-    value::Value,
+    val::Value,
 };
 
 /// Where the number of elements comes from.

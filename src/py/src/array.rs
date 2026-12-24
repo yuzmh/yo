@@ -332,9 +332,8 @@ impl Array {
             bytes = PyByteArray::new(py, &wide);
         } else if self.dtype.elem == Scalar::BF16 {
             let half = bytes.to_vec();
-            let wide: Vec<u8> = (half.chunks_exact(2))
-                .flat_map(|h| [0, 0, h[0], h[1]])
-                .collect();
+            let (half, _) = half.as_chunks();
+            let wide: Vec<u8> = half.iter().flat_map(|&[a, b]| [0, 0, a, b]).collect();
             bytes = PyByteArray::new(py, &wide);
         }
 
@@ -516,11 +515,11 @@ impl Host {
 
         let dtype = match (kind, size) {
             ("?", 1) => Some(DType::U1),
-            ("e", _) => known("f16"),
-            ("f", _) => known("f32"),
-            ("d", _) => known("f64"),
-            ("b" | "h" | "i" | "l" | "q", _) => known(&format!("i{}", 8 * size)),
-            ("B" | "H" | "I" | "L" | "Q", _) => known(&format!("u{}", 8 * size)),
+            ("e", _) => DType::named("f16"),
+            ("f", _) => DType::named("f32"),
+            ("d", _) => DType::named("f64"),
+            ("b" | "h" | "i" | "l" | "q", _) => DType::named(&format!("i{}", 8 * size)),
+            ("B" | "H" | "I" | "L" | "Q", _) => DType::named(&format!("u{}", 8 * size)),
             _ => None,
         };
         let dtype = dtype.ok_or_else(|| {
@@ -555,12 +554,6 @@ impl Host {
 
         out.map_err(PyValueError::new_err)
     }
-}
-
-fn known(name: &str) -> Option<DType> {
-    let found = DType::ALL.iter().find(|(n, _)| *n == name);
-
-    found.map(|&(_, dtype)| dtype)
 }
 
 /// Adds the numbers of nested lists to `out`, and their extents to `shape`.

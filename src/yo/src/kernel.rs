@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use yo_device::{Caps, Code, Device, Error, Kind, Result};
+use yo_device::{Caps, Code, Device, Error, Result};
 use yo_opt::{Level, Report, optimize};
 use yo_yl::{Access, Blk, Class, Func, Op, Param, ParamKind, Scalar, Space, verify};
 
@@ -61,8 +61,21 @@ impl Kernel {
     pub(crate) fn new(device: Arc<dyn Device>, source: &Func, level: Level) -> Result<Self> {
         verify(source).map_err(|e| Error::new(format!("`{}` is invalid: {e}", source.name)))?;
 
-        let (func, report) = optimize(source, device.caps(), level)?;
-        supported(&func, device.caps())?;
+        let caps = device.caps();
+        if source.threads > caps.max_threads {
+            return Err(Error::new(format!(
+                "{} runs groups of at most {} threads, not {}",
+                caps.name, caps.max_threads, source.threads
+            )));
+        }
+
+        let (func, report) = optimize(source, caps, level)?;
+        supported(&func, caps)?;
+
+        // Without optimization, the distribution of tiles counts the threads alone.
+        if source.threads > 1 && func.threads != source.threads {
+            return Err(Error::new("kernels with threads need the optimizer"));
+        }
 
         Ok(Self {
             code: device.compile(&func)?,
@@ -253,7 +266,7 @@ pub fn access(f: &Func) -> Vec<Option<Access>> {
     out
 }
 
-/// Checks that a device has the types, threads and memory that a kernel uses.
+/// Checks that a device has the types and memory that a kernel uses.
 fn supported(f: &Func, caps: &Caps) -> Result<()> {
     let lacks = |what: &str| Err(Error::new(format!("{} has no {what}", caps.name)));
     let mut types: Vec<Scalar> = f.params.iter().map(|p| p.elem).collect();
@@ -291,13 +304,7 @@ fn supported(f: &Func, caps: &Caps) -> Result<()> {
         return lacks("atomic sums of f32");
     }
 
-    if f.threads > caps.max_threads {
-        return Err(Error::new(format!(
-            "{} runs groups of at most {} threads, not {}",
-            caps.name, caps.max_threads, f.threads
-        )));
-    }
-    if caps.kind == Kind::Gpu && shared > u64::from(caps.shared_bytes) {
+    if shared > u64::from(caps.shared_bytes) {
         return Err(Error::new(format!(
             "{} has {} bytes of shared memory, not {shared}",
             caps.name, caps.shared_bytes

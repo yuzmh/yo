@@ -29,7 +29,7 @@ use yo_yl::{Blk, Builder, Flags, Op, Ty, Val};
 use crate::{
     dtype::{DType, Num},
     trace::{self, Fault, Operand, Res, Trace, Untraceable, fits, same},
-    value::Value,
+    val::Value,
 };
 
 /// How often a body is traced to find the types of what it carries.
@@ -47,7 +47,8 @@ impl Undefined {
         format!("`{}` has no value here: {}", self.name, self.why)
     }
 
-    fn new<'py>(py: Python<'py>, name: &str, why: &'static str) -> PyResult<Any<'py>> {
+    /// Returns a stand-in as an object.
+    fn object<'py>(py: Python<'py>, name: &str, why: &'static str) -> PyResult<Any<'py>> {
         let new = Self {
             name: name.into(),
             why,
@@ -174,7 +175,7 @@ impl<'a> Carry<'a> {
 
         (self.slots.iter().zip(self.names))
             .map(|(slot, name)| match slot {
-                Slot::Local => Undefined::new(py, name, why),
+                Slot::Local => Undefined::object(py, name, why),
                 Slot::Fixed(v) => Ok(v.bind(py).clone()),
                 Slot::Carried(dtype, _) => {
                     let v = *vals.next().expect("one value for each carried slot");
@@ -601,7 +602,7 @@ pub fn choose_<'py>(
 pub fn get_<'py>(py: Python<'py>, read: Any<'py>, name: &str) -> PyResult<Any<'py>> {
     match read.call0() {
         Err(e) if e.is_instance_of::<pyo3::exceptions::PyNameError>(py) => {
-            Undefined::new(py, name, "nothing has assigned it yet")
+            Undefined::object(py, name, "nothing has assigned it yet")
         }
         out => out,
     }
@@ -698,7 +699,7 @@ fn merge<'py>(
             .iter()
             .any(|e| e.object.is_instance_of::<Undefined>())
         {
-            out.push(Undefined::new(py, name, BRANCH)?);
+            out.push(Undefined::object(py, name, BRANCH)?);
             continue;
         }
         let (Some(x), Some(y)) = (a.operand, b.operand) else {

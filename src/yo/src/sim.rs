@@ -49,7 +49,7 @@ impl Sim {
             vector_bits: 256,
             max_threads: 1,
             subgroups: (1, 1),
-            shared_bytes: 0,
+            shared_bytes: 1 << 20,
             f16: true,
             f64: true,
             small_ints: true,

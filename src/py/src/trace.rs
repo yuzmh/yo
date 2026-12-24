@@ -22,7 +22,7 @@ use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Shape, Ty, Val};
 use crate::{
     dtype::{DType, Num},
     flow::Undefined,
-    value::Value,
+    val::Value,
 };
 
 create_exception!(
@@ -660,9 +660,13 @@ impl Trace {
         Ok(self.wrap(out, dtype))
     }
 
-    /// Shifts the first operand, whose type the result has.
+    /// Shifts the first operand, whose type the result has. A number takes the type
+    /// of the amount.
     pub fn shift(&mut self, a: Operand, by: Operand, left: bool) -> Res<Value> {
-        let dtype = self.dtype(a);
+        let dtype = match a {
+            Operand::Traced(_, dtype) => dtype,
+            Operand::Num(_) => self.dtype(by),
+        };
         if dtype.is_float() || self.dtype(by).is_float() {
             return Fault::ty("shifts work on integers");
         }
