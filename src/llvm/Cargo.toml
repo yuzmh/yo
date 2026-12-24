@@ -1,0 +1,17 @@
+[package]
+name = "yo-llvm"
+description = "LLVM generation from Yolang through LLVR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+llvr.workspace = true
+yo-device.workspace = true
+yo-yl.workspace = true
+
+[lints]
+workspace = true

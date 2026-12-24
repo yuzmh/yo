@@ -1,0 +1,42 @@
+[workspace]
+members = ["src/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+keywords = ["compiler", "kernel", "gpu", "vulkan", "simd"]
+categories = ["compilers", "science"]
+
+[workspace.dependencies]
+ash = "0.38"
+libc = "0.2"
+llvr = { path = "../llvr/src/llvr", default-features = false, features = ["ana", "ir", "orc", "pass", "target"] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+rustc-hash = "2"
+yo = { version = "0.1.0", path = "src/yo" }
+yo-ana = { version = "0.1.0", path = "src/ana" }
+yo-cpu = { version = "0.1.0", path = "src/cpu" }
+yo-device = { version = "0.1.0", path = "src/device" }
+yo-llvm = { version = "0.1.0", path = "src/llvm" }
+yo-opt = { version = "0.1.0", path = "src/opt" }
+yo-rule = { version = "0.1.0", path = "src/rule" }
+yo-vulkan = { version = "0.1.0", path = "src/vulkan" }
+yo-yl = { version = "0.1.0", path = "src/yl" }
+
+[workspace.lints.rust]
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "unwind"
+
+[profile.bench]
+debug = "line-tables-only"

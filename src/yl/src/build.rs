@@ -1,0 +1,327 @@
+//! Construction of kernels.
+
+use crate::{Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, Val};
+
+/// Appends instructions to a kernel.
+///
+/// Methods panic if operand types do not fit, since that is a mistake of
+/// the compiler. Interfaces for users check their input first.
+#[derive(Debug)]
+pub struct Builder {
+    func: Func,
+    at: Blk,
+}
+
+impl Builder {
+    /// Starts a kernel.
+    pub fn new(name: &str) -> Self {
+        Self::on(Func::new(name, Vec::new()), Blk::ENTRY)
+    }
+
+    /// Goes on at the end of a block.
+    pub fn on(func: Func, at: Blk) -> Self {
+        Self { func, at }
+    }
+
+    /// Adds a parameter. Parameters come before anything else.
+    pub fn param(&mut self, param: Param) -> Val {
+        self.func.add_param(param)
+    }
+
+    /// Returns the kernel.
+    pub fn finish(self) -> Func {
+        self.func
+    }
+
+    /// Returns the kernel under construction.
+    pub fn func(&self) -> &Func {
+        &self.func
+    }
+
+    /// Returns the kernel under construction to change it.
+    pub fn func_mut(&mut self) -> &mut Func {
+        &mut self.func
+    }
+
+    /// Returns the current block.
+    pub fn block(&self) -> Blk {
+        self.at
+    }
+
+    /// Goes to the end of a block, and returns the one before.
+    pub fn enter(&mut self, at: Blk) -> Blk {
+        std::mem::replace(&mut self.at, at)
+    }
+
+    /// Returns the type of a value.
+    pub fn ty(&self, v: Val) -> Ty {
+        self.func.ty(v)
+    }
+
+    /// Appends an instruction.
+    pub fn push(&mut self, inst: Inst) -> Val {
+        self.func.push(self.at, inst)
+    }
+
+    /// Returns a constant with the given bits in every element.
+    pub fn bits(&mut self, ty: Ty, bits: u64) -> Val {
+        self.func.constant(ty, bits)
+    }
+
+    /// Returns an integer constant.
+    pub fn int(&mut self, ty: Ty, v: i64) -> Val {
+        assert!(ty.elem().is_int(), "{ty:?} is not an integer");
+        self.func.constant(ty, v as u64)
+    }
+
+    /// Returns a floating-point constant, rounded to its type.
+    pub fn real(&mut self, ty: Ty, v: f64) -> Val {
+        assert!(ty.elem().is_float(), "{ty:?} is not a floating-point type");
+        self.func.constant(ty, crate::fold::from_f64(ty.elem(), v))
+    }
+
+    /// Appends an operation on one element each. Comparisons give Booleans.
+    #[track_caller]
+    pub fn elem(&mut self, op: Op, args: &[Val], flags: Flags) -> Val {
+        let last = self.ty(args[args.len() - 1]);
+        assert!(op.has(Class::ELEM) && !op.has(Class::CAST) && args.len() == op.arity());
+        let from = if op == Op::Select { 1 } else { 0 };
+        for &a in &args[from..] {
+            assert!(
+                self.ty(a) == last,
+                "{op:?} of {:?} and {last:?}",
+                self.ty(a)
+            );
+        }
+        let ty = if op.has(Class::CMP) {
+            last.with(Scalar::BOOL)
+        } else {
+            last
+        };
+
+        self.push(Inst::new(op, ty, args).flags(flags))
+    }
+
+    /// Appends an operation on two operands.
+    #[track_caller]
+    pub fn binary(&mut self, op: Op, a: Val, b: Val) -> Val {
+        self.elem(op, &[a, b], Flags::NONE)
+    }
+
+    /// Appends an operation on one operand.
+    #[track_caller]
+    pub fn unary(&mut self, op: Op, a: Val) -> Val {
+        self.elem(op, &[a], Flags::NONE)
+    }
+
+    /// Appends a choice between two values.
+    #[track_caller]
+    pub fn select(&mut self, cond: Val, a: Val, b: Val) -> Val {
+        self.elem(Op::Select, &[cond, a, b], Flags::NONE)
+    }
+
+    /// Appends a conversion of the elements. Does nothing if they have the type.
+    pub fn cast(&mut self, op: Op, v: Val, to: Scalar) -> Val {
+        assert!(op.has(Class::CAST), "{op:?} is no conversion");
+        let ty = self.ty(v);
+        if ty.elem() == to {
+            return v;
+        }
+
+        self.push(Inst::new(op, ty.with(to), &[v]))
+    }
+
+    /// Converts an integer to another width.
+    pub fn resize(&mut self, v: Val, signed: bool, to: Scalar) -> Val {
+        let op = match (self.ty(v).elem().bits() > to.bits(), signed) {
+            (true, _) => Op::Trunc,
+            (false, true) => Op::Sext,
+            (false, false) => Op::Zext,
+        };
+
+        self.cast(op, v, to)
+    }
+
+    /// Gives every element of a tile or vector type the value of a scalar.
+    pub fn splat(&mut self, v: Val, ty: Ty) -> Val {
+        assert!(self.ty(v).is_scalar(), "only scalars have one value");
+        if ty.is_scalar() {
+            return v;
+        }
+        let ty = ty.with(self.ty(v).elem());
+        if let Some(bits) = self.func.bits(v) {
+            return self.bits(ty, bits);
+        }
+
+        self.push(Inst::new(Op::Splat, ty, &[v]))
+    }
+
+    /// Returns the type of tiles of a shape.
+    pub fn tile(&mut self, elem: Scalar, dims: &[u32]) -> Ty {
+        let shape = Shape::new(dims).expect("the shape is valid");
+        Ty::tile(elem, self.func.add_shape(shape))
+    }
+
+    /// Repeats a scalar or a tile so that it has the shape of `ty`.
+    pub fn broadcast(&mut self, v: Val, ty: Ty) -> Val {
+        let from = self.ty(v);
+        if from.fits(ty) {
+            return v;
+        }
+        if from.is_scalar() {
+            return self.splat(v, ty);
+        }
+        if let Some(bits) = self.func.bits(v) {
+            return self.bits(ty.with(from.elem()), bits);
+        }
+
+        self.push(Inst::new(Op::Broadcast, ty.with(from.elem()), &[v]))
+    }
+
+    /// Combines dimensions of a tile, or all lanes of a vector.
+    pub fn reduce(&mut self, op: Op, v: Val, axes: u32) -> Val {
+        assert!(op.is_monoid(), "{op:?} cannot reduce");
+        let from = self.ty(v);
+        let dims: Vec<u32> = (self.func.shape(from).dims().iter().enumerate())
+            .filter(|(k, _)| axes >> k & 1 == 0)
+            .map(|(_, &d)| d)
+            .collect();
+        let ty = if dims.is_empty() {
+            Ty::scalar(from.elem())
+        } else {
+            self.tile(from.elem(), &dims)
+        };
+
+        self.push(Inst::new(Op::Reduce, ty, &[v]).sub(op as u8).with_imm(axes))
+    }
+
+    /// Returns the index of the grid point.
+    pub fn group_id(&mut self, dim: u8) -> Val {
+        self.push(Inst::new(Op::GroupId, Ty::I32, &[]).sub(dim))
+    }
+
+    /// Returns the extent of the grid.
+    pub fn grid(&mut self, dim: u8) -> Val {
+        self.push(Inst::new(Op::Grid, Ty::I32, &[]).sub(dim))
+    }
+
+    /// Returns the index of each element or lane.
+    pub fn iota(&mut self, ty: Ty) -> Val {
+        self.push(Inst::new(Op::Iota, ty, &[]))
+    }
+
+    /// Reserves memory of the group or thread.
+    pub fn alloc(&mut self, space: Space, elem: Scalar, count: u32) -> Val {
+        let ty = Ty::scalar(Scalar::ptr(space));
+        self.push(
+            Inst::new(Op::Alloc, ty, &[])
+                .sub(elem.code())
+                .with_imm(count),
+        )
+    }
+
+    /// Reads elements.
+    pub fn load(&mut self, ty: Ty, ptr: Val, idx: Val) -> Val {
+        self.push(Inst::new(Op::Load, ty, &[ptr, idx]))
+    }
+
+    /// Reads elements where a mask is true, and gives zero elsewhere.
+    pub fn load_mask(&mut self, ty: Ty, ptr: Val, idx: Val, mask: Val) -> Val {
+        self.push(Inst::new(Op::LoadMask, ty, &[ptr, idx, mask]))
+    }
+
+    /// Writes elements.
+    pub fn store(&mut self, ptr: Val, idx: Val, v: Val) {
+        self.push(Inst::new(Op::Store, Ty::VOID, &[ptr, idx, v]));
+    }
+
+    /// Writes elements where a mask is true.
+    pub fn store_mask(&mut self, ptr: Val, idx: Val, v: Val, mask: Val) {
+        let inst = self
+            .func
+            .make(Op::StoreMask, Ty::VOID, &[ptr, idx, v, mask]);
+        self.push(inst);
+    }
+
+    /// Ends the current block.
+    pub fn ret(&mut self, args: &[Val]) {
+        let inst = self.func.make(Op::Yield, Ty::VOID, args);
+        self.push(inst);
+    }
+
+    /// Appends a counted loop. `body` gets the counter and the carried values, and
+    /// returns their next values. Returns the final ones.
+    pub fn for_loop(
+        &mut self,
+        [lo, hi, step]: [Val; 3],
+        init: &[Val],
+        flags: Flags,
+        body: impl FnOnce(&mut Self, Val, &[Val]) -> Vec<Val>,
+    ) -> Vec<Val> {
+        let carried: Vec<Ty> = init.iter().map(|&v| self.ty(v)).collect();
+        let mut types = vec![self.ty(lo)];
+        types.extend_from_slice(&carried);
+        let inner = self.func.add_block(&types);
+        let params: Vec<Val> = self.func.block(inner).params().collect();
+
+        let outer = self.enter(inner);
+        let next = body(self, params[0], &params[1..]);
+        self.ret(&next);
+        self.enter(outer);
+
+        let mut args = vec![lo, hi, step];
+        args.extend_from_slice(init);
+        let v = self
+            .func
+            .push_flow(outer, Op::Loop, &args, &[inner], &carried);
+        self.func.inst_mut(v).flags = flags;
+
+        self.func.results(v).collect()
+    }
+
+    /// Appends a loop that runs `body` until its first result is false.
+    pub fn repeat(
+        &mut self,
+        init: &[Val],
+        body: impl FnOnce(&mut Self, &[Val]) -> (Val, Vec<Val>),
+    ) -> Vec<Val> {
+        let types: Vec<Ty> = init.iter().map(|&v| self.ty(v)).collect();
+        let inner = self.func.add_block(&types);
+        let params: Vec<Val> = self.func.block(inner).params().collect();
+
+        let outer = self.enter(inner);
+        let (cond, next) = body(self, &params);
+        let mut out = vec![cond];
+        out.extend(next);
+        self.ret(&out);
+        self.enter(outer);
+        let v = self
+            .func
+            .push_flow(outer, Op::Repeat, init, &[inner], &types);
+
+        self.func.results(v).collect()
+    }
+
+    /// Appends a condition. Both arms return as many values of the same types.
+    pub fn branch(
+        &mut self,
+        cond: Val,
+        then: impl FnOnce(&mut Self) -> Vec<Val>,
+        other: impl FnOnce(&mut Self) -> Vec<Val>,
+    ) -> Vec<Val> {
+        let arms = [self.func.add_block(&[]), self.func.add_block(&[])];
+
+        let outer = self.enter(arms[0]);
+        let a = then(self);
+        self.ret(&a);
+        self.enter(arms[1]);
+        let b = other(self);
+        self.ret(&b);
+        self.enter(outer);
+
+        let types: Vec<Ty> = a.iter().map(|&v| self.ty(v)).collect();
+        let v = self.func.push_flow(outer, Op::If, &[cond], &arms, &types);
+
+        self.func.results(v).collect()
+    }
+}

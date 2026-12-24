@@ -1,0 +1,17 @@
+[package]
+name = "yo-py"
+description = "The Python interface of Yo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+pyo3.workspace = true
+rustc-hash.workspace = true
+yo.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "yo-opt"
+description = "Transformations and lowering of Yolang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+yo-ana.workspace = true
+yo-device.workspace = true
+yo-rule.workspace = true
+yo-yl.workspace = true
+
+[lints]
+workspace = true

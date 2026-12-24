@@ -1,0 +1,4 @@
+# The first `llvm-config` on PATH may belong to another LLVM version.
+# An already exported LLVM_SYS_231_PREFIX takes precedence.
+[env]
+LLVM_SYS_231_PREFIX = "/usr"

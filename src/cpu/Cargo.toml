@@ -1,0 +1,20 @@
+[package]
+name = "yo-cpu"
+description = "The native CPU backend of Yo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+libc.workspace = true
+llvr.workspace = true
+yo-device.workspace = true
+yo-llvm.workspace = true
+yo-opt.workspace = true
+yo-yl.workspace = true
+
+[lints]
+workspace = true

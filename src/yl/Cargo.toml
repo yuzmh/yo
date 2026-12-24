@@ -1,0 +1,23 @@
+[package]
+name = "yo-yl"
+description = "Yolang, the intermediate language of Yo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "layout"
+harness = false
+
+[[bench]]
+name = "uses"
+harness = false

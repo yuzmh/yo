@@ -1,0 +1,6 @@
+/target
+.venv
+__pycache__
+*.so
+*.pdf
+.pytest_cache
