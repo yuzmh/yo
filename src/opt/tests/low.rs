@@ -1,7 +1,7 @@
 //! Versions, packing and lowering, against the interpretation of the original.
 
 use yo_device::{Caps, Kind};
-use yo_opt::{Level, Report, optimize};
+use yo_opt::{Level, Report, lower, optimize, simp};
 use yo_yl::{
     Access, Arg, Builder, Flags, Func, Machine, Op, Param, ParamKind, Scalar, Ty, Val, verify,
 };
@@ -21,6 +21,14 @@ fn cpu() -> Caps {
         atomic_f32: true,
         native_math: false,
         tag: String::new(),
+    }
+}
+
+fn gpu() -> Caps {
+    Caps {
+        kind: Kind::Gpu,
+        max_threads: 256,
+        ..cpu()
     }
 }
 
@@ -239,5 +247,363 @@ fn small_floats_compute_in_single_precision() {
         }
 
         compare(&b.finish(), 1, &mem, &[]);
+    }
+}
+
+/// Runs a kernel that fills its second buffer from the first, as it is and lowered.
+/// Returns what the first element is that differs, and the lowered kernel.
+fn lowered(f: &Func, caps: &Caps, vals: &[u8], out: usize) -> (Func, Option<usize>) {
+    verify(f).unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+    let raw = lower(f, caps);
+    let (g, _) = simp(&raw);
+
+    let run = |f: &Func| {
+        verify(f).unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+        let mut m = Machine::new(vec![vals.to_vec(), vec![0; out]]);
+        m.run(f, [1, 1, 1], &[Arg::Mem(0, 0), Arg::Mem(1, 0)])
+            .unwrap_or_else(|e| panic!("{e}\n{f}"));
+
+        m.mem.remove(1)
+    };
+
+    let want = run(f);
+    assert!(run(&raw) == run(&g));
+
+    let bad = run(&g).iter().zip(&want).position(|(a, b)| a != b);
+
+    (g, bad)
+}
+
+/// Returns the lower bytes of each number.
+fn bytes(elem: Scalar, vals: &[u64]) -> Vec<u8> {
+    let size = elem.bits() as usize / 8;
+
+    vals.iter()
+        .flat_map(|v| v.to_le_bytes()[..size].to_vec())
+        .collect()
+}
+
+/// Divides all values by a constant in every way, with a limit if they have one.
+fn check_quotients(elem: Scalar, d: u64, vals: &[u64], limit: Option<u64>) {
+    let bits = elem.bits();
+    let signed = |v: u64| (v << (64 - bits)) as i64 >> (64 - bits);
+    let mask = elem.mask();
+
+    let mut b = Builder::new("div");
+    let x = ptr(&mut b, "x", elem);
+    let y = ptr(&mut b, "y", elem);
+
+    let count = vals.len() as u32;
+    let t = b.tile(Scalar::I32, &[count]);
+    let at = b.iota(t);
+    let mut v = b.load(t.with(elem), x, at);
+    let by = b.int(t.with(elem), d as i64);
+
+    if let Some(limit) = limit {
+        let limit = b.int(t.with(elem), limit as i64);
+        v = b.binary(Op::UMin, v, limit);
+    }
+
+    let mut outs = Vec::new();
+
+    // Numbers without a remainder.
+    for (div, rem) in [(Op::UDiv, Op::URem), (Op::SDiv, Op::SRem)] {
+        let r = b.binary(rem, v, by);
+        let whole = b.binary(Op::Sub, v, r);
+
+        outs.push(b.binary(div, v, by));
+        outs.push(r);
+        outs.push(b.elem(div, &[whole, by], Flags::EXACT));
+    }
+
+    // Comparisons need a remainder of their own, or else use the one above.
+    for (rem, rest) in [
+        (Op::URem, 0),
+        (Op::SRem, 0),
+        (Op::URem, 1),
+        (Op::URem, d - 1),
+    ] {
+        for op in [Op::Eq, Op::Ne] {
+            let r = b.binary(rem, v, by);
+            let rest = b.int(t.with(elem), rest as i64);
+            let c = b.binary(op, r, rest);
+            outs.push(b.cast(Op::Zext, c, elem));
+        }
+    }
+
+    let total = outs.len();
+
+    for (k, v) in outs.into_iter().enumerate() {
+        let first = b.int(t, (k * vals.len()) as i64);
+        let at = b.binary(Op::Add, at, first);
+        b.store(y, at, v);
+    }
+
+    // The least number has no quotient by -1.
+    let vals: Vec<u64> = (vals.iter())
+        .map(|&v| {
+            let least = signed(v & mask) == signed(1 << (bits - 1));
+
+            if signed(d) == -1 && least { 1 } else { v }
+        })
+        .collect();
+
+    let size = bits as usize / 8;
+    let out = total * vals.len() * size;
+    let (g, bad) = lowered(&b.finish(), &gpu(), &bytes(elem, &vals), out);
+
+    let text = g.to_string();
+    let left = ["udiv", "sdiv", "urem", "srem"]
+        .iter()
+        .any(|op| text.contains(op));
+    assert!(!left, "{text}");
+
+    if let Some(at) = bad {
+        let (k, at) = (at / size / vals.len(), at / size % vals.len());
+
+        panic!("case {k} of {:x} by {d:x} in {elem}\n{g}", vals[at]);
+    }
+}
+
+#[test]
+fn bytes_are_divided_by_all_constants() {
+    let vals: Vec<u64> = (0..256).collect();
+
+    for d in 1..256 {
+        check_quotients(Scalar::I8, d, &vals, None);
+    }
+}
+
+/// Returns the numbers where a wrong factor shows first: around the multiples of the
+/// divisor that are closest to the limits, and some others.
+fn hard(elem: Scalar, d: u64, seed: u64) -> Vec<u64> {
+    let mask = elem.mask();
+    let half = mask >> 1;
+    let size = d.min((!d + 1) & mask);
+    let mut out = vec![0, 1, half, half + 1, mask];
+
+    for d in [d, size] {
+        for top in [mask, half, half + 1, 1 << (elem.bits() / 2)] {
+            for k in 0..3 {
+                let v = (top / d).wrapping_sub(k).wrapping_mul(d);
+                out.extend([v.wrapping_sub(1), v, v.wrapping_add(1)]);
+                out.extend([!v, v.wrapping_neg(), 1u64.wrapping_sub(v)]);
+            }
+        }
+    }
+
+    let noise = noise(32 * 8, seed);
+    let words = noise.as_chunks().0.iter().map(|&w| u64::from_le_bytes(w));
+    out.extend(words.enumerate().map(|(k, w)| w >> (k % 64)));
+
+    for v in &mut out {
+        *v &= mask;
+    }
+
+    out
+}
+
+#[test]
+fn words_are_divided_by_constants() {
+    for elem in [Scalar::I16, Scalar::I32, Scalar::I64] {
+        let bits = elem.bits();
+        let mask = elem.mask();
+
+        // Small ones, those around powers of two, and others of all sizes.
+        let mut all: Vec<u64> = (1..66).collect();
+        all.extend([100, 125, 625, 641, 1000, 10_000, 28_672]);
+
+        for k in 6..bits {
+            all.extend([(1 << k) - 1, 1 << k, (1 << k) + 1, 3 << (k - 1)]);
+        }
+
+        let noise = noise(100 * 8, bits.into());
+        let words = noise.as_chunks().0.iter().map(|&w| u64::from_le_bytes(w));
+        all.extend(words.enumerate().map(|(k, w)| w >> (k as u32 % bits)));
+
+        for d in all {
+            for d in [d & mask, d.wrapping_neg() & mask] {
+                if d != 0 {
+                    check_quotients(elem, d, &hard(elem, d, d), None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn known_limits_make_quotients_one_product() {
+    for d in [3, 7, 11, 100, 641, 6700] {
+        for limit in [255, 65_535, 1 << 20, i32::MAX as u64] {
+            let mut vals = hard(Scalar::I32, d, d);
+            vals.extend(vals.clone().iter().map(|v| v % (limit + 1)));
+            vals.extend((0..4 * d).map(|k| limit - k % limit));
+
+            check_quotients(Scalar::I32, d, &vals, Some(limit));
+        }
+    }
+
+    let mut b = Builder::new("limit");
+    let x = ptr(&mut b, "x", Scalar::I32);
+    let i = b.group_id(0);
+    let v = b.load(Ty::I32, x, i);
+    let mask = b.int(Ty::I32, 0xFFFF);
+    let v = b.binary(Op::And, v, mask);
+    let seven = b.int(Ty::I32, 7);
+    let q = b.binary(Op::UDiv, v, seven);
+    b.store(x, i, q);
+
+    let (g, _) = simp(&lower(&b.finish(), &gpu()));
+    let text = g.to_string();
+    assert!(
+        text.contains("mulhi_u") && !text.contains("shr") && !text.contains("sub"),
+        "{text}"
+    );
+}
+
+#[test]
+fn processors_keep_divisions() {
+    let mut b = Builder::new("keep");
+    let x = ptr(&mut b, "x", Scalar::I32);
+    let i = b.group_id(0);
+    let seven = b.int(Ty::I32, 7);
+    let q = b.binary(Op::UDiv, i, seven);
+    b.store(x, i, q);
+
+    assert!(lower(&b.finish(), &cpu()).to_string().contains("udiv"));
+}
+
+/// Checks that an operation on numbers of type `from` gives small floats that are
+/// rounded once.
+fn check_rounding(op: Op, from: Scalar, to: Scalar, vals: &[u64]) {
+    let mut b = Builder::new("round");
+    let x = ptr(&mut b, "x", from);
+    let y = ptr(&mut b, "y", to);
+
+    let count = vals.len() / op.arity();
+    let t = b.tile(Scalar::I32, &[count as u32]);
+    let lane = b.iota(t);
+
+    let args: Vec<Val> = (0..op.arity())
+        .map(|k| {
+            let first = b.int(t, (k * count) as i64);
+            let at = b.binary(Op::Add, lane, first);
+
+            b.load(t.with(from), x, at)
+        })
+        .collect();
+
+    let v = if op == Op::Fma {
+        b.elem(op, &args, Flags::NONE)
+    } else {
+        b.cast(op, args[0], to)
+    };
+
+    b.store(y, lane, v);
+
+    let (g, bad) = lowered(&b.finish(), &cpu(), &bytes(from, vals), count * 2);
+
+    if let Some(at) = bad {
+        let args: Vec<u64> = (0..op.arity()).map(|k| vals[at / 2 + k * count]).collect();
+
+        panic!("{op:?} of {args:x?} from {from} to {to}\n{g}");
+    }
+}
+
+#[test]
+fn conversions_to_small_floats_round_once() {
+    // Numbers half way between two small ones, a little more, and a little less.
+    let mut reals: Vec<f64> = vec![0.0, -0.0, f64::INFINITY, f64::MAX, f64::MIN_POSITIVE];
+
+    for (digits, exps) in [(11, -26..18), (8, -136..130)] {
+        for e in exps {
+            for k in [0, 1, 2, 3, (1 << digits) - 1] {
+                let v = (f64::from((2 << digits) + 2 * k + 1)) * 2f64.powi(e - digits);
+
+                for tiny in [0.0, 2f64.powi(-52), 2f64.powi(-26), 2f64.powi(-25)] {
+                    reals.extend([v * (1.0 + tiny), -v * (1.0 - tiny)]);
+                }
+            }
+        }
+    }
+
+    let bits: Vec<u64> = reals.iter().map(|v| v.to_bits()).collect();
+
+    for to in [Scalar::F16, Scalar::BF16] {
+        for part in bits.chunks(4096) {
+            check_rounding(Op::FCast, Scalar::F64, to, part);
+        }
+    }
+
+    for from in [Scalar::I8, Scalar::I16, Scalar::I32, Scalar::I64] {
+        let mask = from.mask();
+        let mut ints = vec![0, 1, mask, mask >> 1, (mask >> 1) + 1];
+
+        for e in 0..from.bits() {
+            for k in [0, 1, 2, 126, 127] {
+                let v = (257u64 + 2 * k) << e >> 8;
+
+                for v in [v.wrapping_sub(1), v, v + 1] {
+                    ints.extend([v & mask, v.wrapping_neg() & mask]);
+                }
+            }
+        }
+
+        for to in [Scalar::F16, Scalar::BF16] {
+            for op in [Op::SToF, Op::UToF] {
+                check_rounding(op, from, to, &ints);
+            }
+        }
+    }
+}
+
+#[test]
+fn fused_operations_of_small_floats_round_once() {
+    for (elem, one, digits) in [(Scalar::F16, 0x3C00u64, 10), (Scalar::BF16, 0x3F80, 7)] {
+        let sign = 1u64 << 15;
+        let infinity = 0x7FFF & !((1 << digits) - 1);
+        let mut all: [Vec<u64>; 3] = Default::default();
+
+        let mut add = |vals: [u64; 3]| {
+            for (to, v) in all.iter_mut().zip(vals) {
+                to.push(v);
+            }
+        };
+
+        // Products around the middle between two numbers, and tiny summands.
+        for k in 0..1 << digits {
+            let a = one + k;
+            let b = one + (k * 37 + 1) % (1 << digits);
+            let step = 1 << digits;
+
+            for c in [0, 1, one - 14 * step, one - 11 * step, one + 13 * step] {
+                add([a, b, c]);
+                add([a, b, c | sign]);
+                add([a | sign, b, c]);
+                add([a, one + (1 << (digits - 1)), c]);
+                add([a, c, one | k & 1]);
+            }
+        }
+
+        // Any others that are finite.
+        let noise = noise(3 * 2 * 8192, 11);
+
+        for v in noise.as_chunks::<6>().0 {
+            let v = [0, 2, 4].map(|k| u64::from(v[k]) | u64::from(v[k + 1]) << 8);
+
+            if v.iter().all(|v| v & infinity != infinity) {
+                add(v);
+            }
+        }
+
+        let count = all[0].len();
+
+        for first in (0..count).step_by(2048) {
+            let last = (first + 2048).min(count);
+            let part = all.each_ref().map(|v| &v[first..last]).concat();
+            check_rounding(Op::Fma, elem, elem, &part);
+        }
     }
 }

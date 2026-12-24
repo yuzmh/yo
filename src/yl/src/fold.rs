@@ -124,23 +124,31 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
 
         Op::Zext | Op::Trunc => a,
         Op::Sext => sa as u64,
-        Op::SToF => return int_to_float(to, bits, sa as f32, sa as f64),
-        Op::UToF => return int_to_float(to, bits, a as f32, a as f64),
+        Op::SToF => return Some(int_to_float(to, sa.unsigned_abs(), sa < 0)),
+        Op::UToF => return Some(int_to_float(to, a, false)),
 
         _ => return None,
     })
 }
 
-/// Returns the bits of an integer of `bits` bits as a number of type `to`. The
-/// caller gives it rounded to single and to double precision.
-fn int_to_float(to: Scalar, bits: u32, single: f32, double: f64) -> Option<u64> {
-    match to {
-        Scalar::F32 => Some(u64::from(single.to_bits())),
-        Scalar::F64 => Some(double.to_bits()),
-        // Double precision holds these exactly, so this rounds only once.
-        _ if bits <= 53 => Some(from_f64(to, double)),
-        _ => None,
-    }
+/// Returns the bits of the integer with magnitude `size`, rounded to type `to`.
+fn int_to_float(to: Scalar, size: u64, minus: bool) -> u64 {
+    // The bits that double precision has no room for.
+    let extra = (1u64 << 11) - 1;
+
+    let v = match to {
+        Scalar::F32 => f64::from(size as f32),
+
+        // One bit tells that the others were not zero, so that the narrow format rounds
+        // the exact value.
+        Scalar::F16 | Scalar::BF16 if size >> 53 != 0 && size & extra != 0 => {
+            (size & !extra | extra + 1) as f64
+        }
+
+        _ => size as f64,
+    };
+
+    from_f64(to, if minus { -v } else { v })
 }
 
 /// Evaluates an operation on floating-point numbers.

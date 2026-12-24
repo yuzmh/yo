@@ -21,7 +21,7 @@
 //! a region, and `place` that of one part of a tile.
 
 use yo_ana::{Alias, alias, strides};
-use yo_device::{Caps, Error, Kind, Result};
+use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Scalar, Space, Ty, Val};
 
 use crate::{place::Memo, split::Plan};
@@ -136,8 +136,7 @@ pub fn distribute(f: &Func, caps: &Caps) -> Result<Func> {
     let out = pass.b.finish();
     let bytes = shared_bytes(&out);
 
-    // On a CPU, a group is one thread, and what it shares is memory like any other.
-    if caps.kind == Kind::Gpu && bytes > u64::from(caps.shared_bytes) {
+    if bytes > u64::from(caps.shared_bytes) {
         return Err(unsupported(format!(
             "a group needs {bytes} bytes of shared memory, and the device has {}",
             caps.shared_bytes
