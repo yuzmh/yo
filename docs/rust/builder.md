@@ -35,7 +35,7 @@ b.store(y, g, magnitude[0]);
 
 let device = open("ref", Level::Balanced)?;
 let func = b.finish();
-yo_yl::verify(&func)?;
+assert!(yo_yl::verify(&func).is_ok());
 let kernel = device.compile(&func)?;
 
 let x = device.array(Scalar::I32, 6)?;

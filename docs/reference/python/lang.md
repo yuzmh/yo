@@ -161,3 +161,4 @@ Yo rewrites them; see [Loops and conditions](../../python/flow.md).
 | `loop` | `loop(start, stop=None, step=1, *, parallel=False)` | The numbers from `start` up to `stop`, exclusive, for a `for` that runs with the kernel. `step` is a positive constant. `parallel=True` states that no iteration needs another. |
 | `func` | `func(function)` | Lets the control flow of a helper work on values of the kernel. |
 | `Loop` | class | What `loop` returns. |
+| `Undefined` | class | A variable without a value yet, in the rewritten control flow. It is in the native module `yo._yo` and is not exported by `yo.lang`. |

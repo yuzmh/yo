@@ -1,0 +1,13 @@
+# yo-opt
+
+The optimizer. It takes a `Func` and a device's `Caps`, and returns a lowered `Func`.
+
+- `optimize(f, caps, level)` runs the passes in order and returns the `Func` and a `Report`. The order
+  is in [the pipeline](../../how/pipeline.md).
+- `Report` has `stats` (the simplifier's counts), `versioned` and `packed`.
+- `simp` simplifies a `Func` with the rules; `compact` removes what is unused.
+- `distribute` cuts tiles into the work of groups and threads. `version` makes a copy without bounds
+  checks. `pack` computes narrow elements in words. `lower` replaces what a backend lacks.
+- `rules()` gives the matcher of all rules, and `CATALOGS` and `Catalog` name the catalogs.
+- `cost` gives the cost of an expression, which decides whether a rule is applied.
+- `Level` is re-exported from `yo-device`.

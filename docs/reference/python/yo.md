@@ -27,7 +27,7 @@ Properties:
 |----------|------|---------|
 | `name` | `str` | The name that opened the device |
 | `description` | `str` | What the device is, as its maker names it |
-| `kind` | `"cpu"` or `"gpu"` | The kind of the device |
+| `kind` | `"cpu"` or `"gpu"` | The kind of the device. `"gpu"` is for devices whose groups have threads. |
 | `max_threads` | `int` | The most threads that a group of a kernel may have |
 
 Methods that make new arrays. Each one returns an `Array` on the device. `shape` is a number
@@ -161,8 +161,19 @@ Reductions. Each takes `axis` (one axis, several, or `None` for all) and `keepdi
 | `Tuned` | class | The result of `tune`: `constants`, `seconds`, `trials`, `failed` and `remembered`. |
 
 ```python
-best = yo.tune(add, lambda B: n // B, (a, b, y), B=[64, 256])
+@yl.kernel
+def add(a: yl.ptr(yl.f32), b: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
+    i = yl.range(B)
+    y[i] = a[i] + b[i]
+
+
+dev = yo.device("cpu")
+n = 1024
+a, b, y = dev.ones(n), dev.ones(n), dev.empty(n)
+
+best = yo.tune(add, lambda B: n // B, (a, b, y), B=[64, 256], repeat=2)
 add[n // best.constants["B"]](a, b, y, **best.constants)
+assert y.tolist() == [2.0] * n
 ```
 
 ## Names of the module

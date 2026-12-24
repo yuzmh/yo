@@ -59,3 +59,33 @@ pub use yo_opt::{Level, Report};
 #[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 mod readme {}
+
+/// Tests the examples of the Rust guide, `docs/rust/index.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/index.md")]
+mod guide {}
+
+/// Tests the examples of the Rust guide, `docs/rust/devices.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/devices.md")]
+mod devices {}
+
+/// Tests the examples of the Rust guide, `docs/rust/builder.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/builder.md")]
+mod builder {}
+
+/// Tests the examples of the Rust guide, `docs/rust/optimize.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/optimize.md")]
+mod optimize {}
+
+/// Tests the examples of the Rust guide, `docs/rust/backend.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/backend.md")]
+mod backend {}
+
+/// Tests the examples of the Rust guide, `docs/rust/rules.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/rules.md")]
+mod rules {}

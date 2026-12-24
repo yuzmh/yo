@@ -1,5 +1,5 @@
 site_name: Yo
-site_description: Kernels in Python and Rust for CPUs and Vulkan devices
+site_description: Kernels in Python and Rust for CPUs
 docs_dir: docs
 strict: true
 
@@ -36,16 +36,6 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
-  - pymdownx.details
-  - pymdownx.highlight
-  - pymdownx.inlinehilite
-  - pymdownx.superfences:
-      custom_fences:
-        - name: mermaid
-          class: mermaid
-          format: !!python/name:pymdownx.superfences.fence_code_format
-  - pymdownx.tabbed:
-      alternate_style: true
 
 plugins:
   - search
@@ -70,6 +60,8 @@ nav:
           - Narrow types: python/narrow.md
           - Devices and levels: python/devices.md
           - Arrays and NumPy: python/arrays.md
+          - Tensors: python/tensors.md
+          - Tuning: python/tuning.md
           - Debugging: python/debug.md
           - Performance: python/performance.md
       - Reference:
@@ -82,7 +74,6 @@ nav:
           - Devices and arrays: rust/devices.md
           - Building kernels: rust/builder.md
           - Optimizing and inspecting: rust/optimize.md
-          - Hand-written shaders: rust/shaders.md
           - Writing a backend: rust/backend.md
           - Writing rules: rust/rules.md
       - Reference:
@@ -94,7 +85,6 @@ nav:
           - yo-device: reference/rust/device.md
           - yo-llvm: reference/rust/llvm.md
           - yo-cpu: reference/rust/cpu.md
-          - yo-vulkan: reference/rust/vulkan.md
           - yo: reference/rust/yo.md
           - yo-py: reference/rust/py.md
   - Yolang:

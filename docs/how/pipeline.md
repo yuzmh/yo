@@ -1,0 +1,58 @@
+# From Python to machine code
+
+A kernel passes through the same steps whether it comes from Python or from Rust.
+
+```mermaid
+flowchart LR
+    A["Python kernel"] -->|trace once per variant| B["Yolang Func"]
+    B --> C["optimize: passes of yo-opt"]
+    C --> D["lowered Func"]
+    D --> E["yo-llvm: LLVM IR"]
+    E --> F["yo-cpu: machine code"]
+    F --> G["launch on the device"]
+```
+
+## 1. Trace
+
+Python runs the body of the kernel once for each variant. Each operation on a `Value` appends
+an instruction to a `Func` of Yolang. Control flow that depends on values of the kernel was
+rewritten before, so that loops and conditions are instructions and not Python code; see
+[Loops and conditions](../python/flow.md). The trace gives the `yl` text of a variant.
+
+## 2. Optimize
+
+`yo_opt::optimize(f, caps, level)` runs the passes in this order (from `crates/opt/src/pipe.rs`).
+The simplifier, which applies the rewrite rules, runs after each pass.
+
+1. **Simplify.** Rules of the catalogs, with the facts of `yo-ana` (bits, ranges, aliasing).
+2. **Version.** If the kernel has boundary checks, a copy without them is made for groups
+   that are inside all bounds, and the simplifier runs on it.
+3. **Pack.** Narrow elements (less than a byte) are computed in whole words.
+4. **Distribute.** Tiles are cut into the work of one group and one thread.
+5. **Jam or unroll.** On a CPU, loops are jammed so that the code fits the registers. On a
+   device with thread groups, loops are unrolled for the accesses.
+6. **Lower.** Operations that the backend lacks are replaced by sequences that it has.
+
+With `Level::None` only the compaction, the distribution of tiles and the lowering run. That is
+what the `none` level of a device runs.
+
+## 3. Backend
+
+The CPU backend turns the lowered `Func` into an LLVM module with one public function (`yo_llvm::ENTRY`),
+which runs the grid points of a part of one row. `yo-llvm` uses LLVR for the LLVM bindings. LLVM
+then runs its pipeline: O2 for `balanced` and `none`, O3 for `max`. `yo-cpu` compiles the module in
+memory, and stores the machine code in the cache on disk.
+
+A launch of a device runs the code on the groups of the grid. On the CPU the groups are spread over
+a thread pool.
+
+## What is cached where
+
+| What | Where | Key |
+|------|-------|-----|
+| compiled CPU code | `$XDG_CACHE_HOME/yo/cpu/` | a hash of the kernel |
+| results of `yo.tune` | `$XDG_CACHE_HOME/yo/tune/` | the kernel name, device, level, choices, sizes |
+| variants of a Python kernel | memory, per kernel | types, constants, device and layout |
+| compiled kernels of Rust | memory, per device | the `Func` itself |
+
+If `XDG_CACHE_HOME` is not set to an absolute path, `$HOME/.cache` is used.
