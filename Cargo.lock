@@ -308,7 +308,6 @@ name = "yo"
 version = "0.1.0"
 dependencies = [
  "rustc-hash",
- "yo-ana",
  "yo-cpu",
  "yo-device",
  "yo-opt",
@@ -329,6 +328,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "llvr",
+ "rustc-hash",
  "yo-device",
  "yo-llvm",
  "yo-opt",
@@ -347,7 +347,9 @@ name = "yo-llvm"
 version = "0.1.0"
 dependencies = [
  "llvr",
+ "yo-ana",
  "yo-device",
+ "yo-opt",
  "yo-yl",
 ]
 
@@ -369,6 +371,7 @@ dependencies = [
  "pyo3",
  "rustc-hash",
  "yo",
+ "yo-yl",
 ]
 
 [[package]]
@@ -381,6 +384,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "rustc-hash",
+ "yo-ana",
  "yo-device",
  "yo-opt",
  "yo-yl",
