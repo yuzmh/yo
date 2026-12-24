@@ -29,7 +29,7 @@ pub const CATALOGS: [Catalog; 7] = [
 /// Returns all rules, compiled once.
 pub fn rules() -> &'static Matcher<Op> {
     static RULES: LazyLock<Matcher<Op>> =
-        LazyLock::new(|| Matcher::new::<View<'static>>(&CATALOGS.map(|(_, c)| c)));
+        LazyLock::new(|| Matcher::new::<View<'static>>(CATALOGS.iter().flat_map(|(_, c)| *c)));
 
     &RULES
 }

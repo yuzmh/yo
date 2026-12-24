@@ -75,6 +75,9 @@ struct Logic<'a, 'b> {
 
     /// The operations that nothing else uses.
     old: u8,
+
+    /// Whether one of the values is logic with another user.
+    blocked: bool,
 }
 
 impl Logic<'_, '_> {
@@ -91,6 +94,7 @@ impl Logic<'_, '_> {
 
         let is_logic = matches!(inst.op, Op::And | Op::Or | Op::Xor);
         let once = root || self.rw.uses[v.idx()] <= 1;
+        self.blocked |= is_logic && !once;
 
         if is_logic && once && self.old < LIMIT {
             self.old += 1;
@@ -130,12 +134,20 @@ pub(crate) fn minimize(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val>
         leaves: [Val::NONE; 3],
         len: 0,
         old: 0,
+        blocked: false,
     };
 
-    let table = logic.table(v, true)?;
+    let table = logic.table(v, true);
     let Logic {
-        leaves, len, old, ..
+        leaves,
+        len,
+        old,
+        blocked,
+        ..
     } = logic;
+
+    rw.blocked |= blocked;
+    let table = table?;
 
     if TABLE[table as usize].cost >= old {
         return None;

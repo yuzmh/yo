@@ -7,211 +7,167 @@ rules! {
     /// Sums, products, quotients and remainders.
     pub static INT;
 
-    // Neutral and absorbing operands.
-    add_zero { add(x, 0) => x }
-    sub_zero { sub(x, 0) => x }
-    sub_self { sub(x, x) => 0 }
-    mul_zero { mul(x, 0) => 0 }
-    mul_one { mul(x, 1) => x }
-    mul_ones { mul(x, -1) => sub(0, x) }
+    let pow2(c) = popcnt(c) == 1;
 
-    // Quotients and remainders by one, by itself, and of zero.
-    udiv_one { udiv(x, 1) => x }
-    sdiv_one { sdiv(x, 1) => x }
-    urem_one { urem(x, 1) => 0 }
-    srem_one { srem(x, 1) => 0 }
-    srem_ones { srem(x, -1) => 0 }
-    udiv_self { udiv(x, x) => 1 }
-    sdiv_self { sdiv(x, x) => 1 }
-    urem_self { urem(x, x) => 0 }
-    srem_self { srem(x, x) => 0 }
-    udiv_zero { udiv(0, x) => 0 }
-    sdiv_zero { sdiv(0, x) => 0 }
-    urem_zero { urem(0, x) => 0 }
-    srem_zero { srem(0, x) => 0 }
+    // Neutral operands, and operations on a value and itself.
+    x + 0 => x;
+    x - 0 => x;
+    x - x => 0;
+    x * 1 => x;
+    x * -1 => -s x;
 
-    // The upper half of small products.
-    mulhi_u_zero { mulhi_u(x, 0) => 0 }
-    mulhi_u_one { mulhi_u(x, 1) => 0 }
-    mulhi_s_zero { mulhi_s(x, 0) => 0 }
-    mulhi_s_one { mulhi_s(x, 1) if [ult(1, bits(x))] => ashr(x, sub(bits(x), 1)) }
+    for s in [u, s] {
+        x /s 1 => x;
+        x /s x => 1;
+        x %s x => 0;
+        0 /s x => 0;
+        0 %s x => 0;
+    }
+
+    x %s -1 => 0;
+    x /s -1 => -nsw x;
+    mulhi.u(x, 1) => 0;
+    mulhi.s(x, 1) if 1 < |x| => x >>s |x| - 1;
+    mulhi.s(x, y) if |x| == 1 => 0;
+    mulhi.s(x, 0) => 0;
 
     // Arithmetic of Booleans is logic.
-    add_bool { add(x, y) if [bits(x) == 1] => xor(x, y) }
-    sub_bool { sub(x, y) if [bits(x) == 1] => xor(x, y) }
-    mul_bool { mul(x, y) if [bits(x) == 1] => and(x, y) }
+    x + y if |root| == 1 => x ^ y;
+    x - y if |root| == 1 => x ^ y;
+    x * y if |root| == 1 => x & y;
 
     // Constants of sums gather at the end.
-    sub_const { sub(x, #c) => add(x, sub(0, #c)) }
-    add_add { add(add(x, #c), #d) => add(x, add(#c, #d)) }
-    add_add_out { add(add(x, #c), y) => add(add(x, y), #c) }
-    sub_add_out { sub(add(x, #c), y) => add(sub(x, y), #c) }
-    sub_out_add { sub(x, add(y, #c)) => add(sub(x, y), sub(0, #c)) }
-    add_sub_const { add(sub(#c, x), #d) => sub(add(#c, #d), x) }
-    sub_sub_const { sub(#c, sub(#d, x)) => add(x, sub(#c, #d)) }
-    sub_const_add { sub(#c, add(x, #d)) => sub(sub(#c, #d), x) }
-    add_const_sub { add(sub(#c, x), y) => add(sub(y, x), #c) }
+    x - C if C != -C => x +s -C;
+    x - C => x + -C;
+    (x + C) + D if add_sat.s(C, D) == C + D => x +us (C + D);
+    (x + C) + D => x +u (C + D);
+    (x + C) + y => (x +u y) +u C;
+    (x + C) - y => (x - y) + C;
+    x - (y + C) => (x -u y) + -C;
+    (C - x) + D => (C + D) - x;
+    C - (D - x) => x + (C - D);
+    C - (x + D) => (C - D) -u x;
+    (C - x) + y => (y - x) + C;
 
     // Constants of products gather at the end.
-    mul_mul { mul(mul(x, #c), #d) => mul(x, mul(#c, #d)) }
-    mul_mul_out { mul(mul(x, #c), y) => mul(mul(x, y), #c) }
-    mul_add_const { mul(add(x, #c), #d) => add(mul(x, #d), mul(#c, #d)) }
-    mul_shl { mul(shl(x, #c), #d) => mul(x, shl(#d, #c)) }
-    mul_shl_out { mul(shl(x, #c), y) => shl(mul(x, y), #c) }
-    shl_mul { shl(mul(x, #c), #d) => mul(x, shl(#c, #d)) }
+    (x * C) * D if mulhi.s(C, D) == C * D >>s |x| - 1 => x *us (C * D);
+    (x * C) * D => x *u (C * D);
+    (x * C) * y => (x * y) *u C;
+    (x + C) * D => x *u D +u C * D;
+    (x << C) * D => x *u (D << C);
+    (x << C) * y => (x *us y) <<us C;
+    (x * C) << D => x *u (C << D);
 
     // Sums and differences that cancel.
-    add_sub { add(sub(x, y), y) => x }
-    sub_add { sub(add(x, y), y) => x }
-    sub_sub { sub(x, sub(x, y)) => y }
-    sub_sub_left { sub(sub(x, y), x) => sub(0, y) }
-    sub_add_right { sub(x, add(x, y)) => sub(0, y) }
-    sub_adds { sub(add(x, y), add(x, z)) => sub(y, z) }
-    sub_subs { sub(sub(x, y), sub(x, z)) => sub(z, y) }
-    sub_subs_right { sub(sub(x, z), sub(y, z)) => sub(x, y) }
-    add_subs { add(sub(x, y), sub(y, z)) => sub(x, z) }
+    (x - y) + y => x;
+    (x + y) - y => x;
+    x - (x - y) => y;
+    (x - y) - x => -us y;
+    x - (x + y) => -us y;
+    (x + y) - (x + z) => y -us z;
+    (x - y) - (x - z) => z -us y;
+    (x - z) - (y - z) => x -us y;
+    (x - y) + (y - z) => x -us z;
 
     // Negation moves into its user.
-    add_neg { add(x, sub(0, y)) => sub(x, y) }
-    sub_neg { sub(x, sub(0, y)) => add(x, y) }
-    neg_sub { sub(0, sub(x, y)) => sub(y, x) }
-    neg_mul { sub(0, mul(x, #c)) => mul(x, sub(0, #c)) }
-    mul_neg { mul(sub(0, x), #c) => mul(x, sub(0, #c)) }
-    mul_neg_neg { mul(sub(0, x), sub(0, y)) => mul(x, y) }
-    neg_mul_sub { sub(0, mul(sub(x, y), z)) => mul(sub(y, x), z) }
+    x + -y => x -us y;
+    x - -y => x +us y;
+    -(x - y) => y -us x;
+    -(x * C) => x *us -C;
+    -x * C => x *u -C;
+    -x * -y => x *us y;
+    -((x - y) * z) => (y - x) *us z;
 
     // The complement is the negation less one.
-    add_not { add(xor(x, -1), 1) => sub(0, x) }
-    not_neg { xor(sub(0, x), -1) => add(x, -1) }
-    not_sub { xor(sub(x, y), -1) => add(sub(y, x), -1) }
-    not_add { xor(add(x, #c), -1) => sub(sub(-1, #c), x) }
-    sub_ones { sub(-1, x) => xor(x, -1) }
-    sub_not { sub(xor(x, -1), xor(y, -1)) => sub(y, x) }
-    add_self_not { add(x, xor(x, -1)) => -1 }
-    sub_add_not { sub(x, xor(y, -1)) => add(add(x, y), 1) }
+    ~x + 1 => -x;
+    ~-x => x +us -1;
+    ~(x - y) => (y - x) + -1;
+    ~(x + C) => ~C -us x;
+    -1 - x => ~x;
+    ~x - ~y => y -us x;
+    x + ~x => -1;
+    x - ~y => (x + y) + 1;
 
-    // Common factors of sums.
-    add_same { add(x, x) if [ult(1, bits(x))] => shl(x, 1) }
-    factor_add { add(mul(x, y), mul(x, z)) => mul(x, add(y, z)) }
-    factor_sub { sub(mul(x, y), mul(x, z)) => mul(x, sub(y, z)) }
-    factor_sub_right { sub(mul(y, x), mul(z, x)) => mul(x, sub(y, z)) }
-    factor_one { add(mul(x, #c), x) => mul(x, add(#c, 1)) }
-    factor_one_sub { sub(mul(x, #c), x) => mul(x, sub(#c, 1)) }
-    factor_sub_one { sub(x, mul(x, #c)) => mul(x, sub(1, #c)) }
-    factor_var_one { add(mul(x, y), x) => mul(x, add(y, 1)) }
-    factor_var_one_sub { sub(mul(x, y), x) => mul(x, add(y, -1)) }
+    // Common factors and shifts.
+    x + x if 1 < |x| => x <<us 1;
+    x * y + x * z => x *u (y + z);
+    x * y - x * z => x *u (y - z);
+    x * y + x => x *u (y + 1);
+    x * y - x => x *us (y + -1);
+    x - x * C => x *u (1 - C);
 
-    // Common shifts.
-    factor_shl { add(shl(x, #c), shl(y, #c)) => shl(add(x, y), #c) }
-    factor_shl_sub { sub(shl(x, #c), shl(y, #c)) => shl(sub(x, y), #c) }
-    factor_shl_var { add(shl(x, z), shl(y, z)) => shl(add(x, y), z) }
+    for o in [+, -] {
+        (x << z) o (y << z) => (x o.us y) <<us z;
+    }
 
     // Binomials.
-    diff_square { sub(mul(x, x), mul(y, y)) => mul(add(x, y), sub(x, y)) }
-    square_sum { add(add(mul(x, x), mul(y, y)), shl(mul(x, y), 1)) => mul(add(x, y), add(x, y)) }
+    x * x - y * y => (x + y) *us (x -u y);
+    x * x + y * y + (x * y << 1) => let t = x +us y, t *us t;
 
     // Products with powers of two and their neighbors.
-    mul_pow2 { mul(x, #c) if [eq(popcnt(#c), 1)] => shl(x, ctz(#c)) }
-    mul_neg_pow2 { mul(x, #c) if [eq(popcnt(sub(0, #c)), 1)] => sub(0, shl(x, ctz(#c))) }
-
-    mul_pow2_plus {
-        mul(x, #c)
-        if [eq(popcnt(sub(#c, 1)), 1), ult(2, #c)]
-        => add(shl(x, ctz(sub(#c, 1))), x)
-    }
-
-    mul_pow2_minus {
-        mul(x, #c)
-        if [eq(popcnt(add(#c, 1)), 1), ult(2, #c)]
-        => sub(shl(x, ctz(add(#c, 1))), x)
-    }
-
-    mul_shl_one { mul(shl(1, x), y) => shl(y, x) }
+    x * C if pow2(C), 0 <s C => x <<us ctz(C);
+    x * C if pow2(C) => x <<u ctz(C);
+    x * C if pow2(-C) => -(x <<u ctz(C));
+    x * C if pow2(C - 1), 2 < C => (x <<u ctz(C - 1)) +u x;
+    x * C if pow2(C + 1), 2 < C => (x << ctz(C + 1)) - x;
+    (1 << x) * y => y <<us x;
+    mulhi(x, C) if pow2(C), 1 < C => x >> |x| - ctz(C);
 
     // Quotients and remainders by powers of two.
-    udiv_pow2 { udiv(x, #c) if [eq(popcnt(#c), 1)] => lshr(x, ctz(#c)) }
-    udiv_shl_one { udiv(x, shl(1, y)) => lshr(x, y) }
-    udiv_shl { udiv(x, shl.nuw(#c, y)) if [eq(popcnt(#c), 1)] => lshr(x, add(y, ctz(#c))) }
-    urem_pow2 { urem(x, #c) if [eq(popcnt(#c), 1)] => and(x, sub(#c, 1)) }
-    urem_shl_one { urem(x, shl(1, y)) => and(x, add(shl(1, y), -1)) }
+    x / C if pow2(C) => x >> ctz(C);
+    x / (1 << y) => x >> y;
+    x / (C <<nuw y) if pow2(C) => x >> y +us ctz(C);
+    x % C if pow2(C) => x & C - 1;
+    x % (1 << y) => x & (1 <<us y) + -1;
 
     // Operands whose order is known.
-    udiv_less { udiv(x, y) if [ult(x, y)] => 0 }
-    urem_less { urem(x, y) if [ult(x, y)] => x }
-    udiv_large { udiv(x, #c) if [slt(#c, 0), ult(1, bits(x))] => select(ult(x, #c), 0, 1) }
+    x / y if x < y => 0;
+    x % y if x < y => x;
+    x / C if C <s 0, 1 < |x| => x < C ? 0 : 1;
+    x % C if C <s 0, 1 < |x| => x < C ? x : x - C;
 
     // Quotients of quotients.
-    udiv_udiv {
-        udiv(udiv(x, #c), #d)
-        if [ne(#c, 0), ne(#d, 0), eq(mulhi_u(#c, #d), 0)]
-        => udiv(x, mul(#c, #d))
-    }
+    x / C / D if C != 0, D != 0, mulhi(C, D) == 0 => x / (C * D);
+    x / C / D if C != 0, D != 0, mulhi(C, D) != 0 => 0;
+    (x >> C) / D if D != 0, C < |x|, D << C >> C == D => x / (D << C);
 
-    udiv_udiv_zero {
-        udiv(udiv(x, #c), #d)
-        if [ne(#c, 0), ne(#d, 0), ne(mulhi_u(#c, #d), 0)]
-        => 0
-    }
-
-    udiv_lshr {
-        udiv(lshr(x, #c), #d)
-        if [ne(#d, 0), ult(#c, bits(x)), eq(lshr(shl(#d, #c), #c), #d)]
-        => udiv(x, shl(#d, #c))
-    }
-
-    // Quotients of products that did not wrap.
-    udiv_mul { udiv(mul.nuw(x, y), y) => x }
-
-    udiv_mul_const {
-        udiv(mul.nuw(x, #c), #d)
-        if [ne(#d, 0), eq(urem(#c, #d), 0)]
-        => mul.nuw(x, udiv(#c, #d))
-    }
-
-    udiv_const_mul {
-        udiv(mul.nuw(x, #c), #d)
-        if [ne(#c, 0), eq(urem(#d, #c), 0)]
-        => udiv(x, udiv(#d, #c))
-    }
-
-    udiv_add_mul { udiv(add.nuw(mul.nuw(x, #c), y), #c) if [ult(y, #c)] => x }
-    udiv_add_shl { lshr(add.nuw(shl.nuw(x, #c), y), #c) if [eq(lshr(y, #c), 0)] => x }
-
-    // Remainders of products that did not wrap.
-    urem_mul { urem(mul.nuw(x, y), y) => 0 }
-    urem_mul_const { urem(mul.nuw(x, #c), #d) if [ne(#d, 0), eq(urem(#c, #d), 0)] => 0 }
-    urem_add_mul { urem(add.nuw(mul.nuw(x, #c), y), #c) if [ult(y, #c)] => y }
-    urem_add_mul_any { urem(add.nuw(mul.nuw(x, #c), y), #c) if [ne(#c, 0)] => urem(y, #c) }
+    // Quotients and remainders of products that did not wrap.
+    x *nuw y / y => x;
+    x *nuw y % y => 0;
+    x *nuw C / D if D != 0, C % D == 0 => x *nuw.s (C / D);
+    x *nuw C / D if C != 0, D % C == 0 => x / (D / C);
+    x *nuw C % D if D != 0, C % D == 0 => 0;
+    (x *nuw C +nuw y) / C if y < C => x;
+    (x *nuw C +nuw y) % C if C != 0 => y % C;
+    ((x <<nuw C) +nuw y) >> C if y >> C == 0 => x;
 
     // Remainders of remainders.
-    urem_urem { urem(urem(x, y), y) => urem(x, y) }
-    urem_urem_const { urem(urem(x, #c), #d) if [ne(#d, 0), eq(urem(#c, #d), 0)] => urem(x, #d) }
-    udiv_urem { udiv(urem(x, y), y) => 0 }
-
-    // Signed quotients and remainders.
-    sdiv_mul { sdiv(mul.nsw(x, y), y) => x }
-    srem_mul { srem(mul.nsw(x, y), y) => 0 }
-    srem_srem { srem(srem(x, y), y) => srem(x, y) }
-    sdiv_nonneg { sdiv(x, y) if [sle(0, x), sle(0, y)] => udiv(x, y) }
-    srem_nonneg { srem(x, y) if [sle(0, x), sle(0, y)] => urem(x, y) }
-    srem_neg { srem(x, #c) if [slt(#c, 0), ne(#c, sub(0, #c))] => srem(x, sub(0, #c)) }
-    sdiv_neg_neg { sdiv(sub.nsw(0, x), #c) if [ne(#c, sub(0, #c))] => sdiv(x, sub(0, #c)) }
-
-    // Quotient and remainder of the same operands.
-    div_rem_u { add(mul(udiv(x, y), y), urem(x, y)) => x }
-    div_rem_s { add(mul(sdiv(x, y), y), srem(x, y)) => x }
-    rem_of_div_u { sub(x, mul(udiv(x, y), y)) => urem(x, y) }
-    rem_of_div_s { sub(x, mul(sdiv(x, y), y)) => srem(x, y) }
-    div_of_rem_u { sub(x, urem(x, y)) => mul(udiv(x, y), y) }
-
-    // Differences from a part of the same bits.
-    shr_shl_sub {
-        sub(x, shl(lshr(x, #c), #c))
-        if [ult(#c, bits(x))]
-        => and(x, add(shl(1, #c), -1))
+    for s in [u, s] {
+        x %s y %s y => x %s y;
     }
 
-    sub_mask { sub(x, and(x, y)) => and(x, xor(y, -1)) }
-    sub_and_self { sub(and(x, y), x) => sub(0, and(x, xor(y, -1))) }
-    sub_mask_nested { sub(or(x, y), x) => and(y, xor(x, -1)) }
+    x % C % D if D != 0, C % D == 0 => x % D;
+    x % y / y => 0;
+
+    // Signed quotients and remainders.
+    x *nsw y /s y => x;
+    x *nsw y %s y => 0;
+    x /s y if 0 <=s x, 0 <=s y => x / y;
+    x %s y if 0 <=s x, 0 <=s y => x % y;
+    x %s C if C <s 0, C != -C => x %s -C;
+    -nsw x /s C if C != -C => x /s -C;
+
+    // Quotient and remainder of the same operands.
+    for s in [u, s] {
+        (x /s y) * y + x %s y => x;
+        x - (x /s y) * y => x %s y;
+    }
+
+    x - x % y => (x / y) *u y;
+
+    // Differences from a part of the same bits.
+    x - (x >> C << C) if C < |x| => x & (1 << C) + -1;
+    x - (x & y) => x & ~y;
+    (x & y) - x => -us (x & ~y);
+    (x | y) - x => y & ~x;
 }
