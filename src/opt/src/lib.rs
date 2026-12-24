@@ -13,6 +13,7 @@ mod logic;
 mod low;
 mod math;
 mod mem;
+mod near;
 mod pack;
 mod pipe;
 mod place;
@@ -25,6 +26,7 @@ mod small;
 mod split;
 mod sum;
 mod tile;
+mod unroll;
 mod ver;
 
 pub use cost::cost;

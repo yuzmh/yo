@@ -22,6 +22,10 @@ yo-opt.workspace = true
 workspace = true
 
 [[bench]]
+name = "hand"
+harness = false
+
+[[bench]]
 name = "launch"
 harness = false
 

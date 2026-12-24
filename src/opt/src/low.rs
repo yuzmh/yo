@@ -429,7 +429,8 @@ fn locate(b: &mut Builder, at: Val, elem: Scalar, unit: Scalar) -> (Val, Val) {
     let mask = b.int(ty, per - 1);
     let width = b.int(ty, i64::from(elem.bits()));
 
-    let word = b.binary(Op::LShr, at, log);
+    // A pointer may lead into the middle of a buffer, so an index has a sign.
+    let word = b.binary(Op::AShr, at, log);
     let rest = b.binary(Op::And, at, mask);
     let shift = b.binary(Op::Mul, rest, width);
 

@@ -17,6 +17,7 @@ use yo_device::{Error, Mem, Result};
 
 use crate::{
     code::Program,
+    emit::PART_BITS,
     gpu::{Gpu, failed},
     heap::{Block, Heap, Live},
 };
@@ -66,12 +67,29 @@ pub(crate) struct Use {
     pub writes: bool,
 }
 
+/// A kernel with everything that its launch needs.
+pub(crate) struct Launch<'a> {
+    pub program: &'a Arc<Program>,
+    pub pipeline: vk::Pipeline,
+
+    /// The workgroups of the whole grid, and how many a dispatch may have.
+    pub groups: [u32; 3],
+    pub most: [u32; 3],
+
+    /// The push constants. The fourth word is the number of the dispatch.
+    pub words: Vec<u32>,
+    pub uses: Vec<Use>,
+}
+
 pub(crate) struct Queue {
     gpu: Arc<Gpu>,
     pub heap: Heap,
     ring: Ring,
     pool: vk::CommandPool,
     timeline: vk::Semaphore,
+
+    /// Two queries for times, once somebody asked for one.
+    clock: vk::QueryPool,
 
     /// The number of the open batch, and that of the last one that is known to have
     /// ended. Batches count from 1.
@@ -109,6 +127,7 @@ impl Queue {
             },
             pool: vk::CommandPool::null(),
             timeline: vk::Semaphore::null(),
+            clock: vk::QueryPool::null(),
             now: 1,
             done: 0,
             open: None,
@@ -502,37 +521,10 @@ impl Queue {
         Ok(())
     }
 
-    /// Records a kernel. `words` are its push constants.
-    pub fn launch(
-        &mut self,
-        program: &Arc<Program>,
-        pipeline: vk::Pipeline,
-        groups: [u32; 3],
-        words: &[u32],
-        uses: &[Use],
-    ) -> Result<()> {
-        self.touch(uses)?;
-        let device = self.gpu.device.clone();
-        let batch = self.batch()?;
-        let commands = batch.commands;
-
-        // SAFETY: The pipeline and its layout live as long as the program, which the batch
-        // holds. The words fit the range of the layout, and the caller checked the limits.
-        unsafe {
-            if batch.bound != pipeline {
-                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, pipeline);
-                batch.bound = pipeline;
-                batch.programs.push(program.clone());
-            }
-
-            let bytes = std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words));
-            let stage = vk::ShaderStageFlags::COMPUTE;
-            device.cmd_push_constants(commands, program.layout, stage, 0, bytes);
-            device.cmd_dispatch(commands, groups[0], groups[1], groups[2]);
-        }
-
-        batch.launches += 1;
-        let full = batch.launches >= BATCH;
+    /// Records a kernel, and submits it unless the device is busy.
+    pub fn launch(&mut self, launch: &mut Launch<'_>) -> Result<()> {
+        self.record(launch)?;
+        let full = self.batch()?.launches >= BATCH;
 
         if !full {
             self.collect()?;
@@ -543,6 +535,103 @@ impl Queue {
         }
 
         Ok(())
+    }
+
+    /// Records a kernel. Several dispatches cover a grid that is too large for one.
+    fn record(&mut self, launch: &mut Launch<'_>) -> Result<()> {
+        self.touch(&launch.uses)?;
+        let device = self.gpu.device.clone();
+        let batch = self.batch()?;
+        let commands = batch.commands;
+
+        if batch.bound != launch.pipeline {
+            let point = vk::PipelineBindPoint::COMPUTE;
+            // SAFETY: The pipeline lives as long as the program, which the batch holds.
+            unsafe { device.cmd_bind_pipeline(commands, point, launch.pipeline) };
+            batch.bound = launch.pipeline;
+            batch.programs.push(launch.program.clone());
+        }
+
+        let (groups, most) = (launch.groups, launch.most);
+        let [x, y, z] = [0, 1, 2].map(|k| groups[k].div_ceil(most[k]));
+
+        for (k, j, i) in (0..z)
+            .flat_map(|k| (0..y).map(move |j| (k, j)))
+            .flat_map(|(k, j)| (0..x).map(move |i| (k, j, i)))
+        {
+            let part = [i, j, k];
+            let size = [0, 1, 2].map(|d| (groups[d] - part[d] * most[d]).min(most[d]));
+            launch.words[3] = i | j << PART_BITS[0] | k << (PART_BITS[0] + PART_BITS[1]);
+
+            let words = &launch.words[..];
+            let stage = vk::ShaderStageFlags::COMPUTE;
+            let layout = launch.program.layout;
+
+            // SAFETY: The layout lives as long as the program. The words fit its range, and
+            // no part exceeds the limits.
+            unsafe {
+                let bytes = std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words));
+                device.cmd_push_constants(commands, layout, stage, 0, bytes);
+                device.cmd_dispatch(commands, size[0], size[1], size[2]);
+            }
+        }
+
+        batch.launches += 1;
+
+        Ok(())
+    }
+
+    /// Runs a kernel several times in a row, and returns the seconds that the device
+    /// needed for all of them.
+    pub fn time(&mut self, launch: &mut Launch<'_>, runs: u32) -> Result<f64> {
+        if self.gpu.tick == 0.0 {
+            return Err(Error::new("vulkan: the queue has no clock"));
+        }
+
+        self.sync()?;
+
+        if self.clock == vk::QueryPool::null() {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(2);
+            // SAFETY: The structure outlives the call.
+            self.clock = unsafe { self.gpu.device.create_query_pool(&info, None) }
+                .map_err(|e| self.fail("clock", e))?;
+        }
+
+        let device = self.gpu.device.clone();
+        let clock = self.clock;
+        let stage = vk::PipelineStageFlags2::ALL_COMMANDS;
+
+        let commands = self.batch()?.commands;
+        // SAFETY: The command buffer is recording, and earlier batches ended.
+        unsafe {
+            device.cmd_reset_query_pool(commands, clock, 0, 2);
+            device.cmd_write_timestamp2(commands, stage, clock, 0);
+        }
+
+        for _ in 0..runs {
+            self.record(launch)?;
+
+            if self.batch()?.launches >= BATCH {
+                self.submit()?;
+            }
+        }
+
+        let commands = self.batch()?.commands;
+        // SAFETY: As above.
+        unsafe { device.cmd_write_timestamp2(commands, stage, clock, 1) };
+        self.sync()?;
+
+        let mut ticks = [0_u64; 2];
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: The batches with both queries ended.
+        unsafe { device.get_query_pool_results(clock, 0, &mut ticks, flags) }
+            .map_err(|e| self.fail("clock", e))?;
+
+        let ticks = ticks[1].wrapping_sub(ticks[0]) as f64;
+
+        Ok(ticks * f64::from(self.gpu.tick) * 1e-9)
     }
 
     /// Writes arguments that do not fit into push constants to the ring, and returns
@@ -571,6 +660,7 @@ impl Drop for Queue {
         let device = &self.gpu.device;
         // SAFETY: Nothing runs any more. Null handles are ignored.
         unsafe {
+            device.destroy_query_pool(self.clock, None);
             device.destroy_semaphore(self.timeline, None);
             device.destroy_command_pool(self.pool, None);
         }
