@@ -286,13 +286,24 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
             if let Some(n) = shift() {
                 let fits = a.max.leading_zeros() >= n;
                 let unsigned = fits.then(|| (a.min << n, a.max << n));
+                let shifted = ranged(to, (a.zero << n | low(n), a.one << n), unsigned, None);
 
-                ranged(to, (a.zero << n | low(n), a.one << n), unsigned, None)
+                // This is a product, whose flags say more. A shift to the sign bit is not
+                // one as a signed number.
+                if n + 1 < bits {
+                    let factor = Fact::exact(to, 1 << n);
+                    shifted.meet(&int(Op::Mul, flags, to, a, &factor))
+                } else {
+                    shifted
+                }
             } else {
                 let least = b.min.min(u64::from(bits)) as u32;
                 let zeros = low((a.trailing() + least).min(bits));
 
-                ranged(to, (zeros, 0), None, None)
+                // Without a change of the sign, numbers that are not negative stay so.
+                let signed = flags.has(Flags::NSW) && a.is_nonneg();
+
+                ranged(to, (zeros, 0), None, signed.then_some((0, any.smax)))
             }
         }
 

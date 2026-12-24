@@ -388,6 +388,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "rustc-hash",
+ "yo-ana",
  "yo-device",
  "yo-opt",
  "yo-yl",

@@ -77,11 +77,12 @@ fn flags_narrow_ranges_soundly() {
     let facts = samples(t);
     let signed = |v: u64| (v as i64) << 60 >> 60;
 
-    for op in [Op::Add, Op::Sub, Op::Mul] {
+    for op in [Op::Add, Op::Sub, Op::Mul, Op::Shl] {
         let wide = |a: i64, b: i64| match op {
             Op::Add => a + b,
             Op::Sub => a - b,
-            _ => a * b,
+            Op::Mul => a * b,
+            _ => a << b,
         };
 
         for fa in &facts {
@@ -91,6 +92,11 @@ fn flags_narrow_ranges_soundly() {
 
                 for a in (0..16).filter(|&v| fa.admits(v)) {
                     for b in (0..16).filter(|&v| fb.admits(v)) {
+                        // A distance has no sign, and is less than the width.
+                        if op == Op::Shl && b >= 4 {
+                            continue;
+                        }
+
                         let v = wide(signed(a), signed(b));
                         assert!(!(-8..8).contains(&v) || nsw.admits(v as u64 & 15));
 
