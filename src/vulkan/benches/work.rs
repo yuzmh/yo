@@ -200,7 +200,8 @@ fn main() {
 
     // One point of the grid for each element, without tiles.
     let mut b = Builder::new("single");
-    let ptrs = [Access::Read, Access::Read, Access::Write].map(|a| b.param(Param::ptr("p", F32, a)));
+    let ptrs =
+        [Access::Read, Access::Read, Access::Write].map(|a| b.param(Param::ptr("p", F32, a)));
     let i = b.group_id(0);
     let [v, w] = [0, 1].map(|k| b.load(Ty::F32, ptrs[k], i));
     let v = b.binary(Op::FAdd, v, w);

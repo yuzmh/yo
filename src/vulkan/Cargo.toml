@@ -11,6 +11,7 @@ categories.workspace = true
 [dependencies]
 ash.workspace = true
 rustc-hash.workspace = true
+yo-ana.workspace = true
 yo-device.workspace = true
 yo-yl.workspace = true
 

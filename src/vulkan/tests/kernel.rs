@@ -250,6 +250,29 @@ fn vectors_and_masks_reach_memory() {
     }
 }
 
+/// An address inside of a buffer leads to elements on both sides.
+#[test]
+fn indices_below_zero_reach_back() {
+    let Some(device) = device() else { return };
+    let mut b = Builder::new("back");
+    let x = ptr(&mut b, "x", I32);
+    let i = b.group_id(0);
+    let ten = b.int(Ty::I32, 10);
+    let at = b.binary(Op::Sub, i, ten);
+    let v = b.load(Ty::I32, x, at);
+    let v = b.binary(Op::Add, v, i);
+    b.store(x, at, v);
+
+    let code = compile(device, &b.finish());
+    let mem = device.alloc(80).unwrap();
+    device.write(mem, 0, &ints(0..20)).unwrap();
+    device.launch(&*code, [20, 1, 1], &[mem.addr + 40]).unwrap();
+    let mut out = vec![0; 80];
+    device.read(mem, 0, &mut out).unwrap();
+    assert_eq!(out, ints((0..20).map(|k| 2 * k)));
+    device.free(mem);
+}
+
 const MONOIDS: &[Op] = &[
     Op::Add,
     Op::Mul,

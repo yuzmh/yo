@@ -402,6 +402,8 @@ impl Properties {
             tag: format!("vulkan-{REVISION}-{id}-{version:x}"),
         };
 
+        let short = caps.i64 && self.v11.max_memory_allocation_size <= 1 << 32;
+
         Target {
             caps,
             fma: on.has_fma(),
@@ -409,6 +411,7 @@ impl Properties {
                 && on.v12.shader_shared_int64_atomics != 0,
             controls,
             push_bytes: limits.max_push_constants_size.min(PUSH_BYTES),
+            short,
         }
     }
 

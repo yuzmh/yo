@@ -14,7 +14,7 @@ use crate::{
 
 const NO_CONTRACTION: u32 = 42;
 const NO_SIGNED_WRAP: u32 = 4469;
-const NO_UNSIGNED_WRAP: u32 = 4470;
+pub(crate) const NO_UNSIGNED_WRAP: u32 = 4470;
 
 /// Returns the width of the word that holds an integer.
 pub(crate) fn room(bits: u32) -> u32 {

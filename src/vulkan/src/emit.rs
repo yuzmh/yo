@@ -18,6 +18,7 @@
 //! constant that the launch chooses, and threads beyond the grid do nothing.
 
 use rustc_hash::FxHashMap;
+use yo_ana::Facts;
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Class as Kind, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Space, Val};
 
@@ -75,6 +76,9 @@ pub(crate) struct Target {
     pub controls: FloatControls,
     /// Bytes of push constants.
     pub push_bytes: u32,
+    /// Whether words of 32 bits count the bytes of any buffer, and those of 64 bits
+    /// exist.
+    pub short: bool,
 }
 
 /// The module of a kernel.
@@ -98,6 +102,8 @@ pub(crate) struct Emitter<'a> {
     /// The addresses in the parameters, for each type of element.
     pub bases: FxHashMap<(u32, Scalar, Cell), Id>,
     pub params: Vec<Id>,
+    /// What is known about each value.
+    pub facts: Facts,
     /// Memory of the group or thread.
     pub allocs: FxHashMap<Val, Id>,
     /// Memory that atomics change.
@@ -129,6 +135,7 @@ pub(crate) fn emit(f: &Func, target: &Target) -> Result<Shader> {
         block: ENTRY,
         bases: FxHashMap::default(),
         params: Vec::new(),
+        facts: Facts::new(f),
         allocs: FxHashMap::default(),
         atomics,
         ordered,

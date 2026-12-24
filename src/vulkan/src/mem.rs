@@ -11,7 +11,7 @@ use yo_yl::{Access, Flags, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
 
 use crate::{
     emit::{Emitter, WORKGROUP},
-    num::room,
+    num::{NO_UNSIGNED_WRAP, room},
     spv::{Capability, Class, Id, Spv},
 };
 
@@ -44,6 +44,16 @@ struct Place {
     ptr: Id,
     cell: Cell,
     space: Space,
+}
+
+/// The index of an element.
+#[derive(Clone, Copy)]
+struct Index {
+    id: Id,
+    bits: u32,
+
+    /// Whether the bytes before the element fit into a word without a sign.
+    is_short: bool,
 }
 
 impl Emitter<'_> {
@@ -96,10 +106,10 @@ impl Emitter<'_> {
     }
 
     /// Returns the place of an element.
-    fn place(&mut self, ptr: Val, index: Id, elem: Scalar, atomic: bool) -> Place {
+    fn place(&mut self, ptr: Val, index: Index, elem: Scalar, atomic: bool) -> Place {
         let space = self.f.ty(ptr).elem().space().expect("verified");
         if space != Space::Global {
-            return self.local_place(ptr, index, elem);
+            return self.local_place(ptr, index.id, elem);
         }
 
         let cell = if atomic {
@@ -107,13 +117,17 @@ impl Emitter<'_> {
         } else {
             self.cell(elem, space, false)
         };
-        let base = self.base(ptr, elem, cell);
+        let zero = self.word(0);
+        let (base, at) = if index.is_short {
+            (self.moved(ptr, index.id, elem, cell), zero)
+        } else {
+            (self.base(ptr, elem, cell), index.id)
+        };
         let ty = self.cell_ty(elem, cell);
         let ty = self.m.pointer(Class::Physical, ty);
-        let zero = self.word(0);
 
         Place {
-            ptr: self.m.op(Spv::AccessChain, ty, &[base, zero, index]),
+            ptr: self.m.op(Spv::AccessChain, ty, &[base, zero, at]),
             cell,
             space,
         }
@@ -132,6 +146,25 @@ impl Emitter<'_> {
         self.bases.insert(key, id);
 
         id
+    }
+
+    /// Returns the address of an element, as that of an array which starts there.
+    ///
+    /// Drivers extend an index to 64 bits before they multiply it, and cannot know that
+    /// this makes no difference. Some hardware adds an offset of 32 bits for free.
+    fn moved(&mut self, ptr: Val, index: Id, elem: Scalar, cell: Cell) -> Id {
+        let (word, long) = (self.uint(32), self.uint(64));
+        let size = self.word(elem.bits() / 8);
+
+        let offset = self.m.op(Spv::IMul, word, &[index, size]);
+        self.m.decorate(&[offset, NO_UNSIGNED_WRAP]);
+        let offset = self.m.op(Spv::UConvert, long, &[offset]);
+        let start = self.m.op(Spv::Bitcast, long, &[self.params[ptr.idx()]]);
+        let sum = self.m.op(Spv::IAdd, long, &[start, offset]);
+
+        let ty = self.array_ptr(ptr.idx(), elem, cell);
+
+        self.m.op(Spv::Bitcast, ty, &[sum])
     }
 
     fn local_place(&mut self, ptr: Val, index: Id, elem: Scalar) -> Place {
@@ -228,17 +261,24 @@ impl Emitter<'_> {
     }
 
     /// Returns the index of a lane. A vector with one index lies side by side.
-    fn index_of(&mut self, index: Val, ty: Ty, k: u32) -> Id {
+    fn index_of(&mut self, index: Val, ty: Ty, k: u32) -> Index {
         let from = self.f.ty(index);
-        if from.lanes() == ty.lanes() || k == 0 {
-            return self.lane(index, k);
-        }
-
         let bits = from.elem().bits();
-        let first = self.lane(index, 0);
-        let (ty, k) = (self.uint(bits), self.int(bits, u64::from(k)));
 
-        self.m.op(Spv::IAdd, ty, &[first, k])
+        let id = if from.lanes() == ty.lanes() || k == 0 {
+            self.lane(index, k)
+        } else {
+            let first = self.lane(index, 0);
+            let (ty, k) = (self.uint(bits), self.int(bits, u64::from(k)));
+
+            self.m.op(Spv::IAdd, ty, &[first, k])
+        };
+
+        Index {
+            id,
+            bits,
+            is_short: bits == 32 && self.target.short && self.facts.get(index).smin >= 0,
+        }
     }
 
     pub(crate) fn load(&mut self, v: Val) {
@@ -313,8 +353,7 @@ impl Emitter<'_> {
             let index = self.index_of(args[1], ty, k);
             let x = self.lane(args[2], k);
             let new = args.get(3).map(|&a| self.lane(a, k));
-            let wide = f.ty(args[1]).elem().bits();
-            out.push(self.replace(inst, args[0], (index, wide), ty.elem(), x, new));
+            out.push(self.replace(inst, args[0], index, ty.elem(), x, new));
         }
 
         self.set(v, out);
@@ -326,14 +365,14 @@ impl Emitter<'_> {
         &mut self,
         inst: &Inst,
         ptr: Val,
-        (index, wide): (Id, u32),
+        index: Index,
         elem: Scalar,
         x: Id,
         new: Option<Id>,
     ) -> Id {
         let global = self.f.ty(ptr).elem().space() == Some(Space::Global);
         if !global && self.local_space(ptr).0 == Space::Private {
-            let place = self.local_place(ptr, index, elem);
+            let place = self.local_place(ptr, index.id, elem);
             let old = self.read(place, elem);
             let next = self.replaced(inst, elem, old, x, new);
             self.write(place, elem, next);
@@ -360,7 +399,7 @@ impl Emitter<'_> {
         }
 
         if !matches!(elem.bits(), 32 | 64) {
-            return self.replace_part(inst, ptr, (index, wide), elem, x, new, scope);
+            return self.replace_part(inst, ptr, index, elem, x, new, scope);
         }
 
         let ty = self.uint(elem.bits());
@@ -422,7 +461,7 @@ impl Emitter<'_> {
         &mut self,
         inst: &Inst,
         ptr: Val,
-        (index, wide): (Id, u32),
+        index: Index,
         elem: Scalar,
         x: Id,
         new: Option<Id>,
@@ -434,20 +473,22 @@ impl Emitter<'_> {
         let (place, shift) = if global {
             // The lowest bits of the index choose the part.
             let per = 32 / bits;
-            let ty = self.uint(wide);
+            let ty = self.uint(index.bits);
             let log = self.word(per.ilog2());
-            let at = self.m.op(Spv::ShiftRightLogical, ty, &[index, log]);
-            let low = if wide == 64 {
-                self.m.op(Spv::UConvert, word, &[index])
+            let at = self.m.op(Spv::ShiftRightLogical, ty, &[index.id, log]);
+            let low = if index.bits == 64 {
+                self.m.op(Spv::UConvert, word, &[index.id])
             } else {
-                index
+                index.id
             };
             let (mask, width) = (self.word(per - 1), self.word(bits));
             let part = self.m.op(Spv::BitwiseAnd, word, &[low, mask]);
             let shift = self.m.op(Spv::IMul, word, &[part, width]);
+
+            let at = Index { id: at, ..index };
             (self.place(ptr, at, Scalar::I32, true), shift)
         } else {
-            (self.local_place(ptr, index, elem), self.word(0))
+            (self.local_place(ptr, index.id, elem), self.word(0))
         };
 
         self.replace_loop(place.ptr, 32, scope, |e, w| {
