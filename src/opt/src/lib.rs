@@ -15,6 +15,7 @@ mod math;
 mod memory;
 mod pack;
 mod pipeline;
+mod place;
 mod real;
 mod rebuild;
 mod region;
