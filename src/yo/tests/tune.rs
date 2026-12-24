@@ -1,6 +1,6 @@
 //! The search for constants.
 
-use std::{cell::Cell, sync::Arc, thread::sleep, time::Duration};
+use std::{cell::Cell, env, fs, process, sync::Arc, thread::sleep, time::Duration};
 
 use yo::{Arg, Array, Device, Error, Kernel, Level, Pick, Result, Tuner, open};
 use yo_yl::{Access, Builder, Param, Scalar, Ty};
@@ -106,11 +106,12 @@ fn results_are_remembered() {
     let device = open("ref", Level::Full).unwrap();
     let data = data(&device);
 
-    // The process gives the name, so that no earlier run left a result.
-    let name = format!("test {}", std::process::id());
+    let folder = env::temp_dir().join(format!("yo-tune-{}", process::id()));
+    // SAFETY: only Rust code of this process reads the environment, and it has a lock.
+    unsafe { env::set_var("XDG_CACHE_HOME", &folder) };
     let builds = Cell::new(0);
     let run = |size: usize, code: i64| {
-        let tuner = Tuner::new(&*name).axis("A", [1, 2]).rounds(1);
+        let tuner = Tuner::new("kept").axis("A", [1, 2]).rounds(1);
 
         tuner.run(&device, &[size], |_| {
             builds.set(builds.get() + 1);
@@ -133,4 +134,12 @@ fn results_are_remembered() {
     // Another size or another kernel needs a new search.
     assert!(!run(5000, 1).unwrap().is_old);
     assert!(!run(1000, 2).unwrap().is_old);
+
+    // A broken file is no result.
+    for file in fs::read_dir(folder.join("yo").join("tune")).unwrap() {
+        fs::write(file.unwrap().path(), "yo tune 1\n12\nx 0\n").unwrap();
+    }
+    assert!(!run(1000, 2).unwrap().is_old);
+
+    fs::remove_dir_all(&folder).unwrap();
 }

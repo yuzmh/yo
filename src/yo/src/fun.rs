@@ -1,6 +1,6 @@
 //! Functions of elements: their types, and their code.
 
-use yo_yl::{Builder, Flags, Op, Scalar, Ty, Val};
+use yo_yl::{Builder, Flags, Op, Scalar, Val};
 
 use crate::DType;
 
@@ -381,29 +381,4 @@ pub(crate) fn cast(b: &mut Builder, v: Val, from: DType, to: DType) -> Val {
             b.cast(Op::FCast, single, to.elem)
         }
     }
-}
-
-/// Appends the generator Philox 2x32 with ten rounds, and returns one of its two words.
-///
-/// The words follow from the number of the element and the key alone, so all threads
-/// can compute theirs. See Salmon et al., "Parallel random numbers: as easy as 1, 2, 3".
-pub(crate) fn noise(b: &mut Builder, at: [Val; 2], key: Val, word: u8) -> Val {
-    let ty: Ty = b.ty(at[0]);
-    let factor = b.bits(ty, 0xD256_D193);
-    let step = b.bits(ty, 0x9E37_79B9);
-
-    let [mut x, mut y] = at;
-    let mut key = key;
-
-    for _ in 0..10 {
-        let high = b.binary(Op::MulHiU, x, factor);
-        let low = b.binary(Op::Mul, x, factor);
-        let mixed = b.binary(Op::Xor, high, key);
-
-        x = b.binary(Op::Xor, mixed, y);
-        y = low;
-        key = b.binary(Op::Add, key, step);
-    }
-
-    if word == 0 { x } else { y }
 }

@@ -238,6 +238,14 @@ impl Machine {
                 out
             }
 
+            Op::Lookup => {
+                let lane = |k: &Option<u64>| *lanes(0).get((*k)? as usize)?;
+
+                lanes(1).iter().map(lane).collect()
+            }
+
+            Op::Compress => compress(lanes(0), lanes(1)),
+
             Op::Broadcast => {
                 let to = f.shape(ty);
                 let strides = to.strides_from(f.shape(f.ty(args[0])));
@@ -469,6 +477,21 @@ fn pick(from: &Lanes, dims: &[u32], strides: &[u32]) -> Lanes {
             from[at as usize]
         })
         .collect()
+}
+
+/// Returns the lanes where a mask is true, then zeros. A mask with poison leaves the
+/// place of every lane open.
+fn compress(from: &Lanes, mask: &Lanes) -> Lanes {
+    if mask.contains(&None) {
+        return vec![None; from.len()];
+    }
+
+    let mut out: Lanes = (from.iter().zip(mask))
+        .filter_map(|(&v, &m)| (m == Some(1)).then_some(v))
+        .collect();
+    out.resize(from.len(), Some(0));
+
+    out
 }
 
 /// Combines two elements. Poison spreads.

@@ -280,6 +280,7 @@ impl Features {
             && self.v12.vulkan_memory_model != 0
             && self.v13.synchronization2 != 0
             && self.v13.maintenance4 != 0
+            && self.v13.shader_integer_dot_product != 0
     }
 
     fn has_atomic_f32(&self) -> bool {

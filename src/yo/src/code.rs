@@ -9,7 +9,7 @@
 //! A mask leaves out what lies outside of the result, for reads as well as writes, so no
 //! group touches memory that a tensor does not have.
 
-use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Ty, Val};
+use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Ty, Val, word};
 
 use crate::{DType, Fun, fun};
 
@@ -33,8 +33,9 @@ pub(crate) enum Item {
     /// A conversion from the first type to the second.
     Cast(DType, DType, u16),
 
-    /// A word of noise for a position of a type, and for both halves of the seed.
-    Noise(u8, DType, [u16; 3]),
+    /// A word of noise for a position of a type, and for both halves of the seed. Without
+    /// the number of a word, it is an f32 with the normal distribution.
+    Noise(Option<u8>, DType, [u16; 3]),
 
     /// The element of a leaf at a position that has a type.
     Take(DType, u16, DType, u16),
@@ -549,21 +550,27 @@ impl<'k> Gen<'k> {
         (args().map(|(v, _)| self.b.broadcast(v, ty)).collect(), on)
     }
 
-    fn noise(&mut self, word: u8, dtype: DType, args: &[Val]) -> Val {
+    fn noise(&mut self, number: Option<u8>, dtype: DType, args: &[Val]) -> Val {
         let &[at, low, high] = args else {
             unreachable!("a position and two numbers")
         };
 
-        let mut upper = high;
+        let zero = self.b.bits(self.b.ty(low), 0);
+        let mut upper = zero;
         if dtype.bits() == 64 {
             let by = self.b.bits(self.b.ty(at), 32);
             let rest = self.b.binary(Op::LShr, at, by);
-            let rest = self.b.resize(rest, false, Scalar::I32);
-            upper = self.b.binary(Op::Xor, high, rest);
+            upper = self.b.resize(rest, false, Scalar::I32);
         }
         let at = self.b.resize(at, false, Scalar::I32);
 
-        fun::noise(&mut self.b, [at, upper], low, word)
+        // All threads can compute theirs, as the words follow from the arguments alone.
+        let words = word::philox(&mut self.b, [at, upper, zero, zero], [low, high]);
+
+        match number {
+            Some(k) => words[usize::from(k)],
+            None => word::normal(&mut self.b, [words[0], words[1]])[0],
+        }
     }
 
     // Kernels.
@@ -792,6 +799,7 @@ impl Key {
             Item::Load(d, _) | Item::Line(d, _) | Item::Num(d) | Item::Const(d, _) => d,
             Item::Fun(fun, d, _) => fun.result(d),
             Item::Cast(_, d, _) | Item::Take(d, ..) => d,
+            Item::Noise(None, ..) => DType::F32,
             Item::Noise(..) => DType::U32,
         };
 

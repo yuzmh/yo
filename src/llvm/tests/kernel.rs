@@ -104,7 +104,7 @@ fn parts_of_bytes_are_refused() {
     let ctx = llvr::Context::new();
     for (bits, lanes, masked) in [(1, 1, false), (1, 7, false), (4, 8, true), (12, 1, false)] {
         let f = copy(Scalar::int(bits), lanes, false, masked);
-        assert!(yo_llvm::translate(&ctx, &f).is_err());
+        assert!(yo_llvm::translate(&ctx, &f, "").is_err());
     }
 }
 

@@ -621,12 +621,19 @@ impl Tensor {
     }
 
     fn word(device: &Device, shape: &[usize], seed: u64, word: u8) -> Result<Self> {
+        Self::random(device, shape, seed, Some(word))
+    }
+
+    /// Returns the word with this number of the noise for each element, or without one
+    /// an f32 with the normal distribution.
+    fn random(device: &Device, shape: &[usize], seed: u64, word: Option<u8>) -> Result<Self> {
         let strides = dense(shape).iter().map(|&s| s as i64).collect();
         let expr = Expr::Line(0, strides);
         let index = Self::lazy(device, position(shape)?, shape.to_vec(), expr)?;
         let expr = Expr::Noise(word, seed, index);
+        let dtype = word.map_or(DType::F32, |_| DType::U32);
 
-        Self::lazy(device, DType::U32, shape.to_vec(), expr)
+        Self::lazy(device, dtype, shape.to_vec(), expr)
     }
 
     /// Returns random floats from 0 to 1, without 1. They have 24 random bits, and 53 for
@@ -655,14 +662,7 @@ impl Tensor {
 
     /// Returns random f32 with the normal distribution of average 0 and deviation 1.
     pub fn normal(device: &Device, shape: &[usize], seed: u64) -> Result<Self> {
-        // The method of Box and Muller. The first number is never zero.
-        let [a, b] = [0, 1].map(|word| Self::word(device, shape, seed, word));
-        let near = Self::call(Fun::Shr, &a?, 8)?.add(1)?;
-        let near = near.cast(DType::F32)?.mul(0.5f64.powi(24))?;
-        let angle = Self::call(Fun::Shr, &b?, 8)?.cast(DType::F32)?;
-        let angle = angle.mul(0.5f64.powi(24) * std::f64::consts::TAU)?;
-
-        near.log()?.mul(-2.0)?.sqrt()?.mul(&angle.cos()?)
+        Self::random(device, shape, seed, None)
     }
 
     /// Returns random integers from `low` to `high`, without `high`. Some are more likely

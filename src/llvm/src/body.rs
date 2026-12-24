@@ -24,6 +24,9 @@ use crate::{
 /// The state of a translation.
 pub(crate) struct Body<'m, 'f> {
     pub(crate) ctx: &'m Context,
+    pub(crate) module: &'m Module<'m>,
+    /// What the processor has, as LLVM writes it: `+avx2,-sse4a`.
+    features: &'f str,
     pub(crate) f: &'f Func,
     pub(crate) facts: &'f Facts,
     pub(crate) kernel: Function<'m>,
@@ -32,6 +35,8 @@ pub(crate) struct Body<'m, 'f> {
     /// The index of the grid point.
     point: [Value<'m>; 3],
     pub(crate) places: Vec<(Val, Place)>,
+    /// Memory for operations on lanes that need some.
+    pub(crate) room: Option<Value<'m>>,
     /// The access groups of parallel loops that no instruction has yet.
     groups: std::vec::IntoIter<Metadata<'m>>,
     /// The groups of the grid and the parallel loops around the current place.
@@ -41,7 +46,8 @@ pub(crate) struct Body<'m, 'f> {
 impl<'m, 'f> Body<'m, 'f> {
     pub fn new(
         ctx: &'m Context,
-        module: &'m Module<'_>,
+        module: &'m Module<'m>,
+        features: &'f str,
         f: &'f Func,
         facts: &'f Facts,
         kernel: Function<'m>,
@@ -55,6 +61,8 @@ impl<'m, 'f> Body<'m, 'f> {
 
         Self {
             ctx,
+            module,
+            features,
             f,
             facts,
             kernel,
@@ -62,6 +70,7 @@ impl<'m, 'f> Body<'m, 'f> {
             vals,
             point: [ctx.i32().val(0); 3],
             places: Vec::new(),
+            room: None,
             groups: groups.unwrap_or_default().into_iter(),
             around: Vec::new(),
         }
@@ -101,6 +110,11 @@ impl<'m, 'f> Body<'m, 'f> {
         self.b.ret_void();
 
         Ok(())
+    }
+
+    /// Returns whether the processor has a feature, which starts with a `+`.
+    pub(crate) fn has(&self, feature: &str) -> bool {
+        self.features.split(',').any(|f| f == feature)
     }
 
     /// Returns a parameter of the function that the kernel does not have.
@@ -380,6 +394,7 @@ impl<'m, 'f> Body<'m, 'f> {
 
             let out = match inst.op {
                 op if op.has(Class::FLOAT) => self.float(inst, &args)?,
+                op if op.is_dot() => self.dot(op, f.args(v), [args[0], args[1], args[2]])?,
                 Op::Select => self.b.select(args[0], args[1], args[2], ""),
                 _ => self.integer(inst, &args)?,
             };
@@ -398,6 +413,8 @@ impl<'m, 'f> Body<'m, 'f> {
                 let (to, v) = (self.get(args[0]), self.get(args[1]));
                 self.b.insert_elem(to, v, self.index(inst.imm()), "")
             }
+            Op::Lookup => self.lookup(self.get(args[0]), self.get(args[1])),
+            Op::Compress => self.compress(self.get(args[0]), self.get(args[1]))?,
             Op::Reduce => self.reduce(inst, self.get(args[0]))?,
 
             Op::GroupId => self.point[inst.sub as usize],
@@ -431,7 +448,7 @@ impl<'m, 'f> Body<'m, 'f> {
         Value::const_vector(&vals)
     }
 
-    fn splat(&self, v: Value<'m>, lanes: u32) -> Value<'m> {
+    pub(crate) fn splat(&self, v: Value<'m>, lanes: u32) -> Value<'m> {
         let none = v.ty().vector(lanes).poison();
         let one = self.b.insert_elem(none, v, self.index(0), "");
         let mask = self.lanes(self.ctx.i32(), (0..lanes).map(|_| 0));
@@ -507,6 +524,10 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::BitRev if bits == 1 => x,
             Op::BitRev => self.call(intr::BITREVERSE, &ty, &[x])?,
             Op::Fshl => self.call(intr::FSHL, &ty, &[x, y, args[2]])?,
+            Op::Pdep => self.call(intr::PDEP, &ty, &[x, y])?,
+            Op::Pext => self.call(intr::PEXT, &ty, &[x, y])?,
+            Op::ClMul => self.call(intr::CLMUL, &ty, &[x, y])?,
+            Op::ClMulHi => self.clmul_hi(x, y)?,
 
             Op::Eq => b.icmp(IntPred::Eq, x, y, ""),
             Op::Ne => b.icmp(IntPred::Ne, x, y, ""),

@@ -13,6 +13,7 @@ mod array;
 mod dev;
 mod dtype;
 mod flow;
+mod fun;
 mod host;
 mod kernel;
 mod lang;
@@ -34,6 +35,12 @@ mod _yo {
         dev::{Device, Error, device},
         dtype::DType,
         flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
+        fun::{
+            abs_diff, acos, add_carry, asin, atan, atan2, avg_ceil, avg_floor, bswap, cbrt, clmul,
+            compress, cosh, cospi, dot2, dot4, erf, expand, expm1, gelu, hypot, log1p, lookup, mix,
+            mul_wide, normal, pdep, pext, philox, round_shift, rsqrt, shuffle, sigmoid, sinh,
+            sinpi, softplus, sort, sub_borrow, tan, uniform,
+        },
         kernel::{Kernel, Launcher, kernel},
         lang::{
             abs, add_sat, assume, atomic_add, atomic_and, atomic_cas, atomic_exchange, atomic_max,

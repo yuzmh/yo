@@ -151,10 +151,11 @@ impl Plan {
 
             if inst.op == Op::Reduce {
                 let from = f.ty(f.args(v)[0]);
+                // All of it is computed here, even if it is lazy.
+                ty = from;
 
                 if inst.ty.is_scalar() {
                     sums |= from.is_tile();
-                    ty = from;
                 } else {
                     let fold = |t| fold(f.shape(from), inst.imm(), t);
 

@@ -97,8 +97,9 @@ pub(crate) enum Expr {
     /// Another type.
     Cast(Tensor),
 
-    /// One of two words of noise for each number of an element and a seed.
-    Noise(u8, u64, Tensor),
+    /// One of four words of noise for each number of an element and a seed, or a number
+    /// with the normal distribution.
+    Noise(Option<u8>, u64, Tensor),
 
     /// The elements of the first tensor at the positions that the second has. Those
     /// that do not exist are zero.

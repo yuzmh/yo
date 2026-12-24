@@ -227,6 +227,39 @@ impl Builder {
         self.push(Inst::new(Op::Broadcast, ty, &[v]))
     }
 
+    /// Returns the lane of a vector that each element of an index names.
+    pub fn lookup(&mut self, table: Val, index: Val) -> Val {
+        let ty = self.ty(index).with(self.ty(table).elem());
+
+        self.push(Inst::new(Op::Lookup, ty, &[table, index]))
+    }
+
+    /// Moves the lanes where a mask is true to the front, before zeros.
+    pub fn compress(&mut self, v: Val, mask: Val) -> Val {
+        self.push(Inst::new(Op::Compress, self.ty(v), &[v, mask]))
+    }
+
+    /// Returns one lane, or a scalar itself.
+    pub fn lane(&mut self, v: Val, k: u32) -> Val {
+        let ty = self.ty(v);
+
+        if ty.is_scalar() {
+            return v;
+        }
+
+        self.push(Inst::new(Op::Extract, Ty::scalar(ty.elem()), &[v]).with_imm(k))
+    }
+
+    /// Returns a vector of scalars of one type.
+    pub fn vector(&mut self, lanes: &[Val]) -> Val {
+        let ty = Ty::vector(self.ty(lanes[0]).elem(), lanes.len() as u32);
+        let none = self.bits(ty, 0);
+
+        (lanes.iter().zip(0..)).fold(none, |out, (&v, k)| {
+            self.push(Inst::new(Op::Insert, ty, &[out, v]).with_imm(k))
+        })
+    }
+
     /// Combines the dimensions of a tile in the bit set `axes`, or all lanes of a
     /// vector.
     pub fn reduce(&mut self, op: Op, v: Val, axes: u32) -> Val {

@@ -214,6 +214,12 @@ impl Verifier<'_> {
             rule!(v, ok, "works on {from:?}");
             rule!(v, args.iter().all(|&a| f.ty(a) == from), "mixed operands");
 
+            rule!(
+                v,
+                !op.is_dot() || from.elem() == Scalar::I32,
+                "needs 32 bits"
+            );
+
             let out = if op.has(Class::CMP) {
                 from.with(Scalar::BOOL)
             } else {
@@ -228,6 +234,21 @@ impl Verifier<'_> {
             Op::Splat => rule!(v, at(0) == Ty::scalar(ty.elem()), "needs one element"),
             Op::Extract | Op::Insert => rule!(v, inst.imm() < at(0).lanes(), "no such lane"),
             Op::Iota => rule!(v, ty.elem().is_int(), "indices are integers"),
+
+            Op::Lookup => {
+                let (from, index) = (at(0), at(1));
+
+                rule!(v, !from.is_tile() && !from.is_scalable(), "needs a vector");
+                rule!(v, index.elem().is_int(), "indices are integers");
+                rule!(v, ty == index.with(from.elem()), "gives other elements");
+            }
+
+            Op::Compress => {
+                rule!(v, !ty.is_tile() && !ty.is_scalable(), "needs a vector");
+                rule!(v, at(0) == ty, "gives another type");
+                rule!(v, at(1) == ty.with(Scalar::BOOL), "the mask is {:?}", at(1));
+            }
+
             Op::Reshape => rule!(v, f.count(at(0)) == f.count(ty), "changes the count"),
             Op::Assume => rule!(v, at(0) == Ty::BOOL, "needs one Boolean"),
 
