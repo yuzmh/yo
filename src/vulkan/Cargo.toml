@@ -11,9 +11,20 @@ categories.workspace = true
 [dependencies]
 ash.workspace = true
 rustc-hash.workspace = true
+yo-ana.workspace = true
 yo-device.workspace = true
-yo-opt.workspace = true
 yo-yl.workspace = true
+
+[dev-dependencies]
+yo-opt.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "launch"
+harness = false
+
+[[bench]]
+name = "work"
+harness = false
