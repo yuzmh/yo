@@ -4,7 +4,7 @@ Python runs a kernel once to compile it, so it cannot see the value of a number 
 only the kernel knows. Loops and conditions therefore come in two kinds:
 
 - **Python ones**, which run while the kernel is traced. A `for` over `range(...)` with
-  constants is *unrolled*: its body is copied for each value. An `if` on a constant or
+  constants is _unrolled_: its body is copied for each value. An `if` on a constant or
   a Python value runs as Python.
 - **Kernel ones**, which stay in the compiled code. `for k in yl.loop(n)` is a loop of
   the kernel, and `if` and `while` on values of a kernel are conditions of the kernel.
@@ -60,8 +60,7 @@ total[1](x, y, 4)
 assert y.tolist() == [10.0]
 ```
 
-`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by
-2. Pass `parallel=True` to state that no iteration needs the result of another, which
+`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by 2. Pass `parallel=True` to state that no iteration needs the result of another, which
 lets the compiler reorder them. Yo does not check that statement.
 
 A variable that a loop changes must keep its type. `s = yl.f32(0)` and then
@@ -162,12 +161,12 @@ if it is needed, which the `while` above relies on.
 These statements cannot appear in a traced `if`, `while` or `yl.loop`. Each one gives
 an error that names the statement:
 
-| Statement            | Error                                                             |
-|----------------------|-------------------------------------------------------------------|
-| `return` in a condition on values of the kernel | `TypeError: ... no truth value ... \`return\``   |
-| `break` in `yl.loop` | `TypeError: yl.loop works in a \`for\` ..., \`break\``            |
-| `seen.append(...)` in a loop | `ValueError: ... from inside of a loop`                     |
-| a condition on a tile | `TypeError: a condition is one Boolean ...; use yl.select`        |
+| Statement                                       | Error                                                      |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| `return` in a condition on values of the kernel | `TypeError: ... no truth value ... \`return\``             |
+| `break` in `yl.loop`                            | `TypeError: yl.loop works in a \`for\` ..., \`break\``     |
+| `seen.append(...)` in a loop                    | `ValueError: ... from inside of a loop`                    |
+| a condition on a tile                           | `TypeError: a condition is one Boolean ...; use yl.select` |
 
 A `return` in a condition of the kernel cannot be expressed in the compiled code. Write
 the result into a variable instead, as in `clamp` above.

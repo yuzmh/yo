@@ -42,24 +42,24 @@ group, which `yl.range(B)` includes, written out.
 A flag after an operation says what it may assume or relax. `add.nsw.nuw` has no signed or
 unsigned wrap, so it may be computed without a check. The integer flags are:
 
-| Flag | Meaning |
-|------|---------|
-| `nsw` | the signed result does not wrap |
-| `nuw` | the unsigned result does not wrap |
-| `exact` | a division or shift leaves no remainder |
-| `disjoint` | the operands of `or` share no bit |
+| Flag       | Meaning                                 |
+| ---------- | --------------------------------------- |
+| `nsw`      | the signed result does not wrap         |
+| `nuw`      | the unsigned result does not wrap       |
+| `exact`    | a division or shift leaves no remainder |
+| `disjoint` | the operands of `or` share no bit       |
 
 The floating-point flags, which Python sets with `math="fast"`, are:
 
-| Flag | Meaning |
-|------|---------|
-| `nnan` | no operand or result is NaN |
-| `ninf` | no operand or result is infinite |
-| `nsz` | the sign of zero is insignificant |
-| `arcp` | division may multiply with a reciprocal |
-| `contract` | a product and a sum may round once |
-| `reassoc` | operations may be regrouped |
-| `afn` | functions may be approximated |
+| Flag       | Meaning                                 |
+| ---------- | --------------------------------------- |
+| `nnan`     | no operand or result is NaN             |
+| `ninf`     | no operand or result is infinite        |
+| `nsz`      | the sign of zero is insignificant       |
+| `arcp`     | division may multiply with a reciprocal |
+| `contract` | a product and a sum may round once      |
+| `reassoc`  | operations may be regrouped             |
+| `afn`      | functions may be approximated           |
 
 So a kernel with `math="fast"` shows `contract.reassoc.afn` in its text.
 

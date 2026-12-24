@@ -11,18 +11,18 @@ The usual functions exist on every float type: `sqrt`, `exp`, `exp2`, `log`, `lo
 and the inverse and hyperbolic functions. Some are built from others, such as `erf`,
 `sigmoid`, `softplus` and `gelu`, which are functions of floats made of operations.
 
-| Function                     | Meaning                                                          |
-|------------------------------|------------------------------------------------------------------|
-| `fma(a, b, c)`               | `a * b + c`, rounded once                                        |
-| `sqrt(x)`                    | the square root                                                  |
-| `rsqrt(x)`                   | `1 / sqrt(x)`                                                    |
-| `pow(a, b, positive=False)`  | `a ** b`; `positive=True` states that `a > 0`, which is faster   |
-| `round(x)`                   | to the nearest integer, and to the even one of two               |
-| `hypot(x, y)`                | `sqrt(x * x + y * y)`, without overflow in between               |
-| `expm1(x)`, `log1p(x)`       | `exp(x) - 1` and `log(1 + x)`, without loss of digits for small `x` |
-| `sinpi(x)`, `cospi(x)`       | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size    |
-| `erf(x)`                     | the error function                                               |
-| `sigmoid(x)`                 | `1 / (1 + exp(-x))`                                              |
+| Function                    | Meaning                                                             |
+| --------------------------- | ------------------------------------------------------------------- |
+| `fma(a, b, c)`              | `a * b + c`, rounded once                                           |
+| `sqrt(x)`                   | the square root                                                     |
+| `rsqrt(x)`                  | `1 / sqrt(x)`                                                       |
+| `pow(a, b, positive=False)` | `a ** b`; `positive=True` states that `a > 0`, which is faster      |
+| `round(x)`                  | to the nearest integer, and to the even one of two                  |
+| `hypot(x, y)`               | `sqrt(x * x + y * y)`, without overflow in between                  |
+| `expm1(x)`, `log1p(x)`      | `exp(x) - 1` and `log(1 + x)`, without loss of digits for small `x` |
+| `sinpi(x)`, `cospi(x)`      | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size       |
+| `erf(x)`                    | the error function                                                  |
+| `sigmoid(x)`                | `1 / (1 + exp(-x))`                                                 |
 
 The tests of Yo compare these functions with NumPy. The relative tolerance is 3e-3 for
 `f16`, 1e-6 for `f32` and 1e-14 for `f64`, for `exp`, `exp2`, `sin`, `cos`, `tanh`,
@@ -55,13 +55,13 @@ assert y.tolist() == [1.0, 18.0, 515.0]
 `@yl.kernel(math="fast")` allows the compiler to change how floats are computed. The
 setting is the set of permissions below, and each one can change a result a little:
 
-| Permission  | What the compiler may do                                                |
-|-------------|-------------------------------------------------------------------------|
-| reassoc     | regroup sums and products, which changes the rounding                    |
-| contract    | round a product and a sum that follow it once, as `fma`                  |
-| arcp        | divide by a reciprocal, multiplied in place of a division                |
-| nsz         | ignore the sign of zero                                                  |
-| afn         | approximate functions, other than powers                                 |
+| Permission | What the compiler may do                                  |
+| ---------- | --------------------------------------------------------- |
+| reassoc    | regroup sums and products, which changes the rounding     |
+| contract   | round a product and a sum that follow it once, as `fma`   |
+| arcp       | divide by a reciprocal, multiplied in place of a division |
+| nsz        | ignore the sign of zero                                   |
+| afn        | approximate functions, other than powers                  |
 
 NaN and infinity keep their meaning in both settings. `fast` is a choice of speed for
 accuracy: it is not a choice of a different answer. The result of a sum depends on the
@@ -82,12 +82,12 @@ results are close enough for your use.
 
 ## Precision of types
 
-| Type  | Digits                        | Range                                    |
-|-------|-------------------------------|------------------------------------------|
-| `f16` | about 3 decimal digits        | up to 65504                              |
-| `bf16`| about 2 decimal digits        | as `f32`                                 |
-| `f32` | about 7 decimal digits        | up to about 3.4e38                       |
-| `f64` | about 15 decimal digits       | up to about 1.8e308                      |
+| Type   | Digits                  | Range               |
+| ------ | ----------------------- | ------------------- |
+| `f16`  | about 3 decimal digits  | up to 65504         |
+| `bf16` | about 2 decimal digits  | as `f32`            |
+| `f32`  | about 7 decimal digits  | up to about 3.4e38  |
+| `f64`  | about 15 decimal digits | up to about 1.8e308 |
 
 Floats convert to integers by dropping the fraction, and the result stops at the limits
 of the integer type. NaN becomes 0. See [Types and conversions](types.md).

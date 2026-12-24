@@ -1,8 +1,8 @@
 # Vectors and scalars
 
 A kernel that works on tiles lets Yo choose the layout. A kernel can also work on
-*vectors*: a fixed number of lanes of one type, which a processor computes side by
-side. A *scalar* is one value. Vectors appear in three places:
+_vectors_: a fixed number of lanes of one type, which a processor computes side by
+side. A _scalar_ is one value. Vectors appear in three places:
 
 - `yl.vector(*xs)` builds one from scalars;
 - `yl.splat(x, lanes)` gives a vector with `x` in every lane;
@@ -59,12 +59,12 @@ first `n` lanes.
 
 Some functions move values between lanes, without a load or a store:
 
-| Function                   | Result                                                          |
-|----------------------------|-----------------------------------------------------------------|
-| `yl.shuffle(x, lanes, y)`  | the lanes given as constants, taken from `x` and then `y`        |
-| `yl.lookup(table, index)`  | for each element of `index`, the lane of `table` with that number |
-| `yl.compress(x, mask)`     | the lanes where `mask` is true, moved to the front, then zeros   |
-| `yl.expand(x, mask)`       | the first lanes of `x` moved to the places where `mask` is true  |
+| Function                  | Result                                                            |
+| ------------------------- | ----------------------------------------------------------------- |
+| `yl.shuffle(x, lanes, y)` | the lanes given as constants, taken from `x` and then `y`         |
+| `yl.lookup(table, index)` | for each element of `index`, the lane of `table` with that number |
+| `yl.compress(x, mask)`    | the lanes where `mask` is true, moved to the front, then zeros    |
+| `yl.expand(x, mask)`      | the first lanes of `x` moved to the places where `mask` is true   |
 
 `yl.lookup` with a constant table gives a small table in registers. Each index must
 name a lane that exists; an index that no lane has is undefined.

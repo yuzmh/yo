@@ -21,7 +21,7 @@ the values are computed.
 ## Lazy expressions
 
 An operation does not run when you write it. `a * b + 1` makes a new array that
-*knows how* to compute its elements from `a` and `b`. The work starts when somebody
+_knows how_ to compute its elements from `a` and `b`. The work starts when somebody
 needs the elements:
 
 - reading them: `numpy()`, `tolist()`, `item()`, `bool()`, `float()` and `int()`;
@@ -68,13 +68,13 @@ The same holds for a view of an array, and for a kernel that writes the array la
 
 The type of a result follows these rules:
 
-| Operands                         | Result                                       |
-|----------------------------------|----------------------------------------------|
-| two arrays of different integers | the smallest type that holds both: `i16 + i8` is `i16`, `u8 + i8` is `i16` |
-| an integer and a float           | the float: `i32 + f32` is `f32`              |
-| an array and a Python integer    | the type of the array: `i32 + 1` is `i32`    |
-| an integer array and a Python float | `f32`: `i32 + 1.5` is `f32`               |
-| division `/`                     | a float: `i32 / 2` is `f32`                  |
+| Operands                            | Result                                                                     |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| two arrays of different integers    | the smallest type that holds both: `i16 + i8` is `i16`, `u8 + i8` is `i16` |
+| an integer and a float              | the float: `i32 + f32` is `f32`                                            |
+| an array and a Python integer       | the type of the array: `i32 + 1` is `i32`                                  |
+| an integer array and a Python float | `f32`: `i32 + 1.5` is `f32`                                                |
+| division `/`                        | a float: `i32 / 2` is `f32`                                                |
 
 A Python number that the type cannot hold is an error: `u8 + 300` gives
 `ValueError: 300 does not fit into u8`. Operands that cannot be combined, such as a
@@ -218,14 +218,14 @@ assert [p.shape for p in yo.split(a, [1], axis=1)] == [(2, 1), (2, 2)]
 
 The device makes arrays of numbers that it computes by itself:
 
-| Method                                     | Result                                                       |
-|--------------------------------------------|--------------------------------------------------------------|
-| `dev.arange(stop)`, `arange(start, stop, step)` | numbers from `start` up to `stop`, exclusive            |
-| `dev.linspace(start, stop, count)`         | `count` numbers from `start` to `stop`, both included       |
-| `dev.eye(rows, columns, k)`                | ones on the `k`-th diagonal, zeros elsewhere                 |
-| `dev.uniform(shape, low, high, seed=...)`  | numbers from `low` up to `high`, exclusive                   |
-| `dev.normal(shape, mean, std, seed=...)`   | normal numbers with the given mean and standard deviation    |
-| `dev.integers(shape, low, high, seed=...)` | integers from `low` up to `high`, exclusive                  |
+| Method                                          | Result                                                    |
+| ----------------------------------------------- | --------------------------------------------------------- |
+| `dev.arange(stop)`, `arange(start, stop, step)` | numbers from `start` up to `stop`, exclusive              |
+| `dev.linspace(start, stop, count)`              | `count` numbers from `start` to `stop`, both included     |
+| `dev.eye(rows, columns, k)`                     | ones on the `k`-th diagonal, zeros elsewhere              |
+| `dev.uniform(shape, low, high, seed=...)`       | numbers from `low` up to `high`, exclusive                |
+| `dev.normal(shape, mean, std, seed=...)`        | normal numbers with the given mean and standard deviation |
+| `dev.integers(shape, low, high, seed=...)`      | integers from `low` up to `high`, exclusive               |
 
 A seed makes the numbers repeat: the same seed gives the same numbers on every device.
 Without a seed, each call gives new numbers.

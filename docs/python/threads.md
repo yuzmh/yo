@@ -1,7 +1,7 @@
 # Threads, shared memory and barriers
 
 The kernels so far work on tiles: the group computes all of its elements together,
-and Yo decides how the work is split. For code that needs to control the work itself, a kernel can use *threads* instead. Such a kernel is written for one
+and Yo decides how the work is split. For code that needs to control the work itself, a kernel can use _threads_ instead. Such a kernel is written for one
 thread, and the group runs many of them side by side.
 
 This kernel moves the value of each thread to the thread before it, within its group.
@@ -72,7 +72,6 @@ writes that the threads did before it visible to each other. Put a barrier betwe
 write to shared memory and any read of it by another thread. Each thread must reach
 the same barrier. A barrier that only some threads reach is undefined, and it can hang the device.
 
-
 ## Shared and private memory
 
 - `yl.shared(dtype, count)` is memory for the whole group. Every thread sees the same
@@ -89,16 +88,17 @@ A subgroup is a part of the group, of a fixed number of threads, that runs toget
 the hardware. `yl.group(threads=64, subgroup=32)` declares subgroups of 32 threads, and
 then the functions below work within each subgroup:
 
-| Function                 | Result for each thread                                        |
-|--------------------------|---------------------------------------------------------------|
-| `yl.sub_id()`            | the number of this subgroup within the group                  |
-| `yl.sub_reduce(x, op)`   | the combination of `x` over all threads of the subgroup       |
-| `yl.sub_scan(x, op)`     | the combination of `x` over this thread and the threads before it |
+| Function               | Result for each thread                                            |
+| ---------------------- | ----------------------------------------------------------------- |
+| `yl.sub_id()`          | the number of this subgroup within the group                      |
+| `yl.sub_reduce(x, op)` | the combination of `x` over all threads of the subgroup           |
+| `yl.sub_scan(x, op)`   | the combination of `x` over this thread and the threads before it |
 
 `op` is as in [Reductions and scans](reductions.md), and `"add"` by default. A scan
 includes its own thread. A subgroup needs a device with that subgroup size.
 
 <!-- skip: needs a device with 64 threads per group and subgroups of 32 -->
+
 ```python
 @yl.kernel
 def sums(y: yl.ptr(yl.i32)):

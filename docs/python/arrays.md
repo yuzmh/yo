@@ -3,13 +3,13 @@
 An `Array` holds elements on a device, with a shape and a type. Make arrays with the
 device:
 
-| Method                              | Result                                                    |
-|-------------------------------------|-----------------------------------------------------------|
-| `dev.array(data, dtype=None)`       | a copy of `data`: NumPy arrays, buffers, or nested lists  |
-| `dev.empty(shape, dtype)`           | an array with undefined contents                          |
-| `dev.zeros(shape, dtype)`           | an array of zeros                                         |
-| `dev.ones(shape, dtype)`            | an array of ones                                          |
-| `dev.full(shape, value, dtype)`     | an array with `value` everywhere                          |
+| Method                          | Result                                                   |
+| ------------------------------- | -------------------------------------------------------- |
+| `dev.array(data, dtype=None)`   | a copy of `data`: NumPy arrays, buffers, or nested lists |
+| `dev.empty(shape, dtype)`       | an array with undefined contents                         |
+| `dev.zeros(shape, dtype)`       | an array of zeros                                        |
+| `dev.ones(shape, dtype)`        | an array of ones                                         |
+| `dev.full(shape, value, dtype)` | an array with `value` everywhere                         |
 
 `dtype` defaults to `f32` for `zeros`, `ones` and `empty`. `full` takes the type of its
 value, so `full(3, 1)` is `i32`. `dev.array` takes the type of the data. Lists have `f32` for floats, `i32` for integers and `u1` for
@@ -93,11 +93,11 @@ np.testing.assert_array_equal(x.numpy(), np.array([[1.0, 2.0], [3.0, 4.0]]))
 
 Some types have no NumPy equivalent. They become the nearest one:
 
-| Yo type     | NumPy type |
-|-------------|------------|
-| `u1`        | `bool`     |
-| `u2`, `u4`  | `uint8`    |
-| `bf16`      | `float32`  |
+| Yo type    | NumPy type |
+| ---------- | ---------- |
+| `u1`       | `bool`     |
+| `u2`, `u4` | `uint8`    |
+| `bf16`     | `float32`  |
 
 `tolist()` gives nested Python lists, and `item()` gives the one element of an array of
 one element.

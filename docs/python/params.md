@@ -3,12 +3,12 @@
 Every parameter of a kernel has an annotation. The annotation says what kind of
 argument the launch gives, and the kernel is compiled for it. There are three kinds:
 
-| Annotation                    | Argument of a launch                  | In the body                    |
-|-------------------------------|---------------------------------------|--------------------------------|
-| `yl.ptr(...)`                 | an array of the device                | indexed like a `Pointer`       |
-| a type, such as `yl.i32`      | a number                              | a `Value`, a scalar of this type |
-| `yl.scalar(yl.i32, min, max)` | a number, checked against a range     | a `Value`, as above            |
-| `yl.const`                    | a constant, given by keyword          | a Python object                |
+| Annotation                    | Argument of a launch              | In the body                      |
+| ----------------------------- | --------------------------------- | -------------------------------- |
+| `yl.ptr(...)`                 | an array of the device            | indexed like a `Pointer`         |
+| a type, such as `yl.i32`      | a number                          | a `Value`, a scalar of this type |
+| `yl.scalar(yl.i32, min, max)` | a number, checked against a range | a `Value`, as above              |
+| `yl.const`                    | a constant, given by keyword      | a Python object                  |
 
 ```python
 import yothon as yo

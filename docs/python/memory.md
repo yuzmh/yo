@@ -106,16 +106,16 @@ histogram[1](dev.array([0, 1, 1, 3, 3, 3, 0, 2], yl.i32), h, B=8)
 assert h.tolist() == [2, 2, 1, 3]
 ```
 
-| Function                                | Effect on the element `ptr[i]`                    |
-|-----------------------------------------|---------------------------------------------------|
-| `atomic_add(ptr, i, v)`                 | adds `v`                                          |
-| `atomic_min(ptr, i, v)`                 | keeps the lesser of it and `v`                    |
-| `atomic_max(ptr, i, v)`                 | keeps the greater of it and `v`                   |
-| `atomic_and(ptr, i, v)`                 | bitwise and with `v`                              |
-| `atomic_or(ptr, i, v)`                  | bitwise or with `v`                               |
-| `atomic_xor(ptr, i, v)`                 | bitwise exclusive or with `v`                     |
-| `atomic_exchange(ptr, i, v)`            | replaces it by `v`                                |
-| `atomic_cas(ptr, i, expected, new)`     | replaces it by `new` if it equals `expected`      |
+| Function                            | Effect on the element `ptr[i]`               |
+| ----------------------------------- | -------------------------------------------- |
+| `atomic_add(ptr, i, v)`             | adds `v`                                     |
+| `atomic_min(ptr, i, v)`             | keeps the lesser of it and `v`               |
+| `atomic_max(ptr, i, v)`             | keeps the greater of it and `v`              |
+| `atomic_and(ptr, i, v)`             | bitwise and with `v`                         |
+| `atomic_or(ptr, i, v)`              | bitwise or with `v`                          |
+| `atomic_xor(ptr, i, v)`             | bitwise exclusive or with `v`                |
+| `atomic_exchange(ptr, i, v)`        | replaces it by `v`                           |
+| `atomic_cas(ptr, i, expected, new)` | replaces it by `new` if it equals `expected` |
 
 Each of them returns the old element as a `Value`. `atomic_cas` is a compare-and-swap,
 which is the building block for other atomic updates. Atomics are slower than plain

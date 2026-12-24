@@ -1,6 +1,6 @@
 # Narrow types
 
-Types of less than 8 bits are *narrow*. They are `u1` (a Boolean) and the integers
+Types of less than 8 bits are _narrow_. They are `u1` (a Boolean) and the integers
 `u2` and `u4`. In memory, narrow elements are packed: an array of 32 `u1` elements takes
 4 bytes, and an array of `u2` elements takes 2 bits each.
 

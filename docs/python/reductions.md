@@ -1,18 +1,18 @@
 # Reductions and scans
 
-A *reduction* combines the elements of a tile into fewer of them. A *scan* combines
+A _reduction_ combines the elements of a tile into fewer of them. A _scan_ combines
 each element with all the elements before it along an axis. Both take an operation,
 which is one of the monoids that Yo knows:
 
-| `op`    | Combines with                 |
-|---------|-------------------------------|
-| `"add"` | sum                           |
-| `"mul"` | product                       |
-| `"min"` | least                         |
-| `"max"` | greatest                      |
-| `"and"` | bitwise and                   |
-| `"or"`  | bitwise or                    |
-| `"xor"` | bitwise exclusive or          |
+| `op`    | Combines with        |
+| ------- | -------------------- |
+| `"add"` | sum                  |
+| `"mul"` | product              |
+| `"min"` | least                |
+| `"max"` | greatest             |
+| `"and"` | bitwise and          |
+| `"or"`  | bitwise or           |
+| `"xor"` | bitwise exclusive or |
 
 Tiles have methods for the usual ones: `x.sum()`, `x.prod()`, `x.min()`, `x.max()`,
 `x.any()` and `x.all()`. The functions `yl.reduce` and `yl.scan` take `op` as an
@@ -89,6 +89,6 @@ only if a small difference is acceptable, as explained in [Math and precision](m
 
 ## Across threads
 
-A kernel with explicit threads combines values over a *subgroup*, which is a part of
+A kernel with explicit threads combines values over a _subgroup_, which is a part of
 the group. There `yl.sub_reduce` and `yl.sub_scan` do the job of `yl.reduce` and
 `yl.scan`. See [Threads, shared memory and barriers](threads.md).

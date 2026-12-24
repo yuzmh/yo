@@ -4,9 +4,9 @@
 [![Docs](https://github.com/yuzmh/yo/actions/workflows/docs.yml/badge.svg)](https://yuzmh.github.io/yo/)
 [![Wheels](https://github.com/yuzmh/yo/actions/workflows/wheels.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/wheels.yml)
 
-Fast kernels, written in Python. Yo compiles a Python function to vector code for your
-processor and runs it on all cores. It also has lazy tensors, which become kernels, and
-an interface for Rust.
+Yo is a kernel compiler for Python and Rust. It turns Python functions into vectorized,
+multithreaded machine code for the host CPU, and evaluates lazy tensor expressions with the
+same compiler. Code generation relies on LLVM.
 
 ```python
 import yothon as yo
@@ -28,41 +28,50 @@ add[4](a, b, y, B=256)
 assert y.tolist() == [3.0] * 1024
 ```
 
-`add[4]` launches four groups. Each of them computes a tile of `B` elements, whose
-indices are `yl.range(B)`. `B` is a constant: every value of it gives a kernel of its
-own, which is compiled at the first launch and then kept.
+`add[4]` launches the kernel over four groups, and `yl.range(B)` gives the indices of the
+`B` elements that each group computes. Constants such as `B` are compiled into the kernel:
+Yo builds one variant for each value and caches it.
 
 ## Installation
 
-Each [release](https://github.com/yuzmh/yo/releases) has wheels for Python 3.11 and
-newer on Linux, macOS and Windows, which need nothing else:
+There is no release yet. Building the Python package takes Rust 1.95, LLVM 23 and
+Python 3.11, or newer versions of Rust and Python:
 
 ```sh
-pip install yothon-0.1.0-<platform>.whl
+git clone https://github.com/yuzmh/yo
+cd yo
+python -m venv .venv && . .venv/bin/activate
+pip install "maturin[patchelf]" numpy
+maturin develop --profile python
 ```
 
-[Install](https://yuzmh.github.io/yo/install/) tells how to build Yo from its source, with Rust and LLVM 23.
+The [installation guide](https://yuzmh.github.io/yo/install/) covers other setups.
 
 ## Kernels
 
-| In a kernel                                     | What it does                                 |
-|-------------------------------------------------|----------------------------------------------|
-| `yl.ptr(yl.f32)`, `yl.const`, `yl.scalar(...)`   | parameters: arrays, constants, numbers       |
-| `yl.range(B)`, `yl.group_id()`                   | the elements of a tile, the number of a group |
-| `x[i]`, `yl.load`, `yl.store`                    | memory, with masks and checks of bounds      |
-| `.sum()`, `.max()`, `yl.scan`                    | reductions and scans                         |
-| `for`, `while`, `if`                             | control flow that depends on values          |
-| `yl.exp`, `yl.sin`, `yl.popcount`, ...           | functions of floats, integers and bits       |
-| `yl.u1` to `yl.i64`, `yl.f16`, `yl.f32`, `yl.f64` | types, also narrower than a byte             |
+| API                                               | Purpose                                      |
+| ------------------------------------------------- | -------------------------------------------- |
+| `yl.ptr`, `yl.const`, `yl.scalar`                 | array, constant and scalar parameters        |
+| `yl.range`, `yl.group_id`                         | indices within a tile, and of the group      |
+| `x[i]`, `yl.load`, `yl.store`                     | memory access, optionally masked or bounded  |
+| `.sum()`, `.max()`, `yl.scan`                     | reductions and scans                         |
+| `for`, `while`, `if`                              | control flow on values known only at runtime |
+| `yl.exp`, `yl.sin`, `yl.popcount`, ...            | math and bit manipulation                    |
+| `yl.u1` to `yl.i64`, `yl.f16`, `yl.f32`, `yl.f64` | integer and floating-point types             |
 
-`yo.device("cpu")` compiles for the processor, with `level="max"` for more work of the
-compiler. `yo.device("ref")` interprets a kernel and finds mistakes. `yo.tune` finds
-the fastest constants.
+Kernels run on one of two devices:
+
+- `yo.device("cpu")` compiles them for the host processor. `level` selects how much time
+  goes into optimization.
+- `yo.device("ref")` interprets them, and reports errors such as accesses out of bounds and
+  conflicting writes.
+
+Compiled kernels do not check their accesses by default, so run new code on `ref` first.
+`yo.tune` searches for the fastest values of a kernel's constants.
 
 ## Tensors
 
-Arrays also compute on their own, as those of NumPy do. An expression waits until
-somebody needs it, and then becomes one kernel:
+Arrays support NumPy-style expressions. They are evaluated on demand, and fused into kernels:
 
 ```python
 x = dev.normal((4, 8), seed=1)
@@ -70,13 +79,9 @@ variance = ((x - x.mean(1, keepdims=True)) ** 2).mean(1)
 assert variance.shape == (4,)
 ```
 
-## Mistakes
-
-An index out of bounds, two groups that write the same element, or a division of
-integers by zero damage memory or end the process. Run a new kernel on the device `ref`
-first, an interpreter that finds most of them, or give accesses `boundary=True`.
-
 ## Rust
+
+The compiler and the runtime are Rust crates that work without Python:
 
 ```toml
 [dependencies]
@@ -113,10 +118,10 @@ fn main() -> yo::Result<()> {
 
 ## Documentation
 
-[yuzmh.github.io/yo](https://yuzmh.github.io/yo/) has the guide and the reference for
-Python and Rust.
+Guides and API references for Python and Rust are at
+[yuzmh.github.io/yo](https://yuzmh.github.io/yo/).
 
 ## License
 
-[MIT](LICENSE). The wheels contain LLVM, under the
+[MIT](LICENSE). Wheels include LLVM, which is under the
 [Apache License 2.0 with LLVM exceptions](ci/LLVM.txt).

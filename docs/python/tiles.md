@@ -1,6 +1,6 @@
 # Tiles and broadcasting
 
-A *tile* is an array of values that the whole group computes together. In the examples
+A _tile_ is an array of values that the whole group computes together. In the examples
 so far, `yl.range(B)` gave a tile of `B` indices. A tile has a shape, given by
 `x.shape`, and a type, given by `x.dtype`. Its operations work on every element at
 once.
@@ -55,12 +55,12 @@ assert y.tolist() == [0, 1, 2, 10, 11, 12, 20, 21, 22]
 
 Other ways to build tiles:
 
-| Function                      | Result                                                        |
-|-------------------------------|---------------------------------------------------------------|
-| `yl.iota(*shape)`             | the number of each element in row-major order                 |
-| `yl.broadcast_to(x, *shape)`  | `x` repeated to the shape                                     |
-| `yl.splat(x, lanes)`          | a vector with `x` in every lane (see [Vectors](vectors.md))   |
-| `yl.vector(*xs)`              | a vector of the given scalars                                 |
+| Function                     | Result                                                      |
+| ---------------------------- | ----------------------------------------------------------- |
+| `yl.iota(*shape)`            | the number of each element in row-major order               |
+| `yl.broadcast_to(x, *shape)` | `x` repeated to the shape                                   |
+| `yl.splat(x, lanes)`         | a vector with `x` in every lane (see [Vectors](vectors.md)) |
+| `yl.vector(*xs)`             | a vector of the given scalars                               |
 
 ## Reshape and permute
 

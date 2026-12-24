@@ -7,17 +7,17 @@ Rust program can do it without Python.
 
 The crates, from the bottom up:
 
-| Crate | Folder | What it holds |
-|-------|--------|---------------|
-| `yo-yl` | `crates/yl` | the Yolang representation: types, operations, `Func`, `Builder`, the interpreter |
-| `yo-rule`, `yo-mac` | `crates/rule`, `crates/mac` | the `rules!` macro and the matcher of rewrite rules |
-| `yo-ana` | `crates/ana` | facts about values: bits, ranges, aliasing, strides, liveness |
-| `yo-opt` | `crates/opt` | rule catalogs, the simplifier, tile distribution, lowering and `optimize` |
-| `yo-device` | `crates/device` | the contract between Yo and devices: `Device`, `Caps`, `Level` |
-| `yo-llvm` | `crates/llvm` | Yolang to LLVM IR |
-| `yo-cpu` | `crates/cpu` | the CPU device: JIT, the cache on disk, the thread pool |
-| `yo` | `crates/yo` | devices by name, arrays, kernels and launches, tensors and tuning |
-| `yo-py` | `crates/py` | the Python bindings, the module `yothon._yo` |
+| Crate               | Folder                      | What it holds                                                                    |
+| ------------------- | --------------------------- | -------------------------------------------------------------------------------- |
+| `yo-yl`             | `crates/yl`                 | the Yolang representation: types, operations, `Func`, `Builder`, the interpreter |
+| `yo-rule`, `yo-mac` | `crates/rule`, `crates/mac` | the `rules!` macro and the matcher of rewrite rules                              |
+| `yo-ana`            | `crates/ana`                | facts about values: bits, ranges, aliasing, strides, liveness                    |
+| `yo-opt`            | `crates/opt`                | rule catalogs, the simplifier, tile distribution, lowering and `optimize`        |
+| `yo-device`         | `crates/device`             | the contract between Yo and devices: `Device`, `Caps`, `Level`                   |
+| `yo-llvm`           | `crates/llvm`               | Yolang to LLVM IR                                                                |
+| `yo-cpu`            | `crates/cpu`                | the CPU device: JIT, the cache on disk, the thread pool                          |
+| `yo`                | `crates/yo`                 | devices by name, arrays, kernels and launches, tensors and tuning                |
+| `yo-py`             | `crates/py`                 | the Python bindings, the module `yothon._yo`                                     |
 
 The first kernel in Rust doubles the elements of an array:
 

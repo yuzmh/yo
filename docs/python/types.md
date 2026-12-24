@@ -2,12 +2,12 @@
 
 Every value in a kernel has an element type. The types are objects of `yothon.lang`:
 
-| Kind     | Types                                                  |
-|----------|--------------------------------------------------------|
-| boolean  | `u1`                                                   |
-| unsigned | `u2`, `u4`, `u8`, `u16`, `u32`, `u64`                  |
-| signed   | `i8`, `i16`, `i32`, `i64`                              |
-| float    | `f16`, `bf16`, `f32`, `f64`                            |
+| Kind     | Types                                 |
+| -------- | ------------------------------------- |
+| boolean  | `u1`                                  |
+| unsigned | `u2`, `u4`, `u8`, `u16`, `u32`, `u64` |
+| signed   | `i8`, `i16`, `i32`, `i64`             |
+| float    | `f16`, `bf16`, `f32`, `f64`           |
 
 `u2` and `u4` are narrow types: they are packed in memory, as described in
 [Narrow types](narrow.md). `bf16` is the brain float, which keeps the range of `f32`

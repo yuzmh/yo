@@ -43,19 +43,18 @@ in detail.
 
 ## Where to go next
 
-| You want to                                | Read                                              |
-|--------------------------------------------|---------------------------------------------------|
-| install Yo                                 | [Install](install.md)                              |
-| write kernels in Python                    | [Python guide](python/index.md)                    |
-| look up a Python name                      | [Python reference](reference/python/index.md)      |
-| write kernels or use the crates from Rust  | [Rust guide](rust/index.md)                        |
-| look up a Rust crate                       | [Rust reference](reference/rust/index.md)          |
-| know the language that kernels become      | [Yolang](yolang/index.md)                          |
-| know what happens to a kernel              | [How it works](how/pipeline.md)                    |
-| know what Yo cannot do                     | [Limits and FAQ](faq.md)                           |
+| You want to                               | Read                                          |
+| ----------------------------------------- | --------------------------------------------- |
+| install Yo                                | [Install](install.md)                         |
+| write kernels in Python                   | [Python guide](python/index.md)               |
+| look up a Python name                     | [Python reference](reference/python/index.md) |
+| write kernels or use the crates from Rust | [Rust guide](rust/index.md)                   |
+| look up a Rust crate                      | [Rust reference](reference/rust/index.md)     |
+| know the language that kernels become     | [Yolang](yolang/index.md)                     |
+| know what happens to a kernel             | [How it works](how/pipeline.md)               |
+| know what Yo cannot do                    | [Limits and FAQ](faq.md)                      |
 
 ## Status
 
 Yo is young. It has one backend, for CPUs, which compiles with LLVM 23. Devices are
 `ref`, the interpreter that reports mistakes, and `cpu`.
-

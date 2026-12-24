@@ -6,13 +6,13 @@ it into machine code. The crate is `yo-yl`.
 
 ## Types
 
-| Kind | Types | Meaning |
-|------|-------|---------|
+| Kind    | Types                                                        | Meaning                                                                  |
+| ------- | ------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | integer | `i1` to `i64` by width, printed as `i8`, `i16`, `i32`, `i64` | integers of 1 to 64 bits. The type has no sign: the operations choose it |
-| float | `f16`, `bf16`, `f32`, `f64` | IEEE floating point; `bf16` has the range of `f32` |
-| pointer | `ptr<T>` with a space | a pointer to elements of type `T`, in global, group or thread memory |
-| vector | `<N x T>` | `N` lanes of one type, computed side by side |
-| tile | `[d0 x d1 ... x T]` | an array of values that a whole group computes together |
+| float   | `f16`, `bf16`, `f32`, `f64`                                  | IEEE floating point; `bf16` has the range of `f32`                       |
+| pointer | `ptr<T>` with a space                                        | a pointer to elements of type `T`, in global, group or thread memory     |
+| vector  | `<N x T>`                                                    | `N` lanes of one type, computed side by side                             |
+| tile    | `[d0 x d1 ... x T]`                                          | an array of values that a whole group computes together                  |
 
 Each value has one type. Operands of an operation have the same type, or a type that the
 operation names. Integers of less than a byte are packed in memory, from the least bit on.

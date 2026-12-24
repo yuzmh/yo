@@ -2,7 +2,7 @@
 
 A kernel is a Python function with the decorator `@yl.kernel`. Its parameters have
 annotations that say what each argument is. Its body describes the work of one
-group. A *group* is one point of the grid; the launch runs one group for each point.
+group. A _group_ is one point of the grid; the launch runs one group for each point.
 
 ```python
 import yothon as yo
@@ -61,7 +61,7 @@ same element unless they use atomic operations (see [Memory access](memory.md)).
 
 ## Variants
 
-Python runs the body of a kernel once for each *variant*. A variant is fixed by:
+Python runs the body of a kernel once for each _variant_. A variant is fixed by:
 
 - the types of the arrays, and whether they overlap or are aligned;
 - the values of the constants (the parameters annotated `yl.const`);

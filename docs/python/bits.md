@@ -26,33 +26,33 @@ bits[1](y)
 assert y.tolist() == [8, 31, 3, 3, 16, 128]
 ```
 
-| Function              | Meaning                                                              |
-|-----------------------|----------------------------------------------------------------------|
-| `popcount(x)`         | the number of ones                                                   |
-| `clz(x)`              | the number of zeros above the highest one; the width for zero        |
-| `ctz(x)`              | the number of zeros below the lowest one; the width for zero         |
-| `bitreverse(x)`       | the bits in the opposite order                                       |
-| `bswap(x)`            | the bytes in the opposite order                                      |
-| `rotl(x, by)`         | the bits rotated to the left; `by` is taken modulo the width         |
-| `fshl(a, b, c)`       | the upper bits of `a:b`, shifted to the left by `c` modulo the width |
-| `pdep(x, mask)`       | the lowest bits of `x`, in order, put where `mask` has ones          |
-| `pext(x, mask)`       | the bits of `x` where `mask` has ones, moved to the lowest places    |
+| Function        | Meaning                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| `popcount(x)`   | the number of ones                                                   |
+| `clz(x)`        | the number of zeros above the highest one; the width for zero        |
+| `ctz(x)`        | the number of zeros below the lowest one; the width for zero         |
+| `bitreverse(x)` | the bits in the opposite order                                       |
+| `bswap(x)`      | the bytes in the opposite order                                      |
+| `rotl(x, by)`   | the bits rotated to the left; `by` is taken modulo the width         |
+| `fshl(a, b, c)` | the upper bits of `a:b`, shifted to the left by `c` modulo the width |
+| `pdep(x, mask)` | the lowest bits of `x`, in order, put where `mask` has ones          |
+| `pext(x, mask)` | the bits of `x` where `mask` has ones, moved to the lowest places    |
 
 `pdep` and `pext` undo each other: `pext(pdep(x, m), m) == x` for `x` that fits in the
 ones of `m`.
 
 ## Bit operations with saturation and averages
 
-| Function                    | Result                                                         |
-|-----------------------------|----------------------------------------------------------------|
-| `add_sat(a, b)`             | the sum that stops at the limits of the type                   |
-| `sub_sat(a, b)`             | the difference that stops at the limits                        |
-| `abs_diff(a, b)`            | the distance of two integers, as an unsigned type              |
-| `avg_floor(a, b)`           | half of the sum, rounded down, without overflow                |
-| `avg_ceil(a, b)`            | half of the sum, rounded up, without overflow                  |
-| `mulhi(a, b)`               | the upper half of the product                                  |
-| `mul_wide(a, b)`            | the lower and the upper half of the product, as two values     |
-| `round_shift(x, by)`        | `x / 2**by`, rounded to the nearest integer; a tie goes up     |
+| Function             | Result                                                     |
+| -------------------- | ---------------------------------------------------------- |
+| `add_sat(a, b)`      | the sum that stops at the limits of the type               |
+| `sub_sat(a, b)`      | the difference that stops at the limits                    |
+| `abs_diff(a, b)`     | the distance of two integers, as an unsigned type          |
+| `avg_floor(a, b)`    | half of the sum, rounded down, without overflow            |
+| `avg_ceil(a, b)`     | half of the sum, rounded up, without overflow              |
+| `mulhi(a, b)`        | the upper half of the product                              |
+| `mul_wide(a, b)`     | the lower and the upper half of the product, as two values |
+| `round_shift(x, by)` | `x / 2**by`, rounded to the nearest integer; a tie goes up |
 
 ```python
 @yl.kernel

@@ -1,23 +1,15 @@
 # Install
 
-Each [release](https://github.com/yuzmh/yo/releases) has wheels for Linux, macOS and
-Windows. They contain LLVM, and need only Python 3.11 or newer. Download the one of your
-platform, and install it:
-
-```sh
-pip install yothon-0.1.0-<platform>.whl
-```
-
-The rest of this page is about building Yo from its source.
+There is no release yet, so Yo is built from its source.
 
 ## Requirements
 
-| Needed for            | What                                                                 |
-|-----------------------|----------------------------------------------------------------------|
-| building              | Rust 1.95 or newer, with Cargo                                        |
-| CPU kernels           | LLVM 23 with its headers and `llvm-config`                             |
-| the Python package    | Python 3.11 or newer, and `maturin` 1.9 or newer                      |
-| arrays and NumPy      | `numpy`, optional: arrays can be made from lists without it           |
+| Needed for         | What                                                        |
+| ------------------ | ----------------------------------------------------------- |
+| building           | Rust 1.95 or newer, with Cargo                              |
+| CPU kernels        | LLVM 23 with its headers and `llvm-config`                  |
+| the Python package | Python 3.11 or newer, and `maturin` 1.9 or newer            |
+| arrays and NumPy   | `numpy`, optional: arrays can be made from lists without it |
 
 Cargo fetches [LLVR](https://github.com/yuzmh/llvr), the interface to LLVM, by itself.
 
@@ -103,7 +95,6 @@ Run the tests of the workspace from its root:
 ```sh
 cargo test --workspace
 ```
-
 
 ## Caches
 

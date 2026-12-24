@@ -30,23 +30,23 @@ checks was made, and `packed`, if narrow elements are computed in words.
 
 A compiled kernel keeps what the optimizer did:
 
-| Method | Gives |
-|--------|-------|
-| `kernel.source()` | the kernel as it was given |
-| `kernel.func()` | the kernel after optimization |
-| `kernel.report()` | the `Report` of `optimize` |
-| `kernel.text()` | the machine code, or what the device has in its place |
-| `kernel.bytes()` | the size of the code in bytes |
+| Method            | Gives                                                 |
+| ----------------- | ----------------------------------------------------- |
+| `kernel.source()` | the kernel as it was given                            |
+| `kernel.func()`   | the kernel after optimization                         |
+| `kernel.report()` | the `Report` of `optimize`                            |
+| `kernel.text()`   | the machine code, or what the device has in its place |
+| `kernel.bytes()`  | the size of the code in bytes                         |
 
 ## Levels
 
 `Level` has three values, which the devices take at `open`:
 
-| Level | Meaning |
-|-------|---------|
-| `Level::None` | Yo does only what the backend needs. It helps to find out whether the optimizer breaks a kernel |
-| `Level::Balanced` | everything that pays for most kernels; LLVM runs O2. This is the default |
-| `Level::Max` | as `Balanced`, but LLVM runs O3. Compiling takes longer, and only some kernels are faster |
+| Level             | Meaning                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `Level::None`     | Yo does only what the backend needs. It helps to find out whether the optimizer breaks a kernel |
+| `Level::Balanced` | everything that pays for most kernels; LLVM runs O2. This is the default                        |
+| `Level::Max`      | as `Balanced`, but LLVM runs O3. Compiling takes longer, and only some kernels are faster       |
 
 The levels are the same in Python, where they are the strings `"none"`, `"balanced"` and `"max"`.
 Compare them on your kernel by launching it on each, as described in [Devices and levels](../python/devices.md).

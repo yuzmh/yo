@@ -47,11 +47,11 @@ a thread pool.
 
 ## What is cached where
 
-| What | Where | Key |
-|------|-------|-----|
-| compiled CPU code | `$XDG_CACHE_HOME/yo/cpu/` | a hash of the kernel |
-| results of `yo.tune` | `$XDG_CACHE_HOME/yo/tune/` | the kernel name, device, level, choices, sizes |
-| variants of a Python kernel | memory, per kernel | types, constants, device and layout |
-| compiled kernels of Rust | memory, per device | the `Func` itself |
+| What                        | Where                      | Key                                            |
+| --------------------------- | -------------------------- | ---------------------------------------------- |
+| compiled CPU code           | `$XDG_CACHE_HOME/yo/cpu/`  | a hash of the kernel                           |
+| results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/` | the kernel name, device, level, choices, sizes |
+| variants of a Python kernel | memory, per kernel         | types, constants, device and layout            |
+| compiled kernels of Rust    | memory, per device         | the `Func` itself                              |
 
 If `XDG_CACHE_HOME` is not set to an absolute path, `$HOME/.cache` is used.

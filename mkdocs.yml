@@ -1,5 +1,5 @@
 site_name: Yo
-site_description: Fast kernels, written in Python
+site_description: Kernel compiler and lazy tensors for Python and Rust, built on LLVM
 docs_dir: docs
 site_url: https://yuzmh.github.io/yo/
 repo_url: https://github.com/yuzmh/yo

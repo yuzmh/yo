@@ -2,10 +2,10 @@
 
 A backend turns a lowered kernel into code that a device runs. Yo has two devices today:
 
-| Device | Backend | How the code runs |
-|--------|---------|-------------------|
-| `ref` | the interpreter in `yo::sim` and `yo_yl::Machine` | one group after another, on one thread; it checks each access and stops at an error |
-| `cpu` | `yo-cpu`, with `yo-llvm` and LLVR | machine code from LLVM, JIT-compiled in memory, the groups spread over a thread pool |
+| Device | Backend                                           | How the code runs                                                                    |
+| ------ | ------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ref`  | the interpreter in `yo::sim` and `yo_yl::Machine` | one group after another, on one thread; it checks each access and stops at an error  |
+| `cpu`  | `yo-cpu`, with `yo-llvm` and LLVR                 | machine code from LLVM, JIT-compiled in memory, the groups spread over a thread pool |
 
 ## The CPU backend
 
