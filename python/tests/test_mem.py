@@ -193,9 +193,6 @@ def test_threads():
         if dev.max_threads < 16:
             with raises(yo.Error, "at most 1 threads, not 16"):
                 rotate[2](x, y, T=16)
-        elif dev == DEVICES[1]:
-            with raises(yo.Error, "threads need the optimizer"):
-                rotate[2](x, y, T=16)
         else:
             rotate[2](x, y, T=16)
             assert y.tolist() == [16 * g + (t + 1) % 16 for g in range(2) for t in range(16)]

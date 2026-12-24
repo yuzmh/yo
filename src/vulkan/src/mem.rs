@@ -98,8 +98,14 @@ impl Emitter<'_> {
         self.m.decorate(&[array, ARRAY_STRIDE, stride]);
         let out = self.record(&[array], 0);
 
-        if let ParamKind::Ptr { access, .. } = f.params[k].kind {
+        if let ParamKind::Ptr {
+            access, noalias, ..
+        } = f.params[k].kind
+        {
             match access {
+                // Drivers take this for a promise that nobody writes the memory, so
+                // another pointer must not lead there.
+                Access::Read if !noalias => {}
                 Access::Read => self.m.decorate_member(&[out, 0, NON_WRITABLE]),
                 Access::Write => self.m.decorate_member(&[out, 0, NON_READABLE]),
                 Access::ReadWrite => {}

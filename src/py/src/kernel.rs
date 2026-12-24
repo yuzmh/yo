@@ -614,16 +614,8 @@ impl Kernel {
             // Elements of less than a byte are read through words.
             let own = if bits < 8 { 4 } else { bits / 8 };
 
-            // Memory that another pointer writes is not constant, even if this one
-            // only reads it.
-            let access = if shares[k] {
-                Access::ReadWrite
-            } else {
-                uses[at].unwrap_or(Access::Read)
-            };
-
             func.params[at].kind = ParamKind::Ptr {
-                access,
+                access: uses[at].unwrap_or(Access::Read),
                 noalias: stated || !shares[k],
                 align: if key.aligned {
                     ALIGN as u32

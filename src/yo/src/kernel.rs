@@ -72,11 +72,6 @@ impl Kernel {
         let (func, report) = optimize(source, caps, level)?;
         supported(&func, caps)?;
 
-        // Without optimization, the distribution of tiles counts the threads alone.
-        if source.threads > 1 && func.threads != source.threads {
-            return Err(Error::new("kernels with threads need the optimizer"));
-        }
-
         Ok(Self {
             code: device.compile(&func)?,
             device,
