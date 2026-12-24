@@ -25,6 +25,4 @@ The crates, in the order in which they depend on each other:
 | `yo` | [yo](yo.md) | `open`, `Device`, `Array`, `Kernel`, `Arg`, `Tensor`, `Tuner`, `Level` |
 | `yo-py` | [py](py.md) | the module `yo._yo` |
 
-The crate `yo-vulkan` is not in the list: Yo has no GPU backend at present.
-
 The guide to these crates is in the [Rust guide](../../rust/index.md).

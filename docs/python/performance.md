@@ -47,11 +47,12 @@ that reads elements at indices from another array, is slower, and an access with
 `boundary=True` costs a check. Yo removes the check for the groups that lie inside of the
 array, so only the edge groups pay for it.
 
-## Avoid the optimizer's worst case
+## Give arrays that do not overlap
 
-Yo checks at each launch that arrays do not overlap, and that they are aligned, when the
-kernel relies on it. `noalias=True` and `align=` tell the compiler what it may assume about the arrays. Declare
-them on the parameters where they hold. See [Parameters](params.md).
+At each launch, Yo looks whether arrays share memory and whether they are aligned, and
+compiles a variant for each case. So a kernel is fast for separate arrays without any
+annotation, and still correct when they overlap. `noalias=True` and `align=` turn a slow
+case into an error instead of a slower variant. See [Parameters](params.md).
 
 ## Use the right level
 

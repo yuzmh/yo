@@ -30,7 +30,7 @@ def pages():
 
         program, skipped = [], []
         for m in blocks:
-            code = textwrap_dedent(m.group("code"), len(m.group("indent")))
+            code = dedent(m.group("code"), len(m.group("indent")))
             if m.group("skip"):
                 skipped.append(m.group("skip"))
             else:
@@ -39,7 +39,7 @@ def pages():
         yield path.relative_to(DOCS), program, skipped
 
 
-def textwrap_dedent(code, width):
+def dedent(code, width):
     """Removes the indentation of a block that sits in a list or a tab."""
     if width == 0:
         return code

@@ -44,5 +44,3 @@ without `boundary=True`. Use the boundary option, or a mask with `where=`.
 
 **Where are compiled kernels kept?** In `$XDG_CACHE_HOME/yo`, or `$HOME/.cache/yo`. See
 [How it works](how/pipeline.md).
-
-**Does Yo need the GPU?** No. Yo runs on the CPU and on the reference interpreter.

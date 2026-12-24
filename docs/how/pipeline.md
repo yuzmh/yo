@@ -2,14 +2,13 @@
 
 A kernel passes through the same steps whether it comes from Python or from Rust.
 
-```mermaid
-flowchart LR
-    A["Python kernel"] -->|trace once per variant| B["Yolang Func"]
-    B --> C["optimize: passes of yo-opt"]
-    C --> D["lowered Func"]
-    D --> E["yo-llvm: LLVM IR"]
-    E --> F["yo-cpu: machine code"]
-    F --> G["launch on the device"]
+```text
+Python kernel
+  -> Yolang             one trace for each variant
+  -> optimized Yolang   the passes of yo-opt
+  -> LLVM IR            yo-llvm
+  -> machine code       yo-cpu
+  -> launch
 ```
 
 ## 1. Trace

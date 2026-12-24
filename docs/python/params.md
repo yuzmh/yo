@@ -45,8 +45,8 @@ keyword may not be given twice.
 - The element types it accepts. `yl.ptr(yl.f32, yl.f64)` takes both. With no types,
   `yl.ptr()` takes an array of any type, and the kernel is compiled for each one.
 - `noalias=True` states that the kernel writes no element that another array
-  argument shares. Yo checks this at each launch. Without it, Yo assumes that arrays
-  may share memory, and it generates code that works in that case.
+  argument shares. Yo checks this at each launch. Without it, a launch whose
+  arrays share memory gets a variant of its own, which is correct but may be slower.
 - `align=n` states that the first element is aligned to `n` bytes. `n` must be a power of
   two, and at most 64. A launch with a misaligned array is an error.
 

@@ -1,5 +1,5 @@
 site_name: Yo
-site_description: Kernels in Python and Rust for CPUs
+site_description: Fast kernels, written in Python
 docs_dir: docs
 strict: true
 
@@ -27,7 +27,6 @@ theme:
     - navigation.top
     - navigation.indexes
     - content.code.copy
-    - content.tabs.link
 
 markdown_extensions:
   - admonition
