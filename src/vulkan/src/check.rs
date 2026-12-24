@@ -92,6 +92,15 @@ fn check_inst(
         return Err(format!("{op:?} in double precision"));
     }
 
+    let lowered = matches!(
+        op,
+        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::SDot2 | Op::Lookup | Op::Compress
+    );
+
+    if lowered {
+        return Err(format!("{op:?}, which has to be lowered"));
+    }
+
     if matches!(op, Op::SubReduce | Op::SubScan | Op::SubId) && f.subgroup == 0 {
         return Err("subgroups of an unknown size".into());
     }

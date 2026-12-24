@@ -141,6 +141,8 @@ impl Random {
             // Functions have no exact result, and smaller formats round `fma` twice.
             .filter(|op| !op.has(Class::CMP) && !(*op >= Op::Exp && *op <= Op::Pow))
             .filter(|op| *op != Op::Fma || self.elem.bits() >= 32)
+            // Products of parts of words take words.
+            .filter(|op| self.elem == Scalar::I32 || !op.is_dot())
             .collect();
         let op = self.rng.pick(&ops);
         let mut args: Vec<Val> = (0..op.arity()).map(|_| self.any()).collect();
@@ -188,7 +190,7 @@ impl Random {
     }
 
     fn step(&mut self) -> Val {
-        let b = 11 + usize::from(self.elem.is_int());
+        let b = 12 + usize::from(self.elem.is_int());
         match self.rng.below(b) {
             0 => self.reduce(),
             1 => {
@@ -246,6 +248,26 @@ impl Random {
             }
 
             11 => {
+                // A table of eight numbers, and the lower bits of an index.
+                let (v, op) = (self.any(), self.elem.is_float());
+                let (min, add) = if op {
+                    (Op::FMin, Op::FAdd)
+                } else {
+                    (Op::UMin, Op::Xor)
+                };
+                let least = self.b.reduce(min, v, 3);
+                let table = Ty::vector(self.elem, 8);
+                let least = self.b.splat(least, table);
+                let lane = self.b.iota(table.with(Scalar::I32));
+                let lane = self.convert(lane);
+                let table = self.b.binary(add, least, lane);
+
+                let seven = self.b.int(self.ty.with(Scalar::I32), 7);
+                let index = self.b.binary(Op::And, self.at, seven);
+                self.b.lookup(table, index)
+            }
+
+            12 => {
                 let v = self.any();
                 let inst = Inst::new(Op::Scan, self.ty, &[v]);
                 self.b.push(inst.with_sub(Op::Add as u8))

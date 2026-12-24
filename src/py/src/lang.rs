@@ -11,14 +11,14 @@ use crate::{
     val::{Axes, Value, reduce as reduce_value},
 };
 
-type Any<'a, 'py> = &'a Bound<'py, PyAny>;
+pub type Any<'a, 'py> = &'a Bound<'py, PyAny>;
 
 /// Appends an operation on some operands.
-fn apply<const N: usize>(
+pub fn apply<const N: usize, T>(
     py: Python<'_>,
     args: [Any<'_, '_>; N],
-    f: impl FnOnce(&mut Trace, [Operand; N]) -> Res<Value>,
-) -> PyResult<Value> {
+    f: impl FnOnce(&mut Trace, [Operand; N]) -> Res<T>,
+) -> PyResult<T> {
     trace::with(py, |t| {
         let mut out = [Operand::Num(Num::Int(0)); N];
         for (slot, x) in out.iter_mut().zip(args) {

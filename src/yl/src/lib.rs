@@ -38,13 +38,16 @@
 
 mod build;
 mod check;
+mod coef;
 mod fold;
 mod func;
 mod half;
+pub mod math;
 mod op;
 mod print;
 mod ty;
 mod vm;
+pub mod word;
 
 pub use build::{Builder, Open};
 pub use check::{Invalid, verify};

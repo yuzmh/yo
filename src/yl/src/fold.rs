@@ -115,6 +115,12 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
             if s == 0 { a } else { a << s | b >> (bits - s) }
         }
 
+        Op::Pdep => deposit(a, b),
+        Op::Pext => extract(a, b),
+        Op::ClMul => clmul(a, b) as u64,
+        Op::ClMulHi => (clmul(a, b) >> bits) as u64,
+        op if op.is_dot() => dot(op, a, b).wrapping_add(args[2]),
+
         Op::Eq => u64::from(a == b),
         Op::Ne => u64::from(a != b),
         Op::Ult => u64::from(a < b),
@@ -129,6 +135,55 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
 
         _ => return None,
     })
+}
+
+/// Puts the lowest bits of `v` where the mask has ones.
+fn deposit(mut v: u64, mask: u64) -> u64 {
+    let mut out = 0;
+
+    for k in (0..64).filter(|k| mask >> k & 1 == 1) {
+        out |= (v & 1) << k;
+        v >>= 1;
+    }
+
+    out
+}
+
+/// Moves the bits of `v` where the mask has ones to the lowest places.
+fn extract(v: u64, mask: u64) -> u64 {
+    let ones = (0..64).filter(|k| mask >> k & 1 == 1);
+
+    (ones.enumerate()).fold(0, |out, (to, from)| out | (v >> from & 1) << to)
+}
+
+/// Multiplies without carries.
+fn clmul(a: u64, b: u64) -> u128 {
+    let ones = (0..64).filter(|k| b >> k & 1 == 1);
+
+    ones.fold(0, |out, k| out ^ u128::from(a) << k)
+}
+
+/// Returns the sum of the products of all parts of words. Its upper bits are arbitrary.
+fn dot(op: Op, a: u64, b: u64) -> u64 {
+    if op == Op::SDot2 {
+        let half = |v: u64, k: u32| sext(Scalar::I16, v >> (16 * k) & 0xFFFF);
+
+        return (half(a, 0) * half(b, 0) + half(a, 1) * half(b, 1)) as u64;
+    }
+
+    let byte = |signed: bool, v: u64, k: u32| {
+        let byte = v >> (8 * k) & 0xFF;
+
+        if signed {
+            sext(Scalar::I8, byte)
+        } else {
+            byte as i64
+        }
+    };
+
+    (0..4)
+        .map(|k| byte(op == Op::SDot4, a, k) * byte(op != Op::UDot4, b, k))
+        .sum::<i64>() as u64
 }
 
 /// Returns the bits of the integer with magnitude `size`, rounded to type `to`.

@@ -30,6 +30,8 @@ const INT: Scalar = Scalar::I8;
 fn grow(b: &mut Builder, rng: &mut Rng, ints: &mut Vec<Val>, bools: &mut Vec<Val>, n: usize) {
     let ops: Vec<Op> = (Op::ALL.iter().copied())
         .filter(|o| o.has(Class::ELEM | Class::INT) && !o.has(Class::CAST) && !o.has(Class::TRAP))
+        // Products of parts take words.
+        .filter(|o| !o.is_dot())
         .collect();
     let t = Ty::scalar(INT);
 

@@ -15,7 +15,7 @@
 //! b.store(x, i, w);
 //!
 //! let ctx = Context::new();
-//! let module = yo_llvm::translate(&ctx, &b.finish())?;
+//! let module = yo_llvm::translate(&ctx, &b.finish(), "")?;
 //! module.verify().expect("the module is valid");
 //! # Ok::<_, yo_device::Error>(())
 //! ```
@@ -23,6 +23,7 @@
 mod body;
 mod mem;
 mod unit;
+mod word;
 
 pub use mem::scratch;
 pub use unit::{ENTRY, Entry, VERSION, translate};

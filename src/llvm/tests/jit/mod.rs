@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "each test uses a part of this")]
 
-use llvr::{Context, LLJIT, PassOpts, Pipeline, SafeModule, TargetMachine, Verify};
+use llvr::{Context, LLJIT, PassOpts, Pipeline, SafeModule, Target, TargetMachine, Verify};
 use yo_llvm::{ENTRY, Entry, scratch, translate};
 use yo_yl::{Arg, Func, Machine, verify};
 
@@ -12,7 +12,7 @@ pub const LEVELS: [&str; 2] = ["default<O0>", "default<O3>"];
 /// Returns the LLVM code of a kernel, which is verified.
 pub fn text(f: &Func) -> String {
     let ctx = Context::new();
-    let module = translate(&ctx, f).unwrap_or_else(|e| panic!("{e}\n{f}"));
+    let module = translate(&ctx, f, "").unwrap_or_else(|e| panic!("{e}\n{f}"));
     module
         .verify()
         .unwrap_or_else(|e| panic!("{e}\n{f}\n{module}"));
@@ -33,7 +33,8 @@ pub fn run(f: &Func, passes: &str, grid: [u32; 3], mem: &[Vec<u8>], rest: &[u64]
 
     let module = SafeModule::new(Context::new(), |ctx| {
         let machine = TargetMachine::host()?;
-        let mut module = translate(ctx, f).unwrap();
+        let features = &Target::host_features();
+        let mut module = translate(ctx, f, features).unwrap();
         module.set_triple(&machine.triple());
         machine.layout().apply(&mut module);
         Pipeline::from(passes).run(&mut module, Some(&machine), &PassOpts::new())?;

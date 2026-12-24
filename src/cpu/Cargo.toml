@@ -33,3 +33,7 @@ harness = false
 [[bench]]
 name = "speed"
 harness = false
+
+[[bench]]
+name = "fun"
+harness = false

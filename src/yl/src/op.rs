@@ -143,6 +143,26 @@ ops! {
     BitRev bitrev 1 [PURE ELEM INT];
     /// Upper bits of `a:b` shifted to the left by `c` modulo the width.
     Fshl fshl 3 [PURE ELEM INT];
+    /// Puts the lowest bits of the first operand, in their order, where the second has
+    /// ones. All others are zero.
+    Pdep pdep 2 [PURE ELEM INT];
+    /// Moves the bits of the first operand where the second has ones to the lowest
+    /// places, in their order. The upper bits are zero.
+    Pext pext 2 [PURE ELEM INT];
+    /// Lower half of the product without carries, where partial products are combined by
+    /// exclusive or.
+    ClMul clmul 2 [PURE COMM ELEM INT];
+    /// Upper half of the product without carries.
+    ClMulHi clmul_hi 2 [PURE COMM ELEM INT];
+    /// `a, b, c`: the sum of `c` and the four products of the bytes of `a` and `b`, which
+    /// have no sign. Elements have 32 bits, and the sum wraps.
+    UDot4 udot4 3 [PURE COMM ELEM INT];
+    /// Like `udot4`, where all bytes have a sign.
+    SDot4 sdot4 3 [PURE COMM ELEM INT];
+    /// Like `udot4`, where only the bytes of `b` have a sign.
+    USDot4 usdot4 3 [PURE ELEM INT];
+    /// Like `sdot4`, but with two products of halves of 16 bits, which have a sign.
+    SDot2 sdot2 3 [PURE COMM ELEM INT];
 
     /// Equal.
     Eq eq 2 [PURE COMM ELEM INT CMP];
@@ -243,6 +263,13 @@ ops! {
     Extract extract 1 [PURE];
     /// A vector with one lane replaced, whose number is the immediate.
     Insert insert 2 [PURE];
+    /// For each element of the second operand, the lane of the first with this number.
+    /// The first is a vector and shared by all elements. Numbers have no sign. One that
+    /// no lane has gives poison.
+    Lookup lookup 2 [PURE];
+    /// The lanes of a vector where a mask is true, in their order, then zeros:
+    /// `vector, mask`.
+    Compress compress 2 [PURE];
     /// The same elements in row-major order with another shape.
     Reshape reshape 1 [PURE];
     /// Repeats dimensions of extent 1, and adds outer ones.
@@ -321,6 +348,11 @@ impl Op {
     /// Returns whether all given properties hold.
     pub fn has(self, class: Class) -> bool {
         Self::TABLE[self as usize].2.has(class)
+    }
+
+    /// Returns whether this adds the products of parts of words, which have 32 bits.
+    pub fn is_dot(self) -> bool {
+        matches!(self, Self::UDot4 | Self::SDot4 | Self::USDot4 | Self::SDot2)
     }
 
     /// Returns whether [`Op::Reduce`], [`Op::Scan`] and [`Op::Atomic`] accept the

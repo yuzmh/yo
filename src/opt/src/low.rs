@@ -6,6 +6,7 @@
 //!   through single precision. Those of double precision stay: a CPU calls its C
 //!   library for each lane, and other backends have to refuse them.
 //! - Quotients and remainders by constants become products on GPUs, see [`div`].
+//! - Operations on bits and lanes become simpler ones on GPUs, see [`word`].
 //! - Elements of less than a byte are read from, and combined into, larger ones.
 //!
 //! Most of it is rules, see [`math`], [`small`] and [`div`]. A matcher has those that a kind
@@ -22,7 +23,7 @@ use crate::{
     copy::{Copier, rebuild},
     div,
     lang::{View, literal, ty},
-    math, small,
+    math, small, word,
 };
 
 /// The functions that devices may have.
@@ -43,11 +44,13 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 
     let mut replaced = false;
     let mut quotients = false;
+    let mut words = false;
     let mut packed = false;
 
     f.walk(Blk::ENTRY, &mut |v| {
         replaced |= low.is_small(f, v) || matches!(low.find(f, v), Found::Rule(_));
         quotients |= caps.kind == Kind::Gpu && div::is_by_const(f, v);
+        words |= caps.kind == Kind::Gpu && word::is_missing(f.inst(v).op);
         packed |= packed_ty(f, v).is_some();
     });
 
@@ -59,6 +62,10 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 
     if quotients {
         out = Cow::Owned(div::expand(&out));
+    }
+
+    if words {
+        out = Cow::Owned(word::expand(&out));
     }
 
     if packed {

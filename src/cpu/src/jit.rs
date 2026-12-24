@@ -39,6 +39,8 @@ pub(crate) struct Compiler {
     cache: Option<Cache>,
     /// What code depends on besides the kernel.
     tag: String,
+    /// What the processor has, as LLVM writes it.
+    features: String,
     /// The names of libraries whose kernel is gone. A library cannot be removed.
     spare: Mutex<Vec<String>>,
     libs: AtomicUsize,
@@ -65,6 +67,7 @@ impl Compiler {
             machines: Mutex::default(),
             cache,
             tag: format!("{tag} {PASSES}"),
+            features: Target::host_features().to_string(),
             spare: Mutex::default(),
             libs: AtomicUsize::new(0),
         })
@@ -93,11 +96,11 @@ impl Compiler {
         let spare = lock(&self.machines).pop();
         let machine = match spare {
             Some(machine) => machine,
-            None => machine()?,
+            None => machine(&self.features)?,
         };
 
         let ctx = Context::new();
-        let mut module = translate(&ctx, f)?;
+        let mut module = translate(&ctx, f, &self.features)?;
         module.set_triple(&machine.triple());
         machine.layout().apply(&mut module);
         if cfg!(debug_assertions) {
@@ -167,12 +170,12 @@ impl Compiler {
 }
 
 /// Describes the processor of this computer.
-fn machine() -> Result<TargetMachine> {
+fn machine(features: &str) -> Result<TargetMachine> {
     Target::init_native().map_err(failed)?;
 
     let opts = MachineOpts {
         cpu: &Target::host_cpu(),
-        features: &Target::host_features(),
+        features,
         level: CodeGenLevel::Default,
         reloc: RelocModel::Pic,
         ..MachineOpts::default()

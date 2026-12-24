@@ -32,6 +32,7 @@ mod tile;
 mod unroll;
 mod ver;
 mod wait;
+mod word;
 
 pub use cost::cost;
 pub use low::lower;

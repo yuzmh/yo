@@ -105,6 +105,20 @@ impl<'m> Body<'m, '_> {
         }
         self.places = places;
 
+        let mut most = 0;
+        self.f.walk(Blk::ENTRY, &mut |v| {
+            let inst = self.f.inst(v);
+            if inst.op == Op::Compress {
+                most = most.max(self.compress_bytes(inst.ty));
+            }
+        });
+
+        if most > 0 {
+            let room = self.b.alloca(i8.array(most.into()), "");
+            room.as_inst().expect("an alloca").set_align(64);
+            self.room = Some(room);
+        }
+
         Ok(())
     }
 

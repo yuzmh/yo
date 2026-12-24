@@ -365,6 +365,12 @@ impl Tiles<'_> {
                 self.ramp(first, self.gap(&pos), ty)
             }
 
+            Op::Lookup => {
+                let table = self.one(src.args(v)[0]);
+                let index = self.eval(src.args(v)[1], &pos, memo);
+                self.b.lookup(table, index)
+            }
+
             Op::Load | Op::LoadMask => self.load(v, &pos, memo),
             Op::Broadcast => self.broadcast(v, &pos),
             Op::Permute => self.permute(v, &pos),

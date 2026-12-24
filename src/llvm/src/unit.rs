@@ -32,7 +32,9 @@ pub const VERSION: u64 = {
     let head = hash(include_bytes!("unit.rs"), 0);
     let body = hash(include_bytes!("body.rs"), head);
 
-    hash(include_bytes!("mem.rs"), body)
+    let mem = hash(include_bytes!("mem.rs"), body);
+
+    hash(include_bytes!("word.rs"), mem)
 };
 
 const fn hash(bytes: &[u8], seed: u64) -> u64 {
@@ -52,16 +54,20 @@ pub(crate) fn failed(e: llvr::Error) -> Error {
 
 /// Translates a kernel without tiles, for groups of one thread.
 ///
+/// `features` are those that LLVM gives for the processor, such as `+avx2,+fma`. Some
+/// operations use special instructions if they are named, and the module then needs a
+/// machine that has them. The code is correct for all processors if there are none.
+///
 /// The module has neither a triple nor a data layout. The result is only correct for
 /// targets that put the lowest byte first.
-pub fn translate<'c>(ctx: &'c Context, f: &Func) -> Result<Module<'c>> {
+pub fn translate<'c>(ctx: &'c Context, f: &Func, features: &str) -> Result<Module<'c>> {
     supported(f)?;
 
     let facts = Facts::new(f);
     let module = with_groups(ctx, f)?;
     let kernel = declare(ctx, &module, f, &facts)?;
 
-    Body::new(ctx, &module, f, &facts, kernel).run()?;
+    Body::new(ctx, &module, features, f, &facts, kernel).run()?;
     entry(ctx, &module, f, kernel)?;
 
     Ok(module)

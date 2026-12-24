@@ -4,6 +4,7 @@ mod run;
 
 use run::{Rng, compile, device, flushed, launch};
 use yo_device::Device;
+use yo_opt::lower;
 use yo_vulkan::Vulkan;
 use yo_yl::{Access, Builder, Func, Inst, Op, Param, Scalar, Ty, Val, eval};
 
@@ -186,7 +187,7 @@ fn apply(
 ) {
     let arity = op.arity();
     let args = cases(from, arity);
-    let f = kernel(op, from, to, arity);
+    let f = lower(&kernel(op, from, to, arity), device.caps());
     let n = args[0].len();
 
     let mut mem: Vec<Vec<u8>> = args.iter().map(|a| pack(from, a)).collect();
@@ -273,6 +274,10 @@ const INTS: &[Op] = &[
     Op::Ctz,
     Op::BitRev,
     Op::Fshl,
+    Op::Pdep,
+    Op::Pext,
+    Op::ClMul,
+    Op::ClMulHi,
 ];
 
 const FLOATS: &[Op] = &[
@@ -302,6 +307,12 @@ fn integers() {
         let elem = Scalar::int(bits);
         for &op in INTS {
             bad += wrong(device, op, elem, elem);
+        }
+
+        if bits == 32 {
+            for op in [Op::UDot4, Op::SDot4, Op::USDot4, Op::SDot2] {
+                bad += wrong(device, op, elem, elem);
+            }
         }
 
         for op in [Op::Eq, Op::Ne, Op::Ult, Op::Ule, Op::Slt, Op::Sle] {

@@ -153,6 +153,8 @@ impl Facts {
 
             Op::Splat | Op::Reshape | Op::Broadcast | Op::Permute | Op::Extract => get(args[0]),
             Op::Insert => get(args[0]).join(&get(args[1])),
+            Op::Lookup => get(args[0]),
+            Op::Compress => get(args[0]).join(&Fact::exact(elem, 0)),
 
             // The target chooses the number of lanes.
             Op::Iota if inst.ty.is_scalable() => Fact::any(elem),

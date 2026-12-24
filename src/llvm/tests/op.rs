@@ -2,7 +2,7 @@
 
 mod jit;
 
-use yo_yl::{Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval};
+use yo_yl::{Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval, word};
 
 /// The operations that work on each element.
 fn elementwise() -> impl Iterator<Item = Op> {
@@ -201,6 +201,10 @@ fn check(op: Op, from: Scalar, to: Scalar) {
 fn integers_agree() {
     for op in elementwise().filter(|op| op.has(Class::INT) && !op.has(Class::CAST)) {
         for bits in [1, 2, 4, 7, 8, 16, 32, 33, 64] {
+            if op.is_dot() && bits != 32 {
+                continue;
+            }
+
             let from = Scalar::int(bits);
             let to = if op.has(Class::CMP) {
                 Scalar::BOOL
@@ -280,6 +284,60 @@ fn conversions_agree() {
         check(Op::Bitcast, a, b);
         check(Op::Bitcast, b, a);
     }
+}
+
+#[test]
+fn moves_of_lanes_agree() {
+    let types = [1, 4, 8, 16, 32, 64].map(Scalar::int);
+
+    for elem in types.into_iter().chain([Scalar::F32, Scalar::F64]) {
+        for lanes in [2, 3, 5, 8, 11, 16, 32, 64] {
+            move_lanes(elem, lanes);
+        }
+    }
+}
+
+/// Compares lookups by several kinds of indices, and the compression of lanes.
+fn move_lanes(elem: Scalar, lanes: u32) {
+    let ty = Ty::vector(elem, lanes);
+    let mut b = Builder::new("lanes");
+    let x = b.param(Param::ptr("x", Scalar::I64, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I64, Access::Write));
+
+    let i = b.group_id(0);
+    let n = b.int(Ty::I32, 64);
+    let from = b.binary(Op::Mul, i, n);
+    let v = operand(&mut b, x, from, ty);
+    let raw = b.load(ty.with(Scalar::I64), x, from);
+    let zero = b.bits(ty.with(Scalar::I64), 0);
+    let mask = b.binary(Op::Slt, raw, zero);
+
+    let mut out = vec![b.compress(v, mask), word::expand(&mut b, v, mask)];
+
+    for (count, index) in [(1, 32), (3, 8), (8, 8), (16, 32), (32, 8)] {
+        let raw = b.load(Ty::vector(Scalar::I64, count), x, from);
+        let most = b.int(b.ty(raw), lanes.into());
+        let at = b.binary(Op::URem, raw, most);
+        let at = b.resize(at, false, Scalar::int(index));
+        out.push(b.lookup(v, at));
+    }
+
+    let rows = b.int(Ty::I32, 7);
+    let mut to = b.binary(Op::Mul, from, rows);
+
+    for v in out {
+        let v = b.cast(Op::Bitcast, v, Scalar::int(elem.bits()));
+        let v = b.resize(v, false, Scalar::I64);
+        b.store(y, to, v);
+        to = b.binary(Op::Add, to, n);
+    }
+
+    let f = b.finish();
+    let bytes = [
+        jit::noise(8 * 64 * 4, u64::from(lanes)),
+        vec![0; 8 * 64 * 4 * 7],
+    ];
+    jit::compare(&f, [4, 1, 1], &bytes, &[]);
 }
 
 #[test]
