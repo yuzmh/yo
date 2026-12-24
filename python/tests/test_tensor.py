@@ -5,7 +5,7 @@ import pathlib
 import tempfile
 
 import numpy as np
-from util import DEVICES, IS_GPU, data, raises
+from util import DEVICES, data, raises
 
 import yo
 import yo.lang as yl
@@ -77,9 +77,7 @@ def test_operators_on_every_type():
         lambda a, b: a << 1,
         lambda a, b: a >> 2,
     ]
-    types = ["f2", "f4", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"]
-    if not IS_GPU:
-        types.append("f8")
+    types = ["f2", "f4", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f8"]
 
     for dev, dtype in itertools.product(DEVICES, types):
         x, y = numbers((9, 31), dtype, 1), numbers((9, 31), dtype, 2)

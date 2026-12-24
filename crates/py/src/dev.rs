@@ -48,13 +48,12 @@ impl<'py> FromPyObject<'_, 'py> for Dims {
 
 /// Opens a device.
 ///
-/// The names are "ref", an interpreter to test and debug kernels, "cpu", and
-/// "vulkan:0" and so on. The same name and level always give the same device.
+/// The names are "ref", an interpreter to test and debug kernels, and "cpu". The same name and level always give the same device.
 ///
 /// The level says how much work goes into fast code: "balanced" has everything that
 /// pays for most kernels, and LLVM runs O2. With "max" LLVM runs O3, which compiles for
-/// longer and makes only some kernels faster; a GPU knows no difference. "none" leaves
-/// out the optimizer of Yo, which helps to find out whether it breaks a kernel.
+/// longer and makes only some kernels faster. "none" leaves out the optimizer of Yo,
+/// which helps to find out whether it breaks a kernel.
 #[pyfunction]
 #[pyo3(signature = (name="ref", *, level="balanced"))]
 pub fn device(py: Python<'_>, name: &str, level: &str) -> PyResult<Device> {

@@ -4,13 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "yo"
-description = "Kernels in Python for CPUs and Vulkan devices"
+description = "Fast kernels in Python"
 readme = "README.md"
 version = "0.1.0"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["compiler", "kernel", "gpu", "vulkan", "simd"]
+keywords = ["compiler", "kernel", "jit", "llvm", "simd"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",

@@ -1,20 +1,11 @@
 //! Tensors against plain loops: elements, views, laziness and writes.
 
-use std::env;
-
 use yo::{Arg, At, DType, Device, Fun, Level, Num, Tensor, open};
 use yo_yl::{Access, Builder, Param, Scalar, Ty};
 
-/// Returns the devices, each with and without the optimizer. A wrong shader can end the
-/// desktop, so Vulkan takes part only with a driver in software.
+/// Returns the devices, each with and without the optimizer.
 fn devices() -> Vec<Device> {
-    let mut names = vec!["ref", "cpu"];
-    let driver = env::var("VK_DRIVER_FILES").unwrap_or_default();
-    if driver.contains("lvp_icd") {
-        names.push("vulkan:0");
-    }
-
-    (names.iter())
+    (["ref", "cpu"].iter())
         .flat_map(|name| [Level::None, Level::Balanced].map(|level| open(name, level).unwrap()))
         .collect()
 }

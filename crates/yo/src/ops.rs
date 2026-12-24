@@ -21,7 +21,7 @@ use std::ops;
 use yo_device::{Error, Result};
 
 use crate::{
-    DType, Device, Fun, Num, Tensor, dot, fuse,
+    DType, Device, Fun, Num, Tensor, dot,
     tensor::{At, Expr, count, dense},
 };
 
@@ -413,7 +413,7 @@ impl Tensor {
 
         // Groups cannot write elements that share a byte.
         if dtype.bits() < 8 {
-            let wide = self.cast(fuse::byte(self.device()))?;
+            let wide = self.cast(DType::U8)?;
             return wide.fold(fun, axes, keep, mean)?.cast(dtype);
         }
 
