@@ -355,7 +355,16 @@ impl Items {
 
     /// Reads `pattern if guards => result`.
     fn rule(&self, tokens: Vec<TokenTree>, span: Span) -> Result<Rule> {
-        let text = spell(&tokens);
+        let text = TokenStream::from_iter(tokens.iter().cloned()).to_string();
+        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        // Tokens forget which words stood at an operator.
+        for word in MODES.iter().chain(&FLAGS) {
+            for next in [' ', '(', '.'] {
+                text = text.replace(&format!(" {word}{next}"), &format!("{word}{next}"));
+            }
+        }
+
         let mut p = Parser::new(self, tokens, span);
 
         // The pattern gives names to values, and the rest uses them.
@@ -399,78 +408,6 @@ impl Items {
             to,
         })
     }
-}
-
-/// Writes tokens with spaces where people put them.
-fn spell(tokens: &[TokenTree]) -> String {
-    let mut out = String::new();
-
-    // Whether the next token follows without a space, and is an operand.
-    let (mut tight, mut operand) = (true, true);
-
-    // Whether a width is open, and whether an operator goes on.
-    let (mut width, mut joint) = (false, false);
-
-    for (k, t) in tokens.iter().enumerate() {
-        // The dot after an operator only serves families.
-        if operand && matches!(t, TokenTree::Punct(p) if p.as_char() == '.') {
-            tight = true;
-            continue;
-        }
-
-        let text = match t {
-            TokenTree::Group(g) => {
-                let inner: Vec<_> = g.stream().into_iter().collect();
-                format!("({})", spell(&inner))
-            }
-            _ => t.to_string(),
-        };
-
-        let word = is_word(&text);
-        let after = |c: &str| out.ends_with(c);
-
-        let joined = match t {
-            TokenTree::Punct(p) => matches!(p.as_char(), ',' | '.' | '@') || width && text == "|",
-            TokenTree::Group(_) => !operand,
-            _ => word && !after(" "),
-        };
-
-        if !tight && !joined {
-            out.push(' ');
-        }
-
-        out.push_str(&text);
-
-        let TokenTree::Punct(p) = t else {
-            // The words `if` and `let` stand before an operand like operators do.
-            let stop = text == "if" || text == "let";
-            (tight, joint) = (false, false);
-            operand = stop || word && operand;
-
-            continue;
-        };
-
-        let is_width = p.as_char() == '|' && (width || operand);
-        width = is_width && !width;
-
-        // Signs, the parts of an operator, and what has a word after it.
-        let next = tokens
-            .get(k + 1)
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let words = is_word(&next);
-        let sign = operand && !joint && text != "," && !is_width;
-
-        joint = p.spacing() == Spacing::Joint
-            && matches!(tokens.get(k + 1),
-            Some(TokenTree::Punct(n)) if INFIX.iter().any(|(i, ..)| **i == format!("{text}{next}"))
-                || text == "=" && n.as_char() == '>');
-
-        tight = sign || width || words || joint || text == ".";
-        operand = text != "." && (!is_width || width);
-    }
-
-    out
 }
 
 /// Returns whether a name belongs to the operator before it.

@@ -399,6 +399,7 @@ fn step(op: Op, flags: u8, from: Scalar, to: Scalar, args: &[Option<u64>]) -> Op
         Op::Shl => (fits(s(a) << b), ua << b < 1 << w, true),
         Op::LShr | Op::AShr => (true, true, a >> b << b == a),
         Op::UDiv => (true, true, a % b == 0),
+        Op::SDiv => (true, true, s(a) % s(b) == 0),
         _ => (true, true, true),
     };
 

@@ -42,6 +42,10 @@ rules! {
     // `y`, but a NaN if `x` is one.
     let known(x, y) = x !=same x ? x : y;
 
+    // Without NaNs, such tests go away.
+    x !=nnan x => 0;
+    0 ? x : y => y;
+
     // `v * 2^n` for an integer `n` of up to twice the exponent range. One factor could
     // not reach the least and greatest numbers.
     let power(n) = bitcast.f32(n +u 127 <<u 23);

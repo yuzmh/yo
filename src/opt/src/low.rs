@@ -8,7 +8,7 @@
 //! - Quotients and remainders by constants become products on GPUs, see [`div`].
 //! - Elements of less than a byte are read from, and combined into, larger ones.
 //!
-//! The first two are rules, see [`math`] and [`small`]. A matcher has those that a kind
+//! Most of it is rules, see [`math`], [`small`] and [`div`]. A matcher has those that a kind
 //! of device needs. Each operation of a result is lowered too, before it is appended.
 
 use std::{borrow::Cow, sync::OnceLock};
@@ -74,15 +74,25 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 /// Returns the rules for what a device lacks. Every kind of device has one matcher,
 /// which is compiled once.
 fn rules(caps: &Caps) -> &'static Matcher<Op> {
-    static KINDS: [OnceLock<Matcher<Op>>; 4] = [const { OnceLock::new() }; 4];
+    static KINDS: [OnceLock<Matcher<Op>>; 8] = [const { OnceLock::new() }; 8];
 
-    KINDS[usize::from(caps.f16) + 2 * usize::from(caps.native_math)].get_or_init(|| {
+    let is_gpu = caps.kind == Kind::Gpu;
+    let kind = [caps.f16, caps.native_math, is_gpu]
+        .iter()
+        .fold(0, |k, &has| 2 * k + usize::from(has));
+
+    KINDS[kind].get_or_init(|| {
         let native = if caps.native_math { math::NATIVE } else { &[] };
+        let div = if is_gpu { div::DIV } else { &[] };
 
         let is_f16 = |g: &Guard<Op>| matches!(*g, Guard::Is(_, ty::f16));
         let lacks = |r: &&Rule<Op>| !caps.f16 || !r.guards.iter().any(is_f16);
 
-        let all = native.iter().chain(math::MATH).chain(small::SMALL);
+        let all = native
+            .iter()
+            .chain(math::MATH)
+            .chain(small::SMALL)
+            .chain(div);
 
         Matcher::new::<View<'static>>(all.filter(lacks)).at_any_cost()
     })

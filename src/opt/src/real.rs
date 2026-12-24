@@ -104,6 +104,7 @@ rules! {
     fabs(x) == 0.0 => x == 0.0;
     fabs(x) < 0.0 => 0;
     x ==nnan x => 1;
+    x !=nnan x => 0;
 
     // Logic between comparisons.
     x != y && x == y => 0;
