@@ -1,0 +1,272 @@
+//! Compiled kernels, and the checks of a launch.
+
+use std::sync::Arc;
+
+use yo_ana::access;
+use yo_device::{Caps, Code, Device, Error, Kind, Result};
+use yo_opt::{Level, Report, optimize};
+use yo_yl::{Access, Blk, Func, Op, Param, ParamKind, Scalar, Space, verify};
+
+use crate::Array;
+
+/// An argument of a launch.
+#[derive(Clone, Copy)]
+pub enum Arg<'a> {
+    /// Memory for a pointer.
+    Array(&'a Array),
+    /// The bits of a number, widened with zeros.
+    Bits(u64),
+}
+
+/// The most pointers whose overlaps are told apart.
+const POINTERS: usize = 11;
+
+/// Returns a set of the pairs of arrays that overlap.
+///
+/// The arrays `i < j`, counted without the numbers, have the bit
+/// `j * (j - 1) / 2 + i`. If there are too many of them to count, all bits are set
+/// as soon as two overlap.
+pub fn overlaps<'a>(arrays: impl Iterator<Item = &'a Array> + Clone) -> u64 {
+    let mut out = 0;
+
+    for (j, b) in arrays.clone().enumerate() {
+        for (i, a) in arrays.clone().take(j).enumerate() {
+            if !a.overlaps(b) {
+                continue;
+            }
+            if j >= POINTERS {
+                return u64::MAX;
+            }
+
+            out |= 1 << (j * (j - 1) / 2 + i);
+        }
+    }
+
+    out
+}
+
+/// A kernel that was optimized and compiled for a device.
+pub struct Kernel {
+    /// Dropped before the device that made it.
+    code: Box<dyn Code>,
+    device: Arc<dyn Device>,
+
+    source: Func,
+    func: Func,
+    report: Report,
+    /// How the source uses each pointer.
+    access: Vec<Option<Access>>,
+}
+
+impl Kernel {
+    pub(crate) fn new(device: Arc<dyn Device>, source: &Func, level: Level) -> Result<Self> {
+        verify(source).map_err(|e| Error::new(format!("`{}` is invalid: {e}", source.name)))?;
+
+        let (func, report) = optimize(source, device.caps(), level)?;
+        supported(&func, device.caps())?;
+
+        Ok(Self {
+            code: device.compile(&func)?,
+            device,
+            access: access(source),
+            source: source.clone(),
+            func,
+            report,
+        })
+    }
+
+    /// Returns the kernel as it was given.
+    pub fn source(&self) -> &Func {
+        &self.source
+    }
+
+    /// Returns the kernel after optimization.
+    pub fn func(&self) -> &Func {
+        &self.func
+    }
+
+    /// Returns what the optimizer did.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// Returns the assembly, or what the device has in its place.
+    pub fn text(&self) -> String {
+        self.code.text()
+    }
+
+    /// Returns the size of the code in bytes.
+    pub fn bytes(&self) -> usize {
+        self.code.bytes()
+    }
+
+    /// Runs the kernel for every point of a grid.
+    ///
+    /// The arguments are checked against the parameters: their number and types, the
+    /// device, the alignment, ranges, and that memory overlaps only where the kernel
+    /// allows it. A grid without points does nothing else.
+    ///
+    /// # Contract
+    ///
+    /// The kernel touches elements only within the arrays, which it can ensure
+    /// with masked accesses.
+    pub fn launch(&self, grid: [u32; 3], args: &[Arg<'_>]) -> Result<()> {
+        let params = &self.source.params;
+        if args.len() != params.len() {
+            return Err(self.error(format_args!(
+                "takes {} arguments, not {}",
+                params.len(),
+                args.len()
+            )));
+        }
+        if grid.iter().any(|&n| n > i32::MAX as u32) {
+            return Err(self.error(format_args!("the grid {grid:?} is too large")));
+        }
+
+        let mut words = Vec::with_capacity(args.len());
+
+        for (param, arg) in params.iter().zip(args) {
+            words.push(self.word(param, arg)?);
+        }
+
+        self.check_overlap(args)?;
+
+        if grid.contains(&0) {
+            return Ok(());
+        }
+
+        self.device.launch(&*self.code, grid, &words)
+    }
+
+    /// Checks an argument, and returns the word that the device takes for it.
+    fn word(&self, param: &Param, arg: &Arg<'_>) -> Result<u64> {
+        let name = &param.name;
+
+        match (param.kind, arg) {
+            (ParamKind::Ptr { align, .. }, Arg::Array(array)) => {
+                if array.elem() != param.elem {
+                    return Err(self.error(format_args!(
+                        "`{name}` holds {}, not {}",
+                        param.elem,
+                        array.elem()
+                    )));
+                }
+                if !array.is_on(&self.device) {
+                    return Err(self.error(format_args!("`{name}` is on another device")));
+                }
+                if !array.addr().is_multiple_of(u64::from(align)) {
+                    return Err(
+                        self.error(format_args!("`{name}` is not aligned to {align} bytes"))
+                    );
+                }
+
+                Ok(array.addr())
+            }
+
+            (ParamKind::Scalar { range }, &Arg::Bits(bits)) => {
+                if bits & !param.elem.mask() != 0 {
+                    return Err(self.error(format_args!("`{name}` is wider than {}", param.elem)));
+                }
+
+                let shift = 64 - param.elem.bits();
+                let number = (bits as i64) << shift >> shift;
+                if let Some((min, max)) = range
+                    && !(min..=max).contains(&number)
+                {
+                    return Err(self.error(format_args!(
+                        "`{name}` is {number}, which is not in {min}..={max}"
+                    )));
+                }
+
+                Ok(bits)
+            }
+
+            (ParamKind::Ptr { .. }, _) => Err(self.error(format_args!("`{name}` takes an array"))),
+            _ => Err(self.error(format_args!("`{name}` takes a number"))),
+        }
+    }
+
+    /// Checks that arrays overlap only if the kernel expects it, or reads both.
+    fn check_overlap(&self, args: &[Arg<'_>]) -> Result<()> {
+        let unique = |k: usize| {
+            matches!(
+                self.source.params[k].kind,
+                ParamKind::Ptr { noalias: true, .. }
+            )
+        };
+        let reads = |k: usize| matches!(self.access[k], None | Some(Access::Read));
+
+        for (j, b) in args.iter().enumerate() {
+            let Arg::Array(b) = b else { continue };
+
+            for (i, a) in args[..j].iter().enumerate() {
+                let Arg::Array(a) = a else { continue };
+                let checked = (unique(i) || unique(j)) && !(reads(i) && reads(j));
+
+                if checked && a.overlaps(b) {
+                    let params = &self.source.params;
+                    return Err(self.error(format_args!(
+                        "`{}` and `{}` overlap, which the kernel excludes",
+                        params[i].name, params[j].name
+                    )));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    #[cold]
+    fn error(&self, text: std::fmt::Arguments<'_>) -> Error {
+        Error::new(format!("`{}`: {text}", self.source.name))
+    }
+}
+
+/// Checks that a device has the types, threads and memory that a kernel uses.
+fn supported(f: &Func, caps: &Caps) -> Result<()> {
+    let lacks = |what: &str| Err(Error::new(format!("{} has no {what}", caps.name)));
+    let mut types = vec![false; 256];
+    let mut shared = 0;
+    let mut sums = false;
+
+    for p in &f.params {
+        types[p.elem.code() as usize] = true;
+    }
+    f.walk(Blk::ENTRY, &mut |v| {
+        let inst = f.inst(v);
+        types[inst.ty.elem().code() as usize] = true;
+        sums |= inst.op == Op::Atomic && inst.monoid() == Op::FAdd && inst.ty.elem() == Scalar::F32;
+
+        if inst.op == Op::Alloc && inst.ty.elem().space() == Some(Space::Shared) {
+            shared += u64::from(inst.imm()) * u64::from(Scalar::from_code(inst.sub).bits()) / 8;
+        }
+    });
+
+    let used = |list: &[Scalar]| list.iter().any(|t| types[t.code() as usize]);
+    if !caps.f64 && used(&[Scalar::F64]) {
+        return lacks("f64");
+    }
+    if !caps.i64 && used(&[Scalar::I64]) {
+        return lacks("integers of 64 bits");
+    }
+    if !caps.small_ints && used(&[Scalar::I8, Scalar::I16, Scalar::F16, Scalar::BF16]) {
+        return lacks("elements of 8 and 16 bits");
+    }
+    if !caps.atomic_f32 && sums {
+        return lacks("atomic sums of f32");
+    }
+    if f.threads > caps.max_threads {
+        return Err(Error::new(format!(
+            "{} runs groups of at most {} threads, not {}",
+            caps.name, caps.max_threads, f.threads
+        )));
+    }
+    if caps.kind == Kind::Gpu && shared > u64::from(caps.shared_bytes) {
+        return Err(Error::new(format!(
+            "{} has {} bytes of shared memory, not {shared}",
+            caps.name, caps.shared_bytes
+        )));
+    }
+
+    Ok(())
+}
