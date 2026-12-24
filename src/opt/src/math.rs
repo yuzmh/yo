@@ -179,24 +179,26 @@ rules! {
         let v = (q & 1) !=u 0 ? cos : fma(sin * z, r, r),
         bitcast.f32(bits(v) ^ ((q & 2) <<u 30));
 
-    // The sine of `x + k * pi / 2`. Great angles are rare, but their reduction takes
+    // Great angles are rare, but their reduction takes
     // thrice as long as the whole function. So a vector only computes it if it has one,
     // which costs about 15 %.
-    let near_wave(x, k) = wave(near_r(x), near_q(x) +u k);
-    let any_wave(x, k) =
-        lazy(262_144.0 < fabs(x), wave(far_r(x), far_q(x) +u k), near_wave(x, k));
+    let sin_near(x) = wave(near_r(x), near_q(x));
+    let cos_near(x) = wave(near_r(x), near_q(x) +u 1);
+    let is_far(x) = 262_144.0 < fabs(x);
+    let sin_any(x) = lazy(is_far(x), wave(far_r(x), far_q(x)), sin_near(x));
 
     // The sums of the reduction turn -0 into +0.
     let keep_zero(x, y) = x == 0.0 ? x : y;
 
-    sin.afn.nsz(x) if x: f32 => near_wave(x, 0);
-    sin.afn(x) if x: f32 => keep_zero(x, near_wave(x, 0));
-    sin.nsz(x) if x: f32 => any_wave(x, 0);
-    sin(x) if x: f32 => keep_zero(x, any_wave(x, 0));
+    sin.afn.nsz(x) if x: f32 => sin_near(x);
+    sin.afn(x) if x: f32 => keep_zero(x, sin_near(x));
+    sin.nsz(x) if x: f32 => sin_any(x);
+    sin(x) if x: f32 => keep_zero(x, sin_any(x));
 
     // The cosine is the sine one quadrant later.
-    cos.afn(x) if x: f32 => near_wave(x, 1);
-    cos(x) if x: f32 => any_wave(x, 1);
+    cos.afn(x) if x: f32 => cos_near(x);
+    cos(x) if x: f32 =>
+        lazy(is_far(x), wave(far_r(x), far_q(x) +u 1), cos_near(x));
 
     // A polynomial for small numbers, and `1 - 2 / (e^2x + 1)` for others. Both have the
     // sign of `x` already or none, except for the small one of -0.

@@ -7,7 +7,7 @@
 //! Families replace tokens before anything is parsed, which lets a name stand for an
 //! operator, a modifier or a whole expression.
 
-use std::{collections::HashMap, iter::Peekable};
+use std::{collections::HashMap, fmt::Write as _, iter::Peekable};
 
 use proc_macro::{Delimiter, Group, Ident, Spacing, Span, TokenStream, TokenTree};
 
@@ -184,7 +184,13 @@ fn split(tokens: Vec<TokenTree>, at: char) -> Vec<Vec<TokenTree>> {
 fn replace(tokens: TokenStream, with: &HashMap<String, Vec<TokenTree>>) -> TokenStream {
     let each = tokens.into_iter().flat_map(|t| match t {
         TokenTree::Ident(ref name) => match with.get(&name.to_string()) {
-            Some(new) => new.clone(),
+            // Names of rules have the spaces of the source, also around what is replaced.
+            Some(new) => (new.iter().cloned())
+                .map(|mut n| {
+                    n.set_span(t.span());
+                    n
+                })
+                .collect(),
             None => vec![t],
         },
 
@@ -199,6 +205,32 @@ fn replace(tokens: TokenStream, with: &HashMap<String, Vec<TokenTree>>) -> Token
     });
 
     each.collect()
+}
+
+/// Writes tokens with a space wherever the source has some.
+fn spell(tokens: &[TokenTree]) -> String {
+    let at = |s: Span| (s.line(), s.column());
+
+    let mut out = String::new();
+    let mut end = None;
+
+    for t in tokens {
+        if end.is_some_and(|end| at(t.span().start()) > end) {
+            out.push(' ');
+        }
+
+        match t {
+            TokenTree::Group(g) => {
+                let inner: Vec<_> = g.stream().into_iter().collect();
+                write!(out, "({})", spell(&inner)).unwrap();
+            }
+            _ => out.push_str(&t.to_string()),
+        }
+
+        end = Some(at(t.span().end()));
+    }
+
+    out
 }
 
 /// The items of a catalog.
@@ -355,16 +387,7 @@ impl Items {
 
     /// Reads `pattern if guards => result`.
     fn rule(&self, tokens: Vec<TokenTree>, span: Span) -> Result<Rule> {
-        let text = TokenStream::from_iter(tokens.iter().cloned()).to_string();
-        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-
-        // Tokens forget which words stood at an operator.
-        for word in MODES.iter().chain(&FLAGS) {
-            for next in [' ', '(', '.'] {
-                text = text.replace(&format!(" {word}{next}"), &format!("{word}{next}"));
-            }
-        }
-
+        let text = spell(&tokens);
         let mut p = Parser::new(self, tokens, span);
 
         // The pattern gives names to values, and the rest uses them.
