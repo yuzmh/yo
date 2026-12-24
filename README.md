@@ -36,7 +36,7 @@ Yo needs Rust 1.95, LLVM 23 with its headers and `llvm-config`, and
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-pip install maturin numpy
+pip install "maturin[patchelf]" numpy
 maturin develop --release
 ```
 

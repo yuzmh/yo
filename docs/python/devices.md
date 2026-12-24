@@ -11,7 +11,7 @@ cpu = yo.device("cpu")
 
 | Name    | Runs kernels                                                                 |
 |---------|------------------------------------------------------------------------------|
-| `ref`   | in an interpreter, one group after another. It is slow, and it reports most mistakes: out-of-bounds accesses, undefined results and races that it can see |
+| `ref`   | in an interpreter, one group after another. It is slow, and it reports most mistakes: accesses out of bounds, undefined results and divisions by zero |
 | `cpu`   | on the processor, compiled by LLVM, with the groups spread over its cores     |
 
 An unknown name raises `yo.Error`, which lists the names that exist.

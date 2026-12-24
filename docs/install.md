@@ -25,7 +25,7 @@ extension into it:
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-pip install maturin numpy
+pip install "maturin[patchelf]" numpy
 maturin develop
 ```
 
