@@ -51,16 +51,6 @@ jobs:
       - run: pipx run --spec actionlint-py==1.7.12.25 actionlint
       - run: pipx run zizmor==1.33.1 --offline .github
 
-  docs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: echo "::add-matcher::.github/matcher.json"
-      - run: pipx run --spec mkdocs-material mkdocs build --strict
-
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -68,18 +58,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: echo "::add-matcher::.github/matcher.json"
       - uses: ./.github/actions/llvm
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
       # Rules are proved with it.
       - run: sudo apt-get install -y --no-install-recommends z3
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --workspace
+      - run: >
+          cargo +nightly test --locked --workspace
+          -Z build-std --target ${{ matrix.target }}
 
   release:
     name: release build

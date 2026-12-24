@@ -1,11 +1,12 @@
 # Yo
 
 [![CI](https://github.com/yuzmh/yo/actions/workflows/ci.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/ci.yml)
+[![Docs](https://github.com/yuzmh/yo/actions/workflows/docs.yml/badge.svg)](https://yuzmh.github.io/yo/)
 [![Wheels](https://github.com/yuzmh/yo/actions/workflows/wheels.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/wheels.yml)
 
-Fast kernels, written in Python. Yo traces a kernel once for each specialization,
-optimizes it with rewrite rules, and compiles it with LLVM. The compiler and the
-runtime are in Rust, and work without Python too.
+Fast kernels, written in Python. Yo compiles a Python function to vector code for your
+processor and runs it on all cores. It also has lazy tensors, which become kernels, and
+an interface for Rust.
 
 ```python
 import yothon as yo
@@ -40,7 +41,23 @@ newer on Linux, macOS and Windows, which need nothing else:
 pip install yothon-0.1.0-<platform>.whl
 ```
 
-[Install](docs/install.md) tells how to build Yo from its source, with Rust and LLVM 23.
+[Install](https://yuzmh.github.io/yo/install/) tells how to build Yo from its source, with Rust and LLVM 23.
+
+## Kernels
+
+| In a kernel                                     | What it does                                 |
+|-------------------------------------------------|----------------------------------------------|
+| `yl.ptr(yl.f32)`, `yl.const`, `yl.scalar(...)`   | parameters: arrays, constants, numbers       |
+| `yl.range(B)`, `yl.group_id()`                   | the elements of a tile, the number of a group |
+| `x[i]`, `yl.load`, `yl.store`                    | memory, with masks and checks of bounds      |
+| `.sum()`, `.max()`, `yl.scan`                    | reductions and scans                         |
+| `for`, `while`, `if`                             | control flow that depends on values          |
+| `yl.exp`, `yl.sin`, `yl.popcount`, ...           | functions of floats, integers and bits       |
+| `yl.u1` to `yl.i64`, `yl.f16`, `yl.f32`, `yl.f64` | types, also narrower than a byte             |
+
+`yo.device("cpu")` compiles for the processor, with `level="max"` for more work of the
+compiler. `yo.device("ref")` interprets a kernel and finds mistakes. `yo.tune` finds
+the fastest constants.
 
 ## Tensors
 
@@ -94,11 +111,10 @@ fn main() -> yo::Result<()> {
 }
 ```
 
-## More
+## Documentation
 
-- [Documentation](docs/index.md) of the language, the tensors, and the crates. `mkdocs
-  serve` shows it as a site.
-- [AGENTS.md](AGENTS.md) has the conventions, and the checks before a commit.
+[yuzmh.github.io/yo](https://yuzmh.github.io/yo/) has the guide and the reference for
+Python and Rust.
 
 ## License
 

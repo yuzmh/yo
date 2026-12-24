@@ -1,6 +1,7 @@
 site_name: Yo
 site_description: Fast kernels, written in Python
 docs_dir: docs
+site_url: https://yuzmh.github.io/yo/
 repo_url: https://github.com/yuzmh/yo
 repo_name: yuzmh/yo
 strict: true
