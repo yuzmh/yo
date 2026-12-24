@@ -1,8 +1,14 @@
 //! Functions, blocks and instructions.
+//!
+//! A [`Func`] owns all instructions in one array, and names them by their index.
+//! Blocks list the instructions that run, in order. Constants, parameters and the
+//! results of loops and conditions are in the array, but in no block.
+
+use std::slice;
 
 use rustc_hash::FxHashMap;
 
-use crate::{Class, Flags, Op, Scalar, Shape, Ty};
+use crate::{Class, Flags, Op, Scalar, Shape, Space, Ty};
 
 /// The name of a value, which is the index of the instruction that gives it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -33,36 +39,51 @@ impl Blk {
     }
 }
 
-/// Marks that the operands lie in the pool.
+/// The bit of [`Inst::len`] that says that the operands lie in the pool.
 const EXT: u8 = 0x80;
 
 /// One instruction in 20 bytes.
 ///
 /// Up to three operands stand in the instruction, longer lists in the pool of the
 /// function. Constants, blocks and other immediates take the place of operands.
+/// `benches/layout.rs` compares this with other layouts.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Inst {
     /// The operation.
     pub op: Op,
+
     /// What it may assume.
     pub flags: Flags,
+
     /// The number of operands, and whether they are in the pool.
     len: u8,
+
     /// A small immediate: a dimension, an index, a monoid or an element type.
     pub sub: u8,
+
     /// The type of the result.
     pub ty: Ty,
-    a: [u32; 3],
+
+    /// Operands from the first word on. What they leave free holds, by operation:
+    ///
+    /// - pooled operands: their place in the pool in word 0,
+    /// - `const`: the bits in words 0 and 1,
+    /// - `arg` and `result`: the block or instruction they belong to in word 0,
+    /// - loops and conditions: their blocks from word 1 on,
+    /// - others: an immediate in word 2.
+    words: [u32; 3],
 }
 
 impl Inst {
     /// Returns an instruction with up to three operands.
     pub fn new(op: Op, ty: Ty, args: &[Val]) -> Self {
-        let mut a = [0; 3];
-        for (slot, v) in a.iter_mut().zip(args) {
-            *slot = v.0;
+        assert!(args.len() <= 3, "longer lists go through `Func::make`");
+
+        let mut words = [0; 3];
+
+        for (word, v) in words.iter_mut().zip(args) {
+            *word = v.0;
         }
-        assert!(args.len() <= 3, "longer lists go through `Func::inst`");
 
         Self {
             op,
@@ -70,14 +91,14 @@ impl Inst {
             len: args.len() as u8,
             sub: 0,
             ty,
-            a,
+            words,
         }
     }
 
     /// Returns a constant.
     pub fn constant(ty: Ty, bits: u64) -> Self {
         let mut out = Self::new(Op::Const, ty, &[]);
-        out.a = [bits as u32, (bits >> 32) as u32, 0];
+        out.words = [bits as u32, (bits >> 32) as u32, 0];
 
         out
     }
@@ -97,28 +118,26 @@ impl Inst {
     /// Returns this instruction with another immediate. It has at most two operands.
     pub fn with_imm(mut self, imm: u32) -> Self {
         assert!(self.len <= 2, "the third operand is in the way");
-        self.a[2] = imm;
+
+        self.words[2] = imm;
         self
     }
 
     /// Returns the immediate.
     pub fn imm(&self) -> u32 {
-        self.a[2]
+        self.words[2]
     }
 
     /// Returns the bits, if this is a constant.
     pub fn bits(&self) -> Option<u64> {
-        (self.op == Op::Const).then(|| u64::from(self.a[0]) | u64::from(self.a[1]) << 32)
+        let [low, high, _] = self.words;
+
+        (self.op == Op::Const).then(|| u64::from(low) | u64::from(high) << 32)
     }
 
     /// Returns the operation in the small immediate of a reduction or an atomic.
     pub fn monoid(&self) -> Op {
         Op::from_code(self.sub)
-    }
-
-    /// Returns the number of operands.
-    pub fn arg_count(&self) -> usize {
-        (self.len & !EXT) as usize
     }
 
     /// Returns whether the operands lie in the pool.
@@ -129,24 +148,28 @@ impl Inst {
     /// Returns the body of a loop.
     pub fn body(&self) -> Blk {
         debug_assert!(matches!(self.op, Op::Loop | Op::Repeat));
-        Blk(self.a[1])
+
+        Blk(self.words[1])
     }
 
     /// Returns both blocks of a condition.
     pub fn arms(&self) -> [Blk; 2] {
         debug_assert!(self.op == Op::If);
-        [Blk(self.a[1]), Blk(self.a[2])]
+
+        [Blk(self.words[1]), Blk(self.words[2])]
     }
 
     /// Returns the blocks that the instruction owns.
     pub fn blocks(&self) -> impl Iterator<Item = Blk> + use<> {
-        let (n, at) = match self.op {
-            Op::Loop | Op::Repeat => (1, [self.a[1], 0]),
-            Op::If => (2, [self.a[1], self.a[2]]),
-            _ => (0, [0, 0]),
+        let count = match self.op {
+            Op::Loop | Op::Repeat => 1,
+            Op::If => 2,
+            _ => 0,
         };
 
-        at.into_iter().take(n).map(Blk)
+        let [_, first, second] = self.words;
+
+        [first, second].into_iter().take(count).map(Blk)
     }
 }
 
@@ -155,7 +178,10 @@ impl Inst {
 pub struct Block {
     /// The first parameter. The others follow it.
     first: u32,
+
+    /// The number of parameters.
     count: u32,
+
     /// The instructions in order. `yield` ends every block but the first.
     pub insts: Vec<Val>,
 }
@@ -185,12 +211,15 @@ pub enum ParamKind {
     Ptr {
         /// How the kernel uses the memory.
         access: Access,
+
         /// No other pointer leads to memory that this one leads to, unless both
         /// are only read.
         noalias: bool,
+
         /// The alignment in bytes.
         align: u32,
     },
+
     /// A number.
     Scalar {
         /// The least and the greatest value of an integer, if the launch checks it.
@@ -203,8 +232,10 @@ pub enum ParamKind {
 pub struct Param {
     /// The name.
     pub name: String,
+
     /// The type of the number, or of the elements.
     pub elem: Scalar,
+
     /// What the value is.
     pub kind: ParamKind,
 }
@@ -212,14 +243,16 @@ pub struct Param {
 impl Param {
     /// Returns a pointer that may alias and is aligned to its elements.
     pub fn ptr(name: &str, elem: Scalar, access: Access) -> Self {
+        let kind = ParamKind::Ptr {
+            access,
+            noalias: false,
+            align: (elem.bits() / 8).next_power_of_two(),
+        };
+
         Self {
             name: name.into(),
             elem,
-            kind: ParamKind::Ptr {
-                access,
-                noalias: false,
-                align: (elem.bits() / 8).next_power_of_two(),
-            },
+            kind,
         }
     }
 
@@ -234,18 +267,13 @@ impl Param {
 
     /// Returns a number between two values, both possible.
     pub fn ranged(name: &str, elem: Scalar, min: i64, max: i64) -> Self {
+        let range = Some((min, max));
+
         Self {
             name: name.into(),
             elem,
-            kind: ParamKind::Scalar {
-                range: Some((min, max)),
-            },
+            kind: ParamKind::Scalar { range },
         }
-    }
-
-    /// Returns whether this is a pointer.
-    pub fn is_ptr(&self) -> bool {
-        matches!(self.kind, ParamKind::Ptr { .. })
     }
 }
 
@@ -254,23 +282,34 @@ impl Param {
 pub struct Func {
     /// The name.
     pub name: String,
+
     /// The parameters.
     pub params: Vec<Param>,
+
     /// The number of threads in a group. Only [`Op::LocalId`] tells them apart.
     pub threads: u32,
+
     /// The subgroup size that the code relies on, or 0.
     pub subgroup: u32,
+
     insts: Vec<Inst>,
+
+    /// The operand lists that are too long for an instruction.
     pool: Vec<u32>,
+
     blocks: Vec<Block>,
+
+    /// The shapes of tiles. The first is empty and stands for no tile.
     shapes: Vec<Shape>,
+
+    /// The constants that exist, by type and bits.
     consts: FxHashMap<(Ty, u64), Val>,
 }
 
 impl Func {
-    /// Returns a kernel with an empty block. Its parameters are the first values.
-    pub fn new(name: &str, params: Vec<Param>) -> Self {
-        let mut out = Self {
+    /// Returns a kernel with an empty block.
+    pub(crate) fn new(name: &str) -> Self {
+        Self {
             name: name.into(),
             params: Vec::new(),
             threads: 1,
@@ -280,37 +319,37 @@ impl Func {
             blocks: vec![Block::default()],
             shapes: vec![Shape::default()],
             consts: FxHashMap::default(),
-        };
-        for param in params {
-            out.add_param(param);
         }
-
-        out
     }
 
     /// Returns a kernel with the same signature and shapes, but no instructions.
     pub fn like(&self) -> Self {
-        let mut out = Self::new(&self.name, self.params.clone());
+        let mut out = Self::new(&self.name);
         out.threads = self.threads;
         out.subgroup = self.subgroup;
         out.shapes.clone_from(&self.shapes);
         out.insts.reserve(self.insts.len());
 
+        for param in &self.params {
+            out.add_param(param.clone());
+        }
+
         out
     }
 
     /// Adds a parameter. No other value may exist yet.
-    pub fn add_param(&mut self, param: Param) -> Val {
+    pub(crate) fn add_param(&mut self, param: Param) -> Val {
         assert_eq!(self.insts.len(), self.params.len(), "parameters come first");
-        let elem = if param.is_ptr() {
-            Scalar::ptr(crate::Space::Global)
-        } else {
-            param.elem
+
+        let elem = match param.kind {
+            ParamKind::Ptr { .. } => Scalar::ptr(Space::Global),
+            ParamKind::Scalar { .. } => param.elem,
         };
-        let inst = Inst::new(Op::Param, Ty::scalar(elem), &[]).with_imm(self.params.len() as u32);
+
+        let at = self.params.len() as u32;
         self.params.push(param);
 
-        self.detached(inst)
+        self.draft(Inst::new(Op::Param, Ty::scalar(elem), &[]).with_imm(at))
     }
 
     /// Returns the number of values.
@@ -338,81 +377,69 @@ impl Func {
     /// Returns the type of a value.
     #[inline]
     pub fn ty(&self, v: Val) -> Ty {
-        self.insts[v.idx()].ty
+        self.inst(v).ty
     }
 
     /// Returns the bits of a constant.
     #[inline]
     pub fn bits(&self, v: Val) -> Option<u64> {
-        self.insts[v.idx()].bits()
+        self.inst(v).bits()
     }
 
     /// Returns the operands of a value.
     #[inline]
     pub fn args(&self, v: Val) -> &[Val] {
-        self.inst_args(&self.insts[v.idx()])
+        self.inst_args(self.inst(v))
     }
 
     /// Returns the operands of an instruction of this function.
     #[inline]
     pub fn inst_args<'a>(&'a self, inst: &'a Inst) -> &'a [Val] {
-        let len = inst.arg_count();
-        let raw = if inst.is_ext() {
-            &self.pool[inst.a[0] as usize..][..len]
+        let len = (inst.len & !EXT) as usize;
+
+        let words = if inst.is_ext() {
+            &self.pool[inst.words[0] as usize..][..len]
         } else {
-            &inst.a[..len]
+            &inst.words[..len]
         };
 
         // SAFETY: `Val` is a transparent wrapper of `u32`.
-        unsafe { std::slice::from_raw_parts(raw.as_ptr().cast(), len) }
-    }
-
-    /// Replaces an operand.
-    pub fn set_arg(&mut self, v: Val, k: usize, new: Val) {
-        let inst = &mut self.insts[v.idx()];
-        assert!(k < inst.arg_count(), "no such operand");
-        if inst.is_ext() {
-            self.pool[inst.a[0] as usize + k] = new.0;
-        } else {
-            inst.a[k] = new.0;
-        }
+        unsafe { slice::from_raw_parts(words.as_ptr().cast(), len) }
     }
 
     /// Returns an instruction with any number of operands.
     pub fn make(&mut self, op: Op, ty: Ty, args: &[Val]) -> Inst {
+        // Loops need the words of the instruction for their block.
         if args.len() <= 3 && !matches!(op, Op::Loop | Op::Repeat) {
             return Inst::new(op, ty, args);
         }
+
         assert!(args.len() < EXT as usize, "too many operands");
 
-        let mut out = Inst::new(op, ty, &[]);
-        out.len = args.len() as u8 | EXT;
-        out.a[0] = self.pool.len() as u32;
+        let mut inst = Inst::new(op, ty, &[]);
+        inst.len = args.len() as u8 | EXT;
+        inst.words[0] = self.pool.len() as u32;
+
         self.pool.extend(args.iter().map(|v| v.0));
 
-        out
-    }
-
-    /// Adds a value that belongs to no block.
-    fn detached(&mut self, inst: Inst) -> Val {
-        let v = Val(self.insts.len() as u32);
-        self.insts.push(inst);
-
-        v
+        inst
     }
 
     /// Appends an instruction to a block.
     pub fn push(&mut self, block: Blk, inst: Inst) -> Val {
-        let v = self.detached(inst);
-        self.blocks[block.idx()].insts.push(v);
+        let v = self.draft(inst);
+        self.place(block, v);
 
         v
     }
 
-    /// Adds a value that belongs to no block yet. [`place`](Self::place) puts it
-    /// into one, or [`undo`](Self::undo) removes it.
+    /// Adds a value that belongs to no block. [`place`](Self::place) puts it into
+    /// one.
     pub fn draft(&mut self, inst: Inst) -> Val {
-        self.detached(inst)
+        let v = Val(self.insts.len() as u32);
+        self.insts.push(inst);
+
+        v
     }
 
     /// Appends a value from [`draft`](Self::draft) to a block.
@@ -420,20 +447,16 @@ impl Func {
         self.blocks[block.idx()].insts.push(v);
     }
 
-    /// Removes a value from [`draft`](Self::draft), if no other was added since.
-    pub fn undo(&mut self, v: Val) {
-        if v.idx() + 1 == self.insts.len() {
-            self.insts.pop();
-        }
-    }
-
     /// Returns the constant with the given bits in every element.
     pub fn constant(&mut self, ty: Ty, bits: u64) -> Val {
         let bits = bits & ty.elem().mask();
+
+        // Most constants exist already, and for them this is faster than `entry`.
         if let Some(&v) = self.consts.get(&(ty, bits)) {
             return v;
         }
-        let v = self.detached(Inst::constant(ty, bits));
+
+        let v = self.draft(Inst::constant(ty, bits));
         self.consts.insert((ty, bits), v);
 
         v
@@ -442,17 +465,19 @@ impl Func {
     /// Adds a block with parameters of the given types.
     pub fn add_block(&mut self, params: &[Ty]) -> Blk {
         let blk = Blk(self.blocks.len() as u32);
-        let first = self.insts.len() as u32;
-        for (k, &ty) in params.iter().enumerate() {
-            let mut inst = Inst::new(Op::Arg, ty, &[]).with_sub(k as u8);
-            inst.a[0] = blk.0;
-            self.detached(inst);
-        }
+
         self.blocks.push(Block {
-            first,
+            first: self.insts.len() as u32,
             count: params.len() as u32,
             insts: Vec::new(),
         });
+
+        for (k, &ty) in params.iter().enumerate() {
+            let mut inst = Inst::new(Op::Arg, ty, &[]).with_sub(k as u8);
+            inst.words[0] = blk.0;
+
+            self.draft(inst);
+        }
 
         blk
     }
@@ -469,40 +494,49 @@ impl Func {
     ) -> Val {
         let mut inst = self.make(op, Ty::VOID, args);
         inst.sub = results.len() as u8;
-        for (slot, b) in inst.a[1..].iter_mut().zip(blocks) {
-            *slot = b.0;
+
+        for (word, b) in inst.words[1..].iter_mut().zip(blocks) {
+            *word = b.0;
         }
+
         let v = self.push(at, inst);
+
+        // The results follow their owner, so that it need not name them.
         for (k, &ty) in results.iter().enumerate() {
             let mut inst = Inst::new(Op::Result, ty, &[]).with_sub(k as u8);
-            inst.a[0] = v.0;
-            self.detached(inst);
+            inst.words[0] = v.0;
+
+            self.draft(inst);
         }
 
         v
     }
 
-    /// Returns the results of a loop or condition.
+    /// Returns the results of a loop or condition. Others have none.
     pub fn results(&self, v: Val) -> impl ExactSizeIterator<Item = Val> + use<> {
-        let n = if self.inst(v).op.has(Class::FLOW) {
-            u32::from(self.inst(v).sub)
+        let inst = self.inst(v);
+
+        let count = if inst.op.has(Class::FLOW) {
+            u32::from(inst.sub)
         } else {
             0
         };
 
-        (v.0 + 1..v.0 + 1 + n).map(Val)
+        (v.0 + 1..v.0 + 1 + count).map(Val)
     }
 
     /// Returns the instruction that gives a result.
     pub fn owner(&self, result: Val) -> Val {
         debug_assert!(self.inst(result).op == Op::Result);
-        Val(self.inst(result).a[0])
+
+        Val(self.inst(result).words[0])
     }
 
     /// Returns the block that a parameter belongs to.
     pub fn arg_block(&self, arg: Val) -> Blk {
         debug_assert!(self.inst(arg).op == Op::Arg);
-        Blk(self.inst(arg).a[0])
+
+        Blk(self.inst(arg).words[0])
     }
 
     /// Returns a block.
@@ -522,18 +556,21 @@ impl Func {
 
     /// Returns the instruction that ends a block, if that is `yield`.
     pub fn terminator(&self, b: Blk) -> Option<Val> {
-        let last = *self.blocks[b.idx()].insts.last()?;
+        let last = *self.block(b).insts.last()?;
+
         (self.inst(last).op == Op::Yield).then_some(last)
     }
 
     /// Returns the index of a shape, for [`Ty::tile`].
-    pub fn add_shape(&mut self, shape: Shape) -> u16 {
-        let at = self.shapes.iter().position(|s| *s == shape);
+    pub(crate) fn add_shape(&mut self, shape: Shape) -> u16 {
+        let old = self.shapes.iter().position(|s| *s == shape);
 
-        at.unwrap_or_else(|| {
+        let at = old.unwrap_or_else(|| {
             self.shapes.push(shape);
             self.shapes.len() - 1
-        }) as u16
+        });
+
+        at as u16
     }
 
     /// Returns the shape of a tile. Other types have the empty shape.
@@ -555,20 +592,10 @@ impl Func {
     pub fn walk(&self, b: Blk, f: &mut impl FnMut(Val)) {
         for &v in &self.block(b).insts {
             f(v);
+
             for inner in self.inst(v).blocks() {
                 self.walk(inner, f);
             }
         }
-    }
-
-    /// Returns the bytes that the function occupies.
-    pub fn bytes(&self) -> usize {
-        size_of_val(&self.insts[..])
-            + size_of_val(&self.pool[..])
-            + self
-                .blocks
-                .iter()
-                .map(|b| size_of::<Block>() + size_of_val(&b.insts[..]))
-                .sum::<usize>()
     }
 }

@@ -39,9 +39,11 @@ macro_rules! rules {
 #[macro_export]
 macro_rules! pattern {
     ([$($done:expr,)*]) => { &[$($done,)*] };
+
     ([$($done:expr,)*] bits($v:ident) $(, $($rest:tt)*)?) => {
         $crate::pattern!([$($done,)* $crate::Pat::Bits(stringify!($v)),] $($($rest)*)?)
     };
+
     ([$($done:expr,)*]
         $op:ident $(.$flag:ident)* $(@ $ty:ident)? ($($args:tt)*) $(, $($rest:tt)*)?
     ) => {
@@ -52,15 +54,19 @@ macro_rules! pattern {
             args: $crate::pattern!([] $($args)*),
         },] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] # $c:ident $(, $($rest:tt)*)?) => {
         $crate::pattern!([$($done,)* $crate::Pat::Const(stringify!($c)),] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] $v:ident $(, $($rest:tt)*)?) => {
         $crate::pattern!([$($done,)* $crate::Pat::Var(stringify!($v)),] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] - $lit:literal $(, $($rest:tt)*)?) => {
         $crate::pattern!([$($done,)* $crate::Pat::Lit($crate::lit!(- $lit)),] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] $lit:literal $(, $($rest:tt)*)?) => {
         $crate::pattern!([$($done,)* $crate::Pat::Lit($crate::lit!($lit)),] $($($rest)*)?)
     };
@@ -71,26 +77,31 @@ macro_rules! pattern {
 #[macro_export]
 macro_rules! guard {
     ([$($done:expr,)*]) => { &[$($done,)*] };
+
     ([$($done:expr,)*] bits($a:ident) < bits($b:ident) $(, $($rest:tt)*)?) => {
         $crate::guard!([$($done,)*
             $crate::Guard::Width(stringify!($a), $crate::Rel::Lt, stringify!($b)),
         ] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] bits($a:ident) <= bits($b:ident) $(, $($rest:tt)*)?) => {
         $crate::guard!([$($done,)*
             $crate::Guard::Width(stringify!($a), $crate::Rel::Le, stringify!($b)),
         ] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] bits($a:ident) == bits($b:ident) $(, $($rest:tt)*)?) => {
         $crate::guard!([$($done,)*
             $crate::Guard::Width(stringify!($a), $crate::Rel::Eq, stringify!($b)),
         ] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] bits($a:ident) == $n:literal $(, $($rest:tt)*)?) => {
         $crate::guard!([$($done,)*
             $crate::Guard::Fixed(stringify!($a), $crate::Rel::Eq, $n),
         ] $($($rest)*)?)
     };
+
     ([$($done:expr,)*] $op:ident ($($args:tt)*) $(, $($rest:tt)*)?) => {
         $crate::guard!([$($done,)*
             $crate::Guard::Holds($crate::pattern!([] $op($($args)*))[0]),
@@ -98,12 +109,14 @@ macro_rules! guard {
     };
 }
 
+/// Turns an optional name into an option.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! option {
     () => {
         None
     };
+
     ($v:ident) => {
         Some(stringify!($v))
     };
