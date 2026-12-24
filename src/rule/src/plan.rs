@@ -26,6 +26,9 @@ pub enum Type {
 
     /// That of truth values.
     Truth,
+
+    /// The one that the host knows by this number.
+    Is(u8),
 }
 
 /// One operation of a [`Plan`].
@@ -104,7 +107,7 @@ impl<O: Copy> Plan<O> {
 
                 out[k] = match sort(k) {
                     Sort::Truth => Some(Type::Truth),
-                    Sort::Cast => out[k],
+                    Sort::Cast => steps[k].ty.or(out[k]),
                     Sort::Same | Sort::Choice => args[k].or(out[k]),
                 };
             }

@@ -82,6 +82,10 @@ impl Host for Count<'_> {
         self.view.is_lit(v, lit)
     }
 
+    fn ty(&self, v: Val) -> u8 {
+        self.view.ty(v)
+    }
+
     fn bits(&self, v: Val) -> u32 {
         tick(&self.small);
         self.view.bits(v)

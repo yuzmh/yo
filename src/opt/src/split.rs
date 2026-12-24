@@ -5,6 +5,7 @@ use yo_yl::{Blk, Class, Func, Op, Scalar, Shape, Ty, Val};
 
 use crate::{
     lazy::Lazy,
+    near::near,
     tile::{touches_memory, unsupported},
 };
 
@@ -36,6 +37,10 @@ pub(crate) struct Plan {
 
     /// Lanes of a vector.
     pub(crate) lanes: u32,
+
+    /// The bits of the number of an element that belong to the copy, for tiles whose
+    /// threads have neighbors. See [`near`].
+    masks: Vec<(u32, u32)>,
 
     /// Numbers of elements whose tiles need a value for each part, since a loop or
     /// condition carries them.
@@ -69,6 +74,7 @@ impl Plan {
             threads: 1,
             subgroup: 0,
             lanes: 1,
+            masks: Vec::new(),
             carried: Vec::new(),
         };
 
@@ -196,6 +202,11 @@ impl Plan {
         let fits = 1 << largest.ilog2();
         let threads = most.min(fits).min(caps.max_threads);
         self.threads = threads.max(self.subgroup);
+
+        if let Some(near) = near(f, caps, self.threads, self.subgroup != 0) {
+            self.threads = near.threads;
+            self.masks = near.masks;
+        }
     }
 
     /// Returns how threads reduce the dimensions `axes` of a tile without memory, if
@@ -234,6 +245,12 @@ impl Plan {
         }
 
         out
+    }
+
+    /// Returns the bits of the copy in the numbers of `n` elements, if the threads have
+    /// neighbors.
+    pub(crate) fn mask(&self, n: u32) -> Option<u32> {
+        self.masks.iter().find(|m| m.0 == n).map(|m| m.1)
     }
 
     /// Returns whether two shapes have the same parts.

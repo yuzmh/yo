@@ -1,5 +1,7 @@
 //! Rules as data.
 
+use crate::Type;
+
 /// A constant in a rule.
 #[derive(Clone, Copy, Debug)]
 pub enum Lit {
@@ -49,6 +51,9 @@ pub struct Step<O: 'static> {
     /// The flags that it gets in a result if all operations of the pattern that can
     /// have them do.
     pub keep: u8,
+
+    /// The type that a conversion gives, if it names one.
+    pub ty: Option<Type>,
 
     /// The operands, of which there are up to three.
     pub args: &'static [Src],
@@ -119,6 +124,9 @@ pub enum Guard<O: 'static> {
 
     /// Two widths or numbers are so related.
     Width(Src, Rel, Src),
+
+    /// The variable with this number has the type that the host knows by this one.
+    Is(u8, u8),
 }
 
 /// A rewrite rule.

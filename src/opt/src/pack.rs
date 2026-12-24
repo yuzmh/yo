@@ -298,7 +298,7 @@ fn word_index(c: &mut Copier<'_>, index: Val, bits: u32, to: Ty) -> Val {
     let first = c.first(index);
     let ty = c.b.ty(first);
     let log = c.b.int(ty, i64::from((WORD / bits).ilog2()));
-    let start = c.b.binary(Op::LShr, first, log);
+    let start = c.b.binary(Op::AShr, first, log);
 
     let to = to.with(ty.elem());
     let start = c.b.splat(start, to);

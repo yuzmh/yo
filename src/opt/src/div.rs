@@ -11,9 +11,42 @@
 //! use it get the division itself.
 
 use yo_ana::{Fact, Facts, uses};
+use yo_rule::rules;
 use yo_yl::{Builder, Flags, Func, Op, Scalar, Ty, Val};
 
 use crate::copy::{Copier, rebuild};
+
+rules! {
+    use crate::lang;
+    /// Divisions by constants that need no reciprocal.
+    pub static DIV;
+
+    let pow2(c) = popcnt(c) == 1;
+
+    // The number with `c * inverse(c) = 1` modulo the word, for an odd `c`. The first
+    // guess has 3 correct bits, and each step doubles them.
+    let step(c, i) = i * (2 - c * i);
+    let inverse(c) = step(c, step(c, step(c, step(c, step(c, c)))));
+
+    for s in [u, s] {
+        x /s.exact C if C != 0 => (x >>s.exact ctz(C)) * inverse(C >>s ctz(C));
+    }
+
+    x / C if pow2(C) => x >> ctz(C);
+    x % C if pow2(C) => x & C - 1;
+
+    // Negative numbers first get `C - 1`, for a rounding toward zero.
+    let biased(x, c) = x + (x >>s |x| - 1 >> |x| - ctz(c));
+
+    x /s 1 => x;
+    x /s -1 => -x;
+    x /s C if pow2(C), 1 <s C => biased(x, C) >>s ctz(C);
+    x /s C if pow2(-C), C <s -1 => -(biased(x, C) >>s ctz(C));
+    x %s 1 => 0;
+    x %s -1 => 0;
+    x %s C if pow2(C), 1 <s C => x - (biased(x, C) & -C);
+    x %s C if pow2(-C), C <s -1 => x - (biased(x, C) & C);
+}
 
 /// The width that GPUs compute with. Smaller numbers are widened, which makes the upper
 /// half of one product enough.
@@ -48,18 +81,15 @@ pub(crate) fn expand(f: &Func) -> Func {
         let args = c.src.args(v);
         let fact = facts.get(args[0]);
         let d = c.src.bits(args[1])?;
-        let exact = inst.flags.has(Flags::EXACT);
 
         let x = c.get(args[0]);
         let b = &mut c.b;
         let signed = sext(inst.ty, d);
 
         Some(match inst.op {
-            Op::UDiv if exact => exact_quotient(b, Op::LShr, x, d),
             Op::UDiv => quotient(b, x, d, fact.max),
             Op::URem => remainder(b, x, d, fact.max),
 
-            Op::SDiv if exact => exact_quotient(b, Op::AShr, x, signed as u64),
             Op::SDiv => signed_quotient(b, x, signed, magnitude(fact)),
             _ => signed_remainder(b, x, signed.unsigned_abs(), magnitude(fact)),
         })
@@ -120,30 +150,11 @@ fn reciprocal(bits: u32, d: u64, max: u64) -> Option<(u64, u32)> {
     None
 }
 
-/// Returns the quotient that leaves no remainder. `shift` keeps the sign, or does not.
-fn exact_quotient(b: &mut Builder, shift: Op, x: Val, d: u64) -> Val {
-    let zeros = d.trailing_zeros();
-    let odd = if shift == Op::AShr {
-        (d as i64 >> zeros) as u64
-    } else {
-        d >> zeros
-    };
-
-    let by = b.bits(b.ty(x), zeros.into());
-    let x = b.elem(shift, &[x, by], Flags::EXACT);
-
-    with(b, Op::Mul, x, inverse(odd))
-}
-
 /// Returns `x / d` without sign, for `x` up to `max`.
 fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     let elem = b.ty(x).elem();
     let bits = elem.bits();
     let zeros = d.trailing_zeros();
-
-    if d.is_power_of_two() {
-        return with(b, Op::LShr, x, zeros.into());
-    }
 
     if bits < WORD.bits() {
         let x = b.cast(Op::Zext, x, WORD);
@@ -182,10 +193,6 @@ fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
 fn remainder(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     let elem = b.ty(x).elem();
 
-    if d.is_power_of_two() {
-        return with(b, Op::And, x, d - 1);
-    }
-
     if elem.bits() < WORD.bits() {
         let x = b.cast(Op::Zext, x, WORD);
         let r = remainder(b, x, d, max);
@@ -199,39 +206,11 @@ fn remainder(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     b.binary(Op::Sub, x, product)
 }
 
-/// Adds `d - 1` to negative numbers, for a power of two `d` greater than 1. Rounding the
-/// sum down rounds `x` toward zero.
-fn biased(b: &mut Builder, x: Val, d: u64) -> Val {
-    let bits = b.ty(x).elem().bits();
-
-    let sign = with(b, Op::AShr, x, u64::from(bits) - 1);
-    let bias = with(b, Op::LShr, sign, u64::from(bits - d.trailing_zeros()));
-
-    b.binary(Op::Add, x, bias)
-}
-
 /// Returns `x / d` with signs, rounded toward zero, for magnitudes of `x` up to `max`.
 fn signed_quotient(b: &mut Builder, x: Val, d: i64, max: u64) -> Val {
     let elem = b.ty(x).elem();
     let bits = elem.bits();
     let size = d.unsigned_abs();
-
-    if size.is_power_of_two() {
-        let mut q = x;
-
-        if size > 1 {
-            let sum = biased(b, x, size);
-            q = with(b, Op::AShr, sum, size.trailing_zeros().into());
-        }
-
-        if d > 0 {
-            return q;
-        }
-
-        let zero = b.bits(b.ty(x), 0);
-
-        return b.binary(Op::Sub, zero, q);
-    }
 
     if bits < WORD.bits() {
         let x = b.cast(Op::Sext, x, WORD);
@@ -264,17 +243,6 @@ fn signed_quotient(b: &mut Builder, x: Val, d: i64, max: u64) -> Val {
 /// sign of the divisor has no influence.
 fn signed_remainder(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     let elem = b.ty(x).elem();
-
-    if d == 1 {
-        return b.bits(b.ty(x), 0);
-    }
-
-    if d.is_power_of_two() {
-        let sum = biased(b, x, d);
-        let multiple = with(b, Op::And, sum, d.wrapping_neg());
-
-        return b.binary(Op::Sub, x, multiple);
-    }
 
     if elem.bits() < WORD.bits() {
         let x = b.cast(Op::Sext, x, WORD);

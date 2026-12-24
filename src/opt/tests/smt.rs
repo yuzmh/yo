@@ -14,7 +14,7 @@ use std::{
 };
 
 use check::{Typed, Types, is_real};
-use yo_opt::{CATALOGS, lang::literal};
+use yo_opt::{CATALOGS, DIVISIONS, lang::literal};
 use yo_rule::{Kind, Plan, Src};
 use yo_yl::{Class, Flags, Op, Scalar};
 
@@ -240,7 +240,11 @@ impl Script {
         }
 
         if op.has(Class::INT) && flags.has(Flags::EXACT) {
-            let back = if op == Op::UDiv { "bvmul" } else { "bvshl" };
+            let back = if matches!(op, Op::UDiv | Op::SDiv) {
+                "bvmul"
+            } else {
+                "bvshl"
+            };
             needs.push(same(format!("({back} {v} {b})"), a.clone()));
         }
 
@@ -343,7 +347,8 @@ fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
     writeln!(script.text, "(set-option :timeout {ms})").unwrap();
 
     let mut asked = Vec::new();
-    let rules = (CATALOGS.iter()).flat_map(|(name, rules)| rules.iter().map(move |r| (name, r)));
+    let rules = (CATALOGS.iter().chain([&DIVISIONS]))
+        .flat_map(|(name, rules)| rules.iter().map(move |r| (name, r)));
     for (catalog, rule) in rules.skip(part).step_by(parts) {
         let types = Types::new(rule);
         if is_real(&types) {

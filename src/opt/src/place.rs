@@ -10,6 +10,7 @@ use yo_device::Result;
 use yo_yl::{Builder, Flags, Inst, MAX_RANK, Op, Scalar, Shape, Ty, Val};
 
 use crate::{
+    near::deposit,
     split::{Part, lanes, last},
     tile::{Tiles, unsupported, when},
 };
@@ -78,6 +79,18 @@ impl Tiles<'_> {
         let mut out = Vec::with_capacity(parts.len());
 
         for (k, part) in parts.into_iter().enumerate() {
+            if let Some(mask) = self.plan.mask(shape.len()) {
+                let flat = self.field(mask, k, 0, shape.len().ilog2());
+                let coords = self.fields(mask, k, &shape);
+
+                out.push(Pos {
+                    part: Some(k),
+                    ..self.pos(ty, flat, coords, 1)
+                });
+
+                continue;
+            }
+
             let mut active = None;
 
             let (flat, lanes) = match part {
@@ -106,6 +119,52 @@ impl Tiles<'_> {
                 active,
                 ..self.pos(ty, flat, coords, lanes)
             });
+        }
+
+        out
+    }
+
+    /// Returns some bits of the number of an element, whose copy has the bits of the mask
+    /// and whose thread has the others.
+    fn field(&mut self, mask: u32, copy: usize, from: u32, count: u32) -> Val {
+        let known = deposit(copy as u32, mask) >> from & ((1 << count) - 1);
+        let mut out = self.int(0);
+        let mut at = 0;
+
+        // Each run of ones in the bits of the thread moves as a whole.
+        while at < count {
+            let rest = !mask >> (from + at);
+
+            if rest & 1 == 0 {
+                at += rest.trailing_zeros().min(count - at);
+                continue;
+            }
+
+            let len = rest.trailing_ones().min(count - at);
+            let below = from + at - (mask & ((1 << (from + at)) - 1)).count_ones();
+
+            let thread = self.thread();
+            let [skip, ones, to] = [below, (1 << len) - 1, at].map(|n| self.int(n));
+            let bits = self.b.binary(Op::LShr, thread, skip);
+            let bits = self.b.binary(Op::And, bits, ones);
+            let bits = self.b.elem(Op::Shl, &[bits, to], Flags::NSW | Flags::NUW);
+
+            out = self.offset(out, bits);
+            at += len;
+        }
+
+        let known = self.int(known);
+
+        self.offset(out, known)
+    }
+
+    /// Returns the index of an element in each dimension, as [`field`](Self::field) does.
+    fn fields(&mut self, mask: u32, copy: usize, shape: &Shape) -> [Val; MAX_RANK] {
+        let steps = shape.strides();
+        let mut out = [self.int(0); MAX_RANK];
+
+        for (k, &d) in shape.dims().iter().enumerate() {
+            out[k] = self.field(mask, copy, steps[k].ilog2(), d.ilog2());
         }
 
         out
@@ -155,9 +214,14 @@ impl Tiles<'_> {
     fn view(&mut self, pos: &Pos, ty: Ty, along: usize) -> Pos {
         let shape = *self.src.shape(ty);
 
+        let coords = match (self.plan.mask(shape.len()), pos.part) {
+            (Some(mask), Some(copy)) => self.fields(mask, copy, &shape),
+            _ => self.unravel(pos.flat, &shape),
+        };
+
         Pos {
             ty,
-            coords: self.unravel(pos.flat, &shape),
+            coords,
             along,
             ..*pos
         }

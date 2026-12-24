@@ -7,7 +7,7 @@ use std::{env, fs, thread};
 use run::{Rng, compile, device, place};
 use yo_device::{Code, Device};
 use yo_vulkan::{Vulkan, devices};
-use yo_yl::{Access, Builder, Func, Inst, Op, Param, ParamKind, Scalar, Space, Ty};
+use yo_yl::{Access, Builder, Func, Inst, Op, Param, Scalar, Space, Ty};
 
 /// A kernel that stores `x[i] * factor + i` in `y`.
 fn step(factor: i64) -> Func {
@@ -265,23 +265,24 @@ fn kernels_beyond_the_limits_are_errors() {
     b.unary(Op::Exp, x);
     fails(&b.finish());
 
+    let mut b = Builder::new("sizes");
+    let most = device.caps().subgroups.1;
+    (b.func_mut().threads, b.func_mut().subgroup) = (most * 2, most * 2);
+    fails(&b.finish());
+
     // A sum over a subgroup of an unknown size.
     let mut b = Builder::new("subgroup");
     let x = b.group_id(0);
     b.push(Inst::new(Op::SubReduce, Ty::I32, &[x]).with_sub(Op::Add as u8));
     fails(&b.finish());
 
-    let mut param = Param::ptr("x", Scalar::I8, Access::ReadWrite);
-    param.kind = ParamKind::Ptr {
-        access: Access::ReadWrite,
-        noalias: false,
-        align: 1,
-    };
+    // Elements that cross the bounds of words.
     let mut b = Builder::new("atomic");
-    let x = b.param(param);
+    let elem = Scalar::int(24);
+    let x = b.param(Param::ptr("x", elem, Access::ReadWrite));
     let at = b.group_id(0);
-    let one = b.int(Ty::scalar(Scalar::I8), 1);
-    let ty = Ty::scalar(Scalar::I8);
+    let ty = Ty::scalar(elem);
+    let one = b.int(ty, 1);
     b.push(Inst::new(Op::Atomic, ty, &[x, at, one]).with_sub(Op::Add as u8));
     fails(&b.finish());
 }
