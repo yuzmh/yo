@@ -26,6 +26,8 @@ The number of threads that a device allows is `dev.max_threads`. The reference d
 and the CPU both have 1, so a kernel with more threads fails there:
 
 ```python
+import yo
+
 dev = yo.device("cpu")
 assert dev.max_threads == 1
 ```
