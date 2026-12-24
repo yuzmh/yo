@@ -7,9 +7,9 @@
 //! has the same signature for every kernel and unpacks the arguments.
 
 use llvr::{At, Attr, Builder, Context, Function, Linkage, Module, Type, Value, ir};
-use yo_ana::{Facts, access};
+use yo_ana::Facts;
 use yo_device::{Error, Result};
-use yo_yl::{Access, Blk, Flags, Func, Op, ParamKind, Scalar, Ty, Val};
+use yo_yl::{Blk, Class, Flags, Func, Op, ParamKind, Scalar, Ty, Val};
 
 use crate::body::Body;
 
@@ -200,7 +200,7 @@ fn declare<'m>(
         out.set_flag(flag).map_err(failed)?;
     }
 
-    let used = access(f);
+    let used = accesses(f);
     for (k, param) in f.params.iter().enumerate() {
         let mut attrs = vec![Attr::flag(ctx, "noundef")];
 
@@ -212,10 +212,10 @@ fn declare<'m>(
                     attrs.push(Attr::flag(ctx, "noalias"));
                 }
                 let how = match used[k] {
-                    None => Some("readnone"),
-                    Some(Access::Read) => Some("readonly"),
-                    Some(Access::Write) => Some("writeonly"),
-                    Some(Access::ReadWrite) => None,
+                    (false, false) => Some("readnone"),
+                    (true, false) => Some("readonly"),
+                    (false, true) => Some("writeonly"),
+                    (true, true) => None,
                 };
                 attrs.extend(how.map(|how| Attr::flag(ctx, how)));
             }
@@ -255,6 +255,26 @@ fn declare<'m>(
     Ok(out)
 }
 
+/// Returns for each parameter whether the kernel reads and writes the memory behind it.
+fn accesses(f: &Func) -> Vec<(bool, bool)> {
+    let mut out = vec![(false, false); f.params.len()];
+    f.walk(Blk::ENTRY, &mut |v| {
+        let op = f.inst(v).op;
+        let Some(&ptr) = f.args(v).first() else {
+            return;
+        };
+
+        let base = f.inst(ptr);
+        if base.op == Op::Param {
+            let (read, write) = &mut out[base.imm() as usize];
+            *read |= op.has(Class::READ);
+            *write |= op.has(Class::WRITE);
+        }
+    });
+
+    out
+}
+
 /// Returns the attribute for integers between two values with sign, unless that is all
 /// of them.
 fn range<'c>(ctx: &'c Context, elem: Scalar, min: i64, max: i64) -> Option<llvr::Result<Attr<'c>>> {
@@ -283,7 +303,7 @@ fn entry<'m>(
 
     for (k, param) in f.params.iter().enumerate() {
         let slot = b.inbounds_gep(i64, given[0], &[i64.val(k as u64)], "");
-        if param.is_ptr() {
+        if matches!(param.kind, ParamKind::Ptr { .. }) {
             args.push(b.load(ptr, slot, ""));
             continue;
         }

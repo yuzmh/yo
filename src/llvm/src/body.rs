@@ -312,7 +312,7 @@ impl<'m, 'f> Body<'m, 'f> {
         let fits = last.checked_add(most - 1).is_some_and(|n| n <= greatest);
         if fits {
             let mut flags = Flags::NSW;
-            if self.facts.get(args[0]).is_nonneg() {
+            if self.facts.get(args[0]).smin >= 0 {
                 flags = flags | Flags::NUW;
             }
             self.wraps(next, &[i], flags);
@@ -718,7 +718,7 @@ impl<'m, 'f> Body<'m, 'f> {
             return Ok(out);
         };
         match inst.op {
-            Op::Zext | Op::UToF => new.set_nneg(fact.is_nonneg()),
+            Op::Zext | Op::UToF => new.set_nneg(fact.smin >= 0),
 
             Op::Trunc => {
                 let half = 1i64 << (to.bits() - 1);
@@ -896,7 +896,7 @@ impl<'m, 'f> Body<'m, 'f> {
             // Gathers look for a sign extension.
             return self.b.sext(at, i64.vector(at.ty().len() as u32), "");
         }
-        if !self.facts.get(index).is_nonneg() {
+        if self.facts.get(index).smin < 0 {
             return self.b.sext(at, i64, "");
         }
 

@@ -80,7 +80,7 @@ fn operand(b: &mut Builder, ptr: Val, at: Val, ty: Ty) -> Val {
 
 /// A kernel that computes one operation for each lane of vectors, or on scalars.
 fn kernel(op: Op, from: Scalar, to: Scalar, lanes: u32) -> Func {
-    let mut b = Builder::new(op.name());
+    let mut b = Builder::new("op");
     let count = op.arity();
     let ptrs: Vec<Val> = (0..count)
         .map(|k| b.param(Param::ptr(&format!("x{k}"), Scalar::I64, Access::Read)))
@@ -284,8 +284,9 @@ fn conversions_agree() {
 
 #[test]
 fn reductions_agree() {
-    let monoids = Op::ALL.iter().copied().filter(|op| op.is_monoid());
-    for op in monoids {
+    use Op::*;
+
+    for op in [Add, Mul, And, Or, Xor, UMin, UMax, SMin, SMax, FAdd, FMul, FMin, FMax] {
         let types: &[Scalar] = if op.has(Class::INT) {
             &[
                 Scalar::BOOL,
