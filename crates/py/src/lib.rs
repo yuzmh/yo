@@ -10,15 +10,20 @@
 //! - An `Array` holds memory of a device.
 
 mod array;
+mod dev;
 mod dtype;
 mod flow;
 mod fun;
+mod host;
 mod kernel;
 mod lang;
+mod math;
 mod mem;
 mod param;
 mod trace;
+mod tune;
 mod val;
+mod variant;
 
 #[pyo3::pymodule]
 mod _yo {
@@ -26,7 +31,8 @@ mod _yo {
 
     #[pymodule_export]
     use crate::{
-        array::{Array, Device, Error, device},
+        array::Array,
+        dev::{Device, Error, device},
         dtype::DType,
         flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
         fun::{
@@ -35,7 +41,7 @@ mod _yo {
             mul_wide, normal, pdep, pext, philox, round_shift, rsqrt, shuffle, sigmoid, sinh,
             sinpi, softplus, sort, sub_borrow, tan, uniform,
         },
-        kernel::{Compiled, Kernel, Launcher, Stats, kernel},
+        kernel::{Kernel, Launcher, kernel},
         lang::{
             abs, add_sat, assume, atomic_add, atomic_and, atomic_cas, atomic_exchange, atomic_max,
             atomic_min, atomic_or, atomic_xor, barrier, bitcast, bitreverse, broadcast_to, cast,
@@ -44,10 +50,13 @@ mod _yo {
             range, reduce, rem, rotl, round, scan, select, shared, sin, splat, sqrt, store, sub_id,
             sub_reduce, sub_sat, sub_scan, tanh, thread_id, thread_range, trunc, vector,
         },
+        math::{_concatenate, _stack},
         mem::Pointer,
         param::{Contract, ptr, scalar},
         trace::Untraceable,
+        tune::{Tuned, tune},
         val::Value,
+        variant::{Compiled, Stats},
     };
 
     #[pymodule_init]

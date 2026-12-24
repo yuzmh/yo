@@ -134,10 +134,7 @@ def test_views_share_memory():
     bits = dev.zeros(64, yl.u1)
     bits[32:].fill(1)
     assert sum(bits.tolist()) == 32
-    with raises(ValueError, "multiple of 32"):
-        bits[8:]
-    with raises(ValueError, "neighbors"):
-        a[::2]
+    assert sum(bits[8:33].tolist()) == 1
     with raises(IndexError, "not within 12"):
         a[12]
     with raises(ValueError, "12 elements do not have the shape [5, -1]"):

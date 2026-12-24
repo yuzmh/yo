@@ -1,9 +1,14 @@
 //! Memory of a device, with a type.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
-use yo_device::{Device, Error, Mem, Result};
+use yo_device::{Device, Error, Kind, Mem, Result};
 use yo_yl::Scalar;
+
+use crate::{Tensor, tensor::Node};
 
 /// The bytes that elements of less than a byte start at a multiple of, since devices
 /// read them through words.
@@ -16,6 +21,21 @@ const CHUNK: usize = 1 << 20;
 struct Memory {
     device: Arc<dyn Device>,
     mem: Mem,
+
+    /// The pending tensors that read the memory.
+    readers: Mutex<Readers>,
+
+    /// Whether the host can write the memory without the device.
+    exposed: AtomicBool,
+}
+
+/// Pending tensors, among which some may be computed or gone.
+#[derive(Default)]
+struct Readers {
+    all: Vec<Weak<Node>>,
+
+    /// The number of them that is worth a search for those that are gone.
+    many: usize,
 }
 
 impl Drop for Memory {
@@ -47,7 +67,12 @@ impl Array {
         let mem = device.alloc(bytes)?;
 
         Ok(Self {
-            memory: Arc::new(Memory { device, mem }),
+            memory: Arc::new(Memory {
+                device,
+                mem,
+                readers: Mutex::default(),
+                exposed: AtomicBool::new(false),
+            }),
             offset: 0,
             elem,
             len,
@@ -124,12 +149,15 @@ impl Array {
     /// Copies all elements from `from`.
     pub fn write(&self, from: &[u8]) -> Result<()> {
         self.expect(from.len())?;
+        self.flush()?;
 
         self.memory.device.write(self.memory.mem, self.offset, from)
     }
 
     /// Gives every element the value with the given bits.
     pub fn fill(&self, bits: u64) -> Result<()> {
+        self.flush()?;
+
         // A word holds a whole number of elements of every type.
         let width = self.elem.bits() as usize;
         let bits = bits & self.elem.mask();
@@ -144,6 +172,79 @@ impl Array {
         }
 
         Ok(())
+    }
+
+    /// Computes the pending tensors that read the memory, since it is about to change.
+    pub(crate) fn flush(&self) -> Result<()> {
+        let nodes = self.readers();
+
+        for (k, node) in nodes.iter().enumerate() {
+            if let Err(e) = Tensor(node.clone()).eval() {
+                self.watch(nodes[k..].iter().map(Arc::downgrade));
+                return Err(e);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Takes the tensors that [`watch`](Self::watch) added and that still exist.
+    pub(crate) fn readers(&self) -> Vec<Arc<Node>> {
+        let list = std::mem::take(&mut self.lock().all);
+
+        list.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Remembers pending tensors that read the memory.
+    pub(crate) fn watch(&self, nodes: impl IntoIterator<Item = Weak<Node>>) {
+        let mut readers = self.lock();
+        readers.all.extend(nodes);
+
+        if readers.all.len() > readers.many {
+            readers.all.retain(|node| node.strong_count() > 0);
+            readers.many = 2 * readers.all.len() + 8;
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Readers> {
+        (self.memory.readers.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns the address of the elements for the host, if the device is a CPU that
+    /// shares its memory. From then on, the host may write the memory at any time.
+    pub fn expose(&self) -> Result<Option<*mut u8>> {
+        let Some(ptr) = self.host() else {
+            return Ok(None);
+        };
+        self.memory.exposed.store(true, Ordering::Release);
+        self.flush()?;
+
+        Ok(Some(ptr))
+    }
+
+    /// Returns the address of the elements for the host to read them, if the device is
+    /// a CPU that shares its memory. Kernels may change them while the host reads.
+    pub fn host(&self) -> Option<*mut u8> {
+        let caps = self.memory.device.caps();
+
+        // The addresses of the interpreter lead nowhere.
+        (caps.kind == Kind::Cpu && caps.tag != crate::sim::TAG)
+            .then(|| std::ptr::with_exposed_provenance_mut(self.addr() as usize))
+    }
+
+    /// Returns whether [`expose`](Self::expose) gave the address to the host.
+    pub fn is_exposed(&self) -> bool {
+        self.memory.exposed.load(Ordering::Acquire)
+    }
+
+    /// Returns whether another array uses the same memory.
+    pub(crate) fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.memory) > 1
+    }
+
+    /// Returns whether both use the same memory, wherever their elements are.
+    pub(crate) fn is_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.memory, &other.memory)
     }
 
     /// Returns whether the memory belongs to a device.
