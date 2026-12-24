@@ -97,7 +97,7 @@ impl Host for Toy {
 }
 
 fn name(m: &Matcher<Op>, t: &Toy, v: usize) -> Option<(&'static str, Vec<usize>)> {
-    m.find(t, v, |_, _| true)
+    m.find(t, v, |_, _, _| true)
         .map(|f| (f.rule.name, f.vars().to_vec()))
 }
 
@@ -119,7 +119,7 @@ fn finds_rules_in_both_orders() {
     let s = t.add(Op::Add, &[p, q]);
     assert_eq!(name(&m, &t, s), Some(("factor", vec![s, x, y, z])));
     // The caller may refuse, for example since `p` has other users.
-    let refuse = m.find(&t, s, |_, inner| {
+    let refuse = m.find(&t, s, |_, _, inner| {
         assert_eq!(inner, [p, q]);
         false
     });

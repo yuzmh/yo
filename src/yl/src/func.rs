@@ -83,13 +83,13 @@ impl Inst {
     }
 
     /// Returns this instruction with other flags.
-    pub fn flags(mut self, flags: Flags) -> Self {
+    pub fn with_flags(mut self, flags: Flags) -> Self {
         self.flags = flags;
         self
     }
 
     /// Returns this instruction with another small immediate.
-    pub fn sub(mut self, sub: u8) -> Self {
+    pub fn with_sub(mut self, sub: u8) -> Self {
         self.sub = sub;
         self
     }
@@ -409,6 +409,24 @@ impl Func {
         v
     }
 
+    /// Adds a value that belongs to no block yet. [`place`](Self::place) puts it
+    /// into one, or [`undo`](Self::undo) removes it.
+    pub fn draft(&mut self, inst: Inst) -> Val {
+        self.detached(inst)
+    }
+
+    /// Appends a value from [`draft`](Self::draft) to a block.
+    pub fn place(&mut self, block: Blk, v: Val) {
+        self.blocks[block.idx()].insts.push(v);
+    }
+
+    /// Removes a value from [`draft`](Self::draft), if no other was added since.
+    pub fn undo(&mut self, v: Val) {
+        if v.idx() + 1 == self.insts.len() {
+            self.insts.pop();
+        }
+    }
+
     /// Returns the constant with the given bits in every element.
     pub fn constant(&mut self, ty: Ty, bits: u64) -> Val {
         let bits = bits & ty.elem().mask();
@@ -426,7 +444,7 @@ impl Func {
         let blk = Blk(self.blocks.len() as u32);
         let first = self.insts.len() as u32;
         for (k, &ty) in params.iter().enumerate() {
-            let mut inst = Inst::new(Op::Arg, ty, &[]).sub(k as u8);
+            let mut inst = Inst::new(Op::Arg, ty, &[]).with_sub(k as u8);
             inst.a[0] = blk.0;
             self.detached(inst);
         }
@@ -456,7 +474,7 @@ impl Func {
         }
         let v = self.push(at, inst);
         for (k, &ty) in results.iter().enumerate() {
-            let mut inst = Inst::new(Op::Result, ty, &[]).sub(k as u8);
+            let mut inst = Inst::new(Op::Result, ty, &[]).with_sub(k as u8);
             inst.a[0] = v.0;
             self.detached(inst);
         }

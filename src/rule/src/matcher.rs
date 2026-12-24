@@ -255,13 +255,14 @@ impl<O: Copy + Eq + std::fmt::Debug + 'static> Matcher<O> {
     }
 
     /// Returns the first rule that applies to `v` and that `accept` agrees to.
-    /// `accept` gets the inner values that the pattern matched as operations.
+    /// `accept` gets the result, the variables, and the inner values that the pattern
+    /// matched as operations.
     #[inline]
     pub fn find<'m, H: Host<Op = O>>(
         &'m self,
         host: &H,
         v: H::Val,
-        mut accept: impl FnMut(&Expr<O>, &[H::Val]) -> bool,
+        mut accept: impl FnMut(&Expr<O>, &[H::Val], &[H::Val]) -> bool,
     ) -> Option<Match<'m, O, H::Val>> {
         let mut search = Search {
             matcher: self,
@@ -295,7 +296,7 @@ struct Search<'a, H: Host, F> {
     accept: &'a mut F,
 }
 
-impl<H: Host, F: FnMut(&Expr<H::Op>, &[H::Val]) -> bool> Search<'_, H, F> {
+impl<H: Host, F: FnMut(&Expr<H::Op>, &[H::Val], &[H::Val]) -> bool> Search<'_, H, F> {
     /// Visits a node with `len` full slots after `ops` operations.
     fn visit(&mut self, at: u32, len: usize, ops: usize) {
         let node = &self.matcher.nodes[at as usize];
@@ -340,7 +341,7 @@ impl<H: Host, F: FnMut(&Expr<H::Op>, &[H::Val]) -> bool> Search<'_, H, F> {
             Check::Width(a, rel, b) => rel.holds(bits(*a), bits(*b)),
             Check::Fixed(a, rel, n) => rel.holds(bits(*a), *n),
         });
-        if ok && (self.accept)(&entry.to, &self.inner[..ops - 1]) {
+        if ok && (self.accept)(&entry.to, &vars, &self.inner[..ops - 1]) {
             self.best = Some((id, vars));
         }
     }

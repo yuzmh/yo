@@ -32,6 +32,12 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+# Shifts and masks read well without parentheses.
+precedence = "allow"
+
+# Tests enumerate small domains, which takes long without optimization.
+[profile.dev]
+opt-level = 1
 
 [profile.release]
 codegen-units = 1

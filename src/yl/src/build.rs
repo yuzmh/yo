@@ -99,7 +99,7 @@ impl Builder {
             last
         };
 
-        self.push(Inst::new(op, ty, args).flags(flags))
+        self.push(Inst::new(op, ty, args).with_flags(flags))
     }
 
     /// Appends an operation on two operands.
@@ -192,17 +192,21 @@ impl Builder {
             self.tile(from.elem(), &dims)
         };
 
-        self.push(Inst::new(Op::Reduce, ty, &[v]).sub(op as u8).with_imm(axes))
+        self.push(
+            Inst::new(Op::Reduce, ty, &[v])
+                .with_sub(op as u8)
+                .with_imm(axes),
+        )
     }
 
     /// Returns the index of the grid point.
     pub fn group_id(&mut self, dim: u8) -> Val {
-        self.push(Inst::new(Op::GroupId, Ty::I32, &[]).sub(dim))
+        self.push(Inst::new(Op::GroupId, Ty::I32, &[]).with_sub(dim))
     }
 
     /// Returns the extent of the grid.
     pub fn grid(&mut self, dim: u8) -> Val {
-        self.push(Inst::new(Op::Grid, Ty::I32, &[]).sub(dim))
+        self.push(Inst::new(Op::Grid, Ty::I32, &[]).with_sub(dim))
     }
 
     /// Returns the index of each element or lane.
@@ -215,7 +219,7 @@ impl Builder {
         let ty = Ty::scalar(Scalar::ptr(space));
         self.push(
             Inst::new(Op::Alloc, ty, &[])
-                .sub(elem.code())
+                .with_sub(elem.code())
                 .with_imm(count),
         )
     }
