@@ -13,6 +13,7 @@ mod lower;
 mod math;
 mod pack;
 mod pipeline;
+mod place;
 mod real;
 mod rebuild;
 mod region;
