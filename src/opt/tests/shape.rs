@@ -193,3 +193,15 @@ fn threads_wait_only_for_memory_that_they_share() {
     let (_, g) = find("axpy", &gpu());
     assert_eq!(count(&g, Op::Barrier), 1, "{g}");
 }
+
+#[test]
+fn signs_are_compared_in_words() {
+    for caps in [cpu(), gpu()] {
+        let (_, g) = find("binary", &caps);
+
+        // 256 products in each of 4 iterations need 8 words of both sides.
+        assert!(g.len() < 120, "{g}");
+        assert!(g.to_string().contains("popcnt"), "{g}");
+        assert!(!g.to_string().contains("insert"), "{g}");
+    }
+}

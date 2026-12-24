@@ -248,7 +248,13 @@ fn indices_have_strides() {
     let k = b.binary(Op::Add, j, g);
 
     let sq = b.binary(Op::Mul, i, i);
+    let far = b.int(ty, 64);
+    let far = b.elem(Op::Or, &[i, far], Flags::DISJOINT);
+    let mixed = b.binary(Op::Or, i, g);
     let f = b.finish();
+
+    assert_eq!(strides(&f, far), [8, 1, 0, 0].map(Some));
+    assert_eq!(strides(&f, mixed), [None, None, Some(0), Some(0)]);
 
     assert_eq!(strides(&f, k), [24, 3, 0, 0].map(Some));
     assert_eq!(strides(&f, g), [Some(0); 4]);

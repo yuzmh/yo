@@ -2,7 +2,7 @@
 
 use std::array::from_fn;
 
-use yo_yl::{Class, Func, MAX_RANK, Op, Shape, Val};
+use yo_yl::{Class, Flags, Func, MAX_RANK, Op, Shape, Val};
 
 /// By how much a value grows with each step along a dimension. It is `None` where that
 /// is unknown or not the same everywhere. A vector has one dimension.
@@ -46,14 +46,16 @@ fn visit(f: &Func, v: Val, fuel: &mut u32) -> Option<Strides> {
 
         Op::Add | Op::Sub => {
             let (a, b) = (visit(f, args[0], fuel)?, visit(f, args[1], fuel)?);
+            let sign = if inst.op == Op::Add { 1 } else { -1 };
 
-            from_fn(|k| {
-                Some(if inst.op == Op::Add {
-                    a[k]?.wrapping_add(b[k]?)
-                } else {
-                    a[k]?.wrapping_sub(b[k]?)
-                })
-            })
+            from_fn(|k| Some(a[k]?.wrapping_add(b[k]?.wrapping_mul(sign))))
+        }
+
+        // Without common bits this is a sum.
+        Op::Or if inst.flags.has(Flags::DISJOINT) => {
+            let (a, b) = (visit(f, args[0], fuel)?, visit(f, args[1], fuel)?);
+
+            from_fn(|k| Some(a[k]?.wrapping_add(b[k]?)))
         }
 
         Op::Mul | Op::Shl if args.iter().any(|&a| f.bits(a).is_some()) => {
