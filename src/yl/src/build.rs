@@ -1,6 +1,10 @@
 //! Construction of kernels.
 
-use crate::{Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, Val};
+use std::mem;
+
+use crate::{
+    Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, Val, fold::from_f64,
+};
 
 /// Appends instructions to a kernel.
 ///
@@ -9,13 +13,30 @@ use crate::{Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, 
 #[derive(Debug)]
 pub struct Builder {
     func: Func,
+
+    /// The current block, which grows at its end.
     at: Blk,
 }
 
+/// A loop whose body is not complete.
+#[derive(Debug)]
+#[must_use = "a loop has to be closed"]
+pub struct Open {
+    /// The block that the loop stands in.
+    outer: Blk,
+
+    /// The body.
+    inner: Blk,
+
+    /// The bounds, the step and the initial values.
+    args: Vec<Val>,
+}
+
+/// The kernel and the place in it.
 impl Builder {
     /// Starts a kernel.
     pub fn new(name: &str) -> Self {
-        Self::on(Func::new(name, Vec::new()), Blk::ENTRY)
+        Self::on(Func::new(name), Blk::ENTRY)
     }
 
     /// Goes on at the end of a block.
@@ -50,7 +71,7 @@ impl Builder {
 
     /// Goes to the end of a block, and returns the one before.
     pub fn enter(&mut self, at: Blk) -> Blk {
-        std::mem::replace(&mut self.at, at)
+        mem::replace(&mut self.at, at)
     }
 
     /// Returns the type of a value.
@@ -58,11 +79,18 @@ impl Builder {
         self.func.ty(v)
     }
 
+    fn types(&self, vals: &[Val]) -> Vec<Ty> {
+        vals.iter().map(|&v| self.ty(v)).collect()
+    }
+
     /// Appends an instruction.
     pub fn push(&mut self, inst: Inst) -> Val {
         self.func.push(self.at, inst)
     }
+}
 
+/// Constants and operations on elements.
+impl Builder {
     /// Returns a constant with the given bits in every element.
     pub fn bits(&mut self, ty: Ty, bits: u64) -> Val {
         self.func.constant(ty, bits)
@@ -71,35 +99,39 @@ impl Builder {
     /// Returns an integer constant.
     pub fn int(&mut self, ty: Ty, v: i64) -> Val {
         assert!(ty.elem().is_int(), "{ty:?} is not an integer");
-        self.func.constant(ty, v as u64)
+
+        self.bits(ty, v as u64)
     }
 
     /// Returns a floating-point constant, rounded to its type.
     pub fn real(&mut self, ty: Ty, v: f64) -> Val {
         assert!(ty.elem().is_float(), "{ty:?} is not a floating-point type");
-        self.func.constant(ty, crate::fold::from_f64(ty.elem(), v))
+
+        self.bits(ty, from_f64(ty.elem(), v))
     }
 
-    /// Appends an operation on one element each. Comparisons give Booleans.
+    /// Appends an operation that works on each element. Comparisons give Booleans.
     #[track_caller]
     pub fn elem(&mut self, op: Op, args: &[Val], flags: Flags) -> Val {
-        let last = self.ty(args[args.len() - 1]);
         assert!(op.has(Class::ELEM) && !op.has(Class::CAST) && args.len() == op.arity());
-        let from = if op == Op::Select { 1 } else { 0 };
-        for &a in &args[from..] {
-            assert!(
-                self.ty(a) == last,
-                "{op:?} of {:?} and {last:?}",
-                self.ty(a)
-            );
+
+        let ty = self.ty(args[args.len() - 1]);
+
+        // The condition of `select` is Boolean, whatever the choices are.
+        let first = usize::from(op == Op::Select);
+
+        for &a in &args[first..] {
+            let other = self.ty(a);
+            assert!(other == ty, "{op:?} of {other:?} and {ty:?}");
         }
-        let ty = if op.has(Class::CMP) {
-            last.with(Scalar::BOOL)
+
+        let out = if op.has(Class::CMP) {
+            ty.with(Scalar::BOOL)
         } else {
-            last
+            ty
         };
 
-        self.push(Inst::new(op, ty, args).with_flags(flags))
+        self.push(Inst::new(op, out, args).with_flags(flags))
     }
 
     /// Appends an operation on two operands.
@@ -123,7 +155,9 @@ impl Builder {
     /// Appends a conversion of the elements. Does nothing if they have the type.
     pub fn cast(&mut self, op: Op, v: Val, to: Scalar) -> Val {
         assert!(op.has(Class::CAST), "{op:?} is no conversion");
+
         let ty = self.ty(v);
+
         if ty.elem() == to {
             return v;
         }
@@ -133,7 +167,9 @@ impl Builder {
 
     /// Converts an integer to another width.
     pub fn resize(&mut self, v: Val, signed: bool, to: Scalar) -> Val {
-        let op = match (self.ty(v).elem().bits() > to.bits(), signed) {
+        let narrower = self.ty(v).elem().bits() > to.bits();
+
+        let op = match (narrower, signed) {
             (true, _) => Op::Trunc,
             (false, true) => Op::Sext,
             (false, false) => Op::Zext,
@@ -141,14 +177,28 @@ impl Builder {
 
         self.cast(op, v, to)
     }
+}
 
-    /// Gives every element of a tile or vector type the value of a scalar.
+/// Vectors and tiles.
+impl Builder {
+    /// Returns the type of tiles of a shape.
+    pub fn tile(&mut self, elem: Scalar, dims: &[u32]) -> Ty {
+        let shape = Shape::new(dims).expect("the shape is valid");
+
+        Ty::tile(elem, self.func.add_shape(shape))
+    }
+
+    /// Gives every element of a tile or vector type the value of a scalar. The
+    /// elements have the type of the scalar.
     pub fn splat(&mut self, v: Val, ty: Ty) -> Val {
         assert!(self.ty(v).is_scalar(), "only scalars have one value");
+
         if ty.is_scalar() {
             return v;
         }
+
         let ty = ty.with(self.ty(v).elem());
+
         if let Some(bits) = self.func.bits(v) {
             return self.bits(ty, bits);
         }
@@ -156,49 +206,61 @@ impl Builder {
         self.push(Inst::new(Op::Splat, ty, &[v]))
     }
 
-    /// Returns the type of tiles of a shape.
-    pub fn tile(&mut self, elem: Scalar, dims: &[u32]) -> Ty {
-        let shape = Shape::new(dims).expect("the shape is valid");
-        Ty::tile(elem, self.func.add_shape(shape))
-    }
-
     /// Repeats a scalar or a tile so that it has the shape of `ty`.
     pub fn broadcast(&mut self, v: Val, ty: Ty) -> Val {
         let from = self.ty(v);
+
         if from.fits(ty) {
             return v;
         }
+
         if from.is_scalar() {
             return self.splat(v, ty);
         }
+
+        let ty = ty.with(from.elem());
+
         if let Some(bits) = self.func.bits(v) {
-            return self.bits(ty.with(from.elem()), bits);
+            return self.bits(ty, bits);
         }
 
-        self.push(Inst::new(Op::Broadcast, ty.with(from.elem()), &[v]))
+        self.push(Inst::new(Op::Broadcast, ty, &[v]))
     }
 
-    /// Combines dimensions of a tile, or all lanes of a vector.
+    /// Combines the dimensions of a tile in the bit set `axes`, or all lanes of a
+    /// vector.
     pub fn reduce(&mut self, op: Op, v: Val, axes: u32) -> Val {
         assert!(op.is_monoid(), "{op:?} cannot reduce");
+
         let from = self.ty(v);
-        let dims: Vec<u32> = (self.func.shape(from).dims().iter().enumerate())
-            .filter(|(k, _)| axes >> k & 1 == 0)
-            .map(|(_, &d)| d)
+        let dims = self.func.shape(from).dims();
+
+        let kept: Vec<u32> = (0..dims.len())
+            .filter(|k| axes >> k & 1 == 0)
+            .map(|k| dims[k])
             .collect();
-        let ty = if dims.is_empty() {
+
+        let ty = if kept.is_empty() {
             Ty::scalar(from.elem())
         } else {
-            self.tile(from.elem(), &dims)
+            self.tile(from.elem(), &kept)
         };
 
-        self.push(
-            Inst::new(Op::Reduce, ty, &[v])
-                .with_sub(op as u8)
-                .with_imm(axes),
-        )
+        let inst = Inst::new(Op::Reduce, ty, &[v])
+            .with_sub(op as u8)
+            .with_imm(axes);
+
+        self.push(inst)
     }
 
+    /// Returns the index of each element or lane.
+    pub fn iota(&mut self, ty: Ty) -> Val {
+        self.push(Inst::new(Op::Iota, ty, &[]))
+    }
+}
+
+/// The grid and memory.
+impl Builder {
     /// Returns the index of the grid point.
     pub fn group_id(&mut self, dim: u8) -> Val {
         self.push(Inst::new(Op::GroupId, Ty::I32, &[]).with_sub(dim))
@@ -209,19 +271,15 @@ impl Builder {
         self.push(Inst::new(Op::Grid, Ty::I32, &[]).with_sub(dim))
     }
 
-    /// Returns the index of each element or lane.
-    pub fn iota(&mut self, ty: Ty) -> Val {
-        self.push(Inst::new(Op::Iota, ty, &[]))
-    }
-
     /// Reserves memory of the group or thread.
     pub fn alloc(&mut self, space: Space, elem: Scalar, count: u32) -> Val {
         let ty = Ty::scalar(Scalar::ptr(space));
-        self.push(
-            Inst::new(Op::Alloc, ty, &[])
-                .with_sub(elem.code())
-                .with_imm(count),
-        )
+
+        let inst = Inst::new(Op::Alloc, ty, &[])
+            .with_sub(elem.code())
+            .with_imm(count);
+
+        self.push(inst)
     }
 
     /// Reads elements.
@@ -241,15 +299,19 @@ impl Builder {
 
     /// Writes elements where a mask is true.
     pub fn store_mask(&mut self, ptr: Val, idx: Val, v: Val, mask: Val) {
-        let inst = self
-            .func
-            .make(Op::StoreMask, Ty::VOID, &[ptr, idx, v, mask]);
+        let args = [ptr, idx, v, mask];
+        let inst = self.func.make(Op::StoreMask, Ty::VOID, &args);
+
         self.push(inst);
     }
+}
 
+/// Loops and conditions.
+impl Builder {
     /// Ends the current block.
     pub fn ret(&mut self, args: &[Val]) {
         let inst = self.func.make(Op::Yield, Ty::VOID, args);
+
         self.push(inst);
     }
 
@@ -257,27 +319,52 @@ impl Builder {
     /// returns their next values. Returns the final ones.
     pub fn for_loop(
         &mut self,
-        [lo, hi, step]: [Val; 3],
+        bounds: [Val; 3],
         init: &[Val],
         flags: Flags,
         body: impl FnOnce(&mut Self, Val, &[Val]) -> Vec<Val>,
     ) -> Vec<Val> {
-        let carried: Vec<Ty> = init.iter().map(|&v| self.ty(v)).collect();
-        let mut types = vec![self.ty(lo)];
-        types.extend_from_slice(&carried);
-        let inner = self.func.add_block(&types);
-        let params: Vec<Val> = self.func.block(inner).params().collect();
+        let (open, counter, carried) = self.open(bounds, init);
+        let next = body(self, counter, &carried);
 
-        let outer = self.enter(inner);
-        let next = body(self, params[0], &params[1..]);
-        self.ret(&next);
+        self.end(open, &next, flags)
+    }
+
+    /// Starts a counted loop whose body follows in the current block. `bounds` are
+    /// the first value, the exclusive end and the step. Returns the counter and the
+    /// carried values. [`close`](Self::close) ends it.
+    pub fn open(&mut self, bounds: [Val; 3], init: &[Val]) -> (Open, Val, Vec<Val>) {
+        let mut types = vec![self.ty(bounds[0])];
+        types.extend(init.iter().map(|&v| self.ty(v)));
+
+        let inner = self.func.add_block(&types);
+        let mut params = self.func.block(inner).params();
+        let counter = params.next().expect("a loop has a counter");
+
+        let open = Open {
+            outer: self.enter(inner),
+            inner,
+            args: [&bounds, init].concat(),
+        };
+
+        (open, counter, params.collect())
+    }
+
+    /// Ends a loop, and returns the final values of what it carries.
+    pub fn close(&mut self, open: Open, next: &[Val]) -> Vec<Val> {
+        self.end(open, next, Flags::NONE)
+    }
+
+    fn end(&mut self, open: Open, next: &[Val], flags: Flags) -> Vec<Val> {
+        let Open { outer, inner, args } = open;
+        let types = self.types(&args[3..]);
+
+        self.ret(next);
         self.enter(outer);
 
-        let mut args = vec![lo, hi, step];
-        args.extend_from_slice(init);
         let v = self
             .func
-            .push_flow(outer, Op::Loop, &args, &[inner], &carried);
+            .push_flow(outer, Op::Loop, &args, &[inner], &types);
         self.func.inst_mut(v).flags = flags;
 
         self.func.results(v).collect()
@@ -289,16 +376,16 @@ impl Builder {
         init: &[Val],
         body: impl FnOnce(&mut Self, &[Val]) -> (Val, Vec<Val>),
     ) -> Vec<Val> {
-        let types: Vec<Ty> = init.iter().map(|&v| self.ty(v)).collect();
+        let types = self.types(init);
         let inner = self.func.add_block(&types);
         let params: Vec<Val> = self.func.block(inner).params().collect();
 
         let outer = self.enter(inner);
-        let (cond, next) = body(self, &params);
-        let mut out = vec![cond];
-        out.extend(next);
-        self.ret(&out);
+        let (cond, mut next) = body(self, &params);
+        next.insert(0, cond);
+        self.ret(&next);
         self.enter(outer);
+
         let v = self
             .func
             .push_flow(outer, Op::Repeat, init, &[inner], &types);
@@ -316,56 +403,18 @@ impl Builder {
         let arms = [self.func.add_block(&[]), self.func.add_block(&[])];
 
         let outer = self.enter(arms[0]);
-        let a = then(self);
-        self.ret(&a);
+        let first = then(self);
+        self.ret(&first);
+
         self.enter(arms[1]);
-        let b = other(self);
-        self.ret(&b);
+        let second = other(self);
+        self.ret(&second);
+
         self.enter(outer);
 
-        let types: Vec<Ty> = a.iter().map(|&v| self.ty(v)).collect();
+        let types = self.types(&first);
         let v = self.func.push_flow(outer, Op::If, &[cond], &arms, &types);
 
         self.func.results(v).collect()
     }
-
-    /// Starts a counted loop whose body follows in the current block. Returns the
-    /// counter and the carried values. [`close`](Self::close) ends it.
-    pub fn open(&mut self, bounds: [Val; 3], init: &[Val]) -> (Open, Val, Vec<Val>) {
-        let mut types = vec![self.ty(bounds[0])];
-        types.extend(init.iter().map(|&v| self.ty(v)));
-        let inner = self.func.add_block(&types);
-        let mut params = self.func.block(inner).params();
-        let counter = params.next().expect("a loop has a counter");
-        let mut args = bounds.to_vec();
-        args.extend_from_slice(init);
-        let open = Open {
-            outer: self.enter(inner),
-            inner,
-            args,
-        };
-
-        (open, counter, params.collect())
-    }
-
-    /// Ends a loop, and returns the final values of what it carries.
-    pub fn close(&mut self, open: Open, next: &[Val]) -> Vec<Val> {
-        let types: Vec<Ty> = open.args[3..].iter().map(|&v| self.ty(v)).collect();
-        self.ret(next);
-        self.enter(open.outer);
-        let v = self
-            .func
-            .push_flow(open.outer, Op::Loop, &open.args, &[open.inner], &types);
-
-        self.func.results(v).collect()
-    }
-}
-
-/// A loop whose body is not complete.
-#[derive(Debug)]
-#[must_use = "a loop has to be closed"]
-pub struct Open {
-    outer: Blk,
-    inner: Blk,
-    args: Vec<Val>,
 }

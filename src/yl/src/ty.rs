@@ -19,7 +19,9 @@ pub enum Space {
 
 /// The type of one element.
 ///
-/// Codes 1 to 64 are integers of that many bits, so the width is the code.
+/// Codes 1 to 64 are integers of that many bits, so the width is the code. Then
+/// come the floating-point types from 65 on, and one pointer for each [`Space`]
+/// from 72 on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Scalar(u8);
 
@@ -48,6 +50,7 @@ impl Scalar {
     /// Returns the integer type of `bits` bits, from 1 to 64.
     pub const fn int(bits: u32) -> Self {
         assert!(bits >= 1 && bits <= 64, "integers have 1 to 64 bits");
+
         Self(bits as u8)
     }
 
@@ -56,13 +59,13 @@ impl Scalar {
         Self(72 + space as u8)
     }
 
-    /// Returns the code of the type.
-    pub const fn code(self) -> u8 {
+    /// Returns the code of the type, which fits [`Inst::sub`](crate::Inst::sub).
+    pub(crate) const fn code(self) -> u8 {
         self.0
     }
 
     /// Returns the type with a code that [`code`](Self::code) gave.
-    pub const fn from_code(code: u8) -> Self {
+    pub(crate) const fn from_code(code: u8) -> Self {
         Self(code)
     }
 
@@ -154,6 +157,7 @@ impl Ty {
     /// Returns a fixed vector of 1 to 127 lanes. One lane is a scalar.
     pub const fn vector(elem: Scalar, lanes: u32) -> Self {
         assert!(lanes >= 1 && lanes <= 127, "vectors have 1 to 127 lanes");
+
         Self(elem.0 as u32 | lanes << 8)
     }
 
@@ -208,7 +212,7 @@ impl Ty {
     }
 
     /// Returns whether both types have the same lanes or shape.
-    pub const fn fits(self, other: Self) -> bool {
+    pub(crate) const fn fits(self, other: Self) -> bool {
         self.0 >> 8 == other.0 >> 8
     }
 }
@@ -216,6 +220,7 @@ impl Ty {
 impl fmt::Debug for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let elem = self.elem();
+
         match (self.shape(), self.lanes(), self.is_scalable()) {
             (0, 1, false) => write!(f, "{elem}"),
             (0, n, false) => write!(f, "<{n} x {elem}>"),
@@ -229,6 +234,8 @@ impl fmt::Debug for Ty {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Shape {
     rank: u8,
+
+    /// The extents. Those from `rank` on are 0.
     dims: [u32; MAX_RANK],
 }
 
@@ -236,6 +243,7 @@ impl Shape {
     /// Returns a shape of 1 to 4 positive dimensions, or `None`.
     pub fn new(dims: &[u32]) -> Option<Self> {
         let len = dims.iter().try_fold(1u32, |n, &d| n.checked_mul(d))?;
+
         if dims.is_empty() || dims.len() > MAX_RANK || len == 0 {
             return None;
         }
@@ -267,13 +275,18 @@ impl Shape {
     /// Returns the common shape under the broadcasting rules of NumPy.
     pub fn broadcast(&self, other: &Self) -> Option<Self> {
         let rank = self.dims().len().max(other.dims().len());
-        let at = |s: &Self, k: usize| {
+
+        // Missing outer dimensions count as extent 1.
+        let extent = |s: &Self, k: usize| {
             let skip = rank - s.dims().len();
+
             if k < skip { 1 } else { s.dims[k - skip] }
         };
+
         let mut dims = [0; MAX_RANK];
+
         for (k, d) in dims[..rank].iter_mut().enumerate() {
-            *d = match (at(self, k), at(other, k)) {
+            *d = match (extent(self, k), extent(other, k)) {
                 (a, b) if a == b => a,
                 (1, b) => b,
                 (a, 1) => a,
@@ -288,6 +301,7 @@ impl Shape {
     pub fn strides(&self) -> [u32; MAX_RANK] {
         let mut out = [0; MAX_RANK];
         let mut n = 1;
+
         for (k, &d) in self.dims().iter().enumerate().rev() {
             out[k] = n;
             n *= d;
@@ -301,7 +315,9 @@ impl Shape {
     pub fn strides_from(&self, from: &Self) -> [u32; MAX_RANK] {
         let skip = self.dims().len() - from.dims().len();
         let inner = from.strides();
+
         let mut out = [0; MAX_RANK];
+
         for (k, &d) in from.dims().iter().enumerate() {
             out[k + skip] = if d == 1 { 0 } else { inner[k] };
         }

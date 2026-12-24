@@ -4,6 +4,9 @@
 //! instruction. The program is a random DAG with the operand distances and the
 //! mix of arities that kernels show: most operands are recent, one instruction
 //! in sixteen has five operands.
+//!
+//! `Inst` uses `aos-20 inline-3`. It is among the fastest to build at every size,
+//! reads about as fast as the others, and allocates little.
 
 mod time;
 
@@ -11,6 +14,7 @@ use std::hint::black_box;
 
 use time::{Rng, allocs, median};
 
+/// Fills the operands that an instruction does not have.
 const NONE: u32 = u32::MAX;
 
 /// One instruction of the input program.
@@ -19,6 +23,7 @@ struct Src {
     args: Vec<u32>,
 }
 
+/// Returns a random program of `n` instructions.
 fn program(n: usize) -> Vec<Src> {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
 
@@ -30,7 +35,10 @@ fn program(n: usize) -> Vec<Src> {
                 3..=5 => 3,
                 _ => 2,
             };
+
+            // One in eight takes its operands from anywhere.
             let near = i.min(if rng.below(8) == 0 { i } else { 24 });
+
             let args = (0..arity)
                 .map(|_| (i - rng.below(near.max(1)).min(i)).saturating_sub(1) as u32)
                 .collect();
@@ -75,12 +83,14 @@ impl Layout for Aos {
 
     fn push(&mut self, op: u8, ty: u32, args: &[u32]) {
         let mut inline = [NONE; 3];
+
         if args.len() <= 3 {
             inline[..args.len()].copy_from_slice(args);
         } else {
             inline[0] = self.pool.len() as u32;
             self.pool.extend_from_slice(args);
         }
+
         self.insts.push(Inst20 {
             op,
             _flags: 0,
@@ -105,6 +115,7 @@ impl Layout for Aos {
     fn args(&self, i: usize) -> &[u32] {
         let inst = &self.insts[i];
         let len = inst.len as usize;
+
         if len <= 3 {
             &inst.args[..len]
         } else {
@@ -114,6 +125,7 @@ impl Layout for Aos {
 
     fn set_arg(&mut self, i: usize, k: usize, v: u32) {
         let inst = &mut self.insts[i];
+
         if inst.len <= 3 {
             inst.args[k] = v;
         } else {
@@ -137,12 +149,14 @@ impl Layout for Soa {
 
     fn push(&mut self, op: u8, ty: u32, args: &[u32]) {
         let mut inline = [NONE; 3];
+
         if args.len() <= 3 {
             inline[..args.len()].copy_from_slice(args);
         } else {
             inline[0] = self.pool.len() as u32;
             self.pool.extend_from_slice(args);
         }
+
         self.ops.push(op);
         self.lens.push(args.len() as u16);
         self.types.push(ty);
@@ -163,6 +177,7 @@ impl Layout for Soa {
 
     fn args(&self, i: usize) -> &[u32] {
         let len = self.lens[i] as usize;
+
         if len <= 3 {
             &self.args[i][..len]
         } else {
@@ -182,6 +197,7 @@ impl Layout for Soa {
 /// Every operand list lies in the pool.
 #[derive(Default)]
 struct External {
+    /// The opcode, the number of operands, the type and the place in the pool.
     insts: Vec<(u8, u16, u32, u32)>,
     pool: Vec<u32>,
 }
@@ -209,11 +225,13 @@ impl Layout for External {
 
     fn args(&self, i: usize) -> &[u32] {
         let (_, len, _, at) = self.insts[i];
+
         &self.pool[at as usize..][..len as usize]
     }
 
     fn set_arg(&mut self, i: usize, k: usize, v: u32) {
         let at = self.insts[i].3 as usize;
+
         self.pool[at + k] = v;
     }
 }
@@ -250,8 +268,10 @@ impl Layout for Boxed {
     }
 }
 
+/// Copies the program into a layout.
 fn build<L: Layout>(src: &[Src]) -> L {
     let mut out = L::default();
+
     for (i, inst) in src.iter().enumerate() {
         out.push(inst.op, i as u32 & 7, &inst.args);
     }
@@ -268,10 +288,12 @@ fn scan<L: Layout>(f: &L) -> usize {
 /// This is what matching a pattern of depth two reads.
 fn matching<L: Layout>(f: &L) -> u64 {
     let mut sum = 0u64;
+
     for i in 0..f.len() {
         if f.op(i) > 90 {
             continue;
         }
+
         for &a in f.args(i) {
             let a = a as usize;
             sum += u64::from(f.op(a)) + u64::from(f.ty(a));
@@ -292,15 +314,18 @@ fn rename<L: Layout>(f: &mut L, map: &[u32]) {
     }
 }
 
+/// Measures one layout, and prints a line.
 fn run<L: Layout>(src: &[Src]) {
     let n = src.len();
     let construct = median(n, || build::<L>(src));
+    let (count, bytes) = allocs(|| build::<L>(src));
+
     let mut f = build::<L>(src);
     let traverse = median(n, || scan(black_box(&f)));
     let pattern = median(n, || matching(black_box(&f)));
+
     let map: Vec<u32> = (0..n as u32).collect();
     let mutate = median(n, || rename(black_box(&mut f), &map));
-    let (count, bytes) = allocs(|| build::<L>(src));
 
     println!(
         "{n:>8} {:<16} build {construct:>6.2}  scan {traverse:>5.2}  match {pattern:>6.2}  \
@@ -313,6 +338,7 @@ fn run<L: Layout>(src: &[Src]) {
 fn main() {
     for n in [100, 10_000, 1_000_000] {
         let src = program(n);
+
         run::<Aos>(&src);
         run::<Soa>(&src);
         run::<External>(&src);

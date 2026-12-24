@@ -2,6 +2,8 @@
 
 use std::{fmt, ops::BitOr};
 
+use crate::{Scalar, fold::from_f64};
+
 /// Properties of an operation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Class(u16);
@@ -46,21 +48,28 @@ impl BitOr for Class {
     }
 }
 
+/// Unites properties, given by their names.
 macro_rules! class {
     ($($c:ident)*) => { Class(0 $(| Class::$c.0)*) };
 }
 
+/// Declares the operations and their table. A line gives the variant, the name in
+/// the text (with an underscore if it is a keyword of Rust), the number of operands
+/// and the properties.
 macro_rules! ops {
     ($($(#[$doc:meta])* $name:ident $text:ident $arity:literal [$($c:ident)*];)*) => {
         /// An operation.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[repr(u8)]
-        pub enum Op { $($(#[$doc])* $name,)* }
+        pub enum Op {
+            $($(#[$doc])* $name,)*
+        }
 
         impl Op {
             /// Every operation.
             pub const ALL: &'static [Self] = &[$(Self::$name,)*];
 
+            /// The name, the number of operands and the properties of each.
             const TABLE: &'static [(&'static str, u8, Class)] =
                 &[$((stringify!($text), $arity, class!($($c)*)),)*];
         }
@@ -295,12 +304,12 @@ ops! {
 
 impl Op {
     /// Returns the operation with the given number.
-    pub fn from_code(code: u8) -> Self {
+    pub(crate) fn from_code(code: u8) -> Self {
         Self::ALL[code as usize]
     }
 
     /// Returns the name.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         Self::TABLE[self as usize].0.trim_end_matches('_')
     }
 
@@ -309,20 +318,16 @@ impl Op {
         Self::TABLE[self as usize].1 as usize
     }
 
-    /// Returns the properties.
-    pub fn class(self) -> Class {
-        Self::TABLE[self as usize].2
-    }
-
     /// Returns whether all given properties hold.
     pub fn has(self, class: Class) -> bool {
-        self.class().has(class)
+        Self::TABLE[self as usize].2.has(class)
     }
 
     /// Returns whether [`Op::Reduce`], [`Op::Scan`] and [`Op::Atomic`] accept the
     /// operation in `sub`.
-    pub fn is_monoid(self) -> bool {
+    pub(crate) fn is_monoid(self) -> bool {
         use Op::*;
+
         matches!(
             self,
             Add | Mul | And | Or | Xor | UMin | UMax | SMin | SMax | FAdd | FMul | FMin | FMax
@@ -330,10 +335,10 @@ impl Op {
     }
 
     /// Returns the bits of the value that a monoid keeps unchanged.
-    pub fn identity(self, elem: crate::Scalar) -> u64 {
+    pub fn identity(self, elem: Scalar) -> u64 {
         let ones = elem.mask();
         let sign = 1u64 << (elem.bits() - 1);
-        let real = |v: f64| crate::fold::from_f64(elem, v);
+        let real = |v: f64| from_f64(elem, v);
 
         match self {
             Self::Mul => 1,
