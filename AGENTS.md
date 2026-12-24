@@ -107,6 +107,17 @@ Before committing:
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
+## Real GPUs
+
+Shaders use plain addresses, so a wrong one resets the GPU and ends the desktop.
+
+- The tests of `yo-vulkan` need a driver in software, such as lavapipe, and skip a real
+  GPU. `VK_DRIVER_FILES=<path>/lvp_icd.json` hides all other drivers from any program,
+  also from Python and benchmarks.
+- Code that changes shaders runs on a real GPU (`YO_GPU=1`) only after all tests passed
+  in software. A test that failed or reset a GPU is not repeated there.
+- No shader runs without bounds: loops end, and a launch takes less than 50 ms.
+
 ## Measurements
 
 - One benchmark at a time: `flock /tmp/yo-bench.lock cargo bench ..`. Build first,
