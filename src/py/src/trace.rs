@@ -255,7 +255,7 @@ pub struct Trace {
     scopes: Vec<u64>,
 
     /// Relaxations of floating-point operations.
-    math: Flags,
+    pub math: Flags,
 
     /// The greatest number of indices that a group owns along each axis.
     pub spans: [u32; 3],

@@ -23,7 +23,7 @@ impl Fact {
             return out;
         }
 
-        if matches!(op, Op::UDot4 | Op::SDot4 | Op::USDot4) {
+        if op.is_dot() {
             return dot(op, to, &args[2]);
         }
 
@@ -160,12 +160,13 @@ fn compare(op: Op, a: &Fact, b: &Fact) -> Option<bool> {
     }
 }
 
-/// Returns what is known about four products of any bytes, added to `sum`.
+/// Returns what is known about the products of any parts of words, added to `sum`.
 fn dot(op: Op, to: Scalar, sum: &Fact) -> Fact {
     let (least, most) = match op {
         Op::UDot4 => (0, 4 * 255 * 255),
         Op::SDot4 => (-4 * 128 * 127, 4 * 128 * 128),
-        _ => (-4 * 255 * 128, 4 * 255 * 127),
+        Op::USDot4 => (-4 * 255 * 128, 4 * 255 * 127),
+        _ => (-2 * 32768 * 32767, 2 * 32768 * 32768),
     };
 
     // Bytes without sign only add, so that the sum may also be a number without sign.

@@ -141,10 +141,8 @@ impl Random {
             // Functions have no exact result, and smaller formats round `fma` twice.
             .filter(|op| !op.has(Class::CMP) && !(*op >= Op::Exp && *op <= Op::Pow))
             .filter(|op| *op != Op::Fma || self.elem.bits() >= 32)
-            // Products of bytes take words.
-            .filter(|op| {
-                self.elem == Scalar::I32 || !matches!(op, Op::UDot4 | Op::SDot4 | Op::USDot4)
-            })
+            // Products of parts of words take words.
+            .filter(|op| self.elem == Scalar::I32 || !op.is_dot())
             .collect();
         let op = self.rng.pick(&ops);
         let mut args: Vec<Val> = (0..op.arity()).map(|_| self.any()).collect();

@@ -214,8 +214,11 @@ impl Verifier<'_> {
             rule!(v, ok, "works on {from:?}");
             rule!(v, args.iter().all(|&a| f.ty(a) == from), "mixed operands");
 
-            let bytes = matches!(op, Op::UDot4 | Op::SDot4 | Op::USDot4);
-            rule!(v, !bytes || from.elem() == Scalar::I32, "needs 32 bits");
+            rule!(
+                v,
+                !op.is_dot() || from.elem() == Scalar::I32,
+                "needs 32 bits"
+            );
 
             let out = if op.has(Class::CMP) {
                 from.with(Scalar::BOOL)

@@ -161,6 +161,8 @@ ops! {
     SDot4 sdot4 3 [PURE COMM ELEM INT];
     /// Like `udot4`, where only the bytes of `b` have a sign.
     USDot4 usdot4 3 [PURE ELEM INT];
+    /// Like `sdot4`, but with two products of halves of 16 bits, which have a sign.
+    SDot2 sdot2 3 [PURE COMM ELEM INT];
 
     /// Equal.
     Eq eq 2 [PURE COMM ELEM INT CMP];
@@ -348,6 +350,11 @@ impl Op {
         Self::TABLE[self as usize].2.has(class)
     }
 
+    /// Returns whether this adds the products of parts of words, which have 32 bits.
+    pub fn is_dot(self) -> bool {
+        matches!(self, Self::UDot4 | Self::SDot4 | Self::USDot4 | Self::SDot2)
+    }
+
     /// Returns whether [`Op::Reduce`], [`Op::Scan`] and [`Op::Atomic`] accept the
     /// operation in `sub`.
     pub(crate) fn is_monoid(self) -> bool {
@@ -421,10 +428,6 @@ impl Flags {
 
     /// The memory does not change while the kernel runs.
     pub const INVARIANT: Self = Self(1);
-
-    /// A store goes around the caches, if the device can do that. This is faster for
-    /// outputs that are larger than the caches, and slower for others.
-    pub const STREAM: Self = Self(1);
 
     /// The iterations of a loop are independent.
     pub const PARALLEL: Self = Self(1);

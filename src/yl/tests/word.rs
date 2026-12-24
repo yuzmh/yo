@@ -1,6 +1,6 @@
 //! Functions of integers and lanes, against plain Rust.
 
-use yo_yl::{Access, Arg, Builder, Func, Machine, Op, Param, Scalar, Ty, Val, verify, word};
+use yo_yl::{Access, Arg, Builder, Flags, Func, Machine, Op, Param, Scalar, Ty, Val, verify, word};
 
 /// Returns numbers that look random, after some at the limits.
 fn numbers(count: usize, seed: u64) -> Vec<u64> {
@@ -186,7 +186,10 @@ fn bytes_and_halves() {
     );
 
     let args = [numbers(100, 5), numbers(100, 6)];
-    let out = run(Scalar::I32, &args, |b, v| vec![word::dot2(b, v[0], v[1])]);
+    let out = run(Scalar::I32, &args, |b, v| {
+        let zero = b.int(b.ty(v[0]), 0);
+        vec![b.elem(Op::SDot2, &[v[0], v[1], zero], Flags::NONE)]
+    });
 
     for (k, &got) in out[0].iter().enumerate() {
         let [x, y] = [args[0][k], args[1][k]];

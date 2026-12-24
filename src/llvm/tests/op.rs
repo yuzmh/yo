@@ -200,10 +200,8 @@ fn check(op: Op, from: Scalar, to: Scalar) {
 #[test]
 fn integers_agree() {
     for op in elementwise().filter(|op| op.has(Class::INT) && !op.has(Class::CAST)) {
-        let bytes = matches!(op, Op::UDot4 | Op::SDot4 | Op::USDot4);
-
         for bits in [1, 2, 4, 7, 8, 16, 32, 33, 64] {
-            if bytes && bits != 32 {
+            if op.is_dot() && bits != 32 {
                 continue;
             }
 

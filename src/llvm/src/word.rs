@@ -1,6 +1,6 @@
 //! Operations on bits and lanes for which processors have instructions of their own.
 //!
-//! LLVM finds most instructions in plain code. Here are the others: products of bytes,
+//! LLVM finds most instructions in plain code. Here are the others: products of parts,
 //! which it only finds in some shapes, and moves of lanes that depend on data.
 
 use llvr::{IntPred, Linkage, Type, Value, intrinsic as intr};
@@ -34,7 +34,7 @@ impl<'m> Body<'m, '_> {
         Ok(b.trunc(up, ty, ""))
     }
 
-    /// Adds the products of the bytes of words. `args` are the operands of the kernel.
+    /// Adds the products of the parts of words. `args` are the operands of the kernel.
     pub(crate) fn dot(
         &self,
         op: Op,
@@ -67,13 +67,14 @@ impl<'m> Body<'m, '_> {
         Ok(self.join(&parts?, x.ty()))
     }
 
-    /// Multiplies the bytes with code that every processor has.
+    /// Multiplies the parts with code that every processor has.
     fn dot_plain(&self, op: Op, [x, y, sum]: [Value<'m>; 3]) -> Value<'m> {
         let b = &self.b;
         let ty = x.ty();
-        let byte = |v: Value<'m>, k: u64, signed: bool| {
-            let up = b.shl(v, repeat(ty, 24 - 8 * k), "");
-            let by = repeat(ty, 24);
+        let (count, bits) = if op == Op::SDot2 { (2, 16) } else { (4, 8) };
+        let part = |v: Value<'m>, k: u64, signed: bool| {
+            let by = repeat(ty, 32 - bits);
+            let up = b.shl(v, repeat(ty, 32 - bits - bits * k), "");
 
             if signed {
                 b.ashr(up, by, "")
@@ -82,15 +83,15 @@ impl<'m> Body<'m, '_> {
             }
         };
 
-        (0..4).fold(sum, |sum, k| {
-            let x = byte(x, k, op == Op::SDot4);
-            let y = byte(y, k, op != Op::UDot4);
+        (0..count).fold(sum, |sum, k| {
+            let x = part(x, k, matches!(op, Op::SDot4 | Op::SDot2));
+            let y = part(y, k, op != Op::UDot4);
 
             b.add(sum, b.mul(x, y, ""), "")
         })
     }
 
-    /// Multiplies the bytes of four or eight words with instructions of x86.
+    /// Multiplies the parts of four or eight words with instructions of x86.
     fn dot_part(&self, op: Op, short: bool, [x, y, sum]: [Value<'m>; 3]) -> Result<Value<'m>> {
         let b = &self.b;
         let ty = x.ty();
@@ -110,6 +111,12 @@ impl<'m> Body<'m, '_> {
 
             self.call(name, &[], &[x, y])
         };
+
+        if op == Op::SDot2 {
+            let [x, y] = [x, y].map(|v| b.bitcast(v, halves, ""));
+
+            return Ok(b.add(sum, pairs(x, y)?, ""));
+        }
 
         // With seven bits in one operand, no sum of two products leaves 16 bits.
         if short && op == Op::USDot4 {
@@ -158,6 +165,18 @@ impl<'m> Body<'m, '_> {
         } else {
             "llvm.x86.avx512.vpdpbusd.128"
         };
+
+        if op == Op::SDot2 {
+            let name = if ty.len() == 8 {
+                "llvm.x86.avx512.vpdpwssd.256"
+            } else {
+                "llvm.x86.avx512.vpdpwssd.128"
+            };
+            let halves = self.ctx.i16().vector(ty.len() as u32 * 2);
+            let [x, y] = [x, y].map(|v| b.bitcast(v, halves, ""));
+
+            return self.call(name, &[], &[sum, x, y]);
+        }
 
         let bytes = self.ctx.i8().vector(ty.len() as u32 * 4);
         let dot = |sum, x, y| {

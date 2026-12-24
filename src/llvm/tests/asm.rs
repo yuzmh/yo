@@ -101,11 +101,8 @@ fn products_of_bytes() {
     };
     expect(&asm(ZEN, ty, small), &[("vpmaddubsw", 1), ("vpmaddwd", 1)]);
 
-    let pairs = |b: &mut Builder, [x, y, z]: [Val; 3]| {
-        let out = word::dot2(b, x, y);
-        b.binary(Op::Add, out, z)
-    };
-    expect(&asm(ZEN, ty, pairs), &[("vpmaddwd", 1), ("vpmulld", 0)]);
+    expect(&asm(ZEN, ty, dot(Op::SDot2)), &[("vpmaddwd", 1)]);
+    expect(&asm(LAKE, ty, dot(Op::SDot2)), &[("vpdpwssd", 1)]);
 }
 
 #[test]

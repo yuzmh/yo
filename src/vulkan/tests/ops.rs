@@ -283,7 +283,7 @@ fn integers() {
         }
 
         if bits == 32 {
-            for op in [Op::UDot4, Op::SDot4, Op::USDot4] {
+            for op in [Op::UDot4, Op::SDot4, Op::USDot4, Op::SDot2] {
                 exact(device, op, Flags::NONE, elem, elem);
             }
         }

@@ -91,7 +91,6 @@ impl Func {
         let flags: &[&str] = match inst.op {
             Op::Loop => &["parallel"],
             Op::Load | Op::LoadMask => &["invariant"],
-            Op::Store | Op::StoreMask => &["stream"],
             op if op.has(Class::INT) => &INT,
             _ => &REAL,
         };

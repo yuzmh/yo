@@ -119,7 +119,7 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::Pext => extract(a, b),
         Op::ClMul => clmul(a, b) as u64,
         Op::ClMulHi => (clmul(a, b) >> bits) as u64,
-        Op::UDot4 | Op::SDot4 | Op::USDot4 => dot(op, a, b).wrapping_add(args[2]),
+        op if op.is_dot() => dot(op, a, b).wrapping_add(args[2]),
 
         Op::Eq => u64::from(a == b),
         Op::Ne => u64::from(a != b),
@@ -163,8 +163,14 @@ fn clmul(a: u64, b: u64) -> u128 {
     ones.fold(0, |out, k| out ^ u128::from(a) << k)
 }
 
-/// Returns the sum of the products of four bytes. Its upper bits are arbitrary.
+/// Returns the sum of the products of all parts of words. Its upper bits are arbitrary.
 fn dot(op: Op, a: u64, b: u64) -> u64 {
+    if op == Op::SDot2 {
+        let half = |v: u64, k: u32| sext(Scalar::I16, v >> (16 * k) & 0xFFFF);
+
+        return (half(a, 0) * half(b, 0) + half(a, 1) * half(b, 1)) as u64;
+    }
+
     let byte = |signed: bool, v: u64, k: u32| {
         let byte = v >> (8 * k) & 0xFF;
 

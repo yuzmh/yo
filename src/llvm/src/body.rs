@@ -394,9 +394,7 @@ impl<'m, 'f> Body<'m, 'f> {
 
             let out = match inst.op {
                 op if op.has(Class::FLOAT) => self.float(inst, &args)?,
-                op @ (Op::UDot4 | Op::SDot4 | Op::USDot4) => {
-                    self.dot(op, f.args(v), [args[0], args[1], args[2]])?
-                }
+                op if op.is_dot() => self.dot(op, f.args(v), [args[0], args[1], args[2]])?,
                 Op::Select => self.b.select(args[0], args[1], args[2], ""),
                 _ => self.integer(inst, &args)?,
             };

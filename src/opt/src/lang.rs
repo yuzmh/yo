@@ -24,7 +24,7 @@ pub mod op {
         uadd_sat UAddSat usub_sat USubSat sadd_sat SAddSat ssub_sat SSubSat
         popcnt Popcnt clz Clz ctz Ctz bitrev BitRev fshl Fshl
         pdep Pdep pext Pext clmul ClMul clmul_hi ClMulHi
-        udot4 UDot4 sdot4 SDot4 usdot4 USDot4
+        udot4 UDot4 sdot4 SDot4 usdot4 USDot4 sdot2 SDot2
         eq Eq ne Ne ult Ult ule Ule slt Slt sle Sle
         fadd FAdd fsub FSub fmul FMul fdiv FDiv fmin FMin fmax FMax fma Fma
         fneg FNeg fabs FAbs copysign CopySign sqrt Sqrt

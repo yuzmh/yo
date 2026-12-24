@@ -87,7 +87,7 @@ fn check_inst(
 
     let lowered = matches!(
         op,
-        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::Lookup | Op::Compress
+        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::SDot2 | Op::Lookup | Op::Compress
     );
 
     if lowered {

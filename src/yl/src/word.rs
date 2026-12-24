@@ -136,21 +136,6 @@ pub fn sub_borrow(b: &mut Builder, x: Val, y: Val, borrow: Val) -> [Val; 2] {
     [out, b.binary(Op::Or, first, second)]
 }
 
-/// The sum of the two products of the halves of `x` and `y`, which have 16 bits and a
-/// sign. Elements have 32 bits, and the sum wraps.
-pub fn dot2(b: &mut Builder, x: Val, y: Val) -> Val {
-    let [low, high] = [16, 0].map(|up| {
-        let [x, y] = [x, y].map(|v| {
-            let v = with(b, Op::Shl, v, up);
-            with(b, Op::AShr, v, 16)
-        });
-
-        b.binary(Op::Mul, x, y)
-    });
-
-    b.binary(Op::Add, low, high)
-}
-
 /// A number in which every bit of `x` changes about half of all bits. Different numbers
 /// give different results. Elements have 32 or 64 bits.
 pub fn mix(b: &mut Builder, x: Val) -> Val {

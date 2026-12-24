@@ -11,7 +11,7 @@ use crate::copy::rebuild;
 pub(crate) fn is_missing(op: Op) -> bool {
     matches!(
         op,
-        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::Lookup | Op::Compress
+        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::SDot2 | Op::Lookup | Op::Compress
     )
 }
 
@@ -28,10 +28,24 @@ pub(crate) fn expand(f: &Func) -> Func {
         let (b, x, y) = (&mut c.b, args[0], args[1]);
 
         Some(match op {
+            Op::SDot2 => dot(b, x, y, args[2]),
             Op::Lookup => lookup(b, x, y),
             Op::Compress => compress(b, x, y),
             _ => in_words(b, op, x, y),
         })
+    })
+}
+
+/// Adds the products of the halves of words, which have a sign.
+fn dot(b: &mut Builder, x: Val, y: Val, sum: Val) -> Val {
+    [16, 0].into_iter().fold(sum, |sum, up| {
+        let [x, y] = [x, y].map(|v| {
+            let v = with(b, Op::Shl, v, up);
+            with(b, Op::AShr, v, 16)
+        });
+        let product = b.binary(Op::Mul, x, y);
+
+        b.binary(Op::Add, sum, product)
     })
 }
 
