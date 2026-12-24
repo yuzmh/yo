@@ -15,7 +15,7 @@ read-only from here.
 
 ## Files
 
-- Trees are flat: `src/<crate>/src/<name>.rs`, without folders below.
+- Trees are flat: `crates/<crate>/src/<name>.rs`, without folders below.
 - Names are as short as they can be understood, singular and of one word: `mem.rs`, not
   `memory.rs`, `simp.rs`, not `simplify.rs`, `split.rs`, not `tile_partitioning.rs`.
 - One file is one thing, as a whole. Do not split a thing only because it is long: the

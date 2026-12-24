@@ -21,7 +21,7 @@ classifiers = [
 numpy = ["numpy"]
 
 [tool.maturin]
-manifest-path = "src/py/Cargo.toml"
+manifest-path = "crates/py/Cargo.toml"
 module-name = "yo._yo"
 python-source = "python"
 profile = "release"
