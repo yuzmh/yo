@@ -293,7 +293,7 @@ fn roots() {
 
 #[test]
 fn probabilities() {
-    check1("erf", math::erf, |x| erf(x), [6.0; 2], [1.1, 2.0]);
+    check1("erf", math::erf, erf, [6.0; 2], [1.1, 2.0]);
 }
 
 #[test]

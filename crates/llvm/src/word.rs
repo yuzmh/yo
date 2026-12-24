@@ -293,8 +293,10 @@ impl<'m> Body<'m, '_> {
         }
 
         let lanes = table.ty().len() as u32;
-        let size = lanes.next_power_of_two();
         let elem = table.ty().scalar();
+        // LLVM 23 reads the wrong bytes on ARM if a table has fewer than eight.
+        let least = if self.width(elem) == 8 { 8 } else { 1 };
+        let size = lanes.next_power_of_two().max(least);
         let own = index.ty().scalar().bits();
 
         // Halves of a table that no register holds are looked up on their own.
