@@ -12,8 +12,15 @@ use crate::copy::Copier;
 /// The largest kernel that is worth a second copy.
 const SIZE: usize = 400;
 
-/// A tile of indices, and the extent that each of them is compared with.
-type Check = (Val, Val);
+/// A comparison of a tile of indices with an extent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Check {
+    index: Val,
+    extent: Val,
+
+    /// How far the last index is from the first one, which is the least.
+    reach: i64,
+}
 
 /// Returns a kernel with a version for groups that are inside of all bounds, or
 /// `None` if there is nothing to gain.
@@ -62,7 +69,10 @@ pub fn version(f: &Func) -> Option<Func> {
         ready[v.idx()] = pure && f.args(v).iter().all(|a| ready[a.idx()]);
     }
 
-    if !checks.iter().all(|(i, n)| ready[i.idx()] && ready[n.idx()]) {
+    if !checks
+        .iter()
+        .all(|c| ready[c.index.idx()] && ready[c.extent.idx()])
+    {
         return None;
     }
 
@@ -104,36 +114,53 @@ fn bounds(f: &Func, mask: Val, out: &mut Vec<Check>) -> bool {
         Op::And => bounds(f, args[0], out) && bounds(f, args[1], out),
 
         Op::Ult | Op::Slt => {
-            let check = (args[0], args[1]);
-            let grows = strides(f, check.0)
-                .iter()
-                .all(|s| s.is_some_and(|s| s >= 0));
-            let flat = strides(f, check.1) == [Some(0); MAX_RANK];
+            let [index, extent] = [args[0], args[1]];
+            let flat = strides(f, extent) == [Some(0); MAX_RANK];
 
-            if grows && flat && !out.contains(&check) {
+            let Some(reach) = reach(f, index).filter(|_| flat) else {
+                return false;
+            };
+
+            let check = Check {
+                index,
+                extent,
+                reach,
+            };
+
+            if !out.contains(&check) {
                 out.push(check);
             }
 
-            grows && flat
+            true
         }
 
         _ => false,
     }
 }
 
-/// Returns whether all elements of an index are inside of the extent.
-fn inside(c: &mut Copier<'_>, (index, extent): Check) -> Val {
-    let src = c.src;
-    let dims = src.shape(src.ty(index)).dims();
-    let steps = strides(src, index).map(|s| s.expect("checked before"));
-    let reach = dims.iter().zip(steps).map(|(&d, s)| i64::from(d - 1) * s);
+/// Returns how far the last element of an index is from the first one. There is no answer if
+/// another one is less than the first, or if the distance is no positive number of the type,
+/// as the elements between may wrap then.
+fn reach(f: &Func, index: Val) -> Option<i64> {
+    let ty = f.ty(index);
+    let mut out = 0i64;
 
-    let first = c.first(index);
-    let n = c.first(extent);
+    for (&d, step) in f.shape(ty).dims().iter().zip(strides(f, index)) {
+        let step = step.filter(|&s| s >= 0)?;
+        out = out.checked_add(step.checked_mul(i64::from(d - 1))?)?;
+    }
+
+    (out as u64 <= ty.elem().mask() >> 1).then_some(out)
+}
+
+/// Returns whether all elements of an index are inside of the extent.
+fn inside(c: &mut Copier<'_>, check: Check) -> Val {
+    let first = c.first(check.index);
+    let n = c.first(check.extent);
     let ty = c.b.ty(first);
 
     // Neither comparison can wrap: the second only matters if the first holds.
-    let reach = c.b.int(ty, reach.sum());
+    let reach = c.b.int(ty, check.reach);
     let starts = c.b.binary(Op::Ult, first, n);
     let room = c.b.binary(Op::Sub, n, first);
     let fits = c.b.binary(Op::Ult, reach, room);

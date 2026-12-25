@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use yo_device::{Caps, Kind};
-use yo_opt::{distribute, simp};
+use yo_opt::{distribute, simp, version};
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
     Space, Ty, Val, eval, verify,
@@ -848,4 +848,27 @@ fn a_sum_of_arrays_is_one_loop_without_memory() {
 
     let ops = g.block(Blk::ENTRY).insts.iter().map(|&v| g.inst(v).op);
     assert_eq!(ops.filter(|&op| op == Op::Loop).count(), 1, "{g}");
+}
+
+#[test]
+fn an_index_that_wraps_stays_checked() {
+    let mut b = Builder::new("far");
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::ReadWrite));
+
+    // The last element is the first one again, and those between are far outside.
+    let t = b.tile(Scalar::I32, &[9]);
+    let lane = b.iota(t);
+    let step = b.int(t, 1 << 29);
+    let far = b.binary(Op::Mul, lane, step);
+    let extent = b.int(t, 9);
+    let mask = b.binary(Op::Ult, far, extent);
+
+    let elems = b.load_mask(t, x, far, mask);
+    b.store(y, lane, elems);
+
+    let f = b.finish();
+    let g = version(&f).unwrap_or_else(|| f.clone());
+
+    assert_eq!(run(&g, 9), run(&f, 9), "{g}");
 }
