@@ -134,7 +134,7 @@ vmovaps	%ymm0, -192(%rdx,%r8,4)
 
 |              |                                                                                  |
 | ------------ | -------------------------------------------------------------------------------- |
-| Devices      | `cpu`, and `ref`, an interpreter that finds mistakes                             |
+| Devices      | `cpu`, `rocm` for GPUs of AMD on Linux, and `ref`, an interpreter for mistakes   |
 | Linux, glibc | x86-64, ARM64                                                                    |
 | Linux, musl  | x86-64, ARM64                                                                    |
 | Windows      | x86-64, ARM64                                                                    |

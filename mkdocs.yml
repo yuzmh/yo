@@ -110,6 +110,7 @@ nav:
           - yo-device: reference/rust/device.md
           - yo-llvm: reference/rust/llvm.md
           - yo-cpu: reference/rust/cpu.md
+          - yo-rocm: reference/rust/rocm.md
           - yo: reference/rust/yo.md
           - yo-py: reference/rust/py.md
   - Yolang:

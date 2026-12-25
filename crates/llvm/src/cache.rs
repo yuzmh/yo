@@ -1,4 +1,4 @@
-//! Machine code on disk.
+//! Machine code on disk, for the devices whose code comes from LLVM.
 //!
 //! A file has the name of its key, and holds a checksum of the key and the code before the
 //! code. Files appear under their name only when they are complete, so processes can share
@@ -18,13 +18,13 @@ use llvr::blake3::{self, Blake3};
 use yo_yl::{Blk, Func, Val};
 
 /// The name of a kernel for a certain processor and compiler.
-pub(crate) type Key = [u8; blake3::HASH_LEN];
+pub type Key = [u8; blake3::HASH_LEN];
 
 /// The size of all files in bytes above which the oldest go, until half is left.
 const MOST: u64 = 256 << 20;
 
 /// A folder with machine code.
-pub(crate) struct Cache {
+pub struct Cache {
     dir: PathBuf,
 }
 
@@ -42,7 +42,7 @@ impl Hasher for Bytes {
 }
 
 /// Returns the key of a kernel. `tag` names everything else that the code depends on.
-pub(crate) fn key(f: &Func, tag: &str) -> Key {
+pub fn key(f: &Func, tag: &str) -> Key {
     let mut out = Bytes(Vec::with_capacity(f.len() * 48));
 
     tag.hash(&mut out);
@@ -71,9 +71,9 @@ fn checksum(key: &Key, code: &[u8]) -> [u8; blake3::HASH_LEN] {
 }
 
 impl Cache {
-    /// Returns the cache of the user, if there is a place for it.
-    pub fn of_user() -> Option<Self> {
-        Some(Self::at(yo_device::cache()?.join("cpu")))
+    /// Returns the cache of the user for a kind of device, if there is a place for it.
+    pub fn of_user(device: &str) -> Option<Self> {
+        Some(Self::at(yo_device::cache()?.join(device)))
     }
 
     /// Returns the cache in a folder, which appears with the first file.

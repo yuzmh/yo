@@ -28,7 +28,6 @@
 //! # Ok::<_, yo_device::Error>(())
 //! ```
 
-mod cache;
 mod cpu;
 mod half;
 mod jit;

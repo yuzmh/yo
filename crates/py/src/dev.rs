@@ -45,7 +45,9 @@ impl<'py> FromPyObject<'_, 'py> for Dims {
 
 /// Opens a device.
 ///
-/// The names are "ref", an interpreter to test and debug kernels, and "cpu". The same name and level always give the same device.
+/// The names are "ref", an interpreter to test and debug kernels, "cpu", and "rocm" for a
+/// GPU of AMD, or "rocm:1" for the second one. The same name and level always give the same
+/// device.
 ///
 /// The level says how much work goes into fast code: "balanced" has everything that
 /// pays for most kernels, and LLVM runs O2. With "max" LLVM runs O3, which compiles for

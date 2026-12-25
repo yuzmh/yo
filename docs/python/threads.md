@@ -4,9 +4,9 @@ The kernels so far work on tiles: the group computes all of its elements togethe
 and Yo decides how the work is split. A kernel can also be written for one _thread_, many of
 which run side by side in a group and exchange values.
 
-This needs a device whose groups have threads. The two devices of today, `ref` and `cpu`, run
+This needs a device whose groups have threads. GPUs do, while `ref` and `cpu` run
 one thread per group, as `dev.max_threads` tells. A launch with more raises `yo.Error`. So on
-these devices, use tiles. The groups themselves do run in parallel on `cpu`.
+these two, use tiles. The groups themselves do run in parallel on `cpu`.
 
 ## A kernel with threads
 

@@ -2,16 +2,16 @@
 
 ## Limits
 
-- **CPUs only.** The devices are `cpu` and `ref`, an interpreter. There is no backend for GPUs.
-- **One thread per group.** `yl.group(threads=...)` with more needs a device that no backend
-  offers yet. Such kernels cannot use tiles.
+- **GPUs of AMD only.** The devices are `cpu`, `rocm` for GPUs of AMD on Linux, and `ref`, an
+  interpreter. There is no backend for other GPUs.
+- **One thread per group.** `yl.group(threads=...)` with more needs a GPU. Such kernels cannot use tiles.
 - **Kernels are traced.** Python runs the body once for each variant, not for each launch. So
   `print` in it shows up once, and a later change of a Python variable around it has no effect
   until `kernel.clear()`.
 - **No early exit.** `return`, `break` and `continue` cannot stand in a loop or condition that
   runs with the kernel. See [Loops and conditions](python/flow.md#limits).
 
-These are undefined on `cpu`: they can give any result, or stop the process.
+These are undefined on `cpu` and `rocm`: they can give any result, or stop the process.
 
 - an index out of bounds without `boundary=True`;
 - an element that one group writes while another reads or writes it, without atomics;
@@ -21,7 +21,7 @@ These are undefined on `cpu`: they can give any result, or stop the process.
 
 ## FAQ
 
-**Which device should I use?** `cpu` for real work, and `ref` with small arrays while you develop a
+**Which device should I use?** `cpu` or `rocm` for real work, and `ref` with small arrays while you develop a
 kernel.
 
 **Why does my kernel compile again?** A launch that changes a constant, a type, or whether two arrays

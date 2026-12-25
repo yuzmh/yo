@@ -8,7 +8,7 @@ nothing of Yo.
 ## Architecture
 
 - `yl` knows nothing of the rest. `rule` knows no representation. `ana` and `opt`
-  build on both, `llvm` and `cpu` on those, `yo` and `py` on everything.
+  build on both, `llvm`, `cpu` and `rocm` on those, `yo` and `py` on everything.
 - `lang` is the typed language of kernels, and builds on `yl` alone. `py` only converts
   objects and errors: what a kernel in Rust can use as well belongs in `lang` or `yo`.
 - A layout or algorithm that matters for speed is chosen by a benchmark in the

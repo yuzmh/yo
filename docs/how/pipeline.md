@@ -7,7 +7,7 @@ Python kernel
   -> Yolang             one trace for each variant
   -> optimized Yolang   the passes of yo-opt
   -> LLVM IR            yo-llvm
-  -> machine code       yo-cpu
+  -> machine code       yo-cpu, yo-rocm
   -> launch
 ```
 
@@ -50,6 +50,7 @@ a thread pool.
 | What                        | Where                                 | Key                                            |
 | --------------------------- | ------------------------------------- | ---------------------------------------------- |
 | compiled CPU code           | `$XDG_CACHE_HOME/yo/cpu/`             | a hash of the kernel, processor and compiler   |
+| compiled GPU code           | `$XDG_CACHE_HOME/yo/rocm/`            | a hash of the kernel, chip and compiler        |
 | results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/`            | the kernel name, device, level, choices, sizes |
 | variants of a Python kernel | memory, until `clear()` of the kernel | types, constants, device and layout            |
 | compiled kernels of Rust    | memory of the device                  | the `Func` itself                              |

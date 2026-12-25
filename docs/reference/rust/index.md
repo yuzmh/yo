@@ -21,8 +21,9 @@ The crates, in the order in which they depend on each other:
 | `yo-ana`            | [ana](ana.md)       | `Fact`, `Facts`, `refine`, `strides`, `alias`, `live`                     |
 | `yo-opt`            | [opt](opt.md)       | `optimize`, `Report`, `simp`, `distribute`, `version`, `pack`, `CATALOGS` |
 | `yo-device`         | [device](device.md) | `Device`, `Caps`, `Level`, `Kind`, `Code`, `Mem`, `Error`                 |
-| `yo-llvm`           | [llvm](llvm.md)     | `translate`, `ENTRY`, `scratch`                                           |
+| `yo-llvm`           | [llvm](llvm.md)     | `translate`, `ENTRY`, `scratch`, `Cache`                                  |
 | `yo-cpu`            | [cpu](cpu.md)       | `Cpu`                                                                     |
+| `yo-rocm`           | [rocm](rocm.md)     | `Rocm`                                                                    |
 | `yo`                | [yo](yo.md)         | `open`, `Device`, `Array`, `Kernel`, `Program`, `Tensor`, `Tuner`         |
 | `yo-py`             | [py](py.md)         | the module `yothon._yo`                                                   |
 

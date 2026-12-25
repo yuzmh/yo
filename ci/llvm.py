@@ -1,4 +1,5 @@
-"""Builds the LLVM that wheels contain: static libraries for one processor.
+"""Builds the LLVM that wheels contain: static libraries for one processor, and
+for GPUs where wheels can use them.
 
     python ci/llvm.py <prefix>
 
@@ -35,6 +36,9 @@ TARGETS = {
     "aarch64": "AArch64",
     "arm64": "AArch64",
 }
+
+#: The target of GPUs. ROCm exists only for Linux with glibc on x86-64.
+GPU = "AMDGPU"
 
 OFF = (
     "LLVM_BUILD_UTILS",
@@ -77,10 +81,14 @@ def fetch(folder: pathlib.Path) -> pathlib.Path:
 
 def options(prefix: pathlib.Path) -> dict[str, str]:
     """Returns the settings of CMake."""
+    targets = TARGETS[platform.machine().lower()]
+    if sys.platform == "linux" and targets == "X86" and platform.libc_ver()[0] == "glibc":
+        targets += f";{GPU}"
+
     out = dict.fromkeys(OFF, "OFF") | {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_INSTALL_PREFIX": prefix.as_posix(),
-        "LLVM_TARGETS_TO_BUILD": TARGETS[platform.machine().lower()],
+        "LLVM_TARGETS_TO_BUILD": targets,
         "LLVM_DISTRIBUTION_COMPONENTS": "llvm-config;llvm-headers;llvm-libraries",
     }
 

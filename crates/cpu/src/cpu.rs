@@ -14,10 +14,10 @@ use std::{
 use llvr::{Target, rt};
 use rustc_hash::FxHashMap;
 use yo_device::{Caps, Code, Device, Error, Kind, Level, Mem, Result};
+use yo_llvm::Cache;
 use yo_yl::{Func, ParamKind};
 
 use crate::{
-    cache::Cache,
     jit::{Compiler, Kernel, failed},
     pool::{Pool, lock},
 };
@@ -67,7 +67,7 @@ impl Cpu {
     /// Returns the processor, for which LLVM optimizes as the level says. Compiled kernels
     /// are kept in the cache folder of the user.
     pub fn new(level: Level) -> Result<Self> {
-        Self::open(Cache::of_user(), level)
+        Self::open(Cache::of_user("cpu"), level)
     }
 
     /// Returns the processor, with compiled kernels in a folder, or only in memory.
