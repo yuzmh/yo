@@ -7,17 +7,17 @@
 //! costs one entry of a table.
 //!
 //! Two things of their own have their own files: `flow` copies or removes loops and
-//! conditions, and `memory` forwards what is written to later reads.
+//! conditions, and `mem` forwards what is written to later reads.
 
 use std::{cell::OnceCell, sync::LazyLock};
 
 use rustc_hash::FxHashMap;
 use yo_ana::{Fact, Facts, live, uses};
 use yo_rule::{Found, Match, Matcher, Src, Type};
-use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val, eval};
+use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Ty, Val, eval};
 
 use crate::{
-    lang::{View, literal},
+    lang::{View, elem, literal},
     logic,
     mem::Memory,
     rules, sum,
@@ -621,7 +621,7 @@ impl Rewriter<'_> {
         let mut relaxed = Flags::FAST;
         let mut kept = Flags::NSW | Flags::NUW;
 
-        for &inner in [v].iter().chain(found.inner()) {
+        for &inner in std::iter::once(&v).chain(found.inner()) {
             let inst = self.dst.inst(inner);
 
             if is_relaxed(inst.op) {
@@ -644,7 +644,7 @@ impl Rewriter<'_> {
                 Flags(call.flags | call.keep & kept.0)
             };
 
-            let ty = root.with(self.elem(call.ty, found));
+            let ty = root.with(elem(&self.dst, call.ty, found.vars()));
             let inst = Inst::new(call.op, ty, &args[..call.args().len()]).with_flags(flags);
             let new = self.emit(inst, depth + 1);
 
@@ -655,15 +655,6 @@ impl Rewriter<'_> {
         self.source(found.to.root, Type::Of(0), found, &steps)
     }
 
-    /// Returns a type in the result of a rule.
-    fn elem(&self, ty: Type, found: &Match<'_, Op, Val>) -> Scalar {
-        match ty {
-            Type::Of(k) => self.dst.ty(found.vars()[k as usize]).elem(),
-            Type::Truth => Scalar::BOOL,
-            Type::Is(code) => Scalar::from_code(code),
-        }
-    }
-
     /// Returns the value of an operand in the result of a rule.
     fn source(
         &mut self,
@@ -672,15 +663,16 @@ impl Rewriter<'_> {
         found: &Match<'_, Op, Val>,
         steps: &[Val],
     ) -> Option<Val> {
-        let elem = self.elem(ty, found);
+        let vars = found.vars();
+        let elem = elem(&self.dst, ty, vars);
 
         let bits = match src {
-            Src::Var(k) => return Some(found.vars()[k as usize]),
+            Src::Var(k) => return Some(vars[k as usize]),
             Src::Step(k) => return Some(steps[k as usize]),
             Src::Lit(lit) => literal(lit, elem)?,
-            Src::Bits(k) => u64::from(self.elem(Type::Of(k), found).bits()),
+            Src::Bits(k) => self.dst.ty(vars[k as usize]).elem().bits().into(),
         };
-        let ty = self.dst.ty(found.vars()[0]).with(elem);
+        let ty = self.dst.ty(vars[0]).with(elem);
 
         Some(self.constant(ty, bits))
     }

@@ -12,7 +12,7 @@
 //! Most of it is rules, see [`math`], [`small`] and [`div`]. A matcher has those that a kind
 //! of device needs. Each operation of a result is lowered too, before it is appended.
 
-use std::{borrow::Cow, sync::OnceLock};
+use std::sync::OnceLock;
 
 use yo_ana::Facts;
 use yo_device::{Caps, Kind};
@@ -22,7 +22,7 @@ use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 use crate::{
     copy::{Copier, rebuild},
     div,
-    lang::{View, literal, ty},
+    lang::{View, elem, literal, ty},
     math, small, word,
 };
 
@@ -54,28 +54,21 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
         packed |= packed_ty(f, v).is_some();
     });
 
-    let mut out = Cow::Borrowed(f);
-
-    if replaced {
-        out = Cow::Owned(rebuild(&out, &mut |c, v| low.replace(c, v)));
-    }
+    let mut out = replaced.then(|| rebuild(f, &mut |c, v| low.replace(c, v)));
 
     if quotients {
-        out = Cow::Owned(div::expand(&out));
+        out = Some(div::expand(out.as_ref().unwrap_or(f)));
     }
 
     if words {
-        out = Cow::Owned(word::expand(&out));
+        out = Some(word::expand(out.as_ref().unwrap_or(f)));
     }
 
     if packed {
-        out = Cow::Owned(widen_memory(&out, caps));
+        out = Some(widen_memory(out.as_ref().unwrap_or(f), caps));
     }
 
-    match out {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(out) => Some(out),
-    }
+    out
 }
 
 /// Returns the rules for what a device lacks. Every kind of device has one matcher,
@@ -156,25 +149,22 @@ impl Lower<'_> {
         let vars = found.vars();
         let root = *b.func().inst(vars[0]);
 
-        let typed = |b: &Builder, ty| {
-            root.ty.with(match ty {
-                Type::Of(v) => b.ty(vars[v as usize]).elem(),
-                Type::Truth => Scalar::BOOL,
-                Type::Is(code) => Scalar::from_code(code),
-            })
-        };
+        let typed = |b: &Builder, ty| root.ty.with(elem(b.func(), ty, vars));
 
         let k = match src {
+            Src::Step(k) => k as usize,
             Src::Var(v) => return vars[v as usize],
+
             Src::Lit(lit) => {
                 let ty = typed(b, ty);
                 return b.bits(ty, literal(lit, ty.elem()).expect("numbers fit their type"));
             }
+
             Src::Bits(v) => {
-                let (ty, of) = (typed(b, ty), typed(b, Type::Of(v)));
-                return b.bits(ty, of.elem().bits().into());
+                let bits = b.ty(vars[v as usize]).elem().bits();
+                let ty = typed(b, ty);
+                return b.bits(ty, bits.into());
             }
-            Src::Step(k) => k as usize,
         };
 
         if done[k] != Val::NONE {
@@ -382,49 +372,32 @@ fn widen_memory(f: &Func, caps: &Caps) -> Func {
         let b = &mut c.b;
 
         let mask = masked.then(|| args[args.len() - 1]);
-        let mut out = b.bits(ty, 0);
+        let mut lanes = Vec::new();
 
         for k in 0..ty.lanes() {
             let at = if near {
                 let k = b.int(index, i64::from(k));
                 b.binary(Op::Add, args[1], k)
             } else {
-                lane(b, args[1], k)
+                b.lane(args[1], k)
             };
 
-            let mask = mask.map(|m| lane(b, m, k));
+            let mask = mask.map(|m| b.lane(m, k));
 
             if matches!(op, Op::Store | Op::StoreMask) {
-                let x = lane(b, args[2], k);
+                let x = b.lane(args[2], k);
                 write(b, args[0], at, x, unit, mask);
-                continue;
-            }
-
-            let x = read(b, args[0], at, elem, unit, mask);
-
-            out = if ty.is_scalar() {
-                x
             } else {
-                b.push(Inst::new(Op::Insert, ty, &[out, x]).with_imm(k))
-            };
+                lanes.push(read(b, args[0], at, elem, unit, mask));
+            }
         }
 
-        Some(match op {
-            Op::Load | Op::LoadMask => out,
-            _ => Val::NONE,
+        Some(match lanes[..] {
+            [] => Val::NONE,
+            [x] if ty.is_scalar() => x,
+            _ => b.vector(&lanes),
         })
     })
-}
-
-/// Returns one lane of a vector, or a scalar itself.
-fn lane(b: &mut Builder, v: Val, k: u32) -> Val {
-    let ty = b.ty(v);
-
-    if ty.is_scalar() {
-        return v;
-    }
-
-    b.push(Inst::new(Op::Extract, Ty::scalar(ty.elem()), &[v]).with_imm(k))
 }
 
 /// Returns the index of the unit that holds an element, and its lowest bit there.
