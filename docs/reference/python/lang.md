@@ -12,17 +12,17 @@ here are not public. Operators on values (`+`, `<`, `&`, `[i]` and so on) are de
 
 ## Kernels and parameters
 
-| Name       | Signature                              | Meaning                                                                                                                      |
-| ---------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `kernel`   | `kernel(func=None, *, math="strict")`  | Makes a kernel from a function. `math="fast"` lets floats be computed with the permissions in [Math](../../python/math.md).  |
-| `Kernel`   | class                                  | The kernel of `@yl.kernel`. Launched as `k[grid](...)`, see [yo reference](yothon.md).                                       |
-| `ptr`      | `ptr(*dtypes, noalias=False, align=1)` | An array parameter. With no types it takes any type. `align` is a power of two up to 64.                                     |
-| `scalar`   | `scalar(dtype, min=None, max=None)`    | A number parameter, checked at each launch against `min` and `max`. Only integers have bounds.                               |
-| `const`    | `const`                                | Annotation of a constant parameter, passed by keyword. Each value is a variant.                                              |
-| `Contract` | class                                  | The type of what `ptr`, `scalar` and `const` return.                                                                         |
-| `Compiled` | class                                  | A variant, with `yl`, `opt`, `asm`, `size`, `device`, `constants`, `dtypes`, `overlap`, `aligned`, `versioned` and `packed`. |
-| `Stats`    | class                                  | The counts of a kernel: `hits`, `misses`, `variants` and `seconds`.                                                          |
-| `Launcher` | class                                  | What `k[grid]` returns. Calling it launches the kernel.                                                                      |
+| Name       | Signature                              | Meaning                                                                                                                                                     |
+| ---------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kernel`   | `kernel(func=None, *, math="strict")`  | Makes a kernel from a function. `math="fast"` lets floats be computed with the permissions in [Math](../../python/math.md).                                 |
+| `Kernel`   | class                                  | The kernel of `@yl.kernel`. Launched as `k[grid](...)`, see [yo reference](yothon.md).                                                                      |
+| `ptr`      | `ptr(*dtypes, noalias=False, align=1)` | An array parameter. With no types it takes any type, and `ptr(T)` that of a [type parameter](../../python/generics.md). `align` is a power of two up to 64. |
+| `scalar`   | `scalar(dtype, min=None, max=None)`    | A number parameter, checked at each launch against `min` and `max`. Only integers have bounds.                                                              |
+| `const`    | `const`                                | Annotation of a constant parameter, passed by keyword. Each value is a variant.                                                                             |
+| `Contract` | class                                  | The type of what `ptr`, `scalar` and `const` return.                                                                                                        |
+| `Compiled` | class                                  | A variant, with `yl`, `opt`, `asm`, `size`, `device`, `constants`, `dtypes`, `types`, `overlap`, `aligned`, `versioned` and `packed`.                       |
+| `Stats`    | class                                  | The counts of a kernel: `hits`, `misses`, `variants` and `seconds`.                                                                                         |
+| `Launcher` | class                                  | What `k[grid]` returns. Calling it launches the kernel.                                                                                                     |
 
 ```python
 @yl.kernel(math="fast")

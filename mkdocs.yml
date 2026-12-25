@@ -66,6 +66,7 @@ nav:
           - python/index.md
           - Kernels and launches: python/kernels.md
           - Parameters: python/params.md
+          - Type parameters: python/generics.md
           - Types and conversions: python/types.md
           - Tiles and broadcasting: python/tiles.md
           - Reductions and scans: python/reductions.md

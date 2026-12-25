@@ -14,6 +14,7 @@ mod dev;
 mod dtype;
 mod flow;
 mod fun;
+mod generic;
 mod host;
 mod kernel;
 mod lang;

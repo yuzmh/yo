@@ -10,6 +10,9 @@ argument the launch gives, and the kernel is compiled for it. There are three ki
 | `yl.scalar(yl.i32, min, max)` | a number, checked against a range | a `Value`, as above              |
 | `yl.const`                    | a constant, given by keyword      | a Python object                  |
 
+A type can also be left open, as in `def add[T](x: yl.ptr(T), a: T)`: see
+[Type parameters](generics.md).
+
 ```python
 import yothon as yo
 import yothon.lang as yl

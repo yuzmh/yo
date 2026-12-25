@@ -47,6 +47,22 @@ def dedent(code, width):
     return "".join(line[width:] for line in code.splitlines(keepends=True))
 
 
+def parses(program):
+    """Returns whether this version of Python has the syntax of a page.
+
+    Type parameters are new in Python 3.12. Errors for newer versions show in the run.
+    """
+    if sys.version_info >= (3, 12):
+        return True
+
+    try:
+        compile("\n\n".join(program), "page", "exec")
+    except SyntaxError:
+        return False
+
+    return True
+
+
 def run(name, program):
     """Runs the blocks of one page as a file, and returns the error text if any."""
     with tempfile.TemporaryDirectory() as folder:
@@ -74,6 +90,10 @@ def test_docs():
     for name, program, skip in pages():
         skipped += len(skip)
         if not program:
+            continue
+
+        if not parses(program):
+            skipped += len(program)
             continue
 
         ran += len(program)

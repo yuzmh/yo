@@ -28,6 +28,9 @@ Types
     converts to any type. Numbers of Python take the type of the other operand.
     Integer arithmetic wraps. Comparisons give u1, a Boolean, which & | ^ and ~ combine.
 
+    A type can stay open, as in ``def add[T](a: yl.ptr(T), y: yl.ptr(T), b: T)``. The
+    arrays of a launch tell it, or a keyword, ``T=yl.f32``, and the body sees it as ``T``.
+
 Control flow
     A ``for`` over ``range`` is unrolled. A ``for`` over ``yl.loop(n)``, and ``if`` and
     ``while`` on traced scalars, run with the kernel. Helpers that have these need

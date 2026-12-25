@@ -52,6 +52,7 @@ The [installation guide](https://yuzmh.github.io/yo/install/) covers other setup
 | API                                               | Purpose                                      |
 | ------------------------------------------------- | -------------------------------------------- |
 | `yl.ptr`, `yl.const`, `yl.scalar`                 | array, constant and scalar parameters        |
+| `def f[T](x: yl.ptr(T))`                          | kernels that are generic over types          |
 | `yl.range`, `yl.group_id`                         | indices within a tile, and of the group      |
 | `x[i]`, `yl.load`, `yl.store`                     | memory access, optionally masked or bounded  |
 | `.sum()`, `.max()`, `yl.scan`                     | reductions and scans                         |

@@ -14,7 +14,7 @@ use std::{
 use pyo3::{
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyString, PyTuple},
+    types::{PyDict, PyTuple},
 };
 use rustc_hash::{FxHashMap, FxHasher};
 use yo::{Arg, access, overlaps};
@@ -24,20 +24,12 @@ use crate::{
     array::Array,
     dev::{Device, raise, run},
     dtype::{DType, Num},
+    generic::Generics,
     mem::{Extent, Pointer},
-    param::{ALIGN, Contract},
+    param::{self, ALIGN, Contract, Given, Param, list},
     trace::{self, Trace, Untraceable, same},
     variant::{Compiled, Key, Stats, Variant},
 };
-
-/// One parameter of a kernel.
-struct Param {
-    name: String,
-    /// The name as Python has it, which keywords are compared with.
-    key: Py<PyString>,
-    contract: Contract,
-    default: Option<Py<PyAny>>,
-}
 
 /// An argument that holds its array.
 enum Word {
@@ -109,6 +101,7 @@ pub struct Kernel {
     /// The function with its control flow rewritten, once it is needed.
     rewritten: OnceLock<Py<PyAny>>,
     params: Vec<Param>,
+    generics: Generics,
     math: Flags,
     cache: Mutex<Cache>,
 }
@@ -116,7 +109,9 @@ pub struct Kernel {
 /// Makes a kernel from a function.
 ///
 /// Each parameter has an annotation: `yl.ptr(...)` for an array, a type such as
-/// `yl.i32` or `yl.scalar(...)` for a number, or `yl.const` for a constant.
+/// `yl.i32` or `yl.scalar(...)` for a number, or `yl.const` for a constant. Types may be
+/// type parameters, as in `def add[T](a: yl.ptr(T), b: T)`, and the kernel is compiled
+/// for each type that a launch has in their place.
 ///
 /// `math="fast"` permits to regroup sums and products, to round once where the
 /// program rounds twice, to ignore the sign of zero, and to approximate functions
@@ -150,53 +145,14 @@ pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<P
 
 impl Kernel {
     fn new(func: &Bound<'_, PyAny>, math: Flags) -> PyResult<Self> {
-        let py = func.py();
         let name: String = func.getattr("__name__")?.extract()?;
         let code = func.getattr("__code__")?;
         let file: String = code.getattr("co_filename")?.extract()?;
         let line: u32 = code.getattr("co_firstlineno")?.extract()?;
         let place = format!("{file}:{line}");
 
-        let inspect = py.import("inspect")?;
-        let options = PyDict::new(py);
-        options.set_item("eval_str", true)?;
-        let signature = inspect.call_method("signature", (func,), Some(&options))?;
-        let empty = inspect.getattr("Parameter")?.getattr("empty")?;
-        let mut params = Vec::new();
-
-        for p in signature
-            .getattr("parameters")?
-            .call_method0("values")?
-            .try_iter()?
-        {
-            let p = p?;
-            let key = p.getattr("name")?.cast_into::<PyString>()?;
-            let text: String = key.extract()?;
-            let kind: String = p.getattr("kind")?.getattr("name")?.extract()?;
-            let note = p.getattr("annotation")?;
-            let default = p.getattr("default")?;
-
-            let contract = if kind.starts_with("VAR") || kind == "POSITIONAL_ONLY" {
-                None
-            } else if let Ok(dtype) = note.extract::<DType>() {
-                Some(Contract::Scalar { dtype, range: None })
-            } else {
-                note.extract::<Contract>().ok()
-            };
-            let Some(contract) = contract else {
-                return Err(PyTypeError::new_err(format!(
-                    "kernel `{name}`, {place}: the parameter `{text}` needs an annotation: \
-                     yl.ptr(...), a type such as yl.i32, yl.scalar(...) or yl.const"
-                )));
-            };
-
-            params.push(Param {
-                name: text,
-                key: key.unbind(),
-                contract,
-                default: (!default.is(&empty)).then(|| default.unbind()),
-            });
-        }
+        let title = format!("kernel `{name}`, {place}");
+        let (params, generics) = param::read(func, &title)?;
 
         Ok(Self {
             name,
@@ -204,6 +160,7 @@ impl Kernel {
             func: func.clone().unbind(),
             rewritten: OnceLock::new(),
             params,
+            generics,
             math,
             cache: Mutex::default(),
         })
@@ -230,12 +187,12 @@ impl Kernel {
         Ok(self.rewritten.get_or_init(|| new.unbind()))
     }
 
-    /// Returns the argument of each parameter in order, with defaults in the gaps.
+    /// Finds the parameter of each argument, and the types that are given by name.
     fn bind<'py>(
         &self,
         args: &Bound<'py, PyTuple>,
         named: Option<&Bound<'py, PyDict>>,
-    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    ) -> PyResult<Given<'py>> {
         let py = args.py();
         let fail = |text: String| Err(PyTypeError::new_err(self.error(text)));
         if args.len() > self.params.len() {
@@ -249,6 +206,7 @@ impl Kernel {
         let mut slots: Vec<Option<Bound<'py, PyAny>>> = Vec::with_capacity(self.params.len());
         slots.extend(args.iter().map(Some));
         slots.resize(self.params.len(), None);
+        let mut types = self.generics.unknown();
 
         for (name, value) in named.into_iter().flatten() {
             // Python makes equal keywords identical as a rule.
@@ -262,7 +220,17 @@ impl Kernel {
             };
 
             let Some(k) = known else {
-                return fail(format!("there is no parameter `{name}`"));
+                let text: String = name.extract()?;
+                let Some(k) = self.generics.find(&text) else {
+                    return fail(format!("there is no parameter `{name}`"));
+                };
+
+                let Ok(dtype) = value.extract() else {
+                    return fail(format!("`{name}` is a type such as yl.f32, not {value}"));
+                };
+                types[k] = Some(dtype);
+
+                continue;
             };
             if slots[k].replace(value).is_some() {
                 return fail(format!("`{name}` is given twice"));
@@ -278,14 +246,32 @@ impl Kernel {
             out.push(v);
         }
 
-        Ok(out)
+        Ok(Given { args: out, types })
+    }
+
+    /// Notes the type that an argument gives to a type parameter.
+    fn settle(&self, types: &mut [Option<DType>], param: &Param, dtype: DType) -> PyResult<()> {
+        let Some(k) = param.generic else {
+            return Ok(());
+        };
+        let done = self.generics.settle(types, k, &param.name, dtype);
+
+        done.map_err(|text| PyTypeError::new_err(self.error(text)))
+    }
+
+    /// Returns the type of each type parameter.
+    fn types(&self, known: &[Option<DType>]) -> PyResult<Vec<DType>> {
+        let types = self.generics.finish(known);
+
+        types.map_err(|text| PyTypeError::new_err(self.error(text)))
     }
 
     /// Returns the bits of a number that a launch gives.
-    fn number(&self, param: &Param, v: &Bound<'_, PyAny>) -> PyResult<u64> {
-        let Contract::Scalar { dtype, range } = param.contract else {
+    fn number(&self, param: &Param, types: &[DType], v: &Bound<'_, PyAny>) -> PyResult<u64> {
+        let &Contract::Scalar { dtype, range } = param.contract.get() else {
             unreachable!("only numbers get here");
         };
+        let dtype = param.dtype(dtype, types);
         let wrong = |text: String| self.error(format_args!("`{}`: {text}", param.name));
 
         let Some(num) = Num::read(v)? else {
@@ -310,22 +296,14 @@ impl Kernel {
 
     /// Runs the kernel. Everything that the device could trip over is checked here
     /// and in [`yo::Kernel::launch`].
-    fn launch(
-        &self,
-        py: Python<'_>,
-        grid: [u32; 3],
-        args: &Bound<'_, PyTuple>,
-        named: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let given = self.bind(args, named)?;
-
-        let done = self.prepare(py, grid, &given, |variant, words| {
+    fn launch(&self, py: Python<'_>, grid: [u32; 3], given: &Given<'_>) -> PyResult<()> {
+        let done = self.prepare(py, grid, given, |variant, words| {
             py.detach(|| variant.launch(grid, words))
         })?;
 
         match done {
             Some(done) => done.map_err(|e| raise(yo::Error(self.error(e)))),
-            None => self.launch_dense(py, grid, &given),
+            None => self.launch_dense(py, grid, given),
         }
     }
 
@@ -335,21 +313,24 @@ impl Kernel {
         &self,
         py: Python<'_>,
         grid: [u32; 3],
-        given: &[Bound<'_, PyAny>],
+        given: &Given<'_>,
         f: impl FnOnce(&Arc<yo::Kernel>, &[Arg<'_>]) -> R,
     ) -> PyResult<Option<R>> {
         // Each array is held until the launch is over, even if another thread frees it.
-        let mut arrays: Vec<yo::Array> = Vec::with_capacity(given.len());
-        let mut dtypes = Vec::with_capacity(given.len());
+        let mut arrays: Vec<yo::Array> = Vec::with_capacity(given.args.len());
+        let mut dtypes = Vec::with_capacity(given.args.len());
+        let mut types = given.types.clone();
         let mut constants = Vec::new();
         let mut device: Option<yo::Device> = None;
         let mut aligned = true;
         let mut hasher = FxHasher::default();
 
-        for (param, v) in self.params.iter().zip(given) {
-            match &param.contract {
+        for (param, v) in self.params.iter().zip(&given.args) {
+            match param.contract.get() {
                 Contract::Ptr { dtypes: known, .. } => {
                     let array = self.array(param, known, v)?;
+                    self.settle(&mut types, param, array.dtype)?;
+
                     let data = array.data(py).map_err(|e| self.about(py, param, &e))?;
                     let Some(data) = data else {
                         return Ok(None);
@@ -383,6 +364,7 @@ impl Kernel {
         })?;
         let key = Key {
             dtypes,
+            types: self.types(&types)?,
             overlap: overlaps(arrays.iter()),
             aligned,
         };
@@ -404,14 +386,17 @@ impl Kernel {
         }
 
         let mut rest = arrays.iter();
-        let mut words = Vec::with_capacity(given.len() + variant.extents.len());
+        let mut words = Vec::with_capacity(given.args.len() + variant.extents.len());
 
-        for (param, v) in self.params.iter().zip(given) {
-            match param.contract {
+        for (param, v) in self.params.iter().zip(&given.args) {
+            match param.contract.get() {
                 Contract::Ptr { .. } => {
                     words.push(Arg::Array(rest.next().expect("one for each pointer")));
                 }
-                Contract::Scalar { .. } => words.push(Arg::Bits(self.number(param, v)?)),
+                Contract::Scalar { .. } => {
+                    words.push(Arg::Bits(self.number(param, &key.types, v)?));
+                }
+
                 Contract::Const {} => {}
             }
         }
@@ -485,16 +470,11 @@ impl Kernel {
     /// Runs the kernel with copies in the place of arrays whose elements have gaps, and
     /// writes back what it changes.
     #[cold]
-    fn launch_dense(
-        &self,
-        py: Python<'_>,
-        grid: [u32; 3],
-        given: &[Bound<'_, PyAny>],
-    ) -> PyResult<()> {
-        let mut args = given.to_vec();
+    fn launch_dense(&self, py: Python<'_>, grid: [u32; 3], given: &Given<'_>) -> PyResult<()> {
+        let mut args = given.args.clone();
         let mut copies = Vec::new();
 
-        for (k, v) in given.iter().enumerate() {
+        for (k, v) in given.args.iter().enumerate() {
             let Ok(array) = v.cast::<Array>() else {
                 continue;
             };
@@ -517,14 +497,15 @@ impl Kernel {
                 other.is_some_and(|(other, ..)| other.overlaps(&memory))
             };
 
-            if given.iter().filter(same).count() > 1 {
+            if given.args.iter().filter(same).count() > 1 {
                 return Err(PyValueError::new_err(self.error(
                     "an array with gaps shares its memory with another argument: take a copy()",
                 )));
             }
         }
 
-        self.launch(py, grid, &PyTuple::new(py, args)?, None)?;
+        let types = given.types.clone();
+        self.launch(py, grid, &Given { args, types })?;
 
         run(py, || {
             for (_, tensor, copy) in copies {
@@ -550,11 +531,10 @@ impl Kernel {
         let array = array.get();
 
         if !known.is_empty() && !known.contains(&array.dtype) {
-            let names: Vec<&str> = known.iter().map(|d| d.name()).collect();
             return Err(wrong(format!(
                 "`{}` takes {}, not {}",
                 param.name,
-                names.join(" or "),
+                list(known),
                 array.dtype.name()
             )));
         }
@@ -623,8 +603,9 @@ impl Kernel {
             } else {
                 &self.func
             };
+            let func = self.generics.specialize(func.bind(py), &asked.key.types)?;
 
-            match self.trace(py, func, asked, &needs) {
+            match self.trace(py, &func, asked, &needs) {
                 Err(e) if e.is_instance_of::<Untraceable>(py) && !rewritten => rewritten = true,
                 Err(e) if e.is_instance_of::<Untraceable>(py) => {
                     return Err(self.untraceable(py, &e));
@@ -654,7 +635,7 @@ impl Kernel {
     fn trace(
         &self,
         py: Python<'_>,
-        func: &Py<PyAny>,
+        func: &Bound<'_, PyAny>,
         asked: &Asked<'_, '_>,
         needs: &[(usize, Scalar)],
     ) -> PyResult<Trace> {
@@ -667,7 +648,7 @@ impl Kernel {
         for param in &self.params {
             let name = &param.name;
 
-            args.push(match &param.contract {
+            args.push(match param.contract.get() {
                 Contract::Ptr { .. } => {
                     let dtype = *dtypes.next().expect("one for each pointer");
                     let new = yo_yl::Param::ptr(name, dtype.elem, Access::ReadWrite);
@@ -683,12 +664,13 @@ impl Kernel {
                 }
 
                 Contract::Scalar { dtype, range } => {
+                    let dtype = param.dtype(*dtype, &asked.key.types);
                     let new = match range {
                         Some((min, max)) => yo_yl::Param::ranged(name, dtype.elem, *min, *max),
                         None => yo_yl::Param::scalar(name, dtype.elem),
                     };
                     let v = t.b.param(new);
-                    Bound::new(py, t.wrap(v, *dtype))?.into_any()
+                    Bound::new(py, t.wrap(v, dtype))?.into_any()
                 }
 
                 Contract::Const {} => constants.next().expect("one for each").clone(),
@@ -707,7 +689,7 @@ impl Kernel {
         }
 
         let args = PyTuple::new(py, args)?;
-        let (out, trace) = trace::run(t, || func.bind(py).call1(args))?;
+        let (out, trace) = trace::run(t, || func.call1(args))?;
         if !out.is_none() {
             return Err(PyTypeError::new_err(
                 self.error("a kernel returns nothing: store the results in an array"),
@@ -739,8 +721,8 @@ impl Kernel {
             }
         }
 
-        let contracts = (self.params.iter()).filter_map(|p| match p.contract {
-            Contract::Ptr { noalias, align, .. } => Some((noalias, align)),
+        let contracts = (self.params.iter()).filter_map(|p| match p.contract.get() {
+            Contract::Ptr { noalias, align, .. } => Some((*noalias, *align)),
             _ => None,
         });
 
@@ -811,16 +793,33 @@ impl Kernel {
             ))));
         }
 
-        let args = PyTuple::new(py, self.bind(args, named)?)?;
+        let given = self.bind(args, named)?;
+        let mut types = given.types;
 
-        self.rewrite(py)?.bind(py).call1(args)
+        for (param, v) in self.params.iter().zip(&given.args) {
+            // Numbers of Python have no type of their own.
+            if param.generic.is_some()
+                && let Some(v) = v.getattr_opt("dtype")?
+                && let Ok(dtype) = v.extract()
+            {
+                self.settle(&mut types, param, dtype)?;
+            }
+        }
+
+        let types = self.types(&types)?;
+        let func = self
+            .generics
+            .specialize(self.rewrite(py)?.bind(py), &types)?;
+
+        func.call1(PyTuple::new(py, given.args)?)
     }
 
     /// Compiles the kernel for a device before its first launch, and returns the result.
     ///
-    /// Keywords give the constants, and the types of arrays that the annotations
-    /// leave open: `add.compile(dev, x=yl.f32, B=256)`. This is the variant for arrays
-    /// that do not overlap, and that start at a multiple of 64 bytes.
+    /// Keywords give the constants, and the types that the annotations leave open:
+    /// `add.compile(dev, x=yl.f32, B=256)`, or `T=yl.f32` for a type parameter. This is
+    /// the variant for arrays that do not overlap, and that start at a multiple of 64
+    /// bytes.
     #[pyo3(signature = (device, /, **named))]
     fn compile(
         &self,
@@ -831,7 +830,15 @@ impl Kernel {
         let mut dtypes = Vec::new();
         let mut constants = Vec::new();
         let mut hasher = FxHasher::default();
+        let mut types = self.generics.unknown();
         let mut used = 0;
+
+        for (name, v) in named.into_iter().flatten() {
+            if let Some(k) = self.generics.find(name.extract()?) {
+                types[k] = Some(v.extract()?);
+                used += 1;
+            }
+        }
 
         for param in &self.params {
             let v = match named {
@@ -840,11 +847,12 @@ impl Kernel {
             };
             used += usize::from(v.is_some());
 
-            match &param.contract {
+            match param.contract.get() {
                 Contract::Ptr { dtypes: known, .. } => {
-                    let dtype = match (v, &known[..]) {
-                        (Some(v), _) => v.extract::<DType>()?,
-                        (None, [one]) => *one,
+                    let guess = param.generic.and_then(|k| self.generics.guess(k, &types));
+                    let dtype = match (v, &known[..], guess) {
+                        (Some(v), ..) => v.extract::<DType>()?,
+                        (None, &[one], _) | (None, _, Some(one)) => one,
                         _ => {
                             return Err(PyTypeError::new_err(self.error(format_args!(
                                 "give the type of `{0}`: compile(device, {0}=yl.f32)",
@@ -860,6 +868,7 @@ impl Kernel {
                         ))));
                     }
 
+                    self.settle(&mut types, param, dtype)?;
                     dtypes.push(dtype);
                 }
 
@@ -890,6 +899,7 @@ impl Kernel {
 
         let key = Key {
             dtypes,
+            types: self.types(&types)?,
             overlap: 0,
             aligned: true,
         };
@@ -901,16 +911,16 @@ impl Kernel {
             device: &device.0,
         };
 
-        Ok(self.compiled(py, self.variant(py, hasher.finish(), &asked)?))
+        self.compiled(py, self.variant(py, hasher.finish(), &asked)?)
     }
 
     /// All variants that were compiled so far.
     #[getter]
-    fn variants(&self, py: Python<'_>) -> Vec<Compiled> {
-        let cache = self.cache();
-        let all = cache.variants.values().flatten();
+    fn variants(&self, py: Python<'_>) -> PyResult<Vec<Compiled>> {
+        // Python may switch threads while it makes objects, so the cache is not locked.
+        let all: Vec<_> = self.cache().variants.values().flatten().cloned().collect();
 
-        all.map(|v| self.compiled(py, v.clone())).collect()
+        all.into_iter().map(|v| self.compiled(py, v)).collect()
     }
 
     /// How often a launch found its variant, and how long compilation took.
@@ -938,13 +948,19 @@ impl Kernel {
 }
 
 impl Kernel {
-    fn compiled(&self, py: Python<'_>, variant: Arc<Variant>) -> Compiled {
+    fn compiled(&self, py: Python<'_>, variant: Arc<Variant>) -> PyResult<Compiled> {
         let names = (self.params.iter())
-            .filter(|p| matches!(p.contract, Contract::Const {}))
+            .filter(|p| matches!(p.contract.get(), Contract::Const {}))
             .map(|p| p.key.clone_ref(py))
             .collect();
 
-        Compiled { variant, names }
+        let types = self.generics.dict(py, &variant.key.types)?.unbind();
+
+        Ok(Compiled {
+            variant,
+            names,
+            types,
+        })
     }
 }
 
@@ -964,7 +980,9 @@ impl Launcher {
         args: &Bound<'_, PyTuple>,
         named: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        self.kernel.get().launch(py, self.grid, args, named)
+        let kernel = self.kernel.get();
+
+        kernel.launch(py, self.grid, &kernel.bind(args, named)?)
     }
 
     fn __repr__(&self) -> String {

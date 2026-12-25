@@ -78,8 +78,39 @@ def rewrite(func: Callable[..., Any]) -> Callable[..., Any]:
     cells[_NATIVE] = types.CellType(_yo)
     closure = tuple(cells[name] for name in code.co_freevars)
 
-    new = types.FunctionType(code, func.__globals__, func.__name__, None, closure)
-    new.__defaults__ = func.__defaults__
+    return _copy(func, code, func.__globals__, closure)
+
+
+def specialize(func: Callable[..., Any], pairs: Iterable[tuple[Any, _yo.DType]]) -> Any:
+    """Returns a function that sees types in the place of type variables.
+
+    The variables of ``def f[T]`` are in cells, and those of ``typing.TypeVar`` mostly
+    are global. The function gets its own copy of both.
+    """
+    dtypes = {id(var): dtype for var, dtype in pairs}
+
+    def cell(old: types.CellType) -> types.CellType:
+        try:
+            dtype = dtypes.get(id(old.cell_contents))
+        except ValueError:  # The variable has no value yet.
+            return old
+
+        return old if dtype is None else types.CellType(dtype)
+
+    closure = tuple(cell(c) for c in func.__closure__ or ())
+    names = {name: dtypes.get(id(value), value) for name, value in func.__globals__.items()}
+
+    return _copy(func, func.__code__, names, closure)
+
+
+def _copy(
+    func: Callable[..., Any],
+    code: types.CodeType,
+    names: dict[str, Any],
+    closure: tuple[types.CellType, ...],
+) -> Callable[..., Any]:
+    """Returns a function like another, with other code and variables."""
+    new = types.FunctionType(code, names, func.__name__, func.__defaults__, closure)
     new.__kwdefaults__ = func.__kwdefaults__
     new.__qualname__ = func.__qualname__
 
@@ -108,6 +139,9 @@ def _dedent(lines: list[str]) -> str:
 def _forget_annotations(node: ast.FunctionDef) -> None:
     """Removes what would be evaluated again when the function is defined."""
     node.returns = None
+    if hasattr(node, "type_params"):
+        node.type_params = []
+
     args = node.args
 
     for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:

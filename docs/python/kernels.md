@@ -64,6 +64,7 @@ same element unless they use atomic operations (see [Memory access](memory.md)).
 Python runs the body of a kernel once for each _variant_. A variant is fixed by:
 
 - the types of the arrays, and whether they overlap or are aligned;
+- the types of the [type parameters](generics.md);
 - the values of the constants (the parameters annotated `yl.const`);
 - the device and its level.
 

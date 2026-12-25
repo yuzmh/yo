@@ -10,6 +10,7 @@ from typing import (
     SupportsFloat,
     SupportsIndex,
     TypeAlias,
+    TypeVar,
     final,
     overload,
 )
@@ -287,7 +288,7 @@ class Contract:
 
 const: Contract
 
-def ptr(*dtypes: DType, noalias: bool = False, align: int = 1) -> Contract: ...
+def ptr(*dtypes: DType | TypeVar, noalias: bool = False, align: int = 1) -> Contract: ...
 def scalar(dtype: DType, min: int | None = None, max: int | None = None) -> Contract: ...
 
 @overload
@@ -330,6 +331,8 @@ class Compiled:
     def constants(self) -> dict[str, Any]: ...
     @property
     def dtypes(self) -> list[DType]: ...
+    @property
+    def types(self) -> dict[str, DType]: ...
     @property
     def overlap(self) -> bool: ...
     @property
