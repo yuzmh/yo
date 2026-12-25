@@ -35,65 +35,70 @@ impl Kernel {
     ) -> PyResult<Call<'py>> {
         let py = args.py();
         let params = &self.spec.params;
-        let fail = |text: String| Err(self.wrong(text));
         if args.len() > params.len() {
-            return fail(format!(
+            return Err(self.wrong(format_args!(
                 "takes {} arguments, not {}",
                 params.len(),
                 args.len()
-            ));
+            )));
         }
 
-        let mut out: Vec<Option<Bound<'py, PyAny>>> = Vec::with_capacity(params.len());
-        out.extend(args.iter().map(Some));
-        out.resize(params.len(), None);
-        let mut types = self.spec.generics.unknown();
+        let mut out = Vec::with_capacity(params.len());
+        out.extend(args);
+        let mut used = 0;
+        let mut missing = None;
 
-        for (name, value) in named.into_iter().flatten() {
-            // Python makes equal keywords identical as a rule.
-            let known = (self.slots.iter()).position(|slot| name.is(&slot.key));
-            let known = match known {
-                Some(k) => Some(k),
-                None => {
-                    let text: String = name.extract()?;
-                    params.iter().position(|p| p.name == text)
-                }
+        for (param, slot) in params.iter().zip(&self.slots).skip(args.len()) {
+            let given = match named {
+                Some(named) => named.get_item(&slot.key)?,
+                None => None,
             };
+            used += usize::from(given.is_some());
 
-            let Some(k) = known else {
-                self.name_type(&mut types, &name, &value)?;
-                continue;
-            };
-            if out[k].replace(value).is_some() {
-                return fail(format!("`{name}` is given twice"));
+            match (given, &slot.default) {
+                (Some(v), _) => out.push(v),
+                (None, Some(v)) => out.push(v.bind(py).clone()),
+                (None, None) => missing = missing.or(Some(&param.name)),
             }
         }
 
-        let mut args = Vec::with_capacity(out.len());
-        for ((given, param), slot) in out.into_iter().zip(params).zip(&self.slots) {
-            let default = || slot.default.as_ref().map(|v| v.bind(py).clone());
-            let Some(v) = given.or_else(default) else {
-                return fail(format!("the argument `{}` is missing", param.name));
-            };
-            args.push(v);
+        let mut types = self.spec.generics.unknown();
+        if let Some(named) = named
+            && named.len() > used
+        {
+            self.name_types(&mut types, args.len(), named)?;
         }
 
-        Ok((args, types))
+        match missing {
+            Some(name) => Err(self.wrong(format_args!("the argument `{name}` is missing"))),
+            None => Ok((out, types)),
+        }
     }
 
-    /// Reads a keyword that is no parameter, so it has to be a type parameter.
+    /// Reads the keywords that are type parameters. The first `count` parameters have an
+    /// argument already.
     #[cold]
-    fn name_type(
+    fn name_types(
         &self,
         types: &mut [Option<Pick>],
-        name: &Bound<'_, PyAny>,
-        v: &Bound<'_, PyAny>,
+        count: usize,
+        named: &Bound<'_, PyDict>,
     ) -> PyResult<()> {
-        let text: String = name.extract()?;
-        let k = (self.spec.generics.find(&text))
-            .ok_or_else(|| self.wrong(format_args!("there is no parameter `{name}`")))?;
+        for (name, v) in named {
+            let text: String = name.extract()?;
 
-        types[k] = Some(self.pick(k, v)?);
+            match self.spec.params.iter().position(|p| p.name == text) {
+                Some(k) if k < count => {
+                    return Err(self.wrong(format_args!("`{name}` is given twice")));
+                }
+                Some(_) => continue,
+                None => {}
+            }
+
+            let k = (self.spec.generics.find(&text))
+                .ok_or_else(|| self.wrong(format_args!("there is no parameter `{name}`")))?;
+            types[k] = Some(self.pick(k, &v)?);
+        }
 
         Ok(())
     }

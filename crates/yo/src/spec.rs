@@ -118,10 +118,12 @@ impl<C> Variant<C> {
 pub struct Launch {
     kernel: Arc<Kernel>,
     grid: [u32; 3],
-    arrays: Vec<Array>,
 
-    /// The bits of all numbers.
-    nums: Vec<u64>,
+    /// What the device takes for the arguments.
+    words: Vec<u64>,
+
+    /// The memory that the words lead to.
+    arrays: Vec<Array>,
 
     /// Arrays that the kernel changes in a copy.
     copies: Vec<(Tensor, Tensor)>,
@@ -139,17 +141,7 @@ impl Launch {
     ///
     /// The kernel touches elements only within the arrays, as for [`Kernel::launch`].
     pub fn run(&self) -> Result<()> {
-        let (mut arrays, mut nums) = (self.arrays.iter(), self.nums.iter());
-        let mut args = Vec::with_capacity(self.arrays.len() + self.nums.len());
-
-        for param in &self.kernel.source().params {
-            args.extend(match param.kind {
-                ParamKind::Ptr { .. } => arrays.next().map(Arg::Array),
-                ParamKind::Scalar { .. } => nums.next().map(|&bits| Arg::Bits(bits)),
-            });
-        }
-
-        self.kernel.launch(self.grid, &args)?;
+        (self.kernel).start(self.grid, self.arrays.iter(), &self.words)?;
 
         for (tensor, copy) in &self.copies {
             tensor.assign(copy)?;
@@ -195,8 +187,32 @@ pub struct Spec<C> {
     cache: Mutex<(Known<C>, Stats)>,
 }
 
-/// Copies of arrays with gaps, and the positions of these among the arrays.
-type Copies = Vec<(usize, Tensor)>;
+/// The memory of the arrays of a launch.
+struct Memory {
+    arrays: Vec<Array>,
+
+    /// Copies of arrays with gaps, and the positions of these among the arrays.
+    copies: Vec<(usize, Tensor)>,
+}
+
+impl Memory {
+    /// Adds the memory of an array, or of a copy if it has gaps.
+    fn add(&mut self, x: &Tensor) -> Result<()> {
+        let array = match x.dense()? {
+            Some(array) => array,
+
+            None => {
+                let copy = x.copy()?;
+                self.copies.push((self.arrays.len(), copy.clone()));
+
+                copy.array()?
+            }
+        };
+        self.arrays.push(array);
+
+        Ok(())
+    }
+}
 
 impl<C> Spec<C> {
     /// Returns a kernel without variants.
@@ -270,25 +286,22 @@ impl<C> Spec<C> {
             _ => None,
         });
         let text = "a launch needs an array, which tells the device";
-        let device = device.ok_or_else(|| self.fail(Fault::Type(text.into())))?;
+        let fail = |e| self.fail(e);
+        let device = device.ok_or_else(|| fail(Fault::Type(text.into())))?;
 
-        let mut key = self.key(device, args, types).map_err(|e| self.fail(e))?;
-        let (arrays, copies) = self.arrays(args).map_err(|e| self.fail(e))?;
-        key.overlap = overlaps(arrays.iter());
-        key.aligned = (arrays.iter()).all(|a| a.addr().is_multiple_of(u64::from(ALIGN)));
-
+        let (key, Memory { arrays, copies }) = self.key(device, args, types).map_err(fail)?;
         let variant = self.variant(&key, constants, same, build)?;
-        variant.check(grid).map_err(|e| self.fail(e))?;
+        variant.check(grid).map_err(fail)?;
 
-        let copies = changed(&variant.kernel, args, copies).map_err(|e| self.fail(e))?;
-        let mut nums = self.nums(&key, args).map_err(|e| self.fail(e))?;
-        nums.extend(variant.extents.iter().map(|&k| arrays[k].len() as u64));
+        let copies = changed(&variant.kernel, args, copies).map_err(fail)?;
+        let mut words = (self.words(&key, args, &arrays, &variant.kernel)).map_err(fail)?;
+        words.extend(variant.extents.iter().map(|&k| arrays[k].len() as u64));
 
         Ok(Launch {
             kernel: variant.kernel.clone(),
             grid,
+            words,
             arrays,
-            nums,
             copies,
         })
     }
@@ -305,14 +318,19 @@ impl<C> Spec<C> {
         same: impl Fn(&[C]) -> Result<bool, E>,
         build: impl FnOnce(&Key) -> Result<Variant<C>, E>,
     ) -> Result<Arc<Variant<C>>, E> {
-        let key = self.key(device, args, types).map_err(|e| self.fail(e))?;
+        let (key, _) = self.key(device, args, types).map_err(|e| self.fail(e))?;
 
         self.variant(&key, constants, same, build)
     }
 
-    /// Compares arguments with the parameters. Returns the key for arrays that do not overlap
-    /// and are aligned.
-    fn key(&self, device: &Device, args: &[Given], mut types: Vec<Option<Pick>>) -> Res<Key> {
+    /// Compares arguments with the parameters. Returns the key, and the memory of those arrays
+    /// that exist.
+    fn key(
+        &self,
+        device: &Device,
+        args: &[Given],
+        mut types: Vec<Option<Pick>>,
+    ) -> Res<(Key, Memory)> {
         if args.len() != self.params.len() {
             return Fault::ty(format_args!(
                 "takes {} arguments, not {}",
@@ -322,6 +340,10 @@ impl<C> Spec<C> {
         }
 
         let mut dtypes = Vec::with_capacity(args.len());
+        let mut memory = Memory {
+            arrays: Vec::with_capacity(args.len()),
+            copies: Vec::new(),
+        };
 
         for (Param { name, kind }, arg) in self.params.iter().zip(args) {
             let (elem, dtype, lanes) = match (kind, arg) {
@@ -329,6 +351,9 @@ impl<C> Spec<C> {
                     if x.device() != device {
                         return Fault::value(format_args!("`{name}` is on another device"));
                     }
+
+                    let done = memory.add(x);
+                    done.map_err(|e| Fault::Device(format!("`{name}`: {e}")))?;
 
                     // The last axis has the lanes. Without axes there are none.
                     let lanes = x.shape().last().map_or(1, |&n| n);
@@ -379,54 +404,46 @@ impl<C> Spec<C> {
             }
         }
 
-        Ok(Key {
+        let arrays = &memory.arrays;
+        let key = Key {
             device: device.clone(),
             dtypes,
             types: self.generics.finish(&types).map_err(Fault::Type)?,
-            overlap: 0,
-            aligned: true,
-        })
+            overlap: overlaps(arrays.iter()),
+            aligned: (arrays.iter()).all(|a| a.addr().is_multiple_of(u64::from(ALIGN))),
+        };
+
+        Ok((key, memory))
     }
 
-    /// Returns the memory of the arrays, which lives until the launch is over, and the copies.
-    fn arrays(&self, args: &[Given]) -> Res<(Vec<Array>, Copies)> {
-        let mut arrays = Vec::with_capacity(args.len());
-        let mut copies = Vec::new();
+    /// Returns what the device takes for the arguments, but for the extents of arrays.
+    fn words(
+        &self,
+        key: &Key,
+        args: &[Given],
+        arrays: &[Array],
+        kernel: &Kernel,
+    ) -> Res<Vec<u64>> {
+        let mut out = Vec::with_capacity(kernel.source().params.len());
+        let word = |k, arg| kernel.word(k, &arg).map_err(|e| Fault::Device(e.0));
+        let mut arrays = arrays.iter();
 
         for (Param { name, kind }, arg) in self.params.iter().zip(args) {
-            let Kind::Ptr { .. } = kind else { continue };
-            let Given::Tensor(x) = arg else {
-                return Fault::ty(format_args!("`{name}`: an array is a tensor"));
-            };
+            let (elem, range, list) = match (kind, arg) {
+                (Kind::Const, _) => continue,
 
-            let array = x.dense().and_then(|array| {
-                if let Some(array) = array {
-                    return Ok(array);
+                (Kind::Ptr { .. }, Given::Tensor(_)) => {
+                    let array = arrays.next().expect("one for each tensor");
+                    out.push(word(out.len(), Arg::Array(array))?);
+                    continue;
                 }
 
-                let copy = x.copy()?;
-                copies.push((arrays.len(), copy.clone()));
+                (Kind::Scalar { elem, range }, Given::Num(num)) => {
+                    (elem, range, slice::from_ref(num))
+                }
+                (Kind::Scalar { elem, range }, Given::Nums(list)) => (elem, range, &list[..]),
 
-                copy.array()
-            });
-            arrays.push(array.map_err(|e| Fault::Device(format!("`{name}`: {e}")))?);
-        }
-
-        Ok((arrays, copies))
-    }
-
-    /// Returns the bits of all numbers that a launch gives.
-    fn nums(&self, key: &Key, args: &[Given]) -> Res<Vec<u64>> {
-        let mut out = Vec::with_capacity(args.len());
-
-        for (Param { name, kind }, arg) in self.params.iter().zip(args) {
-            let Kind::Scalar { elem, range } = kind else {
-                continue;
-            };
-            let list = match arg {
-                Given::Num(num) => slice::from_ref(num),
-                Given::Nums(list) => list,
-                _ => &[],
+                _ => return Fault::ty(format_args!("the argument `{name}` is missing")),
             };
             let dtype = elem.dtype(&key.types);
 
@@ -435,7 +452,9 @@ impl<C> Spec<C> {
                     Some(text) => Err(Fault::Value(text)),
                     None => literal(dtype, num),
                 };
-                out.push(bits.map_err(|e| e.map(|text| format!("`{name}`: {text}")))?);
+                let bits = bits.map_err(|e| e.map(|text| format!("`{name}`: {text}")))?;
+
+                out.push(word(out.len(), Arg::Bits(bits))?);
             }
         }
 
@@ -580,7 +599,11 @@ impl<C> Spec<C> {
 
 /// Returns the arrays that a kernel changes in a copy. Fails if a copy would hide what the
 /// kernel writes through another array.
-fn changed(kernel: &Kernel, args: &[Given], copies: Copies) -> Res<Vec<(Tensor, Tensor)>> {
+fn changed(
+    kernel: &Kernel,
+    args: &[Given],
+    copies: Vec<(usize, Tensor)>,
+) -> Res<Vec<(Tensor, Tensor)>> {
     if copies.is_empty() {
         return Ok(Vec::new());
     }

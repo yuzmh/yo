@@ -17,6 +17,13 @@ pub enum Arg<'a> {
     Bits(u64),
 }
 
+/// An array of a launch.
+struct Used<'a> {
+    param: &'a Param,
+    array: &'a Array,
+    writes: bool,
+}
+
 /// The most pointers whose overlaps are told apart.
 const POINTERS: usize = 11;
 
@@ -126,30 +133,47 @@ impl Kernel {
                 args.len()
             )));
         }
+
+        let words: Result<Vec<u64>> = (0..).zip(args).map(|(k, arg)| self.word(k, arg)).collect();
+        let arrays = args.iter().filter_map(|arg| match arg {
+            Arg::Array(array) => Some(*array),
+            Arg::Bits(_) => None,
+        });
+
+        self.start(grid, arrays, &words?)
+    }
+
+    /// Runs the kernel with the [`word`](Self::word) of each argument. `arrays` are those
+    /// among them.
+    pub(crate) fn start<'a>(
+        &self,
+        grid: [u32; 3],
+        arrays: impl Iterator<Item = &'a Array> + Clone,
+        words: &[u64],
+    ) -> Result<()> {
         if grid.iter().any(|&n| n > i32::MAX as u32) {
             return Err(self.error(format_args!("the grid {grid:?} is too large")));
         }
 
-        let mut words = Vec::with_capacity(args.len());
-
-        for (param, arg) in params.iter().zip(args) {
-            words.push(self.word(param, arg)?);
-        }
-
-        self.check_overlap(args)?;
+        let params = self.source.params.iter().zip(&self.access);
+        let pointers = params.filter(|(p, _)| matches!(p.kind, ParamKind::Ptr { .. }));
+        let arrays = (pointers.zip(arrays)).map(|((param, access), array)| Used {
+            param,
+            array,
+            writes: matches!(access, Some(Access::Write | Access::ReadWrite)),
+        });
+        self.check_overlap(arrays.clone())?;
 
         if grid.contains(&0) {
             return Ok(());
         }
 
         // Expressions keep the values that they were made of.
-        for (arg, access) in args.iter().zip(&self.access) {
-            if let (Arg::Array(array), Some(Access::Write | Access::ReadWrite)) = (arg, access) {
-                array.flush()?;
-            }
+        for used in arrays.filter(|used| used.writes) {
+            used.array.flush()?;
         }
 
-        self.device.launch(&*self.code, grid, &words)
+        self.device.launch(&*self.code, grid, words)
     }
 
     /// Runs a kernel that this crate wrote, whose arguments are right.
@@ -174,8 +198,10 @@ impl Kernel {
         &self.access
     }
 
-    /// Checks an argument, and returns the word that the device takes for it.
-    fn word(&self, param: &Param, arg: &Arg<'_>) -> Result<u64> {
+    /// Checks the argument for the parameter with the number `k`, and returns the word that
+    /// the device takes for it.
+    pub(crate) fn word(&self, k: usize, arg: &Arg<'_>) -> Result<u64> {
+        let param = &self.source.params[k];
         let name = &param.name;
 
         match (param.kind, arg) {
@@ -222,27 +248,17 @@ impl Kernel {
     }
 
     /// Checks that arrays overlap only if the kernel expects it, or reads both.
-    fn check_overlap(&self, args: &[Arg<'_>]) -> Result<()> {
-        let unique = |k: usize| {
-            matches!(
-                self.source.params[k].kind,
-                ParamKind::Ptr { noalias: true, .. }
-            )
-        };
-        let reads = |k: usize| matches!(self.access[k], None | Some(Access::Read));
+    fn check_overlap<'a>(&self, arrays: impl Iterator<Item = Used<'a>> + Clone) -> Result<()> {
+        let unique = |p: &Param| matches!(p.kind, ParamKind::Ptr { noalias: true, .. });
 
-        for (j, b) in args.iter().enumerate() {
-            let Arg::Array(b) = b else { continue };
+        for (j, b) in arrays.clone().enumerate() {
+            for a in arrays.clone().take(j) {
+                let checked = (unique(a.param) || unique(b.param)) && (a.writes || b.writes);
 
-            for (i, a) in args[..j].iter().enumerate() {
-                let Arg::Array(a) = a else { continue };
-                let checked = (unique(i) || unique(j)) && !(reads(i) && reads(j));
-
-                if checked && a.overlaps(b) {
-                    let params = &self.source.params;
+                if checked && a.array.overlaps(b.array) {
                     return Err(self.error(format_args!(
                         "`{}` and `{}` overlap, which the kernel excludes",
-                        params[i].name, params[j].name
+                        a.param.name, b.param.name
                     )));
                 }
             }

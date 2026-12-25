@@ -333,7 +333,7 @@ impl Tensor {
 
     /// Returns the number of elements.
     pub fn len(&self) -> usize {
-        self.0.shape.iter().product()
+        count(self.shape()).expect("the shape was checked")
     }
 
     /// Returns the size in bytes, as [`read`](Self::read) copies them.
@@ -447,12 +447,11 @@ impl Tensor {
 
     /// Returns the elements as an array, unless they have gaps.
     pub(crate) fn dense(&self) -> Result<Option<Array>> {
-        self.eval()?;
+        if let State::Ready(place) = &*self.state() {
+            return Ok(place.array(self.shape()));
+        }
 
-        Ok(match &*self.state() {
-            State::Ready(place) => place.array(self.shape()),
-            State::Pending(..) => unreachable!("a tensor stays ready"),
-        })
+        Ok(self.place()?.array(self.shape()))
     }
 
     /// Returns the elements as an array, which is a copy if they have gaps.
