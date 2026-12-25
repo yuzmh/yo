@@ -18,5 +18,9 @@ yo-opt.workspace = true
 yo-rocm.workspace = true
 yo-yl.workspace = true
 
+[[bench]]
+name = "tensor"
+harness = false
+
 [lints]
 workspace = true

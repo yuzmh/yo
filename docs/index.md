@@ -1,8 +1,9 @@
 # Yo
 
-Yo compiles kernels written in Python to vectorized, multithreaded machine code for the
-CPU. It also has arrays with the operators of NumPy, whose expressions become kernels. The
-compiler is written in Rust, uses LLVM, and works from Rust without Python.
+Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs,
+and to code for GPUs of AMD. It also has arrays with the operators of NumPy, whose
+expressions become kernels. The compiler is written in Rust, uses LLVM, and works from Rust
+without Python.
 
 ```python
 import yothon as yo

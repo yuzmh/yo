@@ -16,7 +16,7 @@ fn wrong_type<T>(out: Res<T>) -> String {
     match out {
         Err(Fault::Type(text)) => text,
         Err(Fault::Value(text)) => panic!("a wrong value: {text}"),
-        Ok(_) => panic!("this is an error"),
+        _ => panic!("this is an error"),
     }
 }
 
@@ -25,7 +25,7 @@ fn wrong_value<T>(out: Res<T>) -> String {
     match out {
         Err(Fault::Value(text)) => text,
         Err(Fault::Type(text)) => panic!("a wrong type: {text}"),
-        Ok(_) => panic!("this is an error"),
+        _ => panic!("this is an error"),
     }
 }
 
@@ -50,7 +50,7 @@ fn types_join_if_nothing_is_lost() -> Res<()> {
     assert_eq!(t.add(of(DType::U8)?, 200)?.dtype, DType::U8);
     assert!(t.add(of(DType::U8)?, 256).is_err());
 
-    let text = wrong_value(t.add(of(DType::I32)?, 0.5));
+    let text = wrong_type(t.add(of(DType::I32)?, 0.5));
     assert!(text.contains("yl.f32"), "{text}");
 
     Ok(())

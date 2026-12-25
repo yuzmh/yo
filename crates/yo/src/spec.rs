@@ -1,68 +1,95 @@
 //! Kernels that are compiled for each combination of types, constants and properties of
 //! their arrays.
 //!
-//! A [`Spec`] has the parameters of such a kernel, and its [`Variant`]s. A launch goes
-//! through these steps:
+//! A [`Spec`] has the parameters of such a kernel, and its [`Variant`]s.
+//! [`Spec::prepare`] makes a [`Launch`] of what is [`Given`] for each parameter:
 //!
-//! 1. A [`Reader`] takes what the launch gives for each parameter, checks it, and builds a
-//!    [`Key`].
-//! 2. [`Spec::variant`] finds the variant for the key, or has it built: [`Spec::trace`] runs
-//!    the body, and writes into the parameters what the key promises about the arrays.
-//! 3. [`Variant::check`] compares the grid, and [`Kernel::launch`] the arguments.
+//! 1. It compares the arguments with the parameters, and builds a [`Key`].
+//! 2. It finds the variant for the key, or has it built: [`Spec::build`] runs the body, and
+//!    writes into the parameters what the key promises about the arrays.
+//! 3. It checks the grid, and turns the numbers into bits.
 //!
-//! The host decides what constants are and how they compare. [`Program`] is the host for
-//! kernels in Rust, whose constants are numbers.
+//! The host decides what constants are, and how they compare. [`Program`](crate::Program)
+//! is the host for kernels in Rust, whose constants are numbers.
 
 use std::{
     fmt,
     hash::{Hash, Hasher},
+    slice,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
 
 use rustc_hash::{FxHashMap, FxHasher};
-use yo_device::{Error, Result};
+use yo_device::Result;
 use yo_lang::{
-    ALIGN, Argument, DType, Elem, Fault, Generic, Generics, Kind, Num, Param, Pick, Pointer, Range,
-    Res, Trace, Value, literal,
+    ALIGN, Argument, DType, Fault, Generics, Kind, Num, Param, Pick, Res, Trace, literal,
 };
 use yo_yl::{Access, Flags, Func, ParamKind};
 
 use crate::{Arg, Array, Device, Kernel, Tensor, access, overlaps};
 
-/// What a variant is compiled for, apart from the device and constants.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Key {
-    /// The types of the arrays.
-    pub dtypes: Vec<DType>,
-    /// What the type parameters stand for.
-    pub types: Vec<Pick>,
-    /// Pairs of arrays that overlap, as [`overlaps`] gives them.
-    pub overlap: u64,
-    /// All arrays are aligned to [`ALIGN`].
-    pub aligned: bool,
+/// What stands for a parameter.
+#[derive(Clone)]
+pub enum Given {
+    /// An array. If its elements have gaps, the kernel gets a copy, whose elements are
+    /// written back if it changes them.
+    Tensor(Tensor),
+
+    /// A number, or a constant.
+    Num(Num),
+
+    /// A number for each lane of a vector.
+    Nums(Vec<Num>),
+
+    /// The type of an array that does not exist yet, or what a type parameter stands for.
+    Type(DType),
+
+    /// Nothing, for a constant that the host keeps, and before there is a launch.
+    Open,
 }
 
-/// What a launch looks for among the variants, next to its constants.
-pub struct Asked {
-    /// The types and properties of the arrays.
-    pub key: Key,
+impl From<&Tensor> for Given {
+    fn from(tensor: &Tensor) -> Self {
+        Self::Tensor(tensor.clone())
+    }
+}
+
+impl<T: Into<Num>> From<T> for Given {
+    fn from(num: T) -> Self {
+        Self::Num(num.into())
+    }
+}
+
+/// What a variant is compiled for, apart from its constants.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Key {
     /// The device of the arrays.
     pub device: Device,
-    /// The hash of the key and constants.
-    hash: u64,
+
+    /// The types of the arrays.
+    pub dtypes: Vec<DType>,
+
+    /// What the type parameters stand for.
+    pub types: Vec<Pick>,
+
+    /// Pairs of arrays that overlap, as [`overlaps`] gives them.
+    pub overlap: u64,
+
+    /// All arrays are aligned to [`ALIGN`].
+    pub aligned: bool,
 }
 
 /// A kernel that was compiled for one key. `C` are the constants of the host.
 pub struct Variant<C> {
     /// What it is compiled for.
     pub key: Key,
+
     /// The constants in the order of the parameters.
     pub constants: Vec<C>,
-    /// The device.
-    pub device: Device,
+
     /// The kernel, which takes a number for each lane of a vector, and nothing for constants.
-    /// [`sizes`](Self::sizes) come last.
+    /// The extents of some arrays come last.
     pub kernel: Arc<Kernel>,
 
     /// The greatest number of indices that a group owns along each axis.
@@ -74,27 +101,66 @@ pub struct Variant<C> {
 
 impl<C> Variant<C> {
     /// Fails if the groups of a grid own more indices than an i32 can count.
-    #[inline]
-    pub fn check(&self, grid: [u32; 3]) -> Res<()> {
+    fn check(&self, grid: [u32; 3]) -> Res<()> {
         for (n, span) in grid.into_iter().zip(self.spans) {
             if u64::from(n) * u64::from(span) > i32::MAX as u64 {
-                return Err(Fault::Value(format!(
+                return Fault::value(format_args!(
                     "{n} groups with {span} indices each have more than 2^31 - 1"
-                )));
+                ));
             }
         }
 
         Ok(())
     }
+}
 
-    /// Returns the last arguments, which are the extents that the kernel asks for.
-    pub fn sizes<'a>(&self, arrays: &'a [Array]) -> impl Iterator<Item = Arg<'a>> {
-        (self.extents.iter()).map(|&k| Arg::Bits(arrays[k].len() as u64))
+/// A launch whose arguments are checked. It may run any number of times.
+pub struct Launch {
+    kernel: Arc<Kernel>,
+    grid: [u32; 3],
+    arrays: Vec<Array>,
+
+    /// The bits of all numbers.
+    nums: Vec<u64>,
+
+    /// Arrays that the kernel changes in a copy.
+    copies: Vec<(Tensor, Tensor)>,
+}
+
+impl Launch {
+    /// Returns the kernel.
+    pub fn kernel(&self) -> &Arc<Kernel> {
+        &self.kernel
+    }
+
+    /// Runs the kernel.
+    ///
+    /// # Contract
+    ///
+    /// The kernel touches elements only within the arrays, as for [`Kernel::launch`].
+    pub fn run(&self) -> Result<()> {
+        let (mut arrays, mut nums) = (self.arrays.iter(), self.nums.iter());
+        let mut args = Vec::with_capacity(self.arrays.len() + self.nums.len());
+
+        for param in &self.kernel.source().params {
+            args.extend(match param.kind {
+                ParamKind::Ptr { .. } => arrays.next().map(Arg::Array),
+                ParamKind::Scalar { .. } => nums.next().map(|&bits| Arg::Bits(bits)),
+            });
+        }
+
+        self.kernel.launch(self.grid, &args)?;
+
+        for (tensor, copy) in &self.copies {
+            tensor.assign(copy)?;
+        }
+
+        Ok(())
     }
 }
 
 /// What the cache of a kernel did.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Stats {
     /// Launches that found their variant.
     pub hits: u64,
@@ -106,62 +172,31 @@ pub struct Stats {
     pub seconds: f64,
 }
 
-struct Cache<C> {
-    /// Variants by the hash of the key and constants.
-    variants: FxHashMap<u64, Vec<Arc<Variant<C>>>>,
-    hits: u64,
-    misses: u64,
-    seconds: f64,
-}
-
-impl<C> Default for Cache<C> {
-    fn default() -> Self {
-        Self {
-            variants: FxHashMap::default(),
-            hits: 0,
-            misses: 0,
-            seconds: 0.0,
-        }
-    }
-}
+/// Variants by the hash of the key and constants, with the number of older ones.
+type Known<C> = FxHashMap<u64, Vec<(usize, Arc<Variant<C>>)>>;
 
 /// The parameters of a kernel, and its variants. `C` are the constants of the host.
 pub struct Spec<C> {
     /// The name of the kernel.
     pub name: String,
+
     /// What tells the kernel from others in errors, such as its place in the source.
     pub title: String,
+
     /// The parameters.
     pub params: Vec<Param>,
+
     /// The type parameters, to which the parameters refer by position.
     pub generics: Generics,
+
     /// Relaxations of floating-point operations.
     pub math: Flags,
 
-    cache: Mutex<Cache<C>>,
+    cache: Mutex<(Known<C>, Stats)>,
 }
 
-/// The body of a kernel for one key, as it was traced.
-pub struct Draft {
-    /// The kernel, with what the key promises about its parameters.
-    pub func: Func,
-    spans: [u32; 3],
-    extents: Vec<usize>,
-}
-
-impl Draft {
-    /// Returns the variant that consists of the compiled kernel.
-    pub fn done<C>(self, asked: &Asked, constants: Vec<C>, kernel: Arc<Kernel>) -> Variant<C> {
-        Variant {
-            key: asked.key.clone(),
-            constants,
-            device: asked.device.clone(),
-            kernel,
-            spans: self.spans,
-            extents: self.extents,
-        }
-    }
-}
+/// Copies of arrays with gaps, and the positions of these among the arrays.
+type Copies = Vec<(usize, Tensor)>;
 
 impl<C> Spec<C> {
     /// Returns a kernel without variants.
@@ -188,25 +223,25 @@ impl<C> Spec<C> {
         format!("{}: {text}", self.title)
     }
 
-    fn cache(&self) -> MutexGuard<'_, Cache<C>> {
+    fn fail<E: From<Fault>>(&self, fault: Fault) -> E {
+        fault.map(|text| self.error(text)).into()
+    }
+
+    fn cache(&self) -> MutexGuard<'_, (Known<C>, Stats)> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns how often a launch found its variant, and how long compilation took.
     pub fn stats(&self) -> Stats {
-        let cache = self.cache();
-
-        Stats {
-            hits: cache.hits,
-            misses: cache.misses,
-            variants: cache.variants.values().map(Vec::len).sum(),
-            seconds: cache.seconds,
-        }
+        self.cache().1
     }
 
-    /// Returns all variants that were compiled so far.
+    /// Returns all variants in the order in which they were compiled.
     pub fn variants(&self) -> Vec<Arc<Variant<C>>> {
-        self.cache().variants.values().flatten().cloned().collect()
+        let mut all: Vec<_> = self.cache().0.values().flatten().cloned().collect();
+        all.sort_unstable_by_key(|&(k, _)| k);
+
+        all.into_iter().map(|(_, v)| v).collect()
     }
 
     /// Forgets all variants and the statistics.
@@ -216,33 +251,210 @@ impl<C> Spec<C> {
         drop(old);
     }
 
-    /// Starts to read what a launch gives. `types` are the type parameters that it names.
-    #[inline(always)]
-    pub fn read(&self, types: Vec<Option<Pick>>) -> Reader<'_> {
-        Reader {
-            generics: &self.generics,
-            types,
-            arrays: Vec::with_capacity(self.params.len()),
-            dtypes: Vec::with_capacity(self.params.len()),
-            device: None,
-            aligned: true,
-            hasher: FxHasher::default(),
-        }
+    /// Checks what a launch gives for each parameter, and finds the variant for it.
+    ///
+    /// `types` are the type parameters that the launch names. Constants are up to the host:
+    /// `constants` is their hash, and `same` tells whether others are equal. `build` makes a
+    /// new variant with [`build`](Self::build).
+    pub fn prepare<E: From<Fault>>(
+        &self,
+        grid: [u32; 3],
+        args: &[Given],
+        types: Vec<Option<Pick>>,
+        constants: u64,
+        same: impl Fn(&[C]) -> Result<bool, E>,
+        build: impl FnOnce(&Key) -> Result<Variant<C>, E>,
+    ) -> Result<Launch, E> {
+        let device = args.iter().find_map(|arg| match arg {
+            Given::Tensor(x) => Some(x.device()),
+            _ => None,
+        });
+        let text = "a launch needs an array, which tells the device";
+        let device = device.ok_or_else(|| self.fail(Fault::Type(text.into())))?;
+
+        let mut key = self.key(device, args, types).map_err(|e| self.fail(e))?;
+        let (arrays, copies) = self.arrays(args).map_err(|e| self.fail(e))?;
+        key.overlap = overlaps(arrays.iter());
+        key.aligned = (arrays.iter()).all(|a| a.addr().is_multiple_of(u64::from(ALIGN)));
+
+        let variant = self.variant(&key, constants, same, build)?;
+        variant.check(grid).map_err(|e| self.fail(e))?;
+
+        let copies = changed(&variant.kernel, args, copies).map_err(|e| self.fail(e))?;
+        let mut nums = self.nums(&key, args).map_err(|e| self.fail(e))?;
+        nums.extend(variant.extents.iter().map(|&k| arrays[k].len() as u64));
+
+        Ok(Launch {
+            kernel: variant.kernel.clone(),
+            grid,
+            arrays,
+            nums,
+            copies,
+        })
     }
 
-    /// Finds a variant in the cache. `same` compares the constants.
-    #[inline]
+    /// Compiles the variant for arrays that do not overlap, and that are aligned to
+    /// [`ALIGN`]. Arrays only tell their type here. The rest is as for
+    /// [`prepare`](Self::prepare).
+    pub fn compile<E: From<Fault>>(
+        &self,
+        device: &Device,
+        args: &[Given],
+        types: Vec<Option<Pick>>,
+        constants: u64,
+        same: impl Fn(&[C]) -> Result<bool, E>,
+        build: impl FnOnce(&Key) -> Result<Variant<C>, E>,
+    ) -> Result<Arc<Variant<C>>, E> {
+        let key = self.key(device, args, types).map_err(|e| self.fail(e))?;
+
+        self.variant(&key, constants, same, build)
+    }
+
+    /// Compares arguments with the parameters. Returns the key for arrays that do not overlap
+    /// and are aligned.
+    fn key(&self, device: &Device, args: &[Given], mut types: Vec<Option<Pick>>) -> Res<Key> {
+        if args.len() != self.params.len() {
+            return Fault::ty(format_args!(
+                "takes {} arguments, not {}",
+                self.params.len(),
+                args.len()
+            ));
+        }
+
+        let mut dtypes = Vec::with_capacity(args.len());
+
+        for (Param { name, kind }, arg) in self.params.iter().zip(args) {
+            let (elem, dtype, lanes) = match (kind, arg) {
+                (Kind::Ptr { elem, .. }, Given::Tensor(x)) => {
+                    if x.device() != device {
+                        return Fault::value(format_args!("`{name}` is on another device"));
+                    }
+
+                    // The last axis has the lanes. Without axes there are none.
+                    let lanes = x.shape().last().map_or(1, |&n| n);
+
+                    (elem, Some(x.dtype()), Some(lanes))
+                }
+
+                (Kind::Ptr { elem, .. }, Given::Type(dtype)) => (elem, Some(*dtype), None),
+
+                (Kind::Ptr { elem, .. }, Given::Open) => {
+                    let dtype = elem.guess(&self.generics, &types).ok_or_else(|| {
+                        Fault::Type(format!(
+                            "give the type of `{name}`: compile(device, {name}=yl.f32)"
+                        ))
+                    })?;
+
+                    (elem, Some(dtype), None)
+                }
+
+                (Kind::Scalar { elem, .. }, Given::Nums(list)) if elem.lanes.is_some() => {
+                    (elem, None, Some(list.len()))
+                }
+
+                (Kind::Scalar { elem, .. }, Given::Num(_)) if elem.lanes.is_none() => continue,
+                (Kind::Scalar { .. }, Given::Open) | (Kind::Const, _) => continue,
+
+                (Kind::Ptr { .. }, _) => {
+                    return Fault::ty(format_args!("`{name}`: an array is a tensor"));
+                }
+
+                (Kind::Scalar { .. }, _) => {
+                    return Fault::ty(format_args!(
+                        "`{name}`: a vector takes a number for each lane, and others one"
+                    ));
+                }
+            };
+
+            if let Some(dtype) = dtype {
+                if !elem.dtypes.is_empty() && !elem.dtypes.contains(&dtype) {
+                    return Err(unknown(name, &elem.dtypes, dtype));
+                }
+                dtypes.push(dtype);
+            }
+
+            if elem.is_open() {
+                elem.meet(&self.generics, &mut types, name, dtype, lanes)
+                    .map_err(Fault::Type)?;
+            }
+        }
+
+        Ok(Key {
+            device: device.clone(),
+            dtypes,
+            types: self.generics.finish(&types).map_err(Fault::Type)?,
+            overlap: 0,
+            aligned: true,
+        })
+    }
+
+    /// Returns the memory of the arrays, which lives until the launch is over, and the copies.
+    fn arrays(&self, args: &[Given]) -> Res<(Vec<Array>, Copies)> {
+        let mut arrays = Vec::with_capacity(args.len());
+        let mut copies = Vec::new();
+
+        for (Param { name, kind }, arg) in self.params.iter().zip(args) {
+            let Kind::Ptr { .. } = kind else { continue };
+            let Given::Tensor(x) = arg else {
+                return Fault::ty(format_args!("`{name}`: an array is a tensor"));
+            };
+
+            let array = x.dense().and_then(|array| {
+                if let Some(array) = array {
+                    return Ok(array);
+                }
+
+                let copy = x.copy()?;
+                copies.push((arrays.len(), copy.clone()));
+
+                copy.array()
+            });
+            arrays.push(array.map_err(|e| Fault::Device(format!("`{name}`: {e}")))?);
+        }
+
+        Ok((arrays, copies))
+    }
+
+    /// Returns the bits of all numbers that a launch gives.
+    fn nums(&self, key: &Key, args: &[Given]) -> Res<Vec<u64>> {
+        let mut out = Vec::with_capacity(args.len());
+
+        for (Param { name, kind }, arg) in self.params.iter().zip(args) {
+            let Kind::Scalar { elem, range } = kind else {
+                continue;
+            };
+            let list = match arg {
+                Given::Num(num) => slice::from_ref(num),
+                Given::Nums(list) => list,
+                _ => &[],
+            };
+            let dtype = elem.dtype(&key.types);
+
+            for &num in list {
+                let bits = match range.refuse(dtype, num) {
+                    Some(text) => Err(Fault::Value(text)),
+                    None => literal(dtype, num),
+                };
+                out.push(bits.map_err(|e| e.map(|text| format!("`{name}`: {text}")))?);
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Finds a variant in the cache.
     fn find<E>(
         &self,
-        asked: &Asked,
+        hash: u64,
+        key: &Key,
         same: &impl Fn(&[C]) -> Result<bool, E>,
     ) -> Result<Option<Arc<Variant<C>>>, E> {
         // The host may compare constants by code that switches threads or launches this
         // kernel again. The cache must not be locked then.
-        let known = self.cache().variants.get(&asked.hash).cloned();
+        let known = self.cache().0.get(&hash).cloned();
 
-        for v in known.into_iter().flatten() {
-            if v.key == asked.key && v.device.is(&asked.device) && same(&v.constants)? {
+        for (_, v) in known.into_iter().flatten() {
+            if v.key == *key && same(&v.constants)? {
                 return Ok(Some(v));
             }
         }
@@ -250,64 +462,75 @@ impl<C> Spec<C> {
         Ok(None)
     }
 
-    /// Finds a variant, or has it built. `same` tells whether constants are those of the
-    /// launch.
-    #[inline]
-    pub fn variant<E>(
+    /// Finds a variant, or has it built.
+    fn variant<E>(
         &self,
-        asked: &Asked,
+        key: &Key,
+        constants: u64,
         same: impl Fn(&[C]) -> Result<bool, E>,
-        build: impl FnOnce() -> Result<Variant<C>, E>,
+        build: impl FnOnce(&Key) -> Result<Variant<C>, E>,
     ) -> Result<Arc<Variant<C>>, E> {
-        if let Some(found) = self.find(asked, &same)? {
-            self.cache().hits += 1;
+        let mut hasher = FxHasher::default();
+        (constants, key).hash(&mut hasher);
+        let hash = hasher.finish();
+
+        if let Some(found) = self.find(hash, key, &same)? {
+            self.cache().1.hits += 1;
             return Ok(found);
         }
-        self.cache().misses += 1;
+        self.cache().1.misses += 1;
 
         let start = Instant::now();
-        let new = Arc::new(build()?);
-        self.cache().seconds += start.elapsed().as_secs_f64();
+        let new = Arc::new(build(key)?);
+        self.cache().1.seconds += start.elapsed().as_secs_f64();
 
         // Another thread may have been faster.
-        if let Some(found) = self.find(asked, &same)? {
+        if let Some(found) = self.find(hash, key, &same)? {
             return Ok(found);
         }
-        let mut cache = self.cache();
-        cache
-            .variants
-            .entry(asked.hash)
-            .or_default()
-            .push(new.clone());
+
+        let (known, stats) = &mut *self.cache();
+        let list = known.entry(hash).or_default();
+        list.push((stats.variants, new.clone()));
+        stats.variants += 1;
 
         Ok(new)
     }
 
-    /// Traces the kernel for a key. `body` gets what stands for the parameters, and may run
-    /// twice: parameters come before anything else, and only the body tells which extents
-    /// it needs.
-    pub fn trace<E: From<Fault>>(
+    /// Traces and compiles the kernel for a key. `body` gets what stands for the parameters,
+    /// and may run twice: parameters come before anything else, and only the body tells
+    /// which extents it needs. `compile` hands a kernel to the device.
+    pub fn build<E: From<Fault>>(
         &self,
         key: &Key,
+        constants: Vec<C>,
         mut body: impl FnMut(&Trace, Vec<Argument>) -> Result<(), E>,
-    ) -> Result<Draft, E> {
+        compile: impl FnOnce(&Func) -> Result<Arc<Kernel>>,
+    ) -> Result<Variant<C>, E> {
         let mut needs = Vec::new();
 
-        loop {
+        let traced = loop {
             let t = Trace::new(&self.name, self.math);
-            let args = t.params(&self.params, &key.dtypes, &key.types, &needs)?;
-            body(&t, args)?;
+            let args = t.params(&self.params, &key.dtypes, &key.types, &needs);
+            body(&t, args.map_err(|e| self.fail(e))?)?;
 
             let traced = t.finish();
             if traced.missing.is_empty() {
-                return Ok(Draft {
-                    func: self.promise(traced.func, key),
-                    spans: traced.spans,
-                    extents: needs.into_iter().map(|(k, _)| k).collect(),
-                });
+                break traced;
             }
             needs.extend(traced.missing);
-        }
+        };
+
+        let func = self.promise(traced.func, key);
+        let kernel = compile(&func).map_err(|e| self.fail(Fault::Device(e.0)))?;
+
+        Ok(Variant {
+            key: key.clone(),
+            constants,
+            kernel,
+            spans: traced.spans,
+            extents: needs.into_iter().map(|(k, _)| k).collect(),
+        })
     }
 
     /// Writes into the parameters what the launch guarantees.
@@ -354,172 +577,49 @@ impl<C> Spec<C> {
     }
 }
 
-/// Reads what a launch gives, in the order of the parameters.
-///
-/// Its methods are always inlined, as copies of this struct cost 3% of a launch.
-pub struct Reader<'a> {
-    generics: &'a Generics,
-    types: Vec<Option<Pick>>,
-    arrays: Vec<Array>,
-    dtypes: Vec<DType>,
-    device: Option<Device>,
-    aligned: bool,
-    hasher: FxHasher,
-}
-
-impl Reader<'_> {
-    /// Compares the type of an array with its parameter. `last` returns the extent of the
-    /// last axis, which is the number of lanes if the elements are vectors.
-    #[inline(always)]
-    pub fn dtype(
-        &mut self,
-        name: &str,
-        elem: &Elem,
-        dtype: DType,
-        last: impl FnOnce() -> usize,
-    ) -> Res<()> {
-        let known = &elem.dtypes;
-        if !known.is_empty() && !known.contains(&dtype) {
-            return Err(unknown(name, known, dtype));
-        }
-        if elem.is_open() {
-            meet(
-                self.generics,
-                &mut self.types,
-                name,
-                elem,
-                (Some(dtype), elem.lanes.map(|_| last())),
-            )?;
-        }
-
-        self.dtypes.push(dtype);
-
-        Ok(())
-    }
-
-    /// Takes the memory of the array, which is held until the launch is over, even if
-    /// another thread frees it.
-    #[inline(always)]
-    pub fn memory(&mut self, name: &str, array: Array, device: &Device) -> Res<()> {
-        let first = self.device.get_or_insert_with(|| device.clone());
-        if !first.is(device) {
-            return Err(Fault::Value(format!("`{name}` is on another device")));
-        }
-
-        self.aligned &= array.addr().is_multiple_of(u64::from(ALIGN));
-        self.arrays.push(array);
-
-        Ok(())
-    }
-
-    /// Takes the type of an array that does not exist yet, if it is given.
-    pub fn plan(&mut self, name: &str, elem: &Elem, dtype: Option<DType>) -> Res<()> {
-        let known = &elem.dtypes;
-        let dtype = dtype.or_else(|| elem.guess(self.generics, &self.types));
-
-        let Some(dtype) = dtype else {
-            return Err(Fault::Type(format!(
-                "give the type of `{name}`: compile(device, {name}=yl.f32)"
-            )));
-        };
-        if !known.is_empty() && !known.contains(&dtype) {
-            return Err(Fault::Type(format!("`{name}` does not take {dtype}")));
-        }
-
-        meet(
-            self.generics,
-            &mut self.types,
-            name,
-            elem,
-            (Some(dtype), None),
-        )?;
-        self.dtypes.push(dtype);
-
-        Ok(())
-    }
-
-    /// Compares the count of numbers for a vector with its parameter.
-    pub fn lanes(&mut self, name: &str, elem: &Elem, count: usize) -> Res<()> {
-        meet(
-            self.generics,
-            &mut self.types,
-            name,
-            elem,
-            (None, Some(count)),
-        )
-    }
-
-    /// Takes the hash of a constant.
-    #[inline(always)]
-    pub fn constant(&mut self, hash: u64) {
-        self.hasher.write_u64(hash);
-    }
-
-    /// Returns what the launch looks for, and its arrays.
-    #[inline(always)]
-    pub fn finish(self) -> Res<(Asked, Vec<Array>)> {
-        let device = self
-            .device
-            .ok_or_else(|| Fault::Type("a launch needs an array, which tells the device".into()))?;
-        let key = Key {
-            dtypes: self.dtypes,
-            types: finish(self.generics, &self.types)?,
-            overlap: overlaps(self.arrays.iter()),
-            aligned: self.aligned,
-        };
-
-        Ok((Asked::new(key, device, self.hasher), self.arrays))
-    }
-
-    /// Returns what a launch looks for whose arrays do not overlap and are aligned to
-    /// [`ALIGN`].
-    pub fn ahead(self, device: &Device) -> Res<Asked> {
-        let key = Key {
-            dtypes: self.dtypes,
-            types: finish(self.generics, &self.types)?,
-            overlap: 0,
-            aligned: true,
-        };
-
-        Ok(Asked::new(key, device.clone(), self.hasher))
-    }
-}
-
-impl Asked {
-    #[inline(always)]
-    fn new(key: Key, device: Device, mut hasher: FxHasher) -> Self {
-        key.hash(&mut hasher);
-
-        Self {
-            key,
-            device,
-            hash: hasher.finish(),
-        }
-    }
-}
-
-/// Compares the type and lanes of an argument with its parameter. Most have nothing to
-/// compare. It does not take the [`Reader`], whose fields stay in registers then.
-#[cold]
-fn meet(
-    generics: &Generics,
-    types: &mut [Option<Pick>],
-    name: &str,
-    elem: &Elem,
-    (dtype, lanes): (Option<DType>, Option<usize>),
-) -> Res<()> {
-    elem.meet(generics, types, name, dtype, lanes)
-        .map_err(Fault::Type)
-}
-
-/// Returns what each type parameter stands for. Most kernels have none.
-#[inline]
-fn finish(generics: &Generics, types: &[Option<Pick>]) -> Res<Vec<Pick>> {
-    if generics.is_empty() {
+/// Returns the arrays that a kernel changes in a copy. Fails if a copy would hide what the
+/// kernel writes through another array.
+fn changed(kernel: &Kernel, args: &[Given], copies: Copies) -> Res<Vec<(Tensor, Tensor)>> {
+    if copies.is_empty() {
         return Ok(Vec::new());
     }
 
-    generics.finish(types).map_err(Fault::Type)
+    let tensors = args.iter().filter_map(|arg| match arg {
+        Given::Tensor(x) => Some(x),
+        _ => None,
+    });
+    let pointers = (kernel.source().params.iter().zip(kernel.access()))
+        .filter(|(p, _)| matches!(p.kind, ParamKind::Ptr { .. }));
+    let mut all = Vec::new();
+
+    for (x, (_, access)) in tensors.zip(pointers) {
+        let (memory, ..) = x.memory().map_err(|e| Fault::Device(e.0))?;
+        all.push((
+            x,
+            memory,
+            matches!(access, Some(Access::Write | Access::ReadWrite)),
+        ));
+    }
+
+    let mut out = Vec::new();
+
+    for (k, copy) in copies {
+        let (x, memory, writes) = &all[k];
+        let hides = |(j, (_, other, too)): (usize, &(_, Array, bool))| {
+            j != k && (*writes || *too) && memory.overlaps(other)
+        };
+        if all.iter().enumerate().any(hides) {
+            return Fault::value(
+                "an array with gaps shares its memory with another argument: take a copy()",
+            );
+        }
+
+        if *writes {
+            out.push(((*x).clone(), copy));
+        }
+    }
+
+    Ok(out)
 }
 
 #[cold]
@@ -530,399 +630,4 @@ fn unknown(name: &str, known: &[DType], dtype: DType) -> Fault {
         "`{name}` takes {}, not {dtype}",
         names.join(" or ")
     ))
-}
-
-/// What a launch of a [`Program`] gives for a parameter.
-#[derive(Clone)]
-pub enum Given<'a> {
-    /// An array. Its elements follow each other in memory.
-    Tensor(&'a Tensor),
-    /// A number, or a constant.
-    Num(Num),
-    /// A number for each lane of a vector.
-    Nums(Vec<Num>),
-    /// The type of an array that does not exist yet, for [`Program::compile`], or what a
-    /// type parameter stands for.
-    Type(DType),
-}
-
-impl<'a> From<&'a Tensor> for Given<'a> {
-    fn from(tensor: &'a Tensor) -> Self {
-        Self::Tensor(tensor)
-    }
-}
-
-impl<T: Into<Num>> From<T> for Given<'_> {
-    fn from(num: T) -> Self {
-        Self::Num(num.into())
-    }
-}
-
-impl Given<'_> {
-    /// Returns what a type parameter stands for, if this can be it.
-    fn pick(&self) -> Option<Pick> {
-        match self {
-            Self::Type(dtype) => Some(Pick::Type(*dtype)),
-            Self::Num(Num::Int(n)) => i64::try_from(*n).ok().map(Pick::Int),
-            _ => None,
-        }
-    }
-}
-
-/// What the body of a [`Program`] gets: its parameters by name.
-pub struct Args<'a> {
-    spec: &'a Spec<Num>,
-    args: Vec<Argument>,
-    constants: &'a [Num],
-    types: &'a [Pick],
-}
-
-impl Args<'_> {
-    fn find(&self, name: &str) -> Option<Argument> {
-        let k = self.spec.params.iter().position(|p| p.name == name)?;
-
-        Some(self.args[k])
-    }
-
-    /// Returns an array.
-    pub fn ptr(&self, name: &str) -> Res<Pointer> {
-        match self.find(name) {
-            Some(Argument::Pointer(p)) => Ok(p),
-            _ => Err(Fault::Type(format!("there is no array `{name}`"))),
-        }
-    }
-
-    /// Returns a number or vector that each launch gives.
-    pub fn value(&self, name: &str) -> Res<Value> {
-        match self.find(name) {
-            Some(Argument::Value(v)) => Ok(v),
-            _ => Err(Fault::Type(format!("there is no number `{name}`"))),
-        }
-    }
-
-    /// Returns a constant, or a type parameter that stands for a number.
-    pub fn num(&self, name: &str) -> Res<Num> {
-        let constants = (self.spec.params.iter()).filter(|p| matches!(p.kind, Kind::Const));
-        let known = constants.zip(self.constants).find(|(p, _)| p.name == name);
-        if let Some((_, num)) = known {
-            return Ok(*num);
-        }
-
-        match self.spec.generics.find(name).map(|k| self.types[k]) {
-            Some(Pick::Int(n)) => Ok(n.into()),
-            _ => Err(Fault::Type(format!("there is no constant `{name}`"))),
-        }
-    }
-
-    /// Returns a constant as an integer.
-    pub fn int<T: TryFrom<i128>>(&self, name: &str) -> Res<T> {
-        let num = self.num(name)?;
-        let int = match num {
-            Num::Int(n) => T::try_from(n).ok(),
-            _ => None,
-        };
-
-        int.ok_or_else(|| Fault::Value(format!("the constant `{name}` cannot be {num}")))
-    }
-
-    /// Returns the type that a type parameter stands for.
-    pub fn dtype(&self, name: &str) -> Res<DType> {
-        match self.spec.generics.find(name).map(|k| self.types[k]) {
-            Some(Pick::Type(dtype)) => Ok(dtype),
-            _ => Err(Fault::Type(format!("there is no type `{name}`"))),
-        }
-    }
-}
-
-type Body = dyn Fn(&Trace, &Args<'_>) -> Res<()> + Send + Sync;
-
-/// A kernel whose body is a function of Rust.
-///
-/// The body runs once for each combination of types, constants, device and layout of the
-/// arrays, and the result is kept.
-///
-/// ```
-/// use yo::{DType, Level, Program, Tensor, open};
-/// use yo_lang::{Elem, Generic, Param};
-///
-/// // y[i] = a * x[i] + 1, for f32 and f64.
-/// let axpy = Program::new(
-///     "axpy",
-///     vec![Generic::of("T", &[DType::F32, DType::F64])],
-///     vec![
-///         Param::ptr("x", Elem::var(0)),
-///         Param::ptr("y", Elem::var(0)),
-///         Param::scalar("a", Elem::var(0)),
-///         Param::constant("B"),
-///     ],
-///     |t, args| {
-///         let (x, y) = (args.ptr("x")?, args.ptr("y")?);
-///         let i = t.range(args.int("B")?, 0)?;
-///         let v = t.mul(t.load(x, i)?, args.value("a")?)?;
-///
-///         t.store(y, i, t.add(v, 1)?)
-///     },
-/// )?;
-///
-/// let device = open("ref", Level::Balanced)?;
-/// let x = Tensor::new(&device, &[1.0f64, 2.0, 3.0, 4.0], &[4])?;
-/// let y = Tensor::empty(&device, &[4], DType::F64)?;
-/// axpy.launch([2, 1, 1], &[(&x).into(), (&y).into(), 10.into(), 2.into()], &[])?;
-///
-/// assert_eq!(y.to_vec::<f64>()?, [11.0, 21.0, 31.0, 41.0]);
-/// # Ok::<_, yo::Error>(())
-/// ```
-pub struct Program {
-    spec: Spec<Num>,
-    body: Box<Body>,
-}
-
-impl Program {
-    /// Returns a kernel, or fails if its parameters make no sense.
-    pub fn new(
-        name: &str,
-        generics: Vec<Generic>,
-        params: Vec<Param>,
-        body: impl Fn(&Trace, &Args<'_>) -> Res<()> + Send + Sync + 'static,
-    ) -> Result<Self> {
-        let title = format!("kernel `{name}`");
-        let spec = Spec::new(name, title, params, Generics(generics), Flags::NONE);
-
-        for p in &spec.params {
-            let elem = p.kind.elem();
-            let vars = elem.map(|e| e.map(|&k| spec.generics.0.get(k).ok_or(k)));
-            if let Some(Err(k)) = vars {
-                return Err(Error(spec.error(format_args!(
-                    "`{}` has the type parameter {k}, which does not exist",
-                    p.name
-                ))));
-            }
-
-            let done = p.kind.check();
-            done.map_err(|e| Error(spec.error(format_args!("`{}`: {e}", p.name))))?;
-        }
-
-        Ok(Self {
-            spec,
-            body: Box::new(body),
-        })
-    }
-
-    /// Relaxes operations on floats, as [`yo_lang::FAST`] does.
-    pub fn math(mut self, math: Flags) -> Self {
-        self.spec.math = math;
-        self
-    }
-
-    /// Returns the parameters and variants.
-    pub fn spec(&self) -> &Spec<Num> {
-        &self.spec
-    }
-
-    /// Runs the kernel for every point of a grid, and compiles it first if there is no
-    /// variant for the arguments. `args` are those of the parameters in order, and `types`
-    /// what type parameters stand for that no argument tells.
-    ///
-    /// # Contract
-    ///
-    /// The kernel touches elements only within the arrays, as for [`Kernel::launch`].
-    pub fn launch(
-        &self,
-        grid: [u32; 3],
-        args: &[Given<'_>],
-        types: &[(&str, Given<'_>)],
-    ) -> Result<()> {
-        let params = &self.spec.params;
-        if args.len() != params.len() {
-            return Err(self.fail(format_args!(
-                "takes {} arguments, not {}",
-                params.len(),
-                args.len()
-            )));
-        }
-
-        let mut reader = self.spec.read(self.types(types, |_| false)?);
-        let mut constants = Vec::new();
-
-        for (Param { name, kind }, arg) in params.iter().zip(args) {
-            match (kind, arg) {
-                (Kind::Ptr { elem, .. }, Given::Tensor(x)) => {
-                    let last = || x.shape().last().map_or(1, |&n| n);
-                    (reader.dtype(name, elem, x.dtype(), last)).map_err(|e| self.fail(e))?;
-
-                    let array = x.array().map_err(|e| self.wrong(name, e))?;
-                    (reader.memory(name, array, x.device())).map_err(|e| self.fail(e))?;
-                }
-                (Kind::Ptr { .. }, _) => return Err(self.wrong(name, "an array is a tensor")),
-
-                (Kind::Scalar { elem, .. }, Given::Nums(list)) if elem.lanes.is_some() => {
-                    (reader.lanes(name, elem, list.len())).map_err(|e| self.fail(e))?;
-                }
-                (Kind::Scalar { elem, .. }, Given::Num(_)) if elem.lanes.is_none() => {}
-                (Kind::Scalar { .. }, _) => {
-                    return Err(self.wrong(
-                        name,
-                        "a vector takes a number for each lane, and others one",
-                    ));
-                }
-
-                (Kind::Const, &Given::Num(num)) => {
-                    reader.constant(hash(num));
-                    constants.push(num);
-                }
-                (Kind::Const, _) => return Err(self.wrong(name, "a constant is a number")),
-            }
-        }
-
-        let (asked, arrays) = reader.finish().map_err(|e| self.fail(e))?;
-        let variant = self.variant(&asked, &constants)?;
-        variant.check(grid).map_err(|e| self.fail(e))?;
-
-        let mut rest = arrays.iter();
-        let mut words = Vec::with_capacity(args.len());
-
-        for (Param { name, kind }, arg) in params.iter().zip(args) {
-            match (kind, arg) {
-                (Kind::Ptr { .. }, _) => words.extend(rest.next().map(Arg::Array)),
-
-                (Kind::Scalar { elem, range }, arg) => {
-                    let nums = match arg {
-                        Given::Num(num) => std::slice::from_ref(num),
-                        Given::Nums(list) => list,
-                        _ => &[],
-                    };
-                    let dtype = elem.dtype(&asked.key.types);
-
-                    for &num in nums {
-                        let bits = bits(dtype, *range, num).map_err(|e| self.wrong(name, e))?;
-                        words.push(Arg::Bits(bits));
-                    }
-                }
-
-                (Kind::Const, _) => {}
-            }
-        }
-        words.extend(variant.sizes(&arrays));
-
-        (variant.kernel.launch(grid, &words)).map_err(|e| self.fail(e))
-    }
-
-    /// Compiles the kernel before its first launch. `named` has the constants, and the types
-    /// that the parameters leave open, by the name of an array or type parameter. This is
-    /// the variant for arrays that do not overlap, and that are aligned to
-    /// [`yo_lang::ALIGN`].
-    pub fn compile(
-        &self,
-        device: &Device,
-        named: &[(&str, Given<'_>)],
-    ) -> Result<Arc<Variant<Num>>> {
-        let is_param = |name: &str| self.spec.params.iter().any(|p| p.name == name);
-        let mut reader = self.spec.read(self.types(named, is_param)?);
-        let mut constants = Vec::new();
-
-        for Param { name, kind } in &self.spec.params {
-            let given = named.iter().find(|(n, _)| n == name).map(|(_, v)| v);
-
-            match (kind, given) {
-                (Kind::Ptr { elem, .. }, given) => {
-                    let dtype = match given {
-                        None => None,
-                        Some(Given::Type(dtype)) => Some(*dtype),
-                        Some(Given::Tensor(x)) => Some(x.dtype()),
-                        Some(_) => return Err(self.wrong(name, "an array has a type")),
-                    };
-                    (reader.plan(name, elem, dtype)).map_err(|e| self.fail(e))?;
-                }
-
-                (Kind::Const, Some(&Given::Num(num))) => {
-                    reader.constant(hash(num));
-                    constants.push(num);
-                }
-                (Kind::Const, None) => {
-                    return Err(self.fail(format_args!("the constant `{name}` is missing")));
-                }
-                (Kind::Const, _) => return Err(self.wrong(name, "a constant is a number")),
-
-                (Kind::Scalar { .. }, _) => {}
-            }
-        }
-
-        let asked = reader.ahead(device).map_err(|e| self.fail(e))?;
-
-        self.variant(&asked, &constants)
-    }
-
-    /// Returns the picks that are given by name. Others may name what `skip` knows.
-    fn types(
-        &self,
-        named: &[(&str, Given<'_>)],
-        skip: impl Fn(&str) -> bool,
-    ) -> Result<Vec<Option<Pick>>> {
-        let generics = &self.spec.generics;
-        let mut out = generics.unknown();
-
-        for (name, given) in named {
-            let Some(k) = generics.find(name) else {
-                if skip(name) {
-                    continue;
-                }
-                return Err(self.fail(format_args!("there is no parameter `{name}`")));
-            };
-
-            let g = &generics.0[k];
-            let pick = given.pick().filter(|p| p.is_int() == g.is_int);
-            out[k] = Some(pick.ok_or_else(|| self.fail(g.refuse("something else")))?);
-        }
-
-        Ok(out)
-    }
-
-    fn variant(&self, asked: &Asked, constants: &[Num]) -> Result<Arc<Variant<Num>>> {
-        let same = |known: &[Num]| Ok(known.iter().zip(constants).all(|(a, b)| a.same(*b)));
-
-        self.spec.variant(asked, same, || {
-            let draft = self.spec.trace(&asked.key, |t, args| {
-                let args = Args {
-                    spec: &self.spec,
-                    args,
-                    constants,
-                    types: &asked.key.types,
-                };
-
-                (self.body)(t, &args)
-            });
-            let draft = draft.map_err(|e| self.fail(e))?;
-            let kernel = asked.device.compile(&draft.func);
-
-            Ok(draft.done(asked, constants.to_vec(), kernel.map_err(|e| self.fail(e))?))
-        })
-    }
-
-    fn fail(&self, text: impl fmt::Display) -> Error {
-        Error(self.spec.error(text))
-    }
-
-    fn wrong(&self, name: &str, text: impl fmt::Display) -> Error {
-        self.fail(format_args!("`{name}`: {text}"))
-    }
-}
-
-/// Returns the bits of a number that a launch gives.
-fn bits(dtype: DType, range: Range, num: Num) -> Result<u64, String> {
-    match range.refuse(dtype, num) {
-        Some(text) => Err(text),
-        None => literal(dtype, num),
-    }
-}
-
-fn hash(num: Num) -> u64 {
-    let mut hasher = FxHasher::default();
-
-    match num {
-        Num::Bool(v) => v.hash(&mut hasher),
-        Num::Int(v) => v.hash(&mut hasher),
-        Num::Real(v) => v.to_bits().hash(&mut hasher),
-    }
-
-    hasher.finish()
 }

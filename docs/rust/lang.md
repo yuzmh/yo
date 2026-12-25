@@ -47,7 +47,7 @@ Later launches find the variant in a cache. `Program::compile` makes a variant a
 
 | Parameter                         | A launch gives                                                     |
 | --------------------------------- | ------------------------------------------------------------------ |
-| `Param::ptr(name, elem)`          | a `Tensor` whose elements follow each other in memory              |
+| `Param::ptr(name, elem)`          | a `Tensor`; the kernel gets a copy if its elements have gaps       |
 | `Param::scalar(name, elem)`       | a number, or `Given::Nums` with a number for each lane of a vector |
 | `Param::ranged(name, elem, a, b)` | an integer from `a` to `b`, which the launch checks                |
 | `Param::constant(name)`           | a number that is known while the kernel is compiled                |

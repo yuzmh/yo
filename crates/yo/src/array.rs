@@ -14,8 +14,8 @@ use crate::{Tensor, tensor::Node};
 /// read them through words.
 const WORD: usize = 4;
 
-/// The bytes that [`Array::fill`] writes at once.
-const CHUNK: usize = 1 << 20;
+/// The most bytes that go through the host at once.
+pub(crate) const CHUNK: usize = 1 << 22;
 
 /// Memory that goes back to its device with its last user.
 struct Memory {

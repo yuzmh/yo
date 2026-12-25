@@ -21,7 +21,7 @@ for dtype in (yl.f32, yl.f64):
     axpy[2](x, y, 0.5, B=4)
     assert y.tolist() == [1.5] * 8
 
-assert [v.types["T"] for v in axpy.variants] in ([yl.f32, yl.f64], [yl.f64, yl.f32])
+assert [v.types["T"] for v in axpy.variants] == [yl.f32, yl.f64]
 ```
 
 `yl.ptr(T)` is an array of the type, and `a: T` a number of it. All parameters with the

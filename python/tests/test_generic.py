@@ -116,7 +116,7 @@ def test_types_by_name():
 
 
 def test_compile():
-    dev = yo.device("cpu")
+    dev = DEVICES[0]
     one = axpy.compile(dev, R=yl.f64, B=8)
     two = axpy.compile(dev, x=yl.f64, y=yl.f64, B=8)
 
@@ -176,7 +176,7 @@ def test_arrays_with_gaps():
 
 
 def test_tune():
-    dev = yo.device("cpu")
+    dev = DEVICES[0]
     y = dev.empty(1, yl.f64)
 
     @yl.kernel
@@ -418,7 +418,7 @@ def test_numbers_as_type_parameters():
         wide[1](x, y)
         assert y.tolist() == [[k + lanes for k in range(lanes)]]
 
-    one = wide.compile(yo.device("cpu"), N=4)
+    one = wide.compile(DEVICES[0], N=4)
     assert one.types == {"N": 4}
 
 

@@ -4,11 +4,15 @@
 //! shape, and then the elements. Types that NumPy lacks are stored wider: u2 and u4 as
 //! u8, and bf16 as f32.
 
-use std::{fs, path::Path};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
 
 use yo_device::{Error, Result};
 
-use crate::{DType, Device, Tensor, tensor::count, unpack};
+use crate::{DType, Device, Tensor, tensor::count};
 
 /// What each file starts with.
 const MAGIC: &[u8] = b"\x93NUMPY";
@@ -32,48 +36,33 @@ const TYPES: [(&str, DType); 12] = [
     ("<f8", DType::F64),
 ];
 
-/// What a header says.
-struct Header {
-    dtype: DType,
-    shape: Vec<usize>,
-
-    /// Whether the first axis is the innermost one.
-    is_reversed: bool,
-}
-
 impl Tensor {
-    /// Copies the elements to the host in a type that NumPy has. Returns its name there,
-    /// such as `<f4`, and the bytes in row-major order. Elements of less than a byte take
-    /// one each, and bf16 becomes f32.
-    pub fn to_numpy(&self) -> Result<(&'static str, Vec<u8>)> {
-        let dtype = self.dtype();
-        let bytes = self.read()?;
+    /// Returns the elements in a type that NumPy has, and its name there, such as `<f4`.
+    /// Those of less than a byte take one each, and bf16 becomes f32.
+    pub fn to_numpy(&self) -> Result<(&'static str, Self)> {
+        let known = TYPES.iter().find(|(_, t)| *t == self.dtype());
 
-        if dtype == DType::BF16 {
-            let (halves, _) = bytes.as_chunks();
-            let wide = halves.iter().flat_map(|&[low, high]| [0, 0, low, high]);
-
-            return Ok(("<f4", wide.collect()));
+        match (known, self.dtype()) {
+            (Some((name, _)), DType::U1) => Ok((name, self.cast(DType::U8)?)),
+            (Some((name, _)), _) => Ok((name, self.clone())),
+            (None, DType::BF16) => Ok(("<f4", self.cast(DType::F32)?)),
+            (None, _) => Ok(("|u1", self.cast(DType::U8)?)),
         }
-
-        let known = TYPES.iter().find(|(_, t)| *t == dtype);
-        let name = known.map_or("|u1", |(name, _)| name);
-        if dtype.bits() >= 8 {
-            return Ok((name, bytes));
-        }
-
-        let items = unpack(&bytes, dtype.bits()).take(self.len());
-
-        Ok((name, items.map(|v| v as u8).collect()))
     }
 
     /// Writes the elements to a file.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        let (name, bytes) = self.to_numpy()?;
-        let mut out = header(name, self.shape());
-        out.extend(bytes);
+        let (name, tensor) = self.to_numpy()?;
+        let bytes = tensor.read()?;
 
-        fs::write(&path, out).map_err(|e| failed(path.as_ref(), &e.to_string()))
+        let write = || -> io::Result<()> {
+            let mut file = File::create(&path)?;
+            file.write_all(&header(name, self.shape()))?;
+
+            file.write_all(&bytes)
+        };
+
+        write().map_err(|e| failed(path.as_ref(), &e.to_string()))
     }
 
     /// Reads a file.
@@ -81,11 +70,7 @@ impl Tensor {
         let path = path.as_ref();
         let bytes = fs::read(path).map_err(|e| failed(path, &e.to_string()))?;
         let (header, data) = split(&bytes).ok_or_else(|| failed(path, "it is no .npy file"))?;
-        let Header {
-            dtype,
-            mut shape,
-            is_reversed,
-        } = Header::parse(header).map_err(|why| failed(path, &why))?;
+        let (dtype, mut shape, is_reversed) = parse(header).map_err(|why| failed(path, &why))?;
 
         // A Boolean takes a byte there.
         let stored = if dtype == DType::U1 { DType::U8 } else { dtype };
@@ -146,33 +131,32 @@ fn split(bytes: &[u8]) -> Option<(&str, &[u8])> {
     Some((std::str::from_utf8(header).ok()?, data))
 }
 
-impl Header {
-    /// Reads the text of a header, or returns what is wrong with it.
-    fn parse(text: &str) -> Result<Self, String> {
-        let after = |key: &str| text.split_once(key).map(|(_, rest)| rest);
+/// Reads the type, the shape, and whether the first axis is the innermost one, from the text
+/// of a header, or returns what is wrong with it.
+fn parse(text: &str) -> Result<(DType, Vec<usize>, bool), String> {
+    let after = |key: &str| text.split_once(key).map(|(_, rest)| rest);
 
-        let name = after("'descr':").and_then(|s| s.split('\'').nth(1));
-        let name = name.unwrap_or("a structure");
-        let known = TYPES.iter().find(|(n, _)| *n == name);
-        let Some(&(_, dtype)) = known else {
-            return Err(format!(
-                "there is no type for elements of the format {name}"
-            ));
-        };
+    let name = after("'descr':").and_then(|s| s.split('\'').nth(1));
+    let name = name.unwrap_or("a structure");
+    let known = TYPES.iter().find(|(n, _)| *n == name);
+    let Some(&(_, dtype)) = known else {
+        return Err(format!(
+            "there is no type for elements of the format {name}"
+        ));
+    };
 
-        let dims = after("'shape':").and_then(|s| s.split(['(', ')']).nth(1));
-        let shape = dims.and_then(|s| {
-            let dims = s.split(',').map(str::trim).filter(|s| !s.is_empty());
-            dims.map(|s| s.parse().ok()).collect::<Option<_>>()
-        });
-        let order = after("'fortran_order':");
+    let dims = after("'shape':").and_then(|s| s.split(['(', ')']).nth(1));
+    let shape = dims.and_then(|s| {
+        let dims = s.split(',').map(str::trim).filter(|s| !s.is_empty());
+        dims.map(|s| s.parse().ok()).collect::<Option<_>>()
+    });
+    let order = after("'fortran_order':");
 
-        Ok(Self {
-            dtype,
-            shape: shape.ok_or("its shape is broken")?,
-            is_reversed: order.is_some_and(|s| s.trim_start().starts_with("True")),
-        })
-    }
+    Ok((
+        dtype,
+        shape.ok_or("its shape is broken")?,
+        order.is_some_and(|s| s.trim_start().starts_with("True")),
+    ))
 }
 
 fn failed(path: &Path, why: &str) -> Error {

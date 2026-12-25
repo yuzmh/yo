@@ -35,6 +35,10 @@ use crate::{
 /// more, so that kernels stay small and nothing is recursive without bounds.
 const MOST: u32 = 64;
 
+/// The most bytes that the host fills. A kernel does it for more, which needs no copy to a
+/// GPU, and on a CPU runs on all cores.
+const FEW: usize = 1 << 14;
+
 /// The most axes of a tensor.
 const RANK: usize = 16;
 
@@ -332,6 +336,11 @@ impl Tensor {
         self.0.shape.iter().product()
     }
 
+    /// Returns the size in bytes, as [`read`](Self::read) copies them.
+    pub fn bytes(&self) -> usize {
+        (self.len() * self.dtype().bits() as usize).div_ceil(8)
+    }
+
     /// Returns whether there are no elements.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -381,7 +390,11 @@ impl Tensor {
     /// Computes the elements, unless that happened before. The launch may still run on
     /// return.
     pub fn eval(&self) -> Result<()> {
-        self.place().map(drop)
+        if self.is_pending() {
+            self.ready(&mut self.0.device.graph())?;
+        }
+
+        Ok(())
     }
 
     /// Returns the memory, and computes the elements for it if necessary.
@@ -419,7 +432,7 @@ impl Tensor {
     /// Returns the elements as an array that a kernel can take. Fails if they do not
     /// follow each other in memory, as [`Tensor::copy`] has them.
     pub fn array(&self) -> Result<Array> {
-        self.place()?.array(self.shape()).ok_or_else(|| {
+        self.dense()?.ok_or_else(|| {
             Error::new("the elements have gaps or another order in memory: take a copy")
         })
     }
@@ -432,9 +445,19 @@ impl Tensor {
         Ok((place.array, place.offset, place.strides))
     }
 
+    /// Returns the elements as an array, unless they have gaps.
+    pub(crate) fn dense(&self) -> Result<Option<Array>> {
+        self.eval()?;
+
+        Ok(match &*self.state() {
+            State::Ready(place) => place.array(self.shape()),
+            State::Pending(..) => unreachable!("a tensor stays ready"),
+        })
+    }
+
     /// Returns the elements as an array, which is a copy if they have gaps.
     pub fn flat(&self) -> Result<Array> {
-        match self.place()?.array(self.shape()) {
+        match self.dense()? {
             Some(array) => Ok(array),
             None => self.copy()?.array(),
         }
@@ -443,17 +466,20 @@ impl Tensor {
     /// Copies the elements to the host, in the layout of the device: in row-major order,
     /// with those of less than a byte packed from the least bit on.
     pub fn read(&self) -> Result<Vec<u8>> {
-        let array = self.flat()?;
-        let mut out = vec![0; array.bytes()];
-        array.read(&mut out)?;
+        let mut out = vec![0; self.bytes()];
+        self.read_to(&mut out)?;
 
         Ok(out)
     }
 
+    /// Like [`read`](Self::read), to memory that is there already.
+    pub fn read_to(&self, out: &mut [u8]) -> Result<()> {
+        self.flat()?.read(out)
+    }
+
     /// Replaces the elements by those of the host, in the layout of [`read`](Self::read).
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
-        let array = self.place()?.array(self.shape());
-        if let Some(array) = array {
+        if let Some(array) = self.dense()? {
             return array.write(bytes);
         }
 
@@ -555,7 +581,9 @@ impl Tensor {
         let bits = self.dtype().encode(num.into()).map_err(Error)?;
         let place = self.place()?;
 
-        if let Some(array) = place.array(self.shape()) {
+        if let Some(array) = place.array(self.shape())
+            && array.bytes() <= FEW
+        {
             return array.fill(bits);
         }
 
@@ -566,7 +594,7 @@ impl Tensor {
 
     /// Fails if another tensor is on another device.
     pub(crate) fn meets(&self, other: &Self) -> Result<()> {
-        if other.device().is(self.device()) {
+        if other.device() == self.device() {
             return Ok(());
         }
 

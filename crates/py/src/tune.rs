@@ -1,15 +1,19 @@
 //! `yothon.tune`, which hands kernels of Python to [`yo::Tuner`].
 
-use std::{cell::RefCell, fmt, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    sync::Arc,
+};
 
 use pyo3::{
     exceptions::{PyException, PyTypeError, PyValueError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use yo::{Pick, Tuner};
+use yo::{Num, Pick, Tuner};
 
-use crate::{array::Array, dev::raise, dtype::Num, kernel::Kernel};
+use crate::{array::Array, dev::raise, dtype::number, kernel::Kernel};
 
 /// A choice for a constant, with the text that tells it from others on disk.
 #[derive(Clone)]
@@ -104,7 +108,7 @@ pub fn tune(
             let array = array.get();
             device.get_or_insert_with(|| array.device.clone());
             sizes.push(array.tensor()?.len());
-        } else if let Ok(Some(Num::Int(n))) = Num::read(v) {
+        } else if let Ok(Some(Num::Int(n))) = number(v) {
             sizes.push(usize::try_from(n).unwrap_or(0));
         }
     }
@@ -157,7 +161,9 @@ pub fn tune(
         });
     }
 
+    let any = Cell::new(false);
     let build = |pick: &Pick<Choice>| {
+        any.set(true);
         if stop.borrow().is_some() {
             return Err(yo::Error::new("the search was stopped"));
         }
@@ -171,9 +177,10 @@ pub fn tune(
                 grid.clone()
             };
 
-            let (code, launch) = kernel.ready(py, &grid, &args, &pick)?;
+            let call = kernel.bind(&args, Some(&pick))?;
+            let launch = kernel.prepare(py, kernel.grid(&grid)?, call)?;
 
-            Ok((code, move || py.detach(&launch)))
+            Ok((launch.kernel().clone(), move || py.detach(|| launch.run())))
         };
 
         build().map_err(fail)
@@ -187,9 +194,8 @@ pub fn tune(
     let found = match (found, first.borrow_mut().take()) {
         (Ok(found), _) => found,
         (Err(_), Some(e)) => return Err(e),
-        (Err(e), None) if e.0.starts_with("there are no") => {
-            return Err(PyValueError::new_err(e.0));
-        }
+        // Without a choice, `only` left nothing.
+        (Err(e), None) if !any.get() => return Err(PyValueError::new_err(e.0)),
         (Err(e), None) => return Err(raise(e)),
     };
 

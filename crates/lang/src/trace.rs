@@ -26,6 +26,8 @@ pub enum Fault {
     Type(String),
     /// Numbers or shapes that do not fit.
     Value(String),
+    /// What a device cannot do.
+    Device(String),
 }
 
 /// The result of an operation of a kernel.
@@ -45,7 +47,7 @@ impl Fault {
     /// Returns the text.
     pub fn text(&self) -> &str {
         match self {
-            Self::Type(text) | Self::Value(text) => text,
+            Self::Type(text) | Self::Value(text) | Self::Device(text) => text,
         }
     }
 
@@ -54,6 +56,7 @@ impl Fault {
         match self {
             Self::Type(text) => Self::Type(f(text)),
             Self::Value(text) => Self::Value(f(text)),
+            Self::Device(text) => Self::Device(f(text)),
         }
     }
 }
@@ -260,7 +263,7 @@ impl Trace {
     pub(crate) fn convert(&self, x: Operand, to: DType) -> Res<Val> {
         let v = match x {
             Operand::Num(n) => {
-                let bits = literal(to, n).map_err(Fault::Value)?;
+                let bits = literal(to, n)?;
                 return Ok(self.emit(|b| b.bits(Ty::scalar(to.elem), bits)));
             }
             Operand::Traced(v) => v,
@@ -418,10 +421,12 @@ fn new_scope() -> u64 {
 /// Returns the bits of a number of the host in a type, or why the type has no such
 /// number. A float takes the nearest value.
 #[inline]
-pub fn literal(dtype: DType, num: Num) -> Result<u64, String> {
+pub fn literal(dtype: DType, num: Num) -> Res<u64> {
     dtype.encode(num).map_err(|text| match num {
-        Num::Real(_) => format!("{text}: convert it, or the other side with yl.f32(...)"),
-        _ => text,
+        Num::Real(_) => Fault::Type(format!(
+            "{text}: convert it, or the other side with yl.f32(...)"
+        )),
+        _ => Fault::Value(text),
     })
 }
 

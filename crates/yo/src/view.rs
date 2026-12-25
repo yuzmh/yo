@@ -461,7 +461,7 @@ impl Tensor {
                     t.shape()
                 )));
             }
-            if !t.device().is(first.device()) {
+            if t.device() != first.device() {
                 return Err(Error::new("the tensors are on different devices"));
             }
 
@@ -498,7 +498,7 @@ impl Tensor {
                 at.dtype()
             )));
         }
-        if !at.device().is(self.device()) {
+        if at.device() != self.device() {
             return Err(Error::new("the positions are on another device"));
         }
 

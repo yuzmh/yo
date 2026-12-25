@@ -4,7 +4,7 @@
 //! single one, and cuts one or two of them into tiles. [`Plan::launch`] finds the kernel
 //! in the [`Cache`], or has it written, and gives it all numbers.
 
-use yo_device::Result;
+use yo_device::{Caps, Kind, Result};
 use yo_yl::Scalar;
 
 use crate::{
@@ -16,15 +16,101 @@ use crate::{
 /// The elements of a tile along an axis without gaps.
 const LONG: u32 = 1024;
 
-/// The side of a tile where some leaf has another order than the result. Such a block
-/// stays in the cache.
-const SIDE: u32 = 16;
+/// The most threads of a group of a GPU that needs no subgroup.
+const THREADS: u32 = 256;
+
+/// About how many instructions a thread of a GPU has without a loop. Its registers and the
+/// cache for its code are small.
+const BODY: u32 = 256;
 
 /// Extents up to this one are part of the code, so that short rows need no masks.
 const SHORT: usize = 16;
 
 /// Elements of less than a byte are written in words of this many bits.
 pub(crate) const WORD: usize = 32;
+
+/// The tiles and groups that a kind of device wants.
+struct Size {
+    /// The side of a tile where some leaf has another order than the result.
+    side: u32,
+
+    /// The results that a group carries through its loop.
+    sums: u32,
+
+    /// The elements of a tile along the innermost axis, if it has no gaps.
+    long: u32,
+
+    /// The fewest and the most elements of a tile along an axis that is combined and has no
+    /// gaps.
+    row: [u32; 2],
+
+    /// The elements of a tile whose rows are short, and the most rows of it.
+    short: u32,
+    many: u32,
+
+    /// The most elements of a tile that has both, an axis that is combined and one that
+    /// stays.
+    most: u32,
+
+    /// Rows from this extent on have a tile of their own.
+    rows: usize,
+
+    /// Each thread takes the elements that are as many apart as the group has threads. So
+    /// it keeps whole results if the shorter one of two axes is the outer one.
+    has_threads: bool,
+
+    /// The groups that keep the device busy, and the elements that each is worth.
+    groups: usize,
+    least: usize,
+}
+
+impl Size {
+    /// Returns the sizes for a device, and for elements that cost so many instructions.
+    fn new(caps: &Caps, cost: u32) -> Self {
+        // The elements that each thread of a GPU can have. The optimizer may choose only one
+        // subgroup of threads, if elements of less than a byte share their memory.
+        let body = 1 << (BODY / cost.max(1)).max(1).ilog2();
+        let most = body.min(16);
+        let few = body.min(4);
+        let whole = body * caps.subgroups.1.max(32);
+        let threads = THREADS.min(caps.max_threads);
+
+        match caps.kind {
+            // A block of 16 x 16 stays in the cache, and sums in registers. Each group
+            // costs more than a loop, so there are only enough of them for all cores.
+            Kind::Cpu => Self {
+                side: 16,
+                sums: 64,
+                long: LONG,
+                row: [LONG / 16, LONG],
+                short: LONG,
+                many: LONG,
+                most: 4096,
+                rows: LONG as usize / 8,
+                has_threads: false,
+                groups: 64,
+                least: 1 << 15,
+            },
+
+            // Threads have a few elements each. Most sums need no shared memory: a thread has
+            // results of its own, or one subgroup combines the row of a group. Groups cost
+            // nothing, and there have to be thousands of threads.
+            Kind::Gpu => Self {
+                side: (8 * body).min(32),
+                sums: threads,
+                long: whole.min(threads * few),
+                row: [1, most].map(|n| n * caps.subgroups.1.max(1)),
+                short: whole.min(threads * most),
+                many: threads,
+                most: whole.min(threads * few),
+                rows: SHORT + 1,
+                has_threads: true,
+                groups: 1024,
+                least: 1,
+            },
+        }
+    }
+}
 
 /// How groups share the elements of one result.
 #[derive(Clone, Copy)]
@@ -61,6 +147,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn new(
+        caps: &Caps,
         graph: &Graph,
         mut out: Leaf,
         folded: u32,
@@ -74,7 +161,9 @@ impl Plan {
             leaf.anchor(&extents);
         }
 
-        let tiles = cut(&extents, folded, job, (&leaves, &out), split);
+        let cost = graph.items.iter().map(|item| item.cost()).sum();
+        let size = Size::new(caps, cost);
+        let tiles = cut(&size, &extents, folded, job, (&leaves, &out), split);
 
         let len = |axis: usize| {
             let tile = tiles.iter().find(|t| t.axis as usize == axis);
@@ -90,7 +179,7 @@ impl Plan {
                 some.map(|(_, &n)| n).product::<usize>()
             };
 
-            share(steps(false), steps(true), extents.iter().product())
+            share(&size, steps(false), steps(true), extents.iter().product())
         });
 
         let reach = |leaf: &Leaf| {
@@ -172,12 +261,19 @@ impl Plan {
             args.push(index(self.value(slot), self.key.wide));
         });
 
-        let groups = (0..self.extents.len())
-            .filter(|&axis| !self.key.is_folded(axis))
-            .map(|axis| self.cells[axis])
-            .product::<usize>();
+        // The innermost axes have a dimension of the grid each, and all others the last.
+        let axes = self
+            .key
+            .axes(false)
+            .into_iter()
+            .map(|axis| self.cells[axis]);
+        let mut grid = [1; 3];
 
-        kernel.run(groups * self.split.parts, &args)
+        for (k, n) in axes.chain([self.split.parts]).enumerate() {
+            grid[k.min(2)] *= n;
+        }
+
+        kernel.run(grid, &args)
     }
 
     fn value(&self, slot: Slot) -> isize {
@@ -262,20 +358,19 @@ fn join(shape: &[usize], folded: u32, leaves: &mut [Leaf], out: &mut Leaf) -> (V
     }
     axes.reverse();
 
-    for leaf in leaves.iter_mut().chain([&mut *out]) {
-        leaf.strides = axes.iter().map(|&(.., k)| leaf.strides[k]).collect();
-        if axes.is_empty() {
-            leaf.strides.push(0);
-        }
-    }
-
     if axes.is_empty() {
         // A single element. Something is combined if there was anything to combine.
         let on = folded != 0;
-        if !on {
-            out.strides = vec![1];
+        for leaf in leaves {
+            leaf.strides = vec![1];
         }
+        out.strides = vec![isize::from(!on)];
+
         return (vec![1], u32::from(on));
+    }
+
+    for leaf in leaves.iter_mut().chain([out]) {
+        leaf.strides = axes.iter().map(|&(.., k)| leaf.strides[k]).collect();
     }
 
     let set = axes.iter().enumerate();
@@ -289,6 +384,7 @@ fn join(shape: &[usize], folded: u32, leaves: &mut [Leaf], out: &mut Leaf) -> (V
 /// The innermost axis gives long tiles if it has no gaps. Short rows and other orders
 /// take two axes. `split` tells the tile along the axis that is combined, if it is known.
 fn cut(
+    size: &Size,
     extents: &[usize],
     folded: u32,
     job: Job,
@@ -312,8 +408,22 @@ fn cut(
         }
     };
 
-    // What a loop carries stays in registers, so there is not much of it.
-    let (sums, long, most, rows) = (64, LONG, 4096, LONG as usize / 8);
+    // A row that is combined needs no tile beyond its end.
+    let row = |axis: usize| {
+        let [least, most] = size.row;
+        let whole = extents[axis].min(most as usize) as u32;
+
+        tile(axis, whole.next_power_of_two().max(least))
+    };
+    // Vectors run along the axis that is last in memory.
+    let pair = |a: Tile, b: Tile| {
+        if size.has_threads && a.len > b.len {
+            vec![b, a]
+        } else {
+            vec![a, b]
+        }
+    };
+    let (sums, most) = (size.sums, size.most);
     let n = extents[last];
 
     if job == Job::Map {
@@ -328,15 +438,17 @@ fn cut(
             };
             let other = (0..last).rev().find(near).unwrap_or(last - 1);
 
-            return vec![tile(other, SIDE), tile(last, SIDE)];
+            return vec![tile(other, size.side), tile(last, size.side)];
         }
 
         if last > 0 && n < LONG as usize / 8 {
-            let row = short(n);
-            return vec![tile(last - 1, LONG / row), tile(last, row)];
+            let own = short(n);
+            let rows = (size.short / own).clamp(1, size.many);
+
+            return pair(tile(last - 1, rows), tile(last, own));
         }
 
-        return vec![tile(last, LONG)];
+        return vec![tile(last, size.long)];
     }
 
     let Some(r) = inner(true) else {
@@ -344,7 +456,7 @@ fn cut(
         return vec![tile(last, sums)];
     };
     let Some(k) = inner(false) else {
-        return vec![tile(r, long)];
+        return vec![row(r)];
     };
 
     // The parts of a scan and of the sums before it have to be the same.
@@ -356,23 +468,23 @@ fn cut(
     }
     if let Job::Scan(..) = job {
         return if r == last {
-            vec![tile(r, long)]
+            vec![row(r)]
         } else {
             vec![tile(k, sums)]
         };
     }
 
     match (r == last, n) {
-        (true, n) if n >= rows => vec![tile(r, long)],
+        (true, n) if n >= size.rows => vec![row(r)],
 
         (true, n) => {
-            let row = short(n);
-            vec![tile(k, sums.min(most / row)), tile(r, row)]
+            let own = short(n);
+            pair(tile(k, sums.min(most / own)), tile(r, own))
         }
 
         (false, n) if n <= SHORT => {
-            let row = short(n);
-            vec![tile(r, sums.min(most / row)), tile(k, row)]
+            let own = short(n);
+            pair(tile(r, sums.min(most / own)), tile(k, own))
         }
 
         (false, _) => vec![tile(k, sums)],
@@ -380,14 +492,11 @@ fn cut(
 }
 
 /// Decides how many groups share the steps of one result. There are `results` tiles of
-/// results, and `size` elements in all.
-fn share(results: usize, steps: usize, size: usize) -> Split {
-    // Enough groups for all cores, with so many elements at least.
-    let (groups, least) = (64, 1 << 15);
-
+/// results, and `len` elements in all.
+fn share(size: &Size, results: usize, steps: usize, len: usize) -> Split {
     // The parts are combined in the same way, so there have to be fewer than steps.
-    let most = (size / results / least).clamp(1, steps.div_ceil(8).max(1));
-    let parts = (groups / results).clamp(1, most);
+    let most = (len / results / size.least).clamp(1, steps.div_ceil(8).max(1));
+    let parts = (size.groups / results).clamp(1, most);
     let each = steps.div_ceil(parts).max(1);
 
     Split {

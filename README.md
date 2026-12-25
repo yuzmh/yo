@@ -10,9 +10,9 @@
 
 </div>
 
-Yo compiles kernels written in Python to vectorized, multithreaded machine code for the
-CPU. It also has arrays with the operators of NumPy, whose expressions become kernels. LLVM
-generates the code.
+Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs,
+and to code for GPUs of AMD. It also has arrays with the operators of NumPy, whose
+expressions become kernels. LLVM generates the code.
 
 ```python
 import yothon as yo

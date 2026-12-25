@@ -176,7 +176,7 @@ def test_arguments_of_every_type():
         put[1](y, 15, -128, 2**63, 0.5, 1.5, True)
         assert y.tolist() == [-113.0, 2.0**31, 2.0, 1.0]
 
-    with raises(OverflowError, "`a`: 16 does not fit into u4"):
+    with raises(ValueError, "`a`: 16 does not fit into u4"):
         put[1](y, 16, 0, 0, 0, 0, 0)
     with raises(TypeError, "`b`: 0.5 is no integer"):
         put[1](y, 1, 0.5, 0, 0, 0, 0)
@@ -274,7 +274,7 @@ def test_compile_ahead():
 
     with raises(TypeError, "give the type of `x`"):
         scale.compile(dev)
-    with raises(TypeError, "`y` does not take i32"):
+    with raises(TypeError, "`y` takes f32, not i32"):
         scale.compile(dev, x=yl.i8, y=yl.i32)
     with raises(TypeError, "does not exist"):
         scale.compile(dev, x=yl.i8, Q=1)

@@ -1,6 +1,9 @@
 //! Devices by name, and the kernels compiled for them.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::{
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+};
 
 use rustc_hash::FxHashMap;
 use yo_cpu::Cpu;
@@ -69,16 +72,10 @@ pub fn open(name: &str, level: Level) -> Result<Device> {
         return Ok(Device { inner });
     }
 
-    let inner = Arc::new(Inner {
-        name: name.into(),
-        level,
-        raw: connect(name, level)?,
-        kernels: Mutex::default(),
-        graph: Mutex::default(),
-    });
-    opened.push((name.into(), level, Arc::downgrade(&inner)));
+    let device = Device::new(name, level, connect(name, level)?);
+    opened.push((name.into(), level, Arc::downgrade(&device.inner)));
 
-    Ok(Device { inner })
+    Ok(device)
 }
 
 struct Inner {
@@ -101,7 +98,39 @@ pub struct Device {
     inner: Arc<Inner>,
 }
 
+/// Devices are equal if they were opened with the same name and level.
+impl PartialEq for Device {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for Device {}
+
+impl Hash for Device {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.inner).hash(state);
+    }
+}
+
 impl Device {
+    /// Returns a device that a backend of the caller runs. [`open`] does not know it by its
+    /// name.
+    ///
+    /// The host reads and writes the memory of a backend whose kind is a CPU at the
+    /// addresses that kernels see.
+    pub fn new(name: &str, level: Level, raw: Arc<dyn yo_device::Device>) -> Self {
+        let inner = Arc::new(Inner {
+            name: name.into(),
+            level,
+            raw,
+            kernels: Mutex::default(),
+            graph: Mutex::default(),
+        });
+
+        Self { inner }
+    }
+
     /// Returns the name that opens the device.
     pub fn name(&self) -> &str {
         &self.inner.name
@@ -151,11 +180,6 @@ impl Device {
     /// Waits for all launches.
     pub fn sync(&self) -> Result<()> {
         self.inner.raw.sync()
-    }
-
-    /// Returns whether both are the same device, opened with the same level.
-    pub fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     fn kernels(&self) -> MutexGuard<'_, FxHashMap<(String, u32), Arc<Kernel>>> {

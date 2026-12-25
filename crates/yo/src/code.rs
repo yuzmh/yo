@@ -53,6 +53,20 @@ impl Item {
             Self::Noise(..) => DType::U32,
         }
     }
+
+    /// Returns about how many instructions compute the value.
+    pub(crate) fn cost(self) -> u32 {
+        use Fun::*;
+
+        match self {
+            Self::Noise(None, ..) => 200,
+            Self::Noise(..) => 60,
+            Self::Fun(Pow, ..) => 45,
+            Self::Fun(Exp | Exp2 | Log | Log2 | Sin | Cos | Tanh | FloorDiv | Mod, ..) => 20,
+            Self::Fun(Div | Sqrt, ..) => 8,
+            _ => 1,
+        }
+    }
 }
 
 /// What a kernel does with the elements.
@@ -157,6 +171,13 @@ impl Key {
         self.folded >> axis & 1 == 1
     }
 
+    /// Returns the axes that are combined, or the others, from the innermost one on.
+    pub(crate) fn axes(&self, folded: bool) -> Vec<usize> {
+        let all = (0..self.axes as usize).rev();
+
+        all.filter(|&axis| self.is_folded(axis) == folded).collect()
+    }
+
     /// Returns what is known about the step of a leaf along an axis.
     fn step(&self, leaf: usize, axis: usize) -> Step {
         let is_result = leaf == self.elems.len();
@@ -182,7 +203,10 @@ impl Key {
             }
         }
 
-        for (k, (_, has_offset)) in self.leaves.iter().enumerate() {
+        // The result lies where a leaf does that gives it its memory.
+        let count = self.elems.len() + usize::from(self.own.is_none());
+
+        for (k, (_, has_offset)) in self.leaves[..count].iter().enumerate() {
             if *has_offset {
                 f(Slot::Offset(k));
             }
@@ -352,6 +376,13 @@ impl<'k> Gen<'k> {
         self.b.broadcast(v, ty)
     }
 
+    /// Returns the position of the elements of a tile in the result, without `rest`.
+    fn place(&mut self, rest: Option<Val>, squeezed: bool) -> (Val, On) {
+        let leaf = self.key.own.map_or(self.key.elems.len(), usize::from);
+
+        self.position(leaf, rest, squeezed)
+    }
+
     /// Returns the position of the elements of a tile in a leaf, without `rest`.
     fn position(&mut self, leaf: usize, rest: Option<Val>, squeezed: bool) -> (Val, On) {
         let key = self.key;
@@ -451,6 +482,28 @@ impl<'k> Gen<'k> {
             Some(mask) => self.b.store_mask(ptr, at, v, mask),
             None => self.b.store(ptr, at, v),
         }
+    }
+
+    /// Finds the index of the group along each axis of the result, and returns the number of
+    /// its part. The two innermost of these have a dimension of the grid each, and all others
+    /// share the last one.
+    fn locate(&mut self) -> Val {
+        let axes = self.key.axes(false);
+        let mut ids = [0, 1, 2].map(|k| {
+            let id = self.b.group_id(k);
+            self.b.resize(id, false, self.int.elem)
+        });
+
+        let (near, rest) = axes.split_at(axes.len().min(2));
+        for (&axis, id) in near.iter().zip(ids) {
+            self.unravel(id, &[axis], false);
+        }
+
+        if !rest.is_empty() {
+            ids[2] = self.unravel(ids[2], rest, self.key.parts);
+        }
+
+        ids[near.len()]
     }
 
     /// Splits a number into the index along each of some axes, the innermost first. The
@@ -580,19 +633,12 @@ impl<'k> Gen<'k> {
 
     fn kernel(mut self) -> Func {
         let key = self.key;
-        let axes = |on: bool| -> Vec<usize> {
-            let all = (0..key.axes as usize).rev();
-            all.filter(|&axis| key.is_folded(axis) == on).collect()
-        };
-
-        let id = self.b.group_id(0);
-        let id = self.b.resize(id, false, self.int.elem);
-        let part = self.unravel(id, &axes(false), key.parts);
+        let part = self.locate();
 
         match key.job {
             Job::Map => {
                 let (v, on) = self.values();
-                let (at, all) = self.position(key.elems.len(), None, false);
+                let (at, all) = self.place(None, false);
                 debug_assert!(
                     all[0] | !on[0] && all[1] | !on[1],
                     "the result has every axis"
@@ -605,11 +651,11 @@ impl<'k> Gen<'k> {
 
             Job::Fold(fun, dtype, mean) => {
                 let op = fun.op(dtype).expect("combinations are single operations");
-                self.fold(op, dtype, mean, part, &axes(true));
+                self.fold(op, dtype, mean, part, &key.axes(true));
             }
             Job::Scan(fun, dtype) => {
                 let op = fun.op(dtype).expect("combinations are single operations");
-                self.scan(op, dtype, part, &axes(true));
+                self.scan(op, dtype, part, &key.axes(true));
             }
         }
 
@@ -684,7 +730,7 @@ impl<'k> Gen<'k> {
             let total = self.slot(Slot::Total);
             self.mul(part, total)
         });
-        let (at, on) = self.position(self.key.elems.len(), rest, true);
+        let (at, on) = self.place(rest, true);
         let mask = self.mask(on, true);
 
         debug_assert!(on == kept, "results differ along what is kept");
@@ -728,7 +774,7 @@ impl<'k> Gen<'k> {
             v = next;
         }
 
-        let (at, _) = self.position(self.key.elems.len(), None, false);
+        let (at, _) = self.place(None, false);
         self.write(at, v, mask);
         self.b.close(open, &[next]);
     }

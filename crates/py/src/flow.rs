@@ -23,7 +23,7 @@ use pyo3::{
 use yo_lang::{Content, Fault, Operand, Unset, Var};
 
 use crate::{
-    dtype::Num,
+    dtype::number,
     trace::{self, Res, Stop, no_operand, operand, same},
     val::Value,
 };
@@ -75,8 +75,8 @@ impl Var for Slot<'_> {
         if let Ok(v) = object.cast::<Value>() {
             return Ok(Content::Operand(v.get().0.into()));
         }
-        if let Some(num) = Num::read(object)? {
-            return Ok(Content::Operand(Operand::Num(num.into())));
+        if let Some(num) = number(object)? {
+            return Ok(Content::Operand(Operand::Num(num)));
         }
 
         let fault = no_operand(object)?;

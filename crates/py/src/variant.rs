@@ -52,7 +52,7 @@ impl Compiled {
     /// The device.
     #[getter]
     fn device(&self) -> Device {
-        Device(self.variant.device.clone())
+        Device(self.variant.key.device.clone())
     }
 
     /// The constants by name.
@@ -104,7 +104,7 @@ impl Compiled {
         Ok(format!(
             "<{} for {} with {}>",
             self.variant.kernel.source().name,
-            self.variant.device.name(),
+            self.variant.key.device.name(),
             self.constants(py)?
         ))
     }
