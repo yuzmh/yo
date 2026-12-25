@@ -9,6 +9,7 @@ default-members = [
     "crates/llvm",
     "crates/mac",
     "crates/opt",
+    "crates/rocm",
     "crates/rule",
     "crates/yl",
     "crates/yo",
@@ -37,6 +38,7 @@ yo-lang = { version = "0.1.0", path = "crates/lang" }
 yo-llvm = { version = "0.1.0", path = "crates/llvm" }
 yo-mac = { version = "0.1.0", path = "crates/mac" }
 yo-opt = { version = "0.1.0", path = "crates/opt" }
+yo-rocm = { version = "0.1.0", path = "crates/rocm" }
 yo-rule = { version = "0.1.0", path = "crates/rule" }
 yo-yl = { version = "0.1.0", path = "crates/yl" }
 
