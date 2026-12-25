@@ -166,6 +166,8 @@ impl Device {
         dtype: Option<DType>,
     ) -> PyResult<Array> {
         let host = Host::read(data)?;
+        check(&host.shape)?;
+
         let dtype = dtype.unwrap_or(host.dtype);
         let bytes = host.convert(py, dtype)?;
 

@@ -415,6 +415,10 @@ def test_new_arrays():
             dev.uniform(3, dtype=yl.i32)
         with raises(ValueError, "the step is not zero"):
             dev.arange(1, 2, 0)
+        for new in [dev.ones, dev.empty, lambda shape: dev.array(np.ones(shape))]:
+            assert new((1,) * 16).shape == (1,) * 16
+            with raises(ValueError, "at most 16 axes"):
+                new((1,) * 17)
 
         # The same seed gives the same numbers everywhere.
         ref = yo.device("ref")

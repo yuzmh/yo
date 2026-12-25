@@ -254,7 +254,6 @@ impl Tensor {
         shape: Vec<usize>,
         expr: Expr,
     ) -> Result<Self> {
-        limit(&shape)?;
         if count(&shape)? == 0 {
             return Self::empty(device, &shape, dtype);
         }
@@ -284,7 +283,7 @@ impl Tensor {
 
     /// Returns a tensor of the same type with other places in the same memory.
     pub(crate) fn part(&self, place: Place, shape: Vec<usize>) -> Result<Self> {
-        limit(&shape)?;
+        count(&shape)?;
         let state = State::Ready(place);
 
         Ok(Self::make(
@@ -606,15 +605,6 @@ impl Tensor {
     }
 }
 
-/// Fails if a shape has too many axes.
-fn limit(shape: &[usize]) -> Result<()> {
-    if shape.len() > RANK {
-        return Err(Error::new(format!("a tensor has at most {RANK} axes")));
-    }
-
-    Ok(())
-}
-
 /// Returns how many outer axes a shape lacks to broadcast to another, or fails if it
 /// does not.
 pub(crate) fn fits(from: &[usize], to: &[usize]) -> Result<usize> {
@@ -627,8 +617,12 @@ pub(crate) fn fits(from: &[usize], to: &[usize]) -> Result<usize> {
     known.ok_or_else(|| Error::new(format!("the shape {from:?} does not broadcast to {to:?}")))
 }
 
-/// Returns the number of elements of a shape, or fails if there are too many.
+/// Returns the number of elements of a shape, or fails if there are too many of them or of axes.
 pub fn count(shape: &[usize]) -> Result<usize> {
+    if shape.len() > RANK {
+        return Err(Error::new(format!("a tensor has at most {RANK} axes")));
+    }
+
     if shape.contains(&0) {
         return Ok(0);
     }
