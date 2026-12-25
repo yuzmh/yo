@@ -7,7 +7,7 @@ use llvr::{
     LLJIT,
     orc::{SymbolFlags, Unit},
 };
-use yo_yl::{f16_to_f32, f32_to_f16, f64_to_f16};
+use yo_yl::Scalar;
 
 /// How a function takes and returns a half: in the low bits of a register for numbers.
 #[cfg(not(target_arch = "powerpc64"))]
@@ -35,15 +35,15 @@ fn unpack(v: Half) -> u16 {
 }
 
 extern "C" fn extend(v: Half) -> f32 {
-    f16_to_f32(unpack(v))
+    Scalar::F16.real(unpack(v).into()) as f32
 }
 
 extern "C" fn round(v: f32) -> Half {
-    pack(f32_to_f16(v))
+    round_double(v.into())
 }
 
 extern "C" fn round_double(v: f64) -> Half {
-    pack(f64_to_f16(v))
+    pack(Scalar::F16.round(v) as u16)
 }
 
 /// Defines the functions under the names that LLVM calls.

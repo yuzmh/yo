@@ -7,120 +7,30 @@
 //! Families replace tokens before anything is parsed, which lets a name stand for an
 //! operator, a modifier or a whole expression.
 
-use std::{collections::HashMap, fmt::Write as _, iter::Peekable};
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    iter::Peekable,
+    mem::{replace, take},
+};
 
-use proc_macro::{Delimiter, Group, Ident, Spacing, Span, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, Ident, Spacing, Span, TokenStream, TokenTree, token_stream};
 
-use crate::word::{FLAGS, FUNCTIONS, INFIX, MODES, Mode, NAMED, PLAIN, SAME, TYPES, WRAP, pick};
-
-/// A message, and the place that it is about.
-pub struct Error {
-    pub span: Span,
-    pub text: String,
-}
+use crate::{
+    tree::{Catalog, Error, Expr, Guard, Kind, Rule, Src, Step, Words},
+    word::{FLAGS, FUNCTIONS, INFIX, MODES, Mode, NAMED, PLAIN, SAME, TYPES, WRAP, pick},
+};
 
 type Result<T> = std::result::Result<T, Error>;
+
+/// Tokens that wait to be read.
+type Tokens = Peekable<token_stream::IntoIter>;
 
 /// Returns an error at a place.
 fn fail<T>(span: Span, text: impl Into<String>) -> Result<T> {
     let text = text.into();
 
     Err(Error { span, text })
-}
-
-/// A catalog.
-pub struct Catalog {
-    /// Documentation, visibility and `static`.
-    pub head: TokenStream,
-
-    pub name: Ident,
-    pub rules: Vec<Rule>,
-}
-
-/// A rule. Variables are numbers, and the first one is the matched value.
-pub struct Rule {
-    /// The rule as it is written.
-    pub text: String,
-
-    pub vars: Vec<(String, Kind)>,
-    pub from: Expr,
-    pub guards: Vec<Guard>,
-    pub to: Expr,
-}
-
-/// What a variable can be.
-#[derive(Clone, Copy)]
-pub enum Kind {
-    Any,
-    Const,
-
-    /// The result of a step of the pattern.
-    Step(usize),
-}
-
-/// A condition of a rule.
-pub enum Guard {
-    /// The expression is true.
-    Holds(Expr),
-
-    /// Two widths or numbers are so related.
-    Width(Src, &'static str, Src),
-
-    /// The variable has this type.
-    Is(usize, Ident),
-}
-
-/// Operations with operands before their users.
-#[derive(Default)]
-pub struct Expr {
-    pub steps: Vec<Step>,
-    pub root: Src,
-}
-
-/// What stands after an operator.
-#[derive(Default)]
-pub struct Words {
-    /// The type that a conversion names, as code.
-    pub ty: Option<String>,
-
-    /// Flags that a pattern needs, or a result gets.
-    pub flags: Vec<Ident>,
-
-    /// Flags that a result gets if the whole pattern has them.
-    pub keep: Vec<Ident>,
-}
-
-impl PartialEq for Words {
-    fn eq(&self, other: &Self) -> bool {
-        let text = |l: &[Ident]| l.iter().map(Ident::to_string).collect::<Vec<_>>();
-
-        text(&self.flags) == text(&other.flags)
-            && text(&self.keep) == text(&other.keep)
-            && self.ty == other.ty
-    }
-}
-
-/// An operation.
-pub struct Step {
-    pub op: Ident,
-    pub words: Words,
-    pub args: Vec<Src>,
-}
-
-/// An operand.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub enum Src {
-    #[default]
-    None,
-
-    Var(usize),
-    Bits(usize),
-    Int(i64),
-
-    /// The bits of a number of double precision.
-    Real(u64),
-
-    Step(usize),
 }
 
 /// An abbreviation: its parameters and what it stands for.
@@ -151,7 +61,7 @@ pub fn catalogs(input: TokenStream) -> Result<(TokenStream, Vec<Catalog>)> {
 }
 
 /// Takes the tokens before a separator, and the separator.
-fn until(tokens: &mut Peekable<IntoIterTokens>, end: char) -> Vec<TokenTree> {
+fn until(tokens: &mut Tokens, end: char) -> Vec<TokenTree> {
     let is_end = |t: &TokenTree| matches!(t, TokenTree::Punct(p) if p.as_char() == end);
     let mut out = Vec::new();
 
@@ -166,8 +76,6 @@ fn until(tokens: &mut Peekable<IntoIterTokens>, end: char) -> Vec<TokenTree> {
     out
 }
 
-type IntoIterTokens = proc_macro::token_stream::IntoIter;
-
 /// Splits tokens at a separator.
 fn split(tokens: Vec<TokenTree>, at: char) -> Vec<Vec<TokenTree>> {
     let mut rest = TokenStream::from_iter(tokens).into_iter().peekable();
@@ -181,7 +89,7 @@ fn split(tokens: Vec<TokenTree>, at: char) -> Vec<Vec<TokenTree>> {
 }
 
 /// Replaces names by tokens, in groups too.
-fn replace(tokens: TokenStream, with: &HashMap<String, Vec<TokenTree>>) -> TokenStream {
+fn fill(tokens: TokenStream, with: &HashMap<String, Vec<TokenTree>>) -> TokenStream {
     let each = tokens.into_iter().flat_map(|t| match t {
         TokenTree::Ident(ref name) => match with.get(&name.to_string()) {
             // Names of rules have the spaces of the source, also around what is replaced.
@@ -195,7 +103,7 @@ fn replace(tokens: TokenStream, with: &HashMap<String, Vec<TokenTree>>) -> Token
         },
 
         TokenTree::Group(g) => {
-            let mut new = Group::new(g.delimiter(), replace(g.stream(), with));
+            let mut new = Group::new(g.delimiter(), fill(g.stream(), with));
             new.set_span(g.span());
 
             vec![new.into()]
@@ -261,8 +169,7 @@ impl Items {
                 "under" => {
                     tokens.next();
 
-                    let words = tokens.next().into_iter().collect::<Vec<_>>();
-                    let words = more_words(words, &mut tokens);
+                    let words = dotted(&mut tokens);
                     let body = block(&mut tokens, Delimiter::Brace, span)?;
                     let count = self.under.len();
 
@@ -319,7 +226,7 @@ impl Items {
     }
 
     /// Reads `(a, b) in [(1, 2), (3, 4)] { .. }`, and the items for each choice.
-    fn family(&mut self, tokens: &mut Peekable<IntoIterTokens>, span: Span) -> Result<()> {
+    fn family(&mut self, tokens: &mut Tokens, span: Span) -> Result<()> {
         let names: Vec<String> = match tokens.next() {
             Some(TokenTree::Group(g)) => split(g.stream().into_iter().collect(), ',')
                 .into_iter()
@@ -350,7 +257,7 @@ impl Items {
             }
 
             let with = names.iter().cloned().zip(parts).collect();
-            self.read(replace(body.clone(), &with))?;
+            self.read(fill(body.clone(), &with))?;
         }
 
         Ok(())
@@ -449,9 +356,9 @@ fn reserved(name: &Ident) -> Result<()> {
     Ok(())
 }
 
-/// Reads `.word.word` after a first word.
-fn more_words(first: Vec<TokenTree>, tokens: &mut Peekable<IntoIterTokens>) -> Vec<Ident> {
-    let mut out = first;
+/// Reads `word.word.word`.
+fn dotted(tokens: &mut Tokens) -> Vec<Ident> {
+    let mut out = Vec::from_iter(tokens.next());
 
     while tokens.peek().is_some_and(|t| t.to_string() == ".") {
         tokens.next();
@@ -467,11 +374,7 @@ fn more_words(first: Vec<TokenTree>, tokens: &mut Peekable<IntoIterTokens>) -> V
 }
 
 /// Takes a group with the given brackets.
-fn block(
-    tokens: &mut Peekable<IntoIterTokens>,
-    delimiter: Delimiter,
-    span: Span,
-) -> Result<TokenStream> {
+fn block(tokens: &mut Tokens, delimiter: Delimiter, span: Span) -> Result<TokenStream> {
     match tokens.next() {
         Some(TokenTree::Group(g)) if g.delimiter() == delimiter => Ok(g.stream()),
         Some(t) => fail(t.span(), format!("expected a group in {delimiter:?}s")),
@@ -571,7 +474,7 @@ impl<'a> Parser<'a> {
 
     /// Ends an expression, and returns its steps.
     fn take(&mut self, root: Src) -> Result<Expr> {
-        let steps = std::mem::take(&mut self.steps);
+        let steps = take(&mut self.steps);
 
         for k in 0..steps.len() {
             let used = |s: &Step| s.args.contains(&Src::Step(k));
@@ -843,9 +746,9 @@ impl<'a> Parser<'a> {
 
     /// Reads tokens of their own as one expression.
     fn nested(&mut self, tokens: Vec<TokenTree>, span: Span) -> Result<Src> {
-        let outer = std::mem::replace(&mut self.tokens, tokens);
-        let at = std::mem::replace(&mut self.at, 0);
-        let end = std::mem::replace(&mut self.end, span);
+        let outer = replace(&mut self.tokens, tokens);
+        let at = replace(&mut self.at, 0);
+        let end = replace(&mut self.end, span);
 
         let count = self.locals.len();
 
@@ -889,7 +792,7 @@ impl<'a> Parser<'a> {
 
             // Only the parameters are known inside.
             let inner = def.params.iter().cloned().zip(args).collect();
-            let outer = std::mem::replace(&mut self.locals, inner);
+            let outer = replace(&mut self.locals, inner);
             let out = self.nested(def.body.clone(), name.span())?;
             self.locals = outer;
 
@@ -915,7 +818,11 @@ impl<'a> Parser<'a> {
         }
 
         if let Some(k) = self.vars.iter().position(|(n, _)| *n == text) {
-            return Ok(Src::Var(k));
+            return Ok(match self.vars[k].1 {
+                // A pattern has to find the same value again.
+                Kind::Step(at) if self.in_pattern => Src::Step(at),
+                _ => Src::Var(k),
+            });
         }
 
         if self.items.defs.contains_key(&text) {

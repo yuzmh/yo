@@ -82,7 +82,7 @@ fn supported(f: &Func) -> Result<()> {
     let mut wrong = None;
     f.walk(Blk::ENTRY, &mut |v| {
         let mut types = (f.args(v).iter().map(|&a| f.ty(a))).chain([f.ty(v)]);
-        if types.any(|t| t.is_tile() || t.is_scalable()) {
+        if types.any(|t| t.is_tile()) {
             wrong = Some(v);
         }
     });

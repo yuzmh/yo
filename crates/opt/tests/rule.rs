@@ -5,9 +5,7 @@ mod check;
 use check::{Typed, Types, is_real};
 use yo_opt::{CATALOGS, DIVISIONS, lang::literal, simp};
 use yo_rule::{Guard, Kind, Rule, Src};
-use yo_yl::{
-    Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val, eval, f64_to_f16,
-};
+use yo_yl::{Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val};
 
 /// Returns every rule with the name of its catalog.
 fn all() -> impl Iterator<Item = (&'static str, &'static Rule<Op>)> {
@@ -255,7 +253,7 @@ fn fires(id: usize, rule: &'static Rule<Op>, types: &Types) -> bool {
                 let one = 1u64 << (next() % 32);
 
                 if ty.is_float() {
-                    return u64::from(f64_to_f16((next() % 9) as f64 - 4.0));
+                    return Scalar::F16.round((next() % 9) as f64 - 4.0);
                 }
 
                 let v = [one, one.wrapping_neg(), one - 1, next() % 5, next()];
@@ -351,7 +349,7 @@ fn specials() -> Vec<u64> {
         f64::NAN,
     ]
     .iter()
-    .map(|&v| u64::from(f64_to_f16(v)))
+    .map(|&v| Scalar::F16.round(v))
     .collect();
 
     // A few numbers without any pattern.
@@ -366,7 +364,7 @@ fn specials() -> Vec<u64> {
 
 /// Returns the value of the bits of an `F16`.
 fn real(bits: u64) -> f64 {
-    f64::from_bits(eval(Op::FCast, Scalar::F16, Scalar::F64, &[bits]).unwrap())
+    Scalar::F16.real(bits)
 }
 
 /// Returns whether a rule that needs the given flags may turn `a` into `b`. Returns

@@ -19,7 +19,7 @@
 //!
 //! `benches/find.rs` compares this with trying every rule.
 
-use crate::{Guard, Kind, Lit, Plan, Rel, Rule, Sort, Src};
+use crate::{Guard, Host, Kind, Lit, Plan, Rel, Rule, Src};
 
 /// The most variables of a rule, including `root`, and the most operations.
 const MAX_VARS: usize = 8;
@@ -32,57 +32,6 @@ const MEMO: usize = 256;
 
 /// A slot whose operands have no slots.
 const NONE: u8 = u8::MAX;
-
-/// A program that rules can match, and its language.
-pub trait Host {
-    /// Operations.
-    type Op: Copy + Eq + 'static;
-    /// Names of values.
-    type Val: Copy + Eq;
-
-    /// The number of operations.
-    const OPS: usize;
-
-    /// The operation of constants.
-    const CONST: Self::Op;
-
-    /// Returns the number of an operation, below [`OPS`](Self::OPS).
-    fn index(op: Self::Op) -> usize;
-
-    /// Returns whether the first two operands may be exchanged.
-    fn commutes(op: Self::Op) -> bool;
-
-    /// Returns how an operation is typed.
-    fn sort(op: Self::Op) -> Sort;
-
-    /// Returns what an operation costs.
-    fn cost(op: Self::Op) -> u32;
-
-    /// Returns the operation that gives a value.
-    fn op(&self, v: Self::Val) -> Self::Op;
-
-    /// Returns the flags of the operation.
-    fn flags(&self, v: Self::Val) -> u8;
-
-    /// Returns the operands.
-    fn args(&self, v: Self::Val) -> &[Self::Val];
-
-    /// Returns whether a value is the given constant.
-    fn is_lit(&self, v: Self::Val, lit: Lit) -> bool;
-
-    /// Returns the number that stands for the type of a value.
-    fn ty(&self, v: Self::Val) -> u8;
-
-    /// Returns the width of a value.
-    fn bits(&self, v: Self::Val) -> u32;
-
-    /// Returns whether a value has several users, so that it stays when one of them
-    /// is replaced.
-    fn is_shared(&self, v: Self::Val) -> bool;
-
-    /// Returns whether the condition is certainly true for these variables.
-    fn prove(&self, plan: &Plan<Self::Op>, vars: &[Self::Val]) -> bool;
-}
 
 /// A width, or a number to compare it with.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -287,14 +236,8 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
             draft.add::<H>(rule, entries.len() as u32);
             depth = depth.max(u32::from(*draft.levels.last().expect("slots of the root")));
 
-            let is_const = |v: u8| rule.vars[v as usize].kind == Kind::Const;
-            let paid = (0..to.calls.len()).filter(|&k| !folds(&to, k, &is_const));
-
-            entries.push(Entry {
-                rule,
-                cost: paid.map(|k| H::cost(to.calls[k].op)).sum(),
-                to,
-            });
+            let cost = to.cost::<H>(|v| rule.vars[v as usize].kind == Kind::Const);
+            entries.push(Entry { rule, to, cost });
         }
 
         let mut out = Self {
@@ -698,20 +641,9 @@ impl<'m, H: Host> Search<'m, '_, H> {
 
         // A variable that is a constant makes more of the result fold.
         let is_const = |v: u8| self.host.op(found.vars[v as usize]) == H::CONST;
-        let calls = &entry.to.calls;
-        let paid = (0..calls.len()).filter(|&k| !folds(&entry.to, k, &is_const));
 
-        paid.map(|k| H::cost(calls[k].op)).sum::<u32>() <= old
+        entry.to.cost::<H>(is_const) <= old
     }
-}
-
-/// Returns whether a step has only constant operands, so that it costs nothing.
-fn folds<O>(plan: &Plan<O>, k: usize, is_const: &impl Fn(u8) -> bool) -> bool {
-    plan.calls[k].args().iter().all(|a| match *a {
-        Src::Lit(_) | Src::Bits(_) => true,
-        Src::Step(s) => folds(plan, s as usize, is_const),
-        Src::Var(v) => is_const(v),
-    })
 }
 
 /// A path under construction.
@@ -752,16 +684,8 @@ impl<O> Default for Draft<O> {
 impl<O: Copy + Eq + 'static> Draft<O> {
     /// Adds a path for every order of the operands of a rule.
     fn add<H: Host<Op = O>>(&mut self, rule: &'static Rule<O>, id: u32) {
-        assert!(
-            rule.vars.len() <= MAX_VARS,
-            "{}: too many variables",
-            rule.name
-        );
-        assert!(
-            rule.from.steps.len() <= MAX_VARS,
-            "{}: too many operations",
-            rule.name
-        );
+        let (vars, steps) = (rule.vars.len(), rule.from.steps.len());
+        assert!(vars.max(steps) <= MAX_VARS, "{}: too large", rule.name);
 
         let first = self.routes.len();
 

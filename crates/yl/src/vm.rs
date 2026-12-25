@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val, eval, fold::sext};
+use crate::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val, eval};
 
 /// An argument of a kernel.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +47,23 @@ type Lanes = Vec<Option<u64>>;
 const OFFSET: u32 = 40;
 
 /// Memory, and the state of one run.
+///
+/// ```
+/// use yo_yl::{Access, Arg, Builder, Machine, Op, Param, Scalar, Ty};
+///
+/// let mut b = Builder::new("twice");
+/// let x = b.param(Param::ptr("x", Scalar::I8, Access::ReadWrite));
+/// let i = b.group_id(0);
+/// let v = b.load(Ty::scalar(Scalar::I8), x, i);
+/// let v = b.binary(Op::Add, v, v);
+/// b.store(x, i, v);
+///
+/// let mut m = Machine::new(vec![vec![1, 2, 3]]);
+/// m.run(&b.finish(), [3, 1, 1], &[Arg::Mem(0, 0)])?;
+///
+/// assert_eq!(m.mem[0], [2, 4, 6]);
+/// # Ok::<_, yo_yl::Trap>(())
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
     /// The buffers that arguments refer to. During a grid point, the memory that it
@@ -154,7 +171,7 @@ impl Machine {
         let out = match inst.op {
             Op::Loop => {
                 let elem = f.ty(args[0]).elem();
-                let bound = |k: usize| Ok(sext(elem, self.one(v, args[k])?));
+                let bound = |k: usize| Ok(elem.signed(self.one(v, args[k])?));
                 let (mut i, hi, step) = (bound(0)?, bound(1)?, bound(2)?);
 
                 if step <= 0 {
@@ -257,9 +274,7 @@ impl Machine {
                 let inner = f.shape(f.ty(args[0])).strides();
                 let dims = f.shape(ty).dims();
 
-                let strides: Vec<u32> = (0..dims.len())
-                    .map(|k| inner[(inst.imm() >> (4 * k) & 15) as usize])
-                    .collect();
+                let strides: Vec<u32> = (0..dims.len()).map(|k| inner[inst.source(k)]).collect();
 
                 pick(lanes(0), dims, &strides)
             }
@@ -388,9 +403,9 @@ impl Machine {
             }
 
             let at = if near {
-                sext(index.elem(), arg(1, 0)?) + k as i64
+                index.elem().signed(arg(1, 0)?) + k as i64
             } else {
-                sext(index.elem(), arg(1, k)?)
+                index.elem().signed(arg(1, k)?)
             };
 
             let old = self.read(v, ptr, at, elem)?;
@@ -507,7 +522,7 @@ fn kept(op: Op, flags: Flags, elem: Scalar, args: &[u64]) -> bool {
     }
 
     let bits = elem.bits();
-    let signed = |v: u64| i128::from(sext(elem, v));
+    let signed = |v: u64| i128::from(elem.signed(v));
     let (a, b) = (u128::from(args[0]), u128::from(args[1]));
     let (sa, sb) = (signed(args[0]), signed(args[1]));
 

@@ -1,10 +1,25 @@
 //! Facts about all values of a kernel.
 
-use yo_yl::{Blk, Class, Func, Inst, Op, ParamKind, Scalar, Val};
+use yo_yl::{Blk, Class, Func, Inst, Op, ParamKind, Scalar, Ty, Val};
 
-use crate::{Fact, Real};
+use crate::{Fact, Real, xfer::low};
 
 /// A fact for each value, computed in one pass over the program.
+///
+/// ```
+/// use yo_ana::Facts;
+/// use yo_yl::{Builder, Op, Ty};
+///
+/// let mut b = Builder::new("f");
+/// let i = b.group_id(0);
+/// let mask = b.int(Ty::I32, 0b1100);
+/// let v = b.binary(Op::And, i, mask);
+///
+/// let facts = Facts::new(&b.finish());
+/// let fact = facts.get(v);
+///
+/// assert_eq!((fact.max, fact.trailing()), (12, 2));
+/// ```
 #[derive(Clone, Debug)]
 pub struct Facts(Vec<Fact>);
 
@@ -71,13 +86,10 @@ impl Facts {
         let mut next = yields(f, body);
 
         if inst.op == Op::Loop {
-            let (lo, hi) = (self.get(init[0]), self.get(init[1]));
+            let [lo, hi, step] = [0, 1, 2].map(|k| self.get(init[k]));
             let count = params.next().expect("a loop has a counter");
 
-            // The body runs only if the counter is below the end.
-            let max = hi.smax.saturating_sub(1).max(lo.smin);
-
-            self.0[count.idx()] = Fact::srange(lo.elem, lo.smin, max);
+            self.0[count.idx()] = counter(lo, hi, step);
             init = &init[3..];
         } else {
             // The condition of a `Repeat` stands before the values.
@@ -151,13 +163,13 @@ impl Facts {
         match inst.op {
             Op::Const | Op::Param => leaf(f, inst),
 
-            Op::Splat | Op::Reshape | Op::Broadcast | Op::Permute | Op::Extract => get(args[0]),
+            Op::Splat | Op::Reshape | Op::Broadcast | Op::Permute | Op::Extract | Op::Lookup => {
+                get(args[0])
+            }
+
             Op::Insert => get(args[0]).join(&get(args[1])),
-            Op::Lookup => get(args[0]),
             Op::Compress => get(args[0]).join(&Fact::exact(elem, 0)),
 
-            // The target chooses the number of lanes.
-            Op::Iota if inst.ty.is_scalable() => Fact::any(elem),
             Op::Iota => below(elem, f.count(inst.ty)),
 
             Op::GroupId => Fact::srange(elem, 0, i64::from(i32::MAX) - 1),
@@ -195,6 +207,28 @@ fn leaf(f: &Func, inst: &Inst) -> Fact {
         } if elem.is_int() => Fact::srange(elem, min, max),
         _ => Fact::any(elem),
     }
+}
+
+/// Returns what is known about the counter of a loop from its first value, its end and
+/// its step.
+///
+/// ```
+/// use yo_ana::{Fact, counter};
+/// use yo_yl::Scalar;
+///
+/// let [lo, hi, step] = [0, 100, 8].map(|v| Fact::exact(Scalar::I32, v));
+/// let i = counter(&lo, &hi, &step);
+///
+/// assert_eq!((i.min, i.max, i.trailing()), (0, 99, 3));
+/// ```
+pub fn counter(lo: &Fact, hi: &Fact, step: &Fact) -> Fact {
+    // The body runs only if the counter is below the end.
+    let max = hi.smax.saturating_sub(1).max(lo.smin);
+
+    // It never wraps, so it is a sum of the first value and whole steps.
+    let zeros = lo.trailing().min(step.trailing());
+
+    Fact::srange(lo.elem, lo.smin, max).meet(&Fact::bits(lo.elem, low(zeros), 0))
 }
 
 /// Returns that an index is less than `count`, which is not zero.
@@ -265,6 +299,20 @@ pub fn refine(f: &Func, cond: Val, truth: bool, get: impl Fn(Val) -> Fact) -> Ve
                 out.push((args[1], get(args[0])));
             }
 
+            // One value is ruled out, which tells something at the end of a range.
+            Op::Eq | Op::Ne => {
+                for (v, other) in [(args[0], args[1]), (args[1], args[0])] {
+                    if let Some(c) = get(other).known() {
+                        out.push((v, except(&get(v), c)));
+                    }
+                }
+            }
+
+            // The opposite of a Boolean.
+            Op::Xor if f.bits(args[1]) == Some(1) && f.ty(cond) == Ty::BOOL => {
+                work.push((args[0], !truth));
+            }
+
             Op::Ult | Op::Ule | Op::Slt | Op::Sle => {
                 // A false comparison is a true one of the exchanged operands.
                 let (low, high) = if truth {
@@ -301,12 +349,25 @@ pub fn refine(f: &Func, cond: Val, truth: bool, get: impl Fn(Val) -> Fact) -> Ve
     out
 }
 
+/// Returns what is known about an integer that is not `c`.
+fn except(fact: &Fact, c: u64) -> Fact {
+    let mut out = *fact;
+    let signed = fact.elem.signed(c);
+
+    out.min = out.min.saturating_add(u64::from(out.min == c));
+    out.max = out.max.saturating_sub(u64::from(out.max == c));
+    out.smin = out.smin.saturating_add(i64::from(out.smin == signed));
+    out.smax = out.smax.saturating_sub(i64::from(out.smax == signed));
+
+    out.tighten()
+}
+
 /// Returns how often the body of a counted loop runs, if that is known.
 pub fn trips(f: &Func, v: Val) -> Option<u64> {
     let args = f.args(v);
-    let shift = 64 - f.ty(args[0]).elem().bits();
+    let elem = f.ty(args[0]).elem();
 
-    let bound = |k: usize| f.bits(args[k]).map(|b| (b as i64) << shift >> shift);
+    let bound = |k: usize| f.bits(args[k]).map(|b| elem.signed(b));
     let (lo, hi, step) = (bound(0)?, bound(1)?, bound(2)?);
 
     if step <= 0 {

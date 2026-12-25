@@ -2,6 +2,7 @@
 
 mod emit;
 mod parse;
+mod tree;
 mod word;
 
 use proc_macro::TokenStream;

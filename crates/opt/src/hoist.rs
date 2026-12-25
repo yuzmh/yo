@@ -277,7 +277,7 @@ pub(crate) fn are_apart(
     b: (Val, Ty),
     range: impl Fn(Val) -> Option<(i64, i64)>,
 ) -> bool {
-    if a.1.elem().bits() != b.1.elem().bits() || a.1.is_scalable() || b.1.is_scalable() {
+    if a.1.elem().bits() != b.1.elem().bits() {
         return false;
     }
 

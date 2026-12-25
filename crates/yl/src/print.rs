@@ -2,10 +2,7 @@
 
 use std::fmt::{self, Formatter, Write as _};
 
-use crate::{
-    Blk, Class, Flags, Func, Op, ParamKind, Scalar, Ty, Val,
-    fold::{sext, to_f64},
-};
+use crate::{Blk, Class, Flags, Func, Op, ParamKind, Scalar, Ty, Val};
 
 /// The names of the integer flags, from the lowest bit on.
 const INT: [&str; 4] = ["nsw", "nuw", "exact", "disjoint"];
@@ -155,9 +152,9 @@ impl Func {
         let elem = self.ty(v).elem();
 
         match self.bits(v) {
-            Some(bits) if elem.is_float() => write!(f, "{:?}", to_f64(elem, bits)),
+            Some(bits) if elem.is_float() => write!(f, "{:?}", elem.real(bits)),
             Some(bits) if elem == Scalar::BOOL => write!(f, "{}", bits == 1),
-            Some(bits) => write!(f, "{}", sext(elem, bits)),
+            Some(bits) => write!(f, "{}", elem.signed(bits)),
             None => write!(f, "%{}", v.0),
         }
     }

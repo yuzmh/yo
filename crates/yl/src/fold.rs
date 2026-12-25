@@ -4,37 +4,7 @@
 //! the validation of rules use it. Values are the bits of an element in a `u64`,
 //! whose upper bits are zero.
 
-use crate::{
-    Op, Scalar,
-    half::{f16_to_f32, f64_to_bf16, f64_to_f16},
-};
-
-/// Returns the bits of `v` rounded to a floating-point type.
-pub(crate) fn from_f64(elem: Scalar, v: f64) -> u64 {
-    match elem {
-        Scalar::F16 => u64::from(f64_to_f16(v)),
-        Scalar::BF16 => u64::from(f64_to_bf16(v)),
-        Scalar::F32 => u64::from((v as f32).to_bits()),
-        _ => v.to_bits(),
-    }
-}
-
-/// Returns the value of the bits of a floating-point type, exactly.
-pub(crate) fn to_f64(elem: Scalar, bits: u64) -> f64 {
-    match elem {
-        Scalar::F16 => f64::from(f16_to_f32(bits as u16)),
-        Scalar::BF16 => f64::from(f32::from_bits((bits as u32) << 16)),
-        Scalar::F32 => f64::from(f32::from_bits(bits as u32)),
-        _ => f64::from_bits(bits),
-    }
-}
-
-/// Returns the bits as a signed number.
-pub(crate) fn sext(elem: Scalar, bits: u64) -> i64 {
-    let shift = 64 - elem.bits();
-
-    (bits as i64) << shift >> shift
-}
+use crate::{Op, Scalar};
 
 /// Evaluates an operation on single elements of type `from`, with a result of type
 /// `to`. For comparisons `from` is the type of the operands, for `select` that of
@@ -69,9 +39,9 @@ fn int(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
 
     let a = args[0];
     let b = args.get(1).copied().unwrap_or(0);
-    let (sa, sb) = (sext(from, a), sext(from, b));
+    let (sa, sb) = (from.signed(a), from.signed(b));
 
-    let least = i128::from(sext(from, 1 << (bits - 1)));
+    let least = i128::from(from.signed(1 << (bits - 1)));
     let clamp = |v: i128| v.clamp(least, -least - 1) as u64;
 
     Some(match op {
@@ -166,7 +136,7 @@ fn clmul(a: u64, b: u64) -> u128 {
 /// Returns the sum of the products of all parts of words. Its upper bits are arbitrary.
 fn dot(op: Op, a: u64, b: u64) -> u64 {
     if op == Op::SDot2 {
-        let half = |v: u64, k: u32| sext(Scalar::I16, v >> (16 * k) & 0xFFFF);
+        let half = |v: u64, k: u32| Scalar::I16.signed(v >> (16 * k) & 0xFFFF);
 
         return (half(a, 0) * half(b, 0) + half(a, 1) * half(b, 1)) as u64;
     }
@@ -175,7 +145,7 @@ fn dot(op: Op, a: u64, b: u64) -> u64 {
         let byte = v >> (8 * k) & 0xFF;
 
         if signed {
-            sext(Scalar::I8, byte)
+            Scalar::I8.signed(byte)
         } else {
             byte as i64
         }
@@ -203,13 +173,13 @@ fn int_to_float(to: Scalar, size: u64, minus: bool) -> u64 {
         _ => size as f64,
     };
 
-    from_f64(to, if minus { -v } else { v })
+    to.round(if minus { -v } else { v })
 }
 
 /// Evaluates an operation on floating-point numbers.
 fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
-    let a = to_f64(from, args[0]);
-    let b = args.get(1).map_or(0.0, |&v| to_f64(from, v));
+    let a = from.real(args[0]);
+    let b = args.get(1).map_or(0.0, |&v| from.real(v));
     let sign = 1u64 << (from.bits() - 1);
 
     // Double precision has more than twice the digits of the narrower formats, so
@@ -236,7 +206,7 @@ fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         Op::Pow => a.powf(b),
 
         Op::Fma => {
-            let c = to_f64(from, args[2]);
+            let c = from.real(args[2]);
 
             match from {
                 Scalar::F64 => a.mul_add(b, c),
@@ -271,11 +241,11 @@ fn real(op: Op, from: Scalar, to: Scalar, args: &[u64]) -> Option<u64> {
         }
 
         Op::FToU => return Some((a as u64).min(to.mask())),
-        Op::FCast => return Some(from_f64(to, a)),
+        Op::FCast => return Some(to.round(a)),
         _ => return None,
     };
 
-    Some(from_f64(from, out))
+    Some(from.round(out))
 }
 
 /// Returns the lesser number, which is -0 for zeros of both signs. Ignores a NaN.

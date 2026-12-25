@@ -4,7 +4,7 @@
 //! iterations are unrolled, conditions with a known answer leave one arm, and cheap
 //! arms without effects become `select`.
 
-use yo_ana::{Fact, Facts, refine, trips};
+use yo_ana::{Fact, Facts, counter, refine, trips};
 use yo_yl::{Blk, Class, Inst, Op, Scalar, Ty, Val};
 
 use crate::{
@@ -274,10 +274,9 @@ impl Rewriter<'_> {
         self.expect(&loads);
 
         // The bounds may be known better than in the old kernel.
-        let counter = self.map[params[0].idx()].idx();
-        let last = hi.smax.saturating_sub(1).max(lo.smin);
-        let range = Fact::srange(lo.elem, lo.smin, last);
-        self.facts[counter] = self.facts[counter].meet(&range);
+        let at = self.map[params[0].idx()].idx();
+        let step = &self.facts[bounds[2].idx()];
+        self.facts[at] = self.facts[at].meet(&counter(&lo, &hi, step));
         self.below(self.map[params[0].idx()], bounds[1], lo.smin >= 0);
         self.compare(params[0], self.map[params[0].idx()]);
 
