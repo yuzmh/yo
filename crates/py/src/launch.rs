@@ -17,7 +17,7 @@ use yo_lang::{Kind, Pick};
 use crate::{
     array::Array,
     dev::raise,
-    dtype::Num,
+    dtype::number,
     kernel::Kernel,
     trace::{Res, same},
 };
@@ -111,6 +111,9 @@ impl Kernel {
         for (param, v) in self.spec.params.iter().zip(&args) {
             let name = &param.name;
             let wrong = |text: String| self.wrong(format_args!("`{name}`{text}"));
+            let read = |v: &Bound<'_, PyAny>| {
+                number(v)?.ok_or_else(|| wrong(format!(": {} is no number", v.get_type())))
+            };
 
             given.push(match &param.kind {
                 Kind::Ptr { .. } => {
@@ -130,12 +133,12 @@ impl Kernel {
                     let list = v
                         .try_iter()
                         .map_err(|_| wrong(format!(" takes a number for each lane, not {v}")))?;
-                    let nums = list.map(|v| number(&v?, wrong)).collect::<PyResult<_>>();
+                    let nums = list.map(|v| read(&v?)).collect::<PyResult<_>>();
 
                     Given::Nums(nums?)
                 }
 
-                Kind::Scalar { .. } => Given::Num(number(v, wrong)?),
+                Kind::Scalar { .. } => Given::Num(read(v)?),
 
                 Kind::Const => {
                     constants.push(v.clone());
@@ -184,14 +187,6 @@ impl Kernel {
         }
 
         Ok(out)
-    }
-}
-
-/// Reads a number of a launch.
-fn number(v: &Bound<'_, PyAny>, wrong: impl Fn(String) -> PyErr) -> PyResult<yo::Num> {
-    match Num::read(v)? {
-        Some(num) => Ok(num.into()),
-        None => Err(wrong(format!(": {} is no number", v.get_type()))),
     }
 }
 

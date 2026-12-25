@@ -36,15 +36,6 @@ const TYPES: [(&str, DType); 12] = [
     ("<f8", DType::F64),
 ];
 
-/// What a header says.
-struct Header {
-    dtype: DType,
-    shape: Vec<usize>,
-
-    /// Whether the first axis is the innermost one.
-    is_reversed: bool,
-}
-
 impl Tensor {
     /// Returns the elements in a type that NumPy has, and its name there, such as `<f4`.
     /// Those of less than a byte take one each, and bf16 becomes f32.
@@ -79,11 +70,7 @@ impl Tensor {
         let path = path.as_ref();
         let bytes = fs::read(path).map_err(|e| failed(path, &e.to_string()))?;
         let (header, data) = split(&bytes).ok_or_else(|| failed(path, "it is no .npy file"))?;
-        let Header {
-            dtype,
-            mut shape,
-            is_reversed,
-        } = Header::parse(header).map_err(|why| failed(path, &why))?;
+        let (dtype, mut shape, is_reversed) = parse(header).map_err(|why| failed(path, &why))?;
 
         // A Boolean takes a byte there.
         let stored = if dtype == DType::U1 { DType::U8 } else { dtype };
@@ -144,33 +131,32 @@ fn split(bytes: &[u8]) -> Option<(&str, &[u8])> {
     Some((std::str::from_utf8(header).ok()?, data))
 }
 
-impl Header {
-    /// Reads the text of a header, or returns what is wrong with it.
-    fn parse(text: &str) -> Result<Self, String> {
-        let after = |key: &str| text.split_once(key).map(|(_, rest)| rest);
+/// Reads the type, the shape, and whether the first axis is the innermost one, from the text
+/// of a header, or returns what is wrong with it.
+fn parse(text: &str) -> Result<(DType, Vec<usize>, bool), String> {
+    let after = |key: &str| text.split_once(key).map(|(_, rest)| rest);
 
-        let name = after("'descr':").and_then(|s| s.split('\'').nth(1));
-        let name = name.unwrap_or("a structure");
-        let known = TYPES.iter().find(|(n, _)| *n == name);
-        let Some(&(_, dtype)) = known else {
-            return Err(format!(
-                "there is no type for elements of the format {name}"
-            ));
-        };
+    let name = after("'descr':").and_then(|s| s.split('\'').nth(1));
+    let name = name.unwrap_or("a structure");
+    let known = TYPES.iter().find(|(n, _)| *n == name);
+    let Some(&(_, dtype)) = known else {
+        return Err(format!(
+            "there is no type for elements of the format {name}"
+        ));
+    };
 
-        let dims = after("'shape':").and_then(|s| s.split(['(', ')']).nth(1));
-        let shape = dims.and_then(|s| {
-            let dims = s.split(',').map(str::trim).filter(|s| !s.is_empty());
-            dims.map(|s| s.parse().ok()).collect::<Option<_>>()
-        });
-        let order = after("'fortran_order':");
+    let dims = after("'shape':").and_then(|s| s.split(['(', ')']).nth(1));
+    let shape = dims.and_then(|s| {
+        let dims = s.split(',').map(str::trim).filter(|s| !s.is_empty());
+        dims.map(|s| s.parse().ok()).collect::<Option<_>>()
+    });
+    let order = after("'fortran_order':");
 
-        Ok(Self {
-            dtype,
-            shape: shape.ok_or("its shape is broken")?,
-            is_reversed: order.is_some_and(|s| s.trim_start().starts_with("True")),
-        })
-    }
+    Ok((
+        dtype,
+        shape.ok_or("its shape is broken")?,
+        order.is_some_and(|s| s.trim_start().starts_with("True")),
+    ))
 }
 
 fn failed(path: &Path, why: &str) -> Error {

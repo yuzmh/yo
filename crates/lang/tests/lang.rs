@@ -50,7 +50,7 @@ fn types_join_if_nothing_is_lost() -> Res<()> {
     assert_eq!(t.add(of(DType::U8)?, 200)?.dtype, DType::U8);
     assert!(t.add(of(DType::U8)?, 256).is_err());
 
-    let text = wrong_value(t.add(of(DType::I32)?, 0.5));
+    let text = wrong_type(t.add(of(DType::I32)?, 0.5));
     assert!(text.contains("yl.f32"), "{text}");
 
     Ok(())

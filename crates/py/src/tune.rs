@@ -11,9 +11,9 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use yo::{Pick, Tuner};
+use yo::{Num, Pick, Tuner};
 
-use crate::{array::Array, dev::raise, dtype::Num, kernel::Kernel};
+use crate::{array::Array, dev::raise, dtype::number, kernel::Kernel};
 
 /// A choice for a constant, with the text that tells it from others on disk.
 #[derive(Clone)]
@@ -108,7 +108,7 @@ pub fn tune(
             let array = array.get();
             device.get_or_insert_with(|| array.device.clone());
             sizes.push(array.tensor()?.len());
-        } else if let Ok(Some(Num::Int(n))) = Num::read(v) {
+        } else if let Ok(Some(Num::Int(n))) = number(v) {
             sizes.push(usize::try_from(n).unwrap_or(0));
         }
     }

@@ -7,6 +7,7 @@ use pyo3::{
     prelude::*,
     types::{PyBool, PyFloat, PyInt, PyType},
 };
+use yo::Num;
 use yo_yl::Scalar;
 
 use crate::{array::Array, lang::apply, val::Value};
@@ -50,12 +51,23 @@ impl DType {
     /// Returns the bits of a number, or why the type has no such number. A float
     /// takes the nearest value.
     pub fn bits(self, num: Num) -> Result<u64, String> {
-        self.0.encode(num.into())
+        self.0.encode(num)
+    }
+
+    /// Returns the greatest number, which is finite.
+    fn most(self) -> Num {
+        match self.elem {
+            Scalar::F16 => Num::Real(65504.0),
+            Scalar::BF16 => self.number(0x7F7F),
+            Scalar::F32 => Num::Real(f64::from(f32::MAX)),
+            Scalar::F64 => Num::Real(f64::MAX),
+            _ => Num::Int(self.limits().1),
+        }
     }
 
     /// Returns the number with the given bits.
     pub fn number(self, bits: u64) -> Num {
-        self.0.decode(bits).into()
+        self.0.decode(bits)
     }
 }
 
@@ -95,23 +107,19 @@ impl DType {
 
     /// The least integer, or the least finite number.
     #[getter]
-    fn min(&self) -> Num {
-        match self.max() {
+    fn min<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let least = match self.most() {
             Num::Real(v) => Num::Real(-v),
             _ => Num::Int(self.limits().0),
-        }
+        };
+
+        object(py, least)
     }
 
     /// The greatest integer, or the greatest finite number.
     #[getter]
-    fn max(&self) -> Num {
-        match self.elem {
-            Scalar::F16 => Num::Real(65504.0),
-            Scalar::BF16 => self.number(0x7F7F),
-            Scalar::F32 => Num::Real(f64::from(f32::MAX)),
-            Scalar::F64 => Num::Real(f64::MAX),
-            _ => Num::Int(self.limits().1),
-        }
+    fn max<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        object(py, self.most())
     }
 
     fn __repr__(&self) -> String {
@@ -124,102 +132,58 @@ impl DType {
     }
 }
 
-/// A number of Python, which takes the type that its surroundings need.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Num {
-    Bool(bool),
-    Int(i128),
-    Real(f64),
+/// Reads a number of Python. Returns `None` for other objects.
+pub fn number(obj: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
+    // An array with one element converts to a number, but only if it is asked to.
+    if obj.is_instance_of::<Array>() {
+        return Ok(None);
+    }
+
+    if let Ok(v) = obj.cast::<PyBool>() {
+        return Ok(Some(Num::Bool(v.is_true())));
+    }
+
+    if obj.is_instance_of::<PyInt>() {
+        if let Ok(v) = obj.extract::<i64>() {
+            return Ok(Some(Num::Int(i128::from(v))));
+        }
+
+        return match obj.extract::<u64>() {
+            Ok(v) => Ok(Some(Num::Int(i128::from(v)))),
+            Err(_) => Err(PyOverflowError::new_err(format!(
+                "{obj} has more than 64 bits"
+            ))),
+        };
+    }
+
+    if let Ok(v) = obj.cast::<PyFloat>() {
+        return Ok(Some(Num::Real(v.value())));
+    }
+
+    // Scalars of NumPy and the like.
+    if obj.hasattr("__index__")? {
+        return number(&obj.call_method0("__index__")?);
+    }
+    if obj.hasattr("__float__")? {
+        return Ok(Some(Num::Real(obj.extract()?)));
+    }
+
+    Ok(None)
 }
 
-impl From<Num> for yo::Num {
-    fn from(n: Num) -> Self {
-        match n {
-            Num::Bool(v) => Self::Bool(v),
-            Num::Int(v) => Self::Int(v),
-            Num::Real(v) => Self::Real(v),
-        }
-    }
+/// Reads a number, or fails for other objects.
+pub fn expect(obj: &Bound<'_, PyAny>) -> PyResult<Num> {
+    number(obj)?.ok_or_else(|| {
+        let kind = obj.get_type();
+        PyTypeError::new_err(format!("{kind} is no number"))
+    })
 }
 
-impl From<yo::Num> for Num {
-    fn from(n: yo::Num) -> Self {
-        match n {
-            yo::Num::Bool(v) => Self::Bool(v),
-            yo::Num::Int(v) => Self::Int(v),
-            yo::Num::Real(v) => Self::Real(v),
-        }
-    }
-}
-
-impl Num {
-    /// Reads a number. Returns `None` for other objects.
-    pub fn read(obj: &Bound<'_, PyAny>) -> PyResult<Option<Self>> {
-        // An array with one element converts to a number, but only if it is asked to.
-        if obj.is_instance_of::<Array>() {
-            return Ok(None);
-        }
-
-        if let Ok(v) = obj.cast::<PyBool>() {
-            return Ok(Some(Self::Bool(v.is_true())));
-        }
-
-        if obj.is_instance_of::<PyInt>() {
-            if let Ok(v) = obj.extract::<i64>() {
-                return Ok(Some(Self::Int(i128::from(v))));
-            }
-
-            let wide = obj.extract::<u64>();
-            return match wide {
-                Ok(v) => Ok(Some(Self::Int(i128::from(v)))),
-                Err(_) => Err(PyOverflowError::new_err(format!(
-                    "{obj} has more than 64 bits"
-                ))),
-            };
-        }
-
-        if let Ok(v) = obj.cast::<PyFloat>() {
-            return Ok(Some(Self::Real(v.value())));
-        }
-
-        // Scalars of NumPy and the like.
-        if obj.hasattr("__index__")? {
-            return Self::read(&obj.call_method0("__index__")?);
-        }
-        if obj.hasattr("__float__")? {
-            return Ok(Some(Self::Real(obj.extract()?)));
-        }
-
-        Ok(None)
-    }
-
-    /// Reads a number, or fails for other objects.
-    pub fn expect(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Self::read(obj)?.ok_or_else(|| {
-            let kind = obj.get_type();
-            PyTypeError::new_err(format!("{kind} is no number"))
-        })
-    }
-
-    /// Returns the type that the number has if nothing else decides.
-    pub fn dtype(self) -> DType {
-        DType(yo::Num::from(self).dtype())
-    }
-}
-
-impl<'py> IntoPyObject<'py> for Num {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
-        Ok(match self {
-            Self::Bool(v) => PyBool::new(py, v).to_owned().into_any(),
-            Self::Int(v) => match i64::try_from(v) {
-                Ok(v) => v.into_pyobject(py)?.into_any(),
-                Err(_) => (v as u64).into_pyobject(py)?.into_any(),
-            },
-            Self::Real(v) => PyFloat::new(py, v).into_any(),
-        })
-    }
+/// Returns a number as an object of Python.
+pub fn object(py: Python<'_>, num: Num) -> PyResult<Bound<'_, PyAny>> {
+    Ok(match num {
+        Num::Bool(v) => PyBool::new(py, v).to_owned().into_any(),
+        Num::Int(v) => v.into_pyobject(py)?.into_any(),
+        Num::Real(v) => PyFloat::new(py, v).into_any(),
+    })
 }

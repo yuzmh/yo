@@ -8,11 +8,11 @@ use pyo3::{
     pybacked::PyBackedBytes,
     types::{PyList, PySequence, PyString},
 };
-use yo::{pack, unpack};
+use yo::{Num, pack, unpack};
 
 use crate::{
     array::Array,
-    dtype::{DType, Num},
+    dtype::{DType, number, object},
 };
 
 /// Numbers that came from Python.
@@ -47,7 +47,7 @@ impl Host {
 
         // The first type that has the others: Booleans, then integers, then floats.
         let first = numbers.first().map_or(yo::DType::F32, |_| yo::DType::U1);
-        let dtype = (numbers.iter()).fold(first, |dtype, &n| dtype.with(n.into()));
+        let dtype = (numbers.iter()).fold(first, |dtype, &n| dtype.with(n));
 
         Ok(Self {
             shape,
@@ -122,7 +122,7 @@ fn flatten(
 ) -> PyResult<()> {
     let uneven = || PyValueError::new_err("the nested lists have different lengths");
 
-    if let Some(num) = Num::read(data)? {
+    if let Some(num) = number(data)? {
         // A number where another list has more lists.
         if depth < shape.len() {
             return Err(uneven());
@@ -162,7 +162,7 @@ pub fn nest<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let Some((&n, rest)) = shape.split_first() else {
         let num = items.next().expect("the shape has as many elements");
-        return num.into_pyobject(py);
+        return object(py, num);
     };
 
     let list = PyList::empty(py);

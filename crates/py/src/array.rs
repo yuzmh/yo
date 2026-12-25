@@ -18,11 +18,11 @@ use pyo3::{
         PyByteArray, PyBytes, PyEllipsis, PyInt, PyList, PySequence, PySlice, PyString, PyTuple,
     },
 };
-use yo::{At, Fun, Operand, Tensor, unpack};
+use yo::{At, Fun, Num, Operand, Tensor, unpack};
 
 use crate::{
     dev::{Device, Dims, ask, raise, run},
-    dtype::{DType, Num},
+    dtype::{DType, expect, number, object},
     host::{Data, Host, nest},
     val::{Axes, Value},
 };
@@ -96,6 +96,13 @@ impl Array {
         Ok(self.ready(py)?.array().ok())
     }
 
+    /// Returns the only element.
+    fn num(&self, py: Python<'_>) -> PyResult<Num> {
+        let tensor = self.tensor()?;
+
+        ask(py, || tensor.item())
+    }
+
     /// Returns the tensor after its elements were computed.
     pub fn ready(&self, py: Python<'_>) -> PyResult<Tensor> {
         let tensor = self.tensor()?;
@@ -136,7 +143,7 @@ impl Array {
             None => other.cast::<PySequence>().is_ok(),
         };
         if !has_axes {
-            return Ok(Num::read(&other)?.map(|n| Operand::Num(n.into())));
+            return Ok(number(&other)?.map(Operand::Num));
         }
 
         let array = Device(self.device.clone()).array(py, &other, None)?;
@@ -545,22 +552,20 @@ impl Array {
     }
 
     /// The only element as a number.
-    fn item(&self, py: Python<'_>) -> PyResult<Num> {
-        let tensor = self.tensor()?;
-
-        ask(py, || tensor.item()).map(Num::from)
+    fn item<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        object(py, self.num(py)?)
     }
 
     fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(yo::Num::from(self.item(py)?).real() != 0.0)
+        Ok(self.num(py)?.real() != 0.0)
     }
 
     fn __float__(&self, py: Python<'_>) -> PyResult<f64> {
-        Ok(yo::Num::from(self.item(py)?).real())
+        Ok(self.num(py)?.real())
     }
 
     fn __int__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.item(py)?.into_pyobject(py)?.call_method0("__int__")
+        self.item(py)?.call_method0("__int__")
     }
 
     /// Writes the array to a file of NumPy, `.npy`. `Device.load` reads it.
@@ -620,11 +625,11 @@ impl Array {
 
     /// Gives every element the same number.
     fn fill(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let num = Num::expect(value)?;
+        let num = expect(value)?;
         self.dtype.bits(num).map_err(PyValueError::new_err)?;
         let tensor = self.tensor()?;
 
-        run(py, || tensor.fill(yo::Num::from(num)))
+        run(py, || tensor.fill(num))
     }
 
     /// Replaces the contents by data of the same shape, which `Device.array` accepts.
@@ -717,7 +722,7 @@ impl Array {
     ) -> PyResult<()> {
         let value = self.expect(py, value)?;
         if let Operand::Num(n) = value {
-            self.dtype.bits(n.into()).map_err(PyValueError::new_err)?;
+            self.dtype.bits(n).map_err(PyValueError::new_err)?;
         }
 
         if let Some(mask) = self.mask(at)? {

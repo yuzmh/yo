@@ -8,11 +8,11 @@ use pyo3::{
     prelude::*,
 };
 use rustc_hash::FxBuildHasher;
-use yo::{Kind, Level, Tensor};
+use yo::{Kind, Level, Num, Tensor};
 
 use crate::{
     array::Array,
-    dtype::{DType, Num},
+    dtype::{DType, expect},
     host::Host,
 };
 
@@ -83,9 +83,7 @@ impl Device {
     fn filled(&self, py: Python<'_>, dtype: DType, shape: Dims, value: Num) -> PyResult<Array> {
         dtype.bits(value).map_err(PyValueError::new_err)?;
         check(&shape.0)?;
-        let out = run(py, || {
-            Tensor::full(&self.0, &shape.0, yo::Num::from(value), dtype.core())
-        })?;
+        let out = run(py, || Tensor::full(&self.0, &shape.0, value, dtype.core()))?;
 
         Ok(Array::new(out))
     }
@@ -206,9 +204,14 @@ impl Device {
         value: &Bound<'_, PyAny>,
         dtype: Option<DType>,
     ) -> PyResult<Array> {
-        let value = Num::expect(value)?;
+        let value = expect(value)?;
 
-        self.filled(py, dtype.unwrap_or(value.dtype()), shape, value)
+        self.filled(
+            py,
+            dtype.unwrap_or(DType::from(value.dtype())),
+            shape,
+            value,
+        )
     }
 
     /// The numbers from `start` on in steps of `step`, before `stop`. With one number, it
@@ -222,12 +225,12 @@ impl Device {
         step: Option<&Bound<'_, PyAny>>,
         dtype: Option<DType>,
     ) -> PyResult<Array> {
-        let mut first = Num::expect(start)?;
+        let mut first = expect(start)?;
         let last = match stop {
-            Some(stop) => Num::expect(stop)?,
+            Some(stop) => expect(stop)?,
             None => std::mem::replace(&mut first, Num::Int(0)),
         };
-        let step = step.map_or(Ok(Num::Int(1)), Num::expect)?;
+        let step = step.map_or(Ok(Num::Int(1)), expect)?;
 
         ask(py, || {
             let out = Tensor::range(&self.0, first, last, step)?;

@@ -14,7 +14,7 @@ use pyo3::{
 };
 use yo_lang::{Fault, Operand, Trace};
 
-use crate::{dev::Error, dtype::Num, flow::Undefined, val::Value};
+use crate::{dev::Error, dtype::number, flow::Undefined, val::Value};
 
 create_exception!(
     yo,
@@ -137,8 +137,8 @@ pub fn operand(t: &Trace, obj: &Bound<'_, PyAny>) -> Res<Operand> {
         return Ok(v.into());
     }
 
-    if let Some(num) = Num::read(obj)? {
-        return Ok(Operand::Num(num.into()));
+    if let Some(num) = number(obj)? {
+        return Ok(Operand::Num(num));
     }
 
     Err(no_operand(obj)?.into())

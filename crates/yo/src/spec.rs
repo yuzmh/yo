@@ -172,8 +172,8 @@ pub struct Stats {
     pub seconds: f64,
 }
 
-/// Variants by the hash of the key and constants.
-type Known<C> = FxHashMap<u64, Vec<Arc<Variant<C>>>>;
+/// Variants by the hash of the key and constants, with the number of older ones.
+type Known<C> = FxHashMap<u64, Vec<(usize, Arc<Variant<C>>)>>;
 
 /// The parameters of a kernel, and its variants. `C` are the constants of the host.
 pub struct Spec<C> {
@@ -236,9 +236,12 @@ impl<C> Spec<C> {
         self.cache().1
     }
 
-    /// Returns all variants that were compiled so far.
+    /// Returns all variants in the order in which they were compiled.
     pub fn variants(&self) -> Vec<Arc<Variant<C>>> {
-        self.cache().0.values().flatten().cloned().collect()
+        let mut all: Vec<_> = self.cache().0.values().flatten().cloned().collect();
+        all.sort_unstable_by_key(|&(k, _)| k);
+
+        all.into_iter().map(|(_, v)| v).collect()
     }
 
     /// Forgets all variants and the statistics.
@@ -450,7 +453,7 @@ impl<C> Spec<C> {
         // kernel again. The cache must not be locked then.
         let known = self.cache().0.get(&hash).cloned();
 
-        for v in known.into_iter().flatten() {
+        for (_, v) in known.into_iter().flatten() {
             if v.key == *key && same(&v.constants)? {
                 return Ok(Some(v));
             }
@@ -487,7 +490,8 @@ impl<C> Spec<C> {
         }
 
         let (known, stats) = &mut *self.cache();
-        known.entry(hash).or_default().push(new.clone());
+        let list = known.entry(hash).or_default();
+        list.push((stats.variants, new.clone()));
         stats.variants += 1;
 
         Ok(new)
