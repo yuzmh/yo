@@ -2,10 +2,12 @@
 
 A kernel that works on tiles lets Yo choose the layout. A kernel can also work on
 _vectors_: a fixed number of lanes of one type, which a processor computes side by
-side. A _scalar_ is one value. Vectors appear in three places:
+side. A _scalar_ is one value. Vectors have 2 to 64 lanes, and a processor computes them best if
+that is a power of two. They come from these functions:
 
-- `yl.vec(*xs)` builds one from scalars;
+- `yl.vec(*xs)` builds one from scalars, and `yl.Vec(yl.f32, 4)(...)` one of a given type;
 - `yl.splat(x, lanes)` gives a vector with `x` in every lane;
+- `yl.iota(lanes=k)` has the number of each lane;
 - `yl.load(ptr, i, lanes=k)` reads `k` consecutive elements.
 
 ```python
@@ -29,7 +31,8 @@ lanes[1](y)
 assert y.tolist() == [3, 7, 4, 6]
 ```
 
-`v[k]` takes lane `k` as a scalar, and `v.lanes` is the number of lanes. A vector
+`v[k]` takes lane `k` as a scalar, where `k` is a constant and negative ones count from the end.
+`v.lanes` is the number of lanes, and `x, y = v` unpacks them. A vector
 and a scalar of the same type combine lane by lane, as an operation on a tile does.
 
 ## Vector loads and stores
@@ -52,8 +55,7 @@ copy4[1](x, y, 4)
 assert y.tolist() == [2.0, 4.0, 6.0, 8.0]
 ```
 
-`yl.iota(lanes=4)` is the vector `0, 1, 2, 3`, so `yl.iota(lanes=4) < n` is a mask that keeps the
-first `n` lanes.
+`yl.iota(lanes=4) < n` is a mask that keeps the first `n` lanes.
 
 Arrays whose elements are vectors, such as points or colors, have an annotation of their
 own, `yl.ptr(yl.Vec(yl.f32, 4))`. See [Type parameters](generics.md#vectors).
@@ -62,12 +64,12 @@ own, `yl.ptr(yl.Vec(yl.f32, 4))`. See [Type parameters](generics.md#vectors).
 
 Some functions move values between lanes, without a load or a store:
 
-| Function                  | Result                                                            |
-| ------------------------- | ----------------------------------------------------------------- |
-| `yl.shuffle(x, lanes, y)` | the lanes given as constants, taken from `x` and then `y`         |
-| `yl.lookup(table, index)` | for each element of `index`, the lane of `table` with that number |
-| `yl.compress(x, mask)`    | the lanes where `mask` is true, moved to the front, then zeros    |
-| `yl.expand(x, mask)`      | the first lanes of `x` moved to the places where `mask` is true   |
+| Function                  | Result                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `yl.shuffle(x, lanes, y)` | the lanes with the given constant numbers. Those from the count of lanes on are of `y`, which may be left out |
+| `yl.lookup(table, index)` | for each element of `index`, the lane of `table` with that number                                             |
+| `yl.compress(x, mask)`    | the lanes where `mask` is true, moved to the front, then zeros                                                |
+| `yl.expand(x, mask)`      | the first lanes of `x` moved to the places where `mask` is true, and zeros elsewhere                          |
 
 `yl.lookup` with a constant table gives a small table in registers. Each index must
 name a lane that exists; an index that no lane has is undefined.
@@ -76,7 +78,7 @@ name a lane that exists; an index that no lane has is undefined.
 
 `yl.sort(*vals)` sorts several values at each place, and returns them in order: the
 first result has the least of them there. This is useful for small networks of
-comparisons, such as a median of three.
+comparisons, such as a median of three. A NaN may end up at any place.
 
 ```python
 @yl.kernel
@@ -111,8 +113,3 @@ y = dev.zeros(2, yl.i64)
 square[2](x, y)
 assert y.tolist() == [9, 16]
 ```
-
-## Threads
-
-In a kernel with threads, every value is a scalar or a vector of one thread. See
-[Threads, shared memory and barriers](threads.md).

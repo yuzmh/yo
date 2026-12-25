@@ -6,31 +6,37 @@ one rounds once. Only the order within a [reduction](reductions.md#order) is ope
 
 ## Functions
 
-The usual functions exist on every float type: `sqrt`, `exp`, `exp2`, `log`, `log2`,
-`sin`, `cos`, `tan`, `tanh`, `pow`, `floor`, `ceil`, `round`, `trunc`, `fma`, `copysign`
-and the inverse and hyperbolic functions. Some are built from others, such as `erf`,
-`sigmoid`, `softplus` and `gelu`.
+These functions exist on every float type:
 
-| Function                    | Meaning                                                             |
-| --------------------------- | ------------------------------------------------------------------- |
-| `fma(a, b, c)`              | `a * b + c`, rounded once                                           |
-| `sqrt(x)`                   | the square root                                                     |
-| `rsqrt(x)`                  | `1 / sqrt(x)`                                                       |
-| `pow(a, b, positive=False)` | `a ** b`; `positive=True` states that `a > 0`, which is faster      |
-| `round(x)`                  | to the nearest integer, and to the even one of two                  |
-| `hypot(x, y)`               | `sqrt(x * x + y * y)`, without overflow in between                  |
-| `expm1(x)`, `log1p(x)`      | `exp(x) - 1` and `log(1 + x)`, without loss of digits for small `x` |
-| `sinpi(x)`, `cospi(x)`      | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size       |
-| `erf(x)`                    | the error function                                                  |
-| `sigmoid(x)`                | `1 / (1 + exp(-x))`                                                 |
+| Function                          | Meaning                                                              |
+| --------------------------------- | -------------------------------------------------------------------- |
+| `sqrt(x)`, `cbrt(x)`, `rsqrt(x)`  | the square root, the cube root, and `1 / sqrt(x)`                    |
+| `exp(x)`, `exp2(x)`               | `e**x` and `2**x`                                                    |
+| `log(x)`, `log2(x)`               | the natural and the binary logarithm                                 |
+| `expm1(x)`, `log1p(x)`            | `exp(x) - 1` and `log(1 + x)`, without loss of digits for small `x`  |
+| `pow(a, b, positive=False)`       | `a ** b`. `positive=True` states that `a > 0`, which takes less work |
+| `sin(x)`, `cos(x)`, `tan(x)`      | the trigonometric functions                                          |
+| `sinpi(x)`, `cospi(x)`            | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size        |
+| `asin(x)`, `acos(x)`, `atan(x)`   | the inverse functions                                                |
+| `atan2(y, x)`                     | the angle of the point `x, y`, from -pi to pi                        |
+| `sinh(x)`, `cosh(x)`, `tanh(x)`   | the hyperbolic functions                                             |
+| `hypot(x, y)`                     | `sqrt(x * x + y * y)`, without overflow in between                   |
+| `floor(x)`, `ceil(x)`, `trunc(x)` | rounded down, up, and toward zero                                    |
+| `round(x)`                        | the nearest integer, and the even one of two                         |
+| `fma(a, b, c)`                    | `a * b + c`, rounded once                                            |
+| `copysign(a, b)`                  | the magnitude of `a` with the sign of `b`                            |
+| `erf(x)`                          | the error function                                                   |
+| `sigmoid(x)`, `softplus(x)`       | `1 / (1 + exp(-x))` and `log(1 + exp(x))`                            |
+| `gelu(x)`                         | `x * (1 + erf(x / sqrt(2))) / 2`                                     |
 
-The tests of Yo compare these functions with NumPy. The relative tolerance is 3e-3 for
-`f16`, 1e-6 for `f32` and 1e-14 for `f64`, for `exp`, `exp2`, `sin`, `cos`, `tanh`,
-`log` and `log2`.
+`abs`, `min` and `max` are for numbers of every type.
+
+## Accuracy
 
 For `f32` and `f64`, `exp`, `exp2`, `log`, `log2`, `sin`, `cos`, `tanh` and `pow` are
-accurate to two units in the last place, for angles of any size too. Great angles take
-longer: those above 2^18 for `f32`, and above 2^40 for `f64`.
+accurate to two units in the last place, for angles of any size too. Those above 2^18 for `f32`
+and above 2^40 for `f64` need more work. The other functions are accurate to three units, but
+`gelu` to eight, and below zero only its absolute error is small.
 
 Where functions may be [approximated](#math-settings), sine and cosine keep these digits
 up to 2^20 for `f32` and 2^40 for `f64`. Beyond, the result loses digits, and from about

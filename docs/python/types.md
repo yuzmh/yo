@@ -74,7 +74,7 @@ def mix(y: yl.ptr(yl.i32)):
     y[1] = yl.i32(yl.u32(4)) + 1      # convert one side explicitly
 ```
 
-Mixing `i32` with `u32` raises:
+The error for a sum of an `i32` and a `u32` is:
 
 ```text
 TypeError: i32 and u32 do not mix, since neither has all values of the other: convert one, as in yl.i32(x)
@@ -82,6 +82,37 @@ TypeError: i32 and u32 do not mix, since neither has all values of the other: co
 
 [Tensors](tensors.md#types) are less strict: there, an integer next to a float becomes a
 float.
+
+## Operators
+
+| Operator                   | Works on                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `+`, `-`, `*`, `abs()`     | all types. Integers wrap at the limits of their type, and so does `u1`                |
+| `/`                        | floats. For integers use `//`, or convert one side                                    |
+| `//`, `%`                  | integers. The quotient is rounded down, and the rest has the sign of the divisor      |
+| `**`                       | floats. The exponent of an integer is a constant from 0 on                            |
+| `&`, `\|`, `^`, `~`        | integers and Booleans                                                                 |
+| `<<`, `>>`                 | integers. The amount is less than the width, and `>>` keeps the sign of a signed type |
+| `==`, `!=`, `<`, `<=`, ... | all types, and give Booleans                                                          |
+
+`yl.quot(a, b)` and `yl.rem(a, b)` divide as C does: the quotient is rounded toward zero, and the rest
+has the sign of `a`.
+
+```python
+@yl.kernel
+def divide(y: yl.ptr(yl.i32)):
+    a = yl.i32(-7)
+    y[0], y[1] = a // 2, a % 2
+    y[2], y[3] = yl.quot(a, 2), yl.rem(a, 2)
+
+
+y = dev.empty(4, yl.i32)
+divide[1](y)
+assert y.tolist() == [-4, 1, -3, -1]
+```
+
+A division by zero, and a shift by the width or more, is an error if the number is a constant.
+Otherwise it is undefined, and `ref` stops at it.
 
 ## Python numbers
 

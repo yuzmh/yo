@@ -48,8 +48,9 @@ assert x.dtype == yl.i16
 
 `reshape(...)` gives the same elements in another shape, sharing memory. One extent
 may be `-1`. The elements of a transposed array or a slice with gaps are copied for it.
-`flatten()` gives a one-dimensional array, and `expand_dims` and `squeeze`
-add and remove axes of length 1.
+`flatten()` gives a one-dimensional array, and `expand_dims(axis)` and `squeeze(axis)`
+add and remove axes of length 1. `transpose(*axes)` gives the axes in another order, or without
+arguments in the opposite one, as `x.T` does. `broadcast_to(*shape)` repeats axes of length 1.
 
 ```python
 x = dev.arange(6)
@@ -72,8 +73,12 @@ first_two.fill(9.0)
 assert x.tolist() == [9.0, 9.0, 0.0, 4.0]
 ```
 
-Memory lives as long as an array or a view of it is used. `free()` gives the memory
-back at once, and nothing may use the array after that.
+`x.fill(value)` gives every element the same number, and `x.write(data)` replaces them by a NumPy
+array or nested lists of the same shape. [Tensors](tensors.md#selecting-elements) has all kinds of
+indices.
+
+Memory lives as long as an array or a view of it is used. `x.free()` gives up `x` before that: using
+it afterwards raises `ValueError`, while its views and running kernels keep the memory.
 
 ## Copying
 
@@ -83,16 +88,22 @@ another device.
 
 ## NumPy
 
-`numpy()` copies the elements to a NumPy array, after all work that the device has
-started. `np.asarray(x)` and `numpy(copy=False)` give a NumPy array that shares the
-memory of an array on `cpu`. Call `dev.sync()` before you read it after another launch.
+`numpy()` copies the elements to a NumPy array, after all work that the device has started.
+On `cpu`, two ways give a NumPy array that shares the memory:
+
+- `numpy(copy=False)` gives one that can be written. It raises `BufferError` if the memory cannot be
+  shared, as on other devices.
+- `np.asarray(x)` gives one that can only be read, unless `numpy(copy=False)` has shared the memory
+  before. Where the memory cannot be shared, it is a copy.
+
+Call `dev.sync()` before you read such an array after another launch.
 
 ```python
 x = yo.device("ref").array([[1.0, 2.0], [3.0, 4.0]])
 np.testing.assert_array_equal(x.numpy(), np.array([[1.0, 2.0], [3.0, 4.0]]))
 ```
 
-Some types have no NumPy equivalent. They become the nearest one:
+Some types have no NumPy equivalent. They become the nearest one, which is always a copy:
 
 | Yo type    | NumPy type |
 | ---------- | ---------- |

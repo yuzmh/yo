@@ -60,7 +60,9 @@ row_max[1](x, y, B=3)
 assert y.tolist() == [5.0, 7.0, 9.0]
 ```
 
-Along several axes, give a tuple: `x.sum(axis=(0, 1))`.
+Along several axes, give a tuple: `x.sum(axis=(0, 1))`. Negative axes count from the last one.
+
+`x.any()` and `x.all()` take Booleans. The lanes of a vector are combined without `axis`.
 
 ## Scans
 

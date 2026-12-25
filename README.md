@@ -122,14 +122,6 @@ the optimizer of Yo:
 print(add.compile(dev, B=256).asm)
 ```
 
-On a processor with AVX2, the loop of `add` consists of instructions such as these:
-
-```asm
-vmovaps	-192(%rdi,%r8,4), %ymm0
-vaddps	-192(%rsi,%r8,4), %ymm0, %ymm0
-vmovaps	%ymm0, -192(%rdx,%r8,4)
-```
-
 ## Platforms and types
 
 |              |                                                                                  |
@@ -142,15 +134,12 @@ vmovaps	%ymm0, -192(%rdx,%r8,4)
 | Integers     | `u1` (Boolean), `u2`, `u4`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64` |
 | Floats       | `f16`, `bf16`, `f32`, `f64`                                                      |
 
-These are the platforms for which wheels are built. There are none for macOS.
-
 Kernels on `cpu` do not check their accesses unless they ask for it. Run a new kernel on
 `yo.device("ref")` first, which stops at the first access out of bounds.
 
 ## Installation
 
-There is no release yet, neither on PyPI nor on GitHub. Building Yo takes Rust 1.95, LLVM 23
-and Python 3.11, or newer versions of Rust and Python:
+Yo is built from its source. This takes LLVM 23, Rust 1.95 or newer, and Python 3.11 or newer:
 
 ```sh
 git clone https://github.com/yuzmh/yo

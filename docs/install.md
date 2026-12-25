@@ -1,6 +1,6 @@
 # Install
 
-There is no release yet, so Yo is built from its source.
+Yo is built from its source.
 
 ## Requirements
 
@@ -39,8 +39,8 @@ Yo rather than to work on it, build it with everything that makes it fast:
 maturin develop --profile python
 ```
 
-The profile `python` is `release`, but a panic of the Rust code becomes a Python exception
-and does not end the process. So `--release` is refused here.
+Do not use `--release`, which the package refuses to build with: an error inside of Yo would then
+end the process of Python.
 
 To build a wheel that you can install elsewhere, run:
 
@@ -81,7 +81,7 @@ what is missing, and all else works.
 
 ## Platforms
 
-Wheels are built and tested for these platforms, but not published yet:
+Yo is tested on these platforms, and wheels can be built for them:
 
 | System       | Processors                    |
 | ------------ | ----------------------------- |
@@ -89,7 +89,7 @@ Wheels are built and tested for these platforms, but not published yet:
 | Linux, musl  | x86-64 and ARM64 (musl 1.2)   |
 | Windows      | x86-64 and ARM64              |
 
-There are no wheels for macOS.
+macOS is not one of them.
 
 ## Use the crates from Rust
 
@@ -112,13 +112,13 @@ lto = "fat"
 panic = "abort"
 ```
 
-They speed up the compiler of Yo and launches. The code of kernels comes from LLVM, and
-depends on the [level](python/devices.md#levels) alone.
+They speed up launches and the compiler of Yo, but not the kernels, whose code depends on the
+[level](python/devices.md#levels) alone.
 
-Kernels are built with `yo-yl`, which holds the builder and the types of Yolang.
+Kernels are built with `yo-yl`, or written with `yo-lang`; see the [Rust guide](rust/index.md).
 The build of `yo` needs LLVM 23 as above.
 
-Run the tests of the workspace from its root:
+To test the crates, run this in the root of the repository:
 
 ```sh
 cargo test --workspace

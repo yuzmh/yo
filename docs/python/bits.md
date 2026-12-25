@@ -38,21 +38,20 @@ assert y.tolist() == [8, 31, 3, 3, 16, 128]
 | `pdep(x, mask)` | the lowest bits of `x`, in order, put where `mask` has ones          |
 | `pext(x, mask)` | the bits of `x` where `mask` has ones, moved to the lowest places    |
 
-`pdep` and `pext` undo each other: `pext(pdep(x, m), m) == x` for `x` that fits in the
-ones of `m`.
+`bswap` takes integers of 8 to 64 bits. `pext(pdep(x, m), m)` is `x` if `x` fits in the ones of `m`.
 
 ## Saturation, averages and halves of products
 
-| Function             | Result                                                     |
-| -------------------- | ---------------------------------------------------------- |
-| `add_sat(a, b)`      | the sum that stops at the limits of the type               |
-| `sub_sat(a, b)`      | the difference that stops at the limits                    |
-| `abs_diff(a, b)`     | the distance of two integers, as an unsigned type          |
-| `avg_floor(a, b)`    | half of the sum, rounded down, without overflow            |
-| `avg_ceil(a, b)`     | half of the sum, rounded up, without overflow              |
-| `mulhi(a, b)`        | the upper half of the product                              |
-| `mul_wide(a, b)`     | the lower and the upper half of the product, as two values |
-| `round_shift(x, by)` | `x / 2**by`, rounded to the nearest integer; a tie goes up |
+| Function             | Result                                                                         |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `add_sat(a, b)`      | the sum that stops at the limits of the type                                   |
+| `sub_sat(a, b)`      | the difference that stops at the limits                                        |
+| `abs_diff(a, b)`     | the distance of two integers, as an unsigned type                              |
+| `avg_floor(a, b)`    | half of the sum, rounded down, without overflow                                |
+| `avg_ceil(a, b)`     | half of the sum, rounded up, without overflow                                  |
+| `mulhi(a, b)`        | the upper half of the product                                                  |
+| `mul_wide(a, b)`     | the lower and the upper half of the product, as two values                     |
+| `round_shift(x, by)` | `x / 2**by` for a constant `by`, rounded to the nearest integer; a tie goes up |
 
 ```python
 @yl.kernel
@@ -92,24 +91,27 @@ wide[1](y)
 assert y.tolist() == [4294967294, 1, 0, 1]
 ```
 
-`clmul(a, b)` gives the carry-less product, in which partial products are combined by
-exclusive or. It is the building block of some checksums and of Galois fields.
+`clmul(a, b)` gives the lower and the upper half of the carry-less product, in which partial
+products are combined by exclusive or. It is the building block of some checksums and of Galois fields.
 
 ## Dot products of bytes
 
 `dot4(a, b, c)` adds `c` to the four products of the bytes of the words `a` and `b`. The
-bytes of an `i32` have a sign, those of a `u32` have none. `dot2` does the same with
-two products of 16-bit halves. Neural networks and some codecs use them.
+bytes of an `i32` have a sign, those of a `u32` have none. The result is a `u32` if both words are, and
+else an `i32`. `dot2` does the same with two products of the 16-bit halves of `i32` words. Neural
+networks and some codecs use them.
 
 ## Hashing
 
-`mix(x)` is a hash of 32 or 64 bits. Different numbers have different hashes.
+`mix(x)` is a hash of an integer of 32 or 64 bits, with as many bits. Different numbers have
+different hashes.
 
 ## Random numbers
 
 `yl.philox(counter, key)` gives four words of 32 random bits for each counter and key
 (Philox4x32-10). Results for different counters or keys are independent, and equal
-ones give the same bits on every device. Put the element number in the first counter
+ones give the same bits on every device. The counter has four words and the key two, all of 32
+bits; without a key, it is zero. Put the element number in the first counter
 word and a step number in the second:
 
 ```python
@@ -120,7 +122,8 @@ def noise(y: yl.ptr(yl.f32), seed: yl.u32, B: yl.const):
     y[i] = yl.uniform(bits)
 ```
 
-`yl.uniform(bits)` turns 32 random bits into a float from 0 up to 1, exclusive.
-`yl.normal(a, b)` turns two words of random bits into two normal numbers with mean 0 and
-variance 1. For arrays of random numbers, use the methods of the device, which are
+`yl.uniform(bits)` turns random bits into a float from 0 up to 1, exclusive: 32 of them into an
+`f32`, and 64 into an `f64`.
+`yl.normal(a, b)` turns two words of 32 random bits into two normal numbers with mean 0
+and variance 1. For arrays of random numbers, use the methods of the device, which are
 described in [Tensors](tensors.md).

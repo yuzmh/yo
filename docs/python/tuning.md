@@ -34,7 +34,8 @@ The arguments of `yo.tune` are:
   groups need fewer of them;
 - `args`, the arguments of each launch, which must include an array, since it tells the
   device;
-- `constants`, keyword arguments with the list of values for each constant;
+- `constants`, keyword arguments with the list of values for each constant or
+  [type parameter](generics.md#give-the-type-by-name);
 - `repeat`, how many times each candidate is measured; the least time counts. The default
   is 5;
 - `seconds`, the time that the search may take in all; the default is 10;
@@ -48,9 +49,9 @@ fastest first, and `failed` lists those that could not run, with the reason.
 
 ## Search
 
-Up to 64 combinations are all tried. With more, the search tries the combinations that look
-good first, and stops when nothing is better or when `seconds` are over. A slow candidate
-is dropped early. Each candidate runs once before it is measured, since the first launch
+Up to 64 combinations are all tried. With more, the search starts from a random one, and changes one
+constant at a time to its best value until nothing helps. It starts again from others until it
+finds nothing new, or until `seconds` are over. A slow candidate is dropped early. Each candidate runs once before it is measured, since the first launch
 includes compiling.
 
 Measure on the arrays and the device that you will use. A result from small arrays may not

@@ -31,12 +31,15 @@ print(dev.name, dev.kind, dev.max_threads)
 ```
 
 `dev.sync()` waits for all the work that the device has started. Reading an array
-waits for the work on it, so you need `sync` only to time a launch.
+waits for it too, so you need `sync` only to time a launch, or to read memory that NumPy
+[shares](arrays.md#numpy).
 
 ## GPUs
 
-`rocm` needs a card of AMD and ROCm; see [Install](../install.md#gpus). Some things differ from
-`cpu`:
+`rocm` needs a card of AMD and ROCm; see [Install](../install.md#gpus). It was tested on a Radeon
+RX 6600 (`gfx1032`). Kernels compile for `gfx9` to `gfx12`, but other chips have not run any.
+
+Some things differ from `cpu`:
 
 - A launch returns before the kernel has ended. Reading an array waits for it.
 - The memory of the card is not that of the host, so `numpy()` copies, and `numpy(copy=False)` raises
