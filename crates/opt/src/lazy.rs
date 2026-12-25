@@ -61,7 +61,7 @@ impl Lazy {
         out.nest(f, Blk::ENTRY, 0);
 
         f.walk(Blk::ENTRY, &mut |v| {
-            if !f.ty(v).is_tile() {
+            if !f.ty(v).is_tile() || out.has_blocks(f, plan, users, v) {
                 return;
             }
 
@@ -90,6 +90,40 @@ impl Lazy {
     /// Returns whether a tile is computed again.
     pub(crate) fn has(&self, v: Val) -> bool {
         self.cost[v.idx()].is_some()
+    }
+
+    /// Returns whether vectors along a dimension of a tile are neighbors in memory
+    /// wherever they come from.
+    pub(crate) fn is_smooth(&self, f: &Func, plan: &Plan, v: Val, along: usize) -> bool {
+        let inst = f.inst(v);
+        let args = f.args(v);
+        let shape = f.shape(inst.ty);
+        let is_smooth = |v, along| self.is_smooth(f, plan, v, along);
+
+        if !self.has(v) {
+            return inst.op == Op::Const || along == last(shape);
+        }
+
+        match inst.op {
+            Op::Splat | Op::Iota => true,
+            Op::Load | Op::LoadMask => matches!(strides(f, args[1])[along], Some(0 | 1)),
+            Op::Permute => is_smooth(args[0], inst.source(along)),
+
+            Op::Broadcast => {
+                let inner = f.shape(f.ty(args[0])).dims();
+                let skip = shape.dims().len() - inner.len();
+
+                along < skip || inner[along - skip] == 1 || is_smooth(args[0], along - skip)
+            }
+
+            Op::Reshape => {
+                let along = plan.turn(shape, along, f.shape(f.ty(args[0])));
+
+                along.is_some_and(|k| is_smooth(args[0], k))
+            }
+
+            _ => args.iter().all(|&a| is_smooth(a, along)),
+        }
     }
 
     /// Returns whether a loop inside of the block of a value uses it.

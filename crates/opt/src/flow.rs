@@ -16,8 +16,13 @@ use crate::{
 /// The most instructions that an arm may have to become part of a `select`.
 const ARM: usize = 8;
 
-/// The most instructions that unrolling a short loop may give.
+/// The most instructions that unrolling a short loop on numbers may give.
 const UNROLL: u64 = 96;
+
+/// The same for vectors. Copies of a longer body read rows again that were read before, and
+/// LLVM then keeps more of them in registers than there are. In the benchmark `level`, `norm`
+/// is 10 % slower with a limit of 36, and `softmax` 7 % with one of 0.
+const VECTORS: u64 = 30;
 
 /// The places that a loop keeps in registers, and what is needed to end it.
 struct Held {
@@ -346,7 +351,16 @@ impl Rewriter<'_> {
         let total = count.saturating_mul(insts.len() as u64);
         let is_flat = || insts.iter().all(|&i| src.inst(i).blocks().next().is_none());
 
-        (total <= UNROLL && is_flat()).then_some(count)
+        // LLVM unrolls the outer loop as well if the inner one is gone, which is slower.
+        let most = if insts.iter().all(|&i| !src.ty(i).is_vector()) {
+            UNROLL
+        } else if self.frames.iter().any(|f| f.is_loop) {
+            0
+        } else {
+            VECTORS
+        };
+
+        (total <= most && is_flat()).then_some(count)
     }
 
     /// Copies the body of a loop once for each iteration, starting at `lo`.

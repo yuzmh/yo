@@ -5,6 +5,18 @@ use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Inst, Machine, Op, Param, Scalar, Ty, Val, eval,
 };
 
+/// Returns whether a value agrees with a fact.
+fn admits(f: &Fact, bits: u64) -> bool {
+    if f.elem.is_float() {
+        return f.join(&Fact::exact(f.elem, bits)).real == f.real;
+    }
+
+    bits & f.zero == 0
+        && !bits & f.one == 0
+        && (f.min..=f.max).contains(&bits)
+        && (f.smin..=f.smax).contains(&f.elem.signed(bits))
+}
+
 /// Facts of many shapes: masks, ranges and constants.
 fn samples(elem: Scalar) -> Vec<Fact> {
     let n = elem.mask() + 1;
@@ -34,7 +46,7 @@ fn transfer_is_sound_for_every_small_integer() {
     let t = Scalar::int(4);
     let facts = samples(t);
 
-    let admitted = |f: &Fact| (0..16).filter(|&v| f.admits(v)).collect();
+    let admitted = |f: &Fact| (0..16).filter(|&v| admits(f, v)).collect();
     let values: Vec<Vec<u64>> = facts.iter().map(admitted).collect();
 
     for &op in Op::ALL {
@@ -63,7 +75,7 @@ fn transfer_is_sound_for_every_small_integer() {
                         };
 
                         assert!(
-                            out.admits(v),
+                            admits(&out, v),
                             "{op:?} {a} {b} = {v}\n{fa:?}\n{fb:?}\n{out:?}"
                         );
                     }
@@ -135,13 +147,13 @@ fn conditions_refine_soundly() {
                 let told = [false, true].map(|truth| refine(&f, cond, truth, get));
                 assert_eq!(told[1], refine(&f, not, false, get));
 
-                for x in (0..16).filter(|&v| fa.admits(v)) {
-                    for y in (0..16).filter(|&v| fb.admits(v)) {
+                for x in (0..16).filter(|&v| admits(fa, v)) {
+                    for y in (0..16).filter(|&v| admits(fb, v)) {
                         let truth = eval(op, t, Scalar::BOOL, &[x, y]).unwrap();
 
                         for (v, fact) in &told[truth as usize] {
                             let bits = if *v == args[0] { x } else { y };
-                            assert!(fact.admits(bits), "{op:?} {x} {y} = {truth}: {fact:?}");
+                            assert!(admits(fact, bits), "{op:?} {x} {y} = {truth}: {fact:?}");
                         }
                     }
                 }
@@ -170,7 +182,7 @@ fn a_number_that_is_not_zero_is_positive() {
 fn counters_are_sound() {
     let t = Scalar::int(4);
     let facts = samples(t);
-    let admitted = |f: &Fact| (0..16).filter(|&v| f.admits(v)).collect();
+    let admitted = |f: &Fact| (0..16).filter(|&v| admits(f, v)).collect();
     let values: Vec<Vec<u64>> = facts.iter().map(admitted).collect();
 
     for (lo, starts) in facts.iter().zip(&values) {
@@ -181,7 +193,7 @@ fn counters_are_sound() {
                 for (&start, &end) in starts.iter().flat_map(|a| ends.iter().map(move |b| (a, b))) {
                     for v in (t.signed(start)..t.signed(end)).step_by(step as usize) {
                         assert!(
-                            i.admits(v as u64 & 15),
+                            admits(&i, v as u64 & 15),
                             "{v} by {step}\n{lo:?}\n{hi:?}\n{i:?}"
                         );
                     }
@@ -210,18 +222,18 @@ fn flags_narrow_ranges_soundly() {
                 let nsw = Fact::transfer(op, Flags::NSW, t, &[*fa, *fb]);
                 let nuw = Fact::transfer(op, Flags::NUW, t, &[*fa, *fb]);
 
-                for a in (0..16).filter(|&v| fa.admits(v)) {
-                    for b in (0..16).filter(|&v| fb.admits(v)) {
+                for a in (0..16).filter(|&v| admits(fa, v)) {
+                    for b in (0..16).filter(|&v| admits(fb, v)) {
                         // A distance has no sign, and is less than the width.
                         if op == Op::Shl && b >= 4 {
                             continue;
                         }
 
                         let v = wide(signed(a), signed(b));
-                        assert!(!(-8..8).contains(&v) || nsw.admits(v as u64 & 15));
+                        assert!(!(-8..8).contains(&v) || admits(&nsw, v as u64 & 15));
 
                         let v = wide(a as i64, b as i64);
-                        assert!(!(0..16).contains(&v) || nuw.admits(v as u64));
+                        assert!(!(0..16).contains(&v) || admits(&nuw, v as u64));
                     }
                 }
             }
@@ -263,7 +275,7 @@ fn classes_are_sound_for_special_numbers() {
                     let out = Fact::transfer(op, Flags::NONE, to, &args[..op.arity()]);
 
                     assert!(
-                        out.admits(v),
+                        admits(&out, v),
                         "{op:?} {a:#x} {b:#x} = {v:#x} not in {out:?}"
                     );
                 }
@@ -323,7 +335,7 @@ fn values_that_move_through_a_loop_are_unknown() {
     let facts = Facts::new(&b.finish());
 
     for v in inner.into_iter().chain(out) {
-        assert!(facts.get(v).admits(1), "{v:?}: {:?}", facts.get(v));
+        assert!(admits(facts.get(v), 1), "{v:?}: {:?}", facts.get(v));
     }
 }
 
@@ -340,7 +352,7 @@ fn partial_sums_and_products_may_overflow() {
 
     for v in reduced {
         let nan = u64::from(f32::NAN.to_bits());
-        assert!(facts.get(v).admits(nan), "{:?}", facts.get(v));
+        assert!(admits(facts.get(v), nan), "{:?}", facts.get(v));
     }
 }
 

@@ -24,10 +24,13 @@ rewritten before, so that loops and conditions are instructions and not Python c
 The simplifier, which applies the rewrite rules, runs after each pass.
 
 1. **Simplify.** Rules of the catalogs, with the facts of `yo-ana` (bits, ranges, aliasing).
+   On a CPU, a product that is the same for a long row is not joined with a sum before.
 2. **Version.** If the kernel has boundary checks, a copy without them is made for groups
-   that are inside all bounds, and the simplifier runs on it.
+   that are inside all bounds, and the simplifier runs on it. Groups that are beyond the
+   bounds of all their stores do nothing.
 3. **Pack.** Narrow elements (less than a byte) are computed in whole words.
-4. **Distribute.** Tiles are cut into the work of one group and one thread.
+4. **Distribute.** Tiles are cut into the work of one group and one thread. Vectors
+   transpose a tile in square blocks.
 5. **Jam or unroll.** On a CPU, loops are jammed so that the code fits the registers. On a
    device with thread groups, loops with large bodies are unrolled for the accesses. LLVM
    unrolls the small ones.

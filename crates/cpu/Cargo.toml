@@ -18,6 +18,7 @@ yo-llvm.workspace = true
 yo-yl.workspace = true
 
 [dev-dependencies]
+yo-ana.workspace = true
 yo-opt.workspace = true
 
 [lints]
@@ -37,4 +38,8 @@ harness = false
 
 [[bench]]
 name = "fun"
+harness = false
+
+[[bench]]
+name = "level"
 harness = false
