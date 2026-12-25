@@ -1,8 +1,14 @@
 //! Loops on GPUs that run several iterations at once.
 //!
-//! Drivers read neighbors in memory together, but only if one block of code asks for all
-//! of them. So a loop that walks along memory gets copies of its body, one after another.
-//! What does not fill a whole group of iterations is left to a second loop.
+//! Neighbors in memory are read together, but only if one block of code asks for all of
+//! them. So a loop that walks along memory gets copies of its body, one after another. What
+//! does not fill a whole group of iterations is left to a second loop.
+//!
+//! LLVM does the same on AMDGPU with 8 iterations of a small body, and with fewer of a
+//! larger one. A thread with 16 elements of a product of matrices gets two iterations from
+//! it, with 6 reads for 32 products. After this pass, 8 reads are enough for 64.
+
+use std::ops::RangeInclusive;
 
 use yo_ana::trips;
 use yo_yl::{Blk, Class, Flags, Func, Op, Val};
@@ -12,8 +18,9 @@ use crate::{
     near::{JOINED, follows},
 };
 
-/// The most instructions of a body that is copied.
-const BODY: usize = 160;
+/// How many instructions a body has that is copied. LLVM joins as many iterations of a
+/// smaller one, and more code would only take longer to compile.
+const BODY: RangeInclusive<usize> = 32..=160;
 
 /// Returns a kernel whose loops along memory run [`JOINED`] iterations at once, or `None`
 /// if it has none.
@@ -44,12 +51,17 @@ fn is_along_memory(f: &Func, v: Val) -> bool {
     let counter = body.params().next().expect("a loop has a counter");
     let few = trips(f, v).is_some_and(|n| n < 2 * u64::from(JOINED));
 
-    if f.bits(f.args(v)[2]) != Some(1) || few || body.insts.len() > BODY {
+    if f.bits(f.args(v)[2]) != Some(1) || few || !BODY.contains(&body.insts.len()) {
         return false;
     }
 
-    // The terminator is the only one that a body without loops and conditions has.
-    let flat = (body.insts.iter()).all(|&v| !f.inst(v).op.has(Class::FLOW) || is_end(f, v));
+    // Accesses on both sides of a barrier are never one. The terminator is the only one
+    // of its class that a body without loops and conditions has.
+    let is_flat = |v: Val| match f.inst(v).op {
+        Op::Yield => true,
+        op => op != Op::Barrier && !op.has(Class::FLOW),
+    };
+    let flat = body.insts.iter().all(|&v| is_flat(v));
     let near = |&v: &Val| f.inst(v).op == Op::Load && follows(f, f.args(v)[1], counter);
 
     flat && body.insts.iter().any(near)
