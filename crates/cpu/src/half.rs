@@ -47,7 +47,7 @@ extern "C" fn round_double(v: f64) -> Half {
 }
 
 /// Defines the functions under the names that LLVM calls.
-pub fn unit(jit: &LLJIT) -> Unit<'_> {
+pub(crate) fn unit(jit: &LLJIT) -> Unit<'_> {
     let all = [
         ("__extendhfsf2", extend as *const ()),
         ("__truncsfhf2", round as *const ()),

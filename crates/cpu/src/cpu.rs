@@ -18,8 +18,8 @@ use yo_yl::{Func, ParamKind};
 
 use crate::{
     cache::Cache,
-    jit::{Compiler, Kernel, failed, lock},
-    pool::Pool,
+    jit::{Compiler, Kernel, failed},
+    pool::{Pool, lock},
 };
 
 /// The alignment of buffers in bytes, which is a line of the cache.
@@ -53,8 +53,15 @@ struct Buffer {
     bytes: usize,
 }
 
-// SAFETY: a buffer is only memory. The lock around all buffers orders copies.
+// SAFETY: a buffer owns its memory, which belongs to no thread.
 unsafe impl Send for Buffer {}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: the memory comes from the allocator with this layout.
+        unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
+    }
+}
 
 impl Cpu {
     /// Returns the processor, for which LLVM optimizes as the level says. Compiled kernels
@@ -155,10 +162,10 @@ impl Device for Cpu {
     }
 
     fn free(&self, mem: Mem) {
-        if let Some(buffer) = lock(&self.buffers).all.remove(&mem.key) {
-            // SAFETY: the memory comes from `alloc` with this layout, and is freed once.
-            unsafe { dealloc(buffer.ptr.as_ptr(), buffer.layout) }
-        }
+        let buffer = lock(&self.buffers).all.remove(&mem.key);
+
+        // Without the lock, since it takes time to give large memory back to the system.
+        drop(buffer);
     }
 
     fn write(&self, mem: Mem, offset: usize, bytes: &[u8]) -> Result<()> {
@@ -222,15 +229,6 @@ impl Device for Cpu {
 
     fn sync(&self) -> Result<()> {
         Ok(())
-    }
-}
-
-impl Drop for Cpu {
-    fn drop(&mut self) {
-        for (_, buffer) in lock(&self.buffers).all.drain() {
-            // SAFETY: as in `free`.
-            unsafe { dealloc(buffer.ptr.as_ptr(), buffer.layout) }
-        }
     }
 }
 

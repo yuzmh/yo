@@ -3,20 +3,23 @@
 //! One launch at a time is open. The thread that launches takes chunks like all others,
 //! so nothing waits for a worker that has not woken up: a launch closes once no chunk is
 //! left, and only the workers that entered it before have to leave.
+//!
+//! A chunk that panics ends the work of its thread on this launch, but no thread. The
+//! launch passes the panic on once it has closed.
 
 use std::{
+    any::Any,
     cell::UnsafeCell,
     collections::BTreeSet,
     fs, hint, mem,
+    panic::{self, AssertUnwindSafe},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-
-use crate::jit::lock;
 
 /// How long a worker looks for work before it sleeps. Waking it takes about as long, so
 /// at worst this doubles the time.
@@ -36,23 +39,32 @@ struct Job {
 
 struct Shared {
     job: UnsafeCell<Job>,
+
     /// The next chunk that nobody has taken.
     next: AtomicUsize,
-    /// The number of workers that may look at the job, and [`CLOSED`].
+
+    /// The number of workers that have entered, and [`CLOSED`]. Those that enter while the
+    /// bit is set leave at once.
     inside: AtomicU32,
+
+    /// What the first chunk that panicked in this launch has thrown.
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
+
     /// Changes with every launch.
     epoch: AtomicU32,
+
+    /// The number of workers that wait for `wake`, which goes with `lock`.
     asleep: AtomicU32,
-    stop: AtomicBool,
     lock: Mutex<()>,
     wake: Condvar,
+
+    stop: AtomicBool,
 }
 
-// SAFETY: the job changes only while the launch is closed and nobody is inside, and is
-// read only from inside. What it refers to is `Sync`.
+// SAFETY: only `job` is not `Sync` by itself. It changes only while the launch is closed
+// and no worker that entered an open one is left, and only those read it. What it refers
+// to is `Sync`.
 unsafe impl Sync for Shared {}
-// SAFETY: as above.
-unsafe impl Send for Shared {}
 
 /// A set of threads.
 pub(crate) struct Pool {
@@ -72,11 +84,12 @@ impl Pool {
             }),
             next: AtomicUsize::new(0),
             inside: AtomicU32::new(CLOSED),
+            panic: Mutex::default(),
             epoch: AtomicU32::new(0),
             asleep: AtomicU32::new(0),
-            stop: AtomicBool::new(false),
-            lock: Mutex::new(()),
+            lock: Mutex::default(),
             wake: Condvar::new(),
+            stop: AtomicBool::new(false),
         });
 
         // Fewer threads are slower, but as good otherwise.
@@ -91,7 +104,7 @@ impl Pool {
         Self {
             shared,
             threads,
-            launch: Mutex::new(()),
+            launch: Mutex::default(),
         }
     }
 
@@ -101,24 +114,32 @@ impl Pool {
     }
 
     /// Runs `run` for each number below `chunks`, on any thread and in any order. Returns
-    /// how many of them ran on this thread, and how long that took.
+    /// how many of them ran on this thread, and how long that took. If one panics, so does
+    /// this function, after all threads have left.
+    ///
+    /// `run` must not launch anything on this pool, as that would wait for itself.
     pub fn run(&self, chunks: usize, run: Run<'_>) -> (usize, Duration) {
         let _guard = lock(&self.launch);
         let shared = &*self.shared;
 
-        // SAFETY: only the lifetime changes. The job is closed before this function
-        // returns or unwinds.
+        // SAFETY: only the lifetime changes. Nothing uses the reference after `close`, and
+        // nothing before it unwinds, since `take` catches the panics of chunks.
         let run = unsafe { mem::transmute::<Run<'_>, Run<'static>>(run) };
-        // SAFETY: the launch is closed with nobody inside, and the lock keeps other
-        // launches away.
+        // SAFETY: the last launch has closed, so no worker reads the job, and the lock
+        // keeps other launches away.
         unsafe { *shared.job.get() = Job { run, chunks } };
         shared.next.store(0, Ordering::Relaxed);
-        let open = Open::new(shared);
+        shared.open();
 
         let start = Instant::now();
         let count = shared.take(run, chunks);
         let time = start.elapsed();
-        drop(open);
+
+        shared.close();
+
+        if let Some(thrown) = lock(&shared.panic).take() {
+            panic::resume_unwind(thrown);
+        }
 
         (count, time)
     }
@@ -135,24 +156,19 @@ impl Drop for Pool {
     }
 }
 
-/// Lets workers in until it is dropped, and then waits for them.
-struct Open<'a>(&'a Shared);
-
-impl<'a> Open<'a> {
-    fn new(shared: &'a Shared) -> Self {
-        shared.inside.fetch_and(!CLOSED, Ordering::Release);
-        shared.call();
-
-        Self(shared)
+impl Shared {
+    /// Lets workers in.
+    fn open(&self) {
+        self.inside.fetch_and(!CLOSED, Ordering::Release);
+        self.call();
     }
-}
 
-impl Drop for Open<'_> {
-    fn drop(&mut self) {
-        self.0.inside.fetch_or(CLOSED, Ordering::Relaxed);
+    /// Lets no more workers in, and waits for the others.
+    fn close(&self) {
+        self.inside.fetch_or(CLOSED, Ordering::Relaxed);
 
         let mut spins = 0u32;
-        while self.0.inside.load(Ordering::Acquire) != CLOSED {
+        while self.inside.load(Ordering::Acquire) != CLOSED {
             spins += 1;
             if spins.is_multiple_of(1 << 12) {
                 // A worker may have lost its core.
@@ -161,18 +177,7 @@ impl Drop for Open<'_> {
             hint::spin_loop();
         }
     }
-}
 
-/// The presence of a worker in a launch.
-struct Inside<'a>(&'a Shared);
-
-impl Drop for Inside<'_> {
-    fn drop(&mut self) {
-        self.0.inside.fetch_sub(1, Ordering::Release);
-    }
-}
-
-impl Shared {
     /// Tells all workers that something has changed.
     fn call(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -183,35 +188,51 @@ impl Shared {
         }
     }
 
-    /// Runs chunks until none is left, and returns how many.
+    /// Runs chunks until none is left or one panics, and returns how many. It never
+    /// unwinds, but keeps the panic.
     fn take(&self, run: Run<'_>, chunks: usize) -> usize {
         let mut count = 0;
-        loop {
-            let k = self.next.fetch_add(1, Ordering::Relaxed);
-            if k >= chunks {
-                return count;
+
+        let end = panic::catch_unwind(AssertUnwindSafe(|| {
+            loop {
+                let k = self.next.fetch_add(1, Ordering::Relaxed);
+                if k >= chunks {
+                    return;
+                }
+
+                run(k);
+                count += 1;
             }
-            run(k);
-            count += 1;
+        }));
+
+        if let Err(thrown) = end {
+            lock(&self.panic).get_or_insert(thrown);
         }
+
+        count
     }
 
     /// The life of a worker.
     fn work(&self) {
         let mut seen = 0;
+
         loop {
             seen = self.wait(seen);
+
             if self.stop.load(Ordering::SeqCst) {
                 return;
             }
 
             let state = self.inside.fetch_add(1, Ordering::Acquire);
-            let _inside = Inside(self);
+
             if state & CLOSED == 0 {
-                // SAFETY: the launch is open, and stays valid until this thread leaves.
+                // SAFETY: the launch was open, so `close` waits until this thread leaves,
+                // and the job stays as it is until then.
                 let job = unsafe { &*self.job.get() };
                 self.take(job.run, job.chunks);
             }
+
+            self.inside.fetch_sub(1, Ordering::Release);
         }
     }
 
@@ -235,12 +256,17 @@ impl Shared {
             if epoch != seen {
                 break epoch;
             }
-            guard = (self.wake.wait(guard)).unwrap_or_else(|e| e.into_inner());
+            guard = (self.wake.wait(guard)).unwrap_or_else(PoisonError::into_inner);
         };
         self.asleep.fetch_sub(1, Ordering::SeqCst);
 
         epoch
     }
+}
+
+/// Locks data that is valid after every step, so that a panic elsewhere does not matter.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Returns the number of cores that this process may use. Two threads on one core share

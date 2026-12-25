@@ -1,9 +1,9 @@
 //! From a kernel to machine code in memory.
 
 use std::{
-    ptr,
+    mem, ptr,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     },
 };
@@ -19,6 +19,7 @@ use yo_yl::Func;
 use crate::{
     cache::{Cache, key},
     half,
+    pool::lock,
 };
 
 /// Returns the passes of LLVM, and how hard it tries to choose instructions.
@@ -48,24 +49,25 @@ pub(crate) fn failed(e: llvr::Error) -> Error {
     Error::new(format!("LLVM: {e}"))
 }
 
-/// Locks data that is valid after every step, so that a panic elsewhere does not matter.
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Compiles kernels and owns their code.
 pub(crate) struct Compiler {
     jit: LLJIT,
     level: Level,
+    cache: Option<Cache>,
+
     /// Machines that no thread uses. One takes 0.2 ms to create.
     machines: Mutex<Vec<TargetMachine>>,
-    cache: Option<Cache>,
+
     /// What code depends on besides the kernel.
     tag: String,
+
     /// What the processor has, as LLVM writes it.
     features: String,
+
     /// The names of libraries whose kernel is gone. A library cannot be removed.
     spare: Mutex<Vec<String>>,
+
+    /// How many libraries there are.
     libs: AtomicUsize,
 }
 
@@ -73,13 +75,19 @@ pub(crate) struct Compiler {
 pub(crate) struct Kernel {
     pub entry: Entry,
     pub func: Func,
+
     /// The bytes of scratch memory that each thread provides.
     pub scratch: usize,
+
     /// The bits of the measured nanoseconds for each grid point, or 0.
     pub speed: AtomicU32,
+
+    /// The size of the object file.
     bytes: usize,
+
     /// The library in the JIT with nothing but this kernel.
     lib: String,
+
     compiler: Arc<Compiler>,
 }
 
@@ -90,8 +98,8 @@ impl Compiler {
         Ok(Self {
             jit: LLJIT::new().map_err(failed)?,
             level,
-            machines: Mutex::default(),
             cache,
+            machines: Mutex::default(),
             tag: format!("{tag} {passes}"),
             features: features(),
             spare: Mutex::default(),
@@ -119,14 +127,14 @@ impl Compiler {
 
     /// Runs LLVM.
     fn generate(&self, f: &Func, kind: FileType) -> Result<Buffer> {
+        let ctx = Context::new();
+        let mut module = translate(&ctx, f, &self.features)?;
+
         let spare = lock(&self.machines).pop();
         let machine = match spare {
             Some(machine) => machine,
             None => machine(&self.features, self.level)?,
         };
-
-        let ctx = Context::new();
-        let mut module = translate(&ctx, f, &self.features)?;
         module.set_triple(&machine.triple());
         machine.layout().apply(&mut module);
         if cfg!(debug_assertions) {
@@ -169,7 +177,7 @@ impl Compiler {
         Ok(Kernel {
             // SAFETY: the function has this name and type in every module of `yo_llvm`,
             // and its code stays until the kernel is dropped.
-            entry: unsafe { std::mem::transmute::<*const (), Entry>(addr) },
+            entry: unsafe { mem::transmute::<*const (), Entry>(addr) },
             scratch: scratch(f),
             func: f.clone(),
             speed: AtomicU32::new(0),
@@ -196,10 +204,8 @@ impl Compiler {
     }
 }
 
-/// Describes the processor of this computer.
+/// Describes the processor of this computer, whose target is initialized.
 fn machine(features: &str, level: Level) -> Result<TargetMachine> {
-    Target::init_native().map_err(failed)?;
-
     let opts = MachineOpts {
         cpu: &Target::host_cpu(),
         features,
@@ -226,6 +232,6 @@ impl Code for Kernel {
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        self.compiler.unlink(std::mem::take(&mut self.lib));
+        self.compiler.unlink(mem::take(&mut self.lib));
     }
 }
