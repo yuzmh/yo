@@ -94,12 +94,54 @@ assert add.stats.variants == 2
 ```
 
 `hits` counts launches that found their variant, `misses` those that had to compile,
-and `variants` the number that exist. `stats.seconds` is the time spent compiling.
+and `variants` the number that exist. `stats.seconds` is the time that launches waited for the
+compiler, and `sized` the number of [kernels for certain sizes](#sizes).
 
 Use a constant for sizes that decide the shape of the code, such as the tile size `B`. Use an
 argument for numbers that change between launches.
 
 `add.clear()` forgets all variants and resets the statistics.
+
+## Sizes
+
+A variant works for every grid and for every length of its arrays. A few kernels are much faster
+if the compiler knows these numbers. If they come back, Yo compiles another kernel for them. This
+happens in the background, so no launch waits, and the results stay the same, bit for bit.
+
+These sizes count:
+
+- a length that an index is divided by, as in `x[(i + 1) % x.size]`;
+- a length of up to 16 that a loop runs over, as that of a small filter;
+- on `cpu`, a grid or length that the innermost index is multiplied by, as in
+  `y[yl.group_id(0) * yl.grid(1) + yl.group_id(1)]`.
+
+Others gain nothing, and most kernels have none that count. The numbers and vectors that a launch
+gives always stay arguments. Make them constants if the compiler should know them.
+
+A kernel for sizes comes once their launches have taken 10 ms together, or twice as long as it
+takes to compile one. On `cpu` it has to be faster in its first 16 launches, or it is dropped. A
+variant keeps up to 8 of them, and those that are not used make room. `compile` on a grid takes
+the arguments of a launch, and compiles for them at once:
+
+```python
+@yl.kernel
+def ring(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
+    i = yl.range(B)
+    y[i] = x[(i + 1) % x.size]
+
+
+dev = yo.device("cpu")
+x, y = dev.ones(1000), dev.empty(1024)
+fast = ring[16].compile(x, y, B=64)
+assert fast.sizes == {"x.size": 1000}
+assert ring.stats.sized == 1
+
+ring[16](x, y, B=64)
+```
+
+If no size counts, the result is the kernel for all sizes, and its `sizes` are empty.
+`@yl.kernel(sized=False)` turns this off for a kernel, and so do the device `ref` and
+`level="none"`.
 
 ## Compiling ahead
 

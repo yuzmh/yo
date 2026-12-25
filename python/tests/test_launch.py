@@ -472,6 +472,44 @@ def test_constants_live_as_long_as_a_variant():
     assert len(variant.constants["c"].list) == 3
 
 
+def test_sizes_that_gain():
+    """A length that divides gets a kernel of its own, with the same results."""
+
+    def make(**options):
+        @yl.kernel(**options)
+        def ring(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const = 8):
+            i = yl.range(B)
+            y[i] = x[(i + 5) % x.size]
+
+        return ring
+
+    ring = make()
+    count = int(DEVICES[0].name != "ref")
+
+    for dev, own in zip(DEVICES, [count, 0]):
+        x, y = dev.array([float(k) for k in range(50)]), dev.empty(64)
+        ring[8](x, y)
+        want = y.tolist()
+
+        fast = ring[8].compile(x, y, B=8)
+        assert fast.sizes == ({"x.size": 50} if own else {})
+        assert fast.constants == {"B": 8}
+
+        ring[8](x, y)
+        assert y.tolist() == want == [float((k + 5) % 50) for k in range(64)]
+
+    sized = [v for v in ring.variants if v.sizes]
+    assert len(sized) == ring.stats.sized == count
+    assert ring.stats.variants == 2 and not ring.variants[0].sizes
+
+    off = make(sized=False)
+    x, y = DEVICES[0].ones(50), DEVICES[0].empty(64)
+    assert off[8].compile(x, y).sizes == {} and off.stats.sized == 0
+
+    with raises(TypeError, "`y` is missing"):
+        ring[8].compile(x)
+
+
 def test_powers_have_no_modulo():
     x = DEVICES[0].ones(2, yl.i32)
     with raises(TypeError, "modulo"):

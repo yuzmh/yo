@@ -14,7 +14,7 @@ use yo_lang::{
 use yo_yl::Flags;
 
 use crate::{
-    Device,
+    Device, Launch,
     spec::{Given, Key, Spec, Variant},
 };
 
@@ -159,6 +159,12 @@ impl Program {
         self
     }
 
+    /// Sets whether sizes that come back get kernels of their own, which they do otherwise.
+    pub fn sized(mut self, on: bool) -> Self {
+        self.spec.sized = on;
+        self
+    }
+
     /// Returns the parameters and variants.
     pub fn spec(&self) -> &Spec<Num> {
         &self.spec
@@ -173,6 +179,19 @@ impl Program {
     /// The kernel touches elements only within the arrays, as for
     /// [`Kernel::launch`](crate::Kernel::launch).
     pub fn launch(&self, grid: [u32; 3], args: &[Given], types: &[(&str, Given)]) -> Result<()> {
+        let launch = self.prepare(grid, args, types)?;
+
+        launch.run().map_err(|e| self.fail(e))
+    }
+
+    /// Checks the arguments as [`launch`](Self::launch) does, and compiles the variant for them.
+    /// [`Launch::compile`] then compiles the kernel for these sizes as well.
+    pub fn prepare(
+        &self,
+        grid: [u32; 3],
+        args: &[Given],
+        types: &[(&str, Given)],
+    ) -> Result<Launch<Num>> {
         let types = self.types(types, |_| false)?;
         let constants = self.constants(args)?;
         let (hash, same) = (hash(&constants), |known: &[Num]| {
@@ -182,7 +201,7 @@ impl Program {
 
         let launch = (self.spec).prepare(grid, args, types, hash, same, build);
 
-        (launch.map_err(|e: Fault| Error::new(e))?.run()).map_err(|e| self.fail(e))
+        launch.map_err(|e: Fault| Error::new(e))
     }
 
     /// Compiles the kernel before its first launch. `named` has the constants, and the types

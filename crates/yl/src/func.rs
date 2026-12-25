@@ -415,6 +415,23 @@ impl Func {
         unsafe { slice::from_raw_parts(words.as_ptr().cast(), len) }
     }
 
+    /// Gives each instruction the operands that `to` returns for its own ones.
+    pub fn rename(&mut self, to: impl Fn(Val) -> Val) {
+        for inst in &mut self.insts {
+            let len = (inst.len & !EXT) as usize;
+
+            let words = if inst.is_ext() {
+                &mut self.pool[inst.words[0] as usize..][..len]
+            } else {
+                &mut inst.words[..len]
+            };
+
+            for word in words {
+                *word = to(Val(*word)).0;
+            }
+        }
+    }
+
     /// Returns an instruction with any number of operands.
     pub fn make(&mut self, op: Op, ty: Ty, args: &[Val]) -> Inst {
         // Loops need the words of the instruction for their block.

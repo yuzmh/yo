@@ -32,6 +32,7 @@
 //! ```
 
 mod array;
+mod back;
 mod bits;
 mod code;
 mod dev;
@@ -47,6 +48,7 @@ mod plan;
 mod prog;
 mod show;
 mod sim;
+mod size;
 mod spec;
 mod tensor;
 mod tune;
@@ -60,6 +62,7 @@ pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use ops::{Operand, max, min};
 pub use prog::{Args, Program};
+pub use size::Fit;
 pub use spec::{Given, Key, Launch, Spec, Stats, Variant};
 pub use tensor::{Tensor, count};
 pub use tune::{Pick, Trial, Tuned, Tuner};

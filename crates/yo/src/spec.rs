@@ -9,6 +9,9 @@
 //!    writes into the parameters what the key promises about the arrays.
 //! 3. It checks the grid, and turns the numbers into bits.
 //!
+//! [`Launch::run`] then takes the kernel of the variant, or one for the sizes of the launch if
+//! these are worth it and came back often enough. A thread in the background compiles those.
+//!
 //! The host decides what constants are, and how they compare. [`Program`](crate::Program)
 //! is the host for kernels in Rust, whose constants are numbers.
 
@@ -16,7 +19,10 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     slice,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -27,7 +33,10 @@ use yo_lang::{
 };
 use yo_yl::{Access, Flags, Func, ParamKind};
 
-use crate::{Arg, Array, Device, Kernel, Tensor, access, overlaps};
+use crate::{
+    Arg, Array, Device, Kernel, Tensor, access, overlaps,
+    size::{Fit, Sizes},
+};
 
 /// What stands for a parameter.
 #[derive(Clone)]
@@ -97,9 +106,20 @@ pub struct Variant<C> {
 
     /// The arrays whose extents follow the arguments, by their position among them.
     extents: Vec<usize>,
+
+    /// Kernels for certain sizes, if there is anything to gain.
+    sizes: Option<Arc<Sizes>>,
+
+    /// How often a launch found it.
+    hits: AtomicU64,
 }
 
 impl<C> Variant<C> {
+    /// Returns the kernels for certain sizes.
+    pub fn sized(&self) -> Vec<Fit> {
+        self.sizes.as_ref().map_or_else(Vec::new, |s| s.all())
+    }
+
     /// Fails if the groups of a grid own more indices than an i32 can count.
     fn check(&self, grid: [u32; 3]) -> Res<()> {
         for (n, span) in grid.into_iter().zip(self.spans) {
@@ -115,8 +135,8 @@ impl<C> Variant<C> {
 }
 
 /// A launch whose arguments are checked. It may run any number of times.
-pub struct Launch {
-    kernel: Arc<Kernel>,
+pub struct Launch<C> {
+    variant: Arc<Variant<C>>,
     grid: [u32; 3],
 
     /// What the device takes for the arguments.
@@ -129,19 +149,57 @@ pub struct Launch {
     copies: Vec<(Tensor, Tensor)>,
 }
 
-impl Launch {
-    /// Returns the kernel.
-    pub fn kernel(&self) -> &Arc<Kernel> {
-        &self.kernel
+impl<C> Launch<C> {
+    /// Returns the variant, whose kernel works for all sizes.
+    pub fn variant(&self) -> &Arc<Variant<C>> {
+        &self.variant
     }
 
-    /// Runs the kernel.
+    /// Compiles the kernel for the grid and the lengths of the arrays now, and returns it. It
+    /// is that of the variant if they are not worth one.
+    pub fn compile(&self) -> Result<Arc<Kernel>> {
+        match &self.variant.sizes {
+            Some(sizes) => sizes.compile(self.grid, &self.words),
+            None => Ok(self.variant.kernel.clone()),
+        }
+    }
+
+    /// Runs the kernel, or the one for these sizes if it is there. It never waits for that.
     ///
     /// # Contract
     ///
     /// The kernel touches elements only within the arrays, as for [`Kernel::launch`].
     pub fn run(&self) -> Result<()> {
-        (self.kernel).start(self.grid, self.arrays.iter(), &self.words)?;
+        let general = &self.variant.kernel;
+
+        let Some(sizes) = &self.variant.sizes else {
+            return self.start(general);
+        };
+
+        let choice = sizes.pick(self.grid, &self.words);
+        let now = choice.timed.then(Instant::now);
+
+        self.start(choice.kernel.as_ref().unwrap_or(general))?;
+
+        if let Some(now) = now {
+            sizes.learn(self.grid, &self.words, now, now.elapsed());
+        }
+
+        Ok(())
+    }
+
+    /// Runs the kernel for all sizes, even if there is a better one. So the time of a launch
+    /// stays the same.
+    ///
+    /// # Contract
+    ///
+    /// It is that of [`run`](Self::run).
+    pub fn run_general(&self) -> Result<()> {
+        self.start(&self.variant.kernel)
+    }
+
+    fn start(&self, kernel: &Kernel) -> Result<()> {
+        kernel.start(self.grid, self.arrays.iter(), &self.words)?;
 
         for (tensor, copy) in &self.copies {
             tensor.assign(copy)?;
@@ -160,7 +218,9 @@ pub struct Stats {
     pub misses: u64,
     /// Variants that exist.
     pub variants: usize,
-    /// The time spent on compilation.
+    /// Kernels for certain sizes that exist.
+    pub sized: usize,
+    /// The time that launches waited for compilation.
     pub seconds: f64,
 }
 
@@ -183,6 +243,9 @@ pub struct Spec<C> {
 
     /// Relaxations of floating-point operations.
     pub math: Flags,
+
+    /// Whether sizes that come back get kernels of their own.
+    pub sized: bool,
 
     cache: Mutex<(Known<C>, Stats)>,
 }
@@ -229,6 +292,7 @@ impl<C> Spec<C> {
             params,
             generics,
             math,
+            sized: true,
             cache: Mutex::default(),
         }
     }
@@ -249,7 +313,13 @@ impl<C> Spec<C> {
 
     /// Returns how often a launch found its variant, and how long compilation took.
     pub fn stats(&self) -> Stats {
-        self.cache().1
+        let all = self.variants();
+
+        Stats {
+            hits: all.iter().map(|v| v.hits.load(Ordering::Relaxed)).sum(),
+            sized: all.iter().map(|v| v.sized().len()).sum(),
+            ..self.cache().1
+        }
     }
 
     /// Returns all variants in the order in which they were compiled.
@@ -280,7 +350,7 @@ impl<C> Spec<C> {
         constants: u64,
         same: impl Fn(&[C]) -> Result<bool, E>,
         build: impl FnOnce(&Key) -> Result<Variant<C>, E>,
-    ) -> Result<Launch, E> {
+    ) -> Result<Launch<C>, E> {
         let device = args.iter().find_map(|arg| match arg {
             Given::Tensor(x) => Some(x.device()),
             _ => None,
@@ -298,7 +368,7 @@ impl<C> Spec<C> {
         words.extend(variant.extents.iter().map(|&k| arrays[k].len() as u64));
 
         Ok(Launch {
-            kernel: variant.kernel.clone(),
+            variant,
             grid,
             words,
             arrays,
@@ -489,7 +559,7 @@ impl<C> Spec<C> {
         let hash = hasher.finish();
 
         if let Some(found) = self.find(hash, key, &same)? {
-            self.cache().1.hits += 1;
+            found.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(found);
         }
         self.cache().1.misses += 1;
@@ -538,11 +608,15 @@ impl<C> Spec<C> {
         let func = self.promise(traced.func, key);
         let kernel = compile(&func).map_err(|e| self.fail(Fault::Device(e.0)))?;
 
+        let sizes = Sizes::new(&key.device, &kernel, traced.spans, needs.len());
+
         Ok(Variant {
             key: key.clone(),
             constants,
+            sizes: sizes.filter(|_| self.sized).map(Arc::new),
             kernel,
             spans: traced.spans,
+            hits: AtomicU64::new(0),
             extents: needs.into_iter().map(|(k, _)| k).collect(),
         })
     }

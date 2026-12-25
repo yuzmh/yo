@@ -43,6 +43,11 @@ The closure is the body of the kernel. It runs when a launch needs a variant tha
 yet: one for each combination of types, constants, device, alignment and overlap of the arrays.
 Later launches find the variant in a cache. `Program::compile` makes a variant ahead of time.
 
+If a kernel divides by the length of an array, or its code depends on a size in another way that
+matters, sizes that come back get a kernel of their own in the background; see
+[Sizes](../python/kernels.md#sizes). `Program::prepare` gives a `Launch`, whose `compile` does that
+at once, `Variant::sized` lists these kernels, and `Program::sized(false)` turns them off.
+
 ## Parameters
 
 | Parameter                         | A launch gives                                                     |
