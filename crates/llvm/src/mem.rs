@@ -5,8 +5,8 @@
 //! loops that may run it independently.
 
 use llvr::{
-    At, Attr, Block, GepFlags, Instruction, Metadata, Ordering, RmwOp, SyncScope, Type, TypeKind,
-    Value, intrinsic as intr,
+    At, Attr, Block, GepFlags, Instruction, Metadata, Ordering, RmwOp, Type, TypeKind, Value,
+    intrinsic as intr,
 };
 use yo_device::{Error, Result};
 use yo_yl::{Blk, Flags, Func, Inst, Op, ParamKind, Scalar, Ty, Val};
@@ -25,6 +25,8 @@ pub(crate) enum Place {
     Stack,
     /// At a byte offset in the scratch memory.
     Scratch(usize),
+    /// In the memory of a group of threads.
+    Shared,
 }
 
 /// Returns the bytes that one element of private memory takes. Nothing else sees this
@@ -89,8 +91,12 @@ struct Cells<'m> {
 impl<'m> Body<'m, '_> {
     /// Reserves the memory of every `alloc`, which each grid point uses anew.
     pub(crate) fn allocate(&mut self) -> Result<()> {
-        let (places, _) = places(self.f);
         let i8 = self.ctx.i8();
+        let places = if self.gpu {
+            self.spread()?
+        } else {
+            places(self.f).0
+        };
 
         for &(v, place) in &places {
             let inst = self.f.inst(v);
@@ -102,6 +108,11 @@ impl<'m> Body<'m, '_> {
                     let ptr = self.b.alloca(ty, "");
                     ptr.as_inst().expect("an alloca").set_align(align(inst));
                     ptr
+                }
+
+                Place::Shared => {
+                    let ty = self.ctx.int(size * 8).array(inst.imm().into());
+                    self.share(ty, align(inst))
                 }
 
                 Place::Scratch(at) => {
@@ -188,7 +199,13 @@ impl<'m> Body<'m, '_> {
     fn address(&self, cells: &Cells<'m>, index: Val, always: bool) -> (Value<'m>, u32) {
         let b = &self.b;
         let fact = self.facts.get(index);
-        let mut at = self.wide(index);
+        let mut at = if self.gpu && !cells.shared {
+            // The memory of threads and groups has addresses of 32 bits.
+            let i32 = self.like(self.get(index).ty(), self.ctx.i32());
+            b.int_cast(self.get(index), i32, true, "")
+        } else {
+            self.wide(index)
+        };
         let mut ty = cells.ty;
 
         if cells.bits < 8 {
@@ -446,9 +463,9 @@ impl<'m> Body<'m, '_> {
             let one: Vec<Value> = vals.iter().map(|&v| self.lane(v, k)).collect();
 
             let old = if inst.op == Op::Cas {
-                self.exchange(ptr, one[0], one[1]).0
+                self.exchange(cells.shared, ptr, one[0], one[1]).0
             } else {
-                self.combine(inst, ptr, one[0])?
+                self.combine(inst, cells.shared, ptr, one[0])?
             };
             out = if inst.ty.is_vector() {
                 self.b.insert_elem(out, old, self.index(k), "")
@@ -462,7 +479,13 @@ impl<'m> Body<'m, '_> {
 
     /// Replaces an element that has the bits of `old`. Returns the bits that it had, and
     /// whether it was replaced.
-    fn exchange(&self, ptr: Value<'m>, old: Value<'m>, new: Value<'m>) -> (Value<'m>, Value<'m>) {
+    fn exchange(
+        &self,
+        shared: bool,
+        ptr: Value<'m>,
+        old: Value<'m>,
+        new: Value<'m>,
+    ) -> (Value<'m>, Value<'m>) {
         let ty = old.ty();
         let bits = match ty.kind() {
             TypeKind::Half => self.ctx.i16(),
@@ -473,14 +496,20 @@ impl<'m> Body<'m, '_> {
 
         let [old, new] = [old, new].map(|v| self.convert(v, bits));
         let order = (Ordering::Monotonic, Ordering::Monotonic);
-        let pair = self.b.cmpxchg(ptr, old, new, order, SyncScope::SYSTEM);
+        let pair = self.b.cmpxchg(ptr, old, new, order, self.scope(shared));
         let was = self.b.extract(*pair, 0, "");
 
         (self.convert(was, ty), self.b.extract(*pair, 1, ""))
     }
 
     /// Combines one element with a value, and returns the old one.
-    fn combine(&mut self, inst: &Inst, ptr: Value<'m>, v: Value<'m>) -> Result<Value<'m>> {
+    fn combine(
+        &mut self,
+        inst: &Inst,
+        shared: bool,
+        ptr: Value<'m>,
+        v: Value<'m>,
+    ) -> Result<Value<'m>> {
         let op = match inst.monoid() {
             Op::Select => RmwOp::Xchg,
             Op::Add => RmwOp::Add,
@@ -494,16 +523,26 @@ impl<'m> Body<'m, '_> {
             Op::FAdd => RmwOp::FAdd,
             Op::FMin => RmwOp::FMinimumNum,
             Op::FMax => RmwOp::FMaximumNum,
-            _ => return self.combine_loop(inst, ptr, v),
+            _ => return self.combine_loop(inst, shared, ptr, v),
         };
-        let out = (self.b).atomic_rmw(op, ptr, v, Ordering::Monotonic, SyncScope::SYSTEM);
+        let scope = self.scope(shared);
+        let out = (self.b).atomic_rmw(op, ptr, v, Ordering::Monotonic, scope);
+        if self.gpu {
+            self.simple(out);
+        }
 
         Ok(*out)
     }
 
     /// Combines through an operation that has no atomic form, until nothing else changed
     /// the element in between.
-    fn combine_loop(&mut self, inst: &Inst, ptr: Value<'m>, v: Value<'m>) -> Result<Value<'m>> {
+    fn combine_loop(
+        &mut self,
+        inst: &Inst,
+        shared: bool,
+        ptr: Value<'m>,
+        v: Value<'m>,
+    ) -> Result<Value<'m>> {
         let ty = v.ty();
         let first = self.b.load(ty, ptr, "");
         let load = first.as_inst().expect("a load");
@@ -523,7 +562,7 @@ impl<'m> Body<'m, '_> {
         } else {
             self.float(&one, &[*old, v])?
         };
-        let (was, done) = self.exchange(ptr, *old, new);
+        let (was, done) = self.exchange(shared, ptr, *old, new);
         old.add_incoming(&[(first, before), (was, body)]);
         self.b.cond_br(done, exit, body);
 

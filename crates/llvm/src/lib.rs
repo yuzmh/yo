@@ -21,9 +21,11 @@
 //! ```
 
 mod body;
+mod gpu;
 mod mem;
 mod unit;
 mod word;
 
+pub use gpu::{Group, gpu, group};
 pub use mem::scratch;
 pub use unit::{ENTRY, Entry, VERSION, translate};

@@ -189,7 +189,7 @@ impl<'m> Body<'m, '_> {
 /// Lanes.
 impl<'m> Body<'m, '_> {
     /// Returns the bits of an element.
-    fn width(&self, elem: Type<'m>) -> u32 {
+    pub(crate) fn width(&self, elem: Type<'m>) -> u32 {
         if elem.is_int() {
             elem.bits()
         } else if elem == self.ctx.f16() {
@@ -518,7 +518,7 @@ impl<'m> Body<'m, '_> {
             .collect();
         let rows = i8.vector(PART).const_array(&rows);
 
-        let table = self.module.add_global(TABLE, rows.ty(), 0);
+        let table = self.module.add_global(TABLE, rows.ty(), self.constants());
         table.set_init(Some(rows));
         table.set_constant(true);
         table.set_linkage(Linkage::Private);
