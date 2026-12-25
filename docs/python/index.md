@@ -1,27 +1,40 @@
 # Python guide
 
-A kernel is a Python function with the decorator `@yl.kernel`. Python traces its body once
-for each variant, which is a combination of the types, the constants, the device and the
-layout of the arrays. The trace is Yolang, which Yo optimizes and compiles. The guide
-goes through the language in the order that you need it:
+A kernel is a Python function with the decorator `@yl.kernel`. Python runs its body once for
+each _variant_, a combination of types, constants, device and layout of the arrays. Yo records
+the operations, optimizes them and compiles them. The [quick start](../start.md) shows the main
+parts on one page, and this guide explains each of them. Every page begins with its own imports
+and can be read alone.
 
-1. [Kernels and launches](kernels.md): the decorator, the grid, variants and compiling ahead.
-2. [Parameters](params.md): arrays, numbers, constants, and their checks.
-3. [Type parameters](generics.md): kernels that are generic over types.
-4. [Types and conversions](types.md): the types of values, and how they combine.
-5. [Tiles and broadcasting](tiles.md): work on whole groups of elements at once.
-6. [Reductions and scans](reductions.md): combining the elements of a tile.
-7. [Loops and conditions](flow.md): run-time control flow, and helpers with `@yl.func`.
-8. [Memory access](memory.md): indices, boundaries, masks and atomics.
-9. [Threads, shared memory and barriers](threads.md): a kernel that controls the threads.
-10. [Vectors and scalars](vectors.md): lanes, and values that are not tiles.
-11. [Math and precision](math.md): functions of floats, and the `fast` setting.
-12. [Bits, multiword arithmetic and random numbers](bits.md).
-13. [Narrow types](narrow.md): elements of less than 8 bits.
-14. [Devices and levels](devices.md): where kernels run, and how hard the optimizer works.
-15. [Arrays and NumPy](arrays.md): creating arrays, sharing memory, files.
-16. [Tensors](tensors.md): arrays that compute, with operators and reductions.
-17. [Tuning](tuning.md): choosing constants by measurement.
-18. [Debugging](debug.md) and [Performance](performance.md).
+**Kernels**
+
+- [Kernels and launches](kernels.md): the decorator, the grid, variants and compiling ahead.
+- [Parameters](params.md): arrays, numbers, constants, and their checks.
+- [Types and conversions](types.md): the types of values, and how they combine.
+- [Tiles and broadcasting](tiles.md): work on all elements of a group at once.
+- [Reductions and scans](reductions.md): combining the elements of a tile.
+- [Loops and conditions](flow.md): control flow that runs with the kernel, and helpers.
+- [Memory access](memory.md): indices, boundaries, masks and atomics.
+- [Type parameters](generics.md): kernels for several types, and arrays of vectors.
+
+**Functions and special cases**
+
+- [Math and precision](math.md): functions of floats, and the `fast` setting.
+- [Bits, multiword arithmetic and random numbers](bits.md)
+- [Vectors and scalars](vectors.md): values with a fixed number of lanes.
+- [Narrow types](narrow.md): elements of less than 8 bits.
+- [Threads, shared memory and barriers](threads.md): kernels written for one thread.
+
+**Arrays**
+
+- [Arrays and NumPy](arrays.md): creating arrays, sharing memory, files.
+- [Tensors](tensors.md): arrays that compute, with operators and reductions.
+
+**Running**
+
+- [Devices and levels](devices.md): where kernels run, and how hard the optimizer works.
+- [Debugging](debug.md): finding mistakes, and reading the generated code.
+- [Tuning](tuning.md): choosing constants by measurement.
+- [Performance](performance.md): what makes a kernel fast.
 
 The complete list of names is in the [Python reference](../reference/python/index.md).

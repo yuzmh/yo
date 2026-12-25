@@ -19,19 +19,20 @@ build. An exported variable takes precedence over the file.
 
 ## Build the Python package
 
-Create a virtual environment, install the build tool and NumPy, and build the
-extension into it:
+Get the source, create a virtual environment with the build tool and NumPy, and build the
+package into it:
 
 ```sh
+git clone https://github.com/yuzmh/yo
+cd yo
 python -m venv .venv
 . .venv/bin/activate
 pip install "maturin[patchelf]" numpy
 maturin develop
 ```
 
-`maturin develop` builds the package `yothon` of the folder `python/` in place, quickly and
-with little optimization. The compiled module is `yothon._yo`. For benchmarks, build it with
-everything that makes it fast:
+This builds quickly and with little optimization, which makes compiling kernels slow. To use
+Yo rather than to work on it, build it with everything that makes it fast:
 
 ```sh
 maturin develop --profile python
@@ -48,20 +49,32 @@ pip install target/wheels/yothon-0.1.0-*.whl
 ```
 
 With `--pgo`, maturin builds the module twice. The first one runs the examples of this
-documentation, and the second is optimized for what they did, which makes the optimizer of
-Yo about 15% faster. This needs `llvm-profdata` in `PATH`; leave `--pgo` out if you do not
-have it.
+documentation, and the second is optimized for what they did. This needs `llvm-profdata` in
+`PATH`; leave `--pgo` out if you do not have it.
 
-Check the installation with a kernel on the reference device. It is slow, but it
-reports most mistakes:
+Check the installation:
 
 ```python
 import yothon as yo
 
-dev = yo.device("ref")
-print(dev.name, dev.kind)
-assert dev.ones(4).tolist() == [1.0, 1.0, 1.0, 1.0]
+dev = yo.device("cpu")
+print(dev.description)
+assert (dev.ones(4) + 1).tolist() == [2.0, 2.0, 2.0, 2.0]
 ```
+
+The [quick start](start.md) goes on from here.
+
+## Platforms
+
+Wheels are built and tested for these platforms, but not published yet:
+
+| System       | Processors                                                                 |
+| ------------ | -------------------------------------------------------------------------- |
+| Linux, glibc | x86-64 and ARM64 (glibc 2.28); RISC-V and little-endian POWER (glibc 2.39) |
+| Linux, musl  | x86-64 and ARM64 (musl 1.2)                                                |
+| Windows      | x86-64 and ARM64                                                           |
+
+There are no wheels for macOS.
 
 ## Use the crates from Rust
 
@@ -98,6 +111,6 @@ cargo test --workspace
 
 ## Caches
 
-Yo keeps compiled CPU code on disk. They go to
-`$XDG_CACHE_HOME/yo`, or to `$HOME/.cache/yo` if `XDG_CACHE_HOME` is not set to an
-absolute path. On Windows without these variables it is `%LOCALAPPDATA%/yo`. See [How it works](how/backends.md#caches) for what is kept.
+Yo keeps compiled kernels and results of tuning in `$XDG_CACHE_HOME/yo` or `$HOME/.cache/yo`,
+and in `%LOCALAPPDATA%/yo` on Windows. The folder can be deleted at any time. See
+[Caches](how/pipeline.md#caches) for what is in it.
