@@ -1,10 +1,9 @@
 """Builds the LLVM that wheels contain: static libraries for one processor.
 
-    python ci/llvm.py <prefix> [--cross riscv64]
+    python ci/llvm.py <prefix>
 
 Packages of LLVM have all targets, need other libraries, and exist for few platforms.
-This one has what Yo uses. It needs CMake, Ninja and a C++ compiler. With `--cross`, the
-compiler of that processor and QEMU, which runs its `llvm-config`.
+This one has what Yo uses. It needs CMake, Ninja and a C++ compiler.
 """
 
 import argparse
@@ -35,12 +34,7 @@ TARGETS = {
     "amd64": "X86",
     "aarch64": "AArch64",
     "arm64": "AArch64",
-    "riscv64": "RISCV",
-    "ppc64le": "PowerPC",
 }
-
-#: The names that compilers and Rust give to a processor, where they differ.
-GNU = {"ppc64le": "powerpc64le"}
 
 OFF = (
     "LLVM_BUILD_UTILS",
@@ -81,14 +75,12 @@ def fetch(folder: pathlib.Path) -> pathlib.Path:
     return folder / f"llvm-project-{VERSION}.src" / "llvm"
 
 
-def options(prefix: pathlib.Path, cross: str | None) -> dict[str, str]:
+def options(prefix: pathlib.Path) -> dict[str, str]:
     """Returns the settings of CMake."""
-    machine = cross or platform.machine().lower()
-
     out = dict.fromkeys(OFF, "OFF") | {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_INSTALL_PREFIX": prefix.as_posix(),
-        "LLVM_TARGETS_TO_BUILD": TARGETS[machine],
+        "LLVM_TARGETS_TO_BUILD": TARGETS[platform.machine().lower()],
         "LLVM_DISTRIBUTION_COMPONENTS": "llvm-config;llvm-headers;llvm-libraries",
     }
 
@@ -96,50 +88,23 @@ def options(prefix: pathlib.Path, cross: str | None) -> dict[str, str]:
         # Python does not bring the library of C++, so wheels contain it.
         out["CMAKE_MSVC_RUNTIME_LIBRARY"] = "MultiThreaded"
 
-    if cross:
-        gnu = GNU.get(cross, cross)
-        out |= {
-            "CMAKE_SYSTEM_NAME": "Linux",
-            "CMAKE_SYSTEM_PROCESSOR": cross,
-            "CMAKE_C_COMPILER": f"{gnu}-linux-gnu-gcc",
-            "CMAKE_CXX_COMPILER": f"{gnu}-linux-gnu-g++",
-            "LLVM_HOST_TRIPLE": f"{gnu}-unknown-linux-gnu",
-        }
-
     return out
-
-
-def emulate(prefix: pathlib.Path, cross: str) -> None:
-    """Lets the build machine run the `llvm-config` of another processor."""
-    config = prefix / "bin" / "llvm-config"
-    real = config.with_name("llvm-config.real")
-    config.rename(real)
-
-    config.write_text(
-        f'#!/bin/sh\nexec qemu-{cross} -L /usr/{GNU.get(cross, cross)}-linux-gnu "{real}" "$@"\n'
-    )
-    config.chmod(0o755)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("prefix", type=pathlib.Path)
-    parser.add_argument("--cross", choices=["ppc64le", "riscv64"])
-    args = parser.parse_args()
-    prefix = args.prefix.resolve()
+    prefix = parser.parse_args().prefix.resolve()
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         source = fetch(pathlib.Path(folder))
         build = pathlib.Path(folder) / "build"
-        settings = [f"-D{k}={v}" for k, v in options(prefix, args.cross).items()]
+        settings = [f"-D{k}={v}" for k, v in options(prefix).items()]
         jobs = os.environ.get("JOBS", str(os.cpu_count()))
 
         subprocess.run(["cmake", "-G", "Ninja", "-S", source, "-B", build, *settings], check=True)
         shutil.rmtree(prefix, ignore_errors=True)
         subprocess.run(["ninja", "-C", build, "-j", jobs, "install-distribution"], check=True)
-
-    if args.cross:
-        emulate(prefix, args.cross)
 
 
 if __name__ == "__main__":

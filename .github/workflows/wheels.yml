@@ -55,24 +55,11 @@ jobs:
             target: aarch64-unknown-linux-musl
             image: quay.io/pypa/musllinux_1_2_aarch64
             test: python:3.14-alpine
-          - os: ubuntu-24.04
-            arch: riscv64
-            tag: manylinux_2_39
-            target: riscv64gc-unknown-linux-gnu
-            image: ubuntu:24.04
-            test: debian:trixie
-          - os: ubuntu-24.04
-            arch: ppc64le
-            tag: manylinux_2_39
-            target: powerpc64le-unknown-linux-gnu
-            image: ubuntu:24.04
-            test: debian:trixie
     env:
       IMAGE: ${{ matrix.image }}
       TARGET: ${{ matrix.target }}
       TAG: ${{ matrix.tag }}
       TEST: ${{ matrix.test }}
-      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,10 +80,8 @@ jobs:
           key: ${{ steps.llvm.outputs.cache-primary-key }}
       - name: Build the wheel
         run: docker run --rm -v "$PWD:/yo" "$IMAGE" /yo/ci/linux.sh wheel "$TARGET" "$TAG"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: matrix.image == 'ubuntu:24.04'
       - name: Test the wheel
-        run: docker run --rm --platform "linux/$ARCH" -v "$PWD:/yo:ro" "$TEST" sh /yo/ci/test.sh
+        run: docker run --rm -v "$PWD:/yo:ro" "$TEST" sh /yo/ci/test.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.tag }}-${{ matrix.arch }}
@@ -150,8 +135,8 @@ jobs:
         shell: bash
         run: |
           pip install numpy dist/*.whl
-          YO_DEVICE=ref python python/tests/run.py
-          YO_DEVICE=cpu python python/tests/run.py
+          YO_DEVICE=ref python python/tests/run.py --jobs 4
+          YO_DEVICE=cpu python python/tests/run.py --jobs 4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.target }}

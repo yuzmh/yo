@@ -129,7 +129,7 @@ vmovaps	%ymm0, -192(%rdx,%r8,4)
 |              |                                                                                  |
 | ------------ | -------------------------------------------------------------------------------- |
 | Devices      | `cpu`, and `ref`, an interpreter that finds mistakes                             |
-| Linux, glibc | x86-64, ARM64, RISC-V, POWER (little-endian)                                     |
+| Linux, glibc | x86-64, ARM64                                                                    |
 | Linux, musl  | x86-64, ARM64                                                                    |
 | Windows      | x86-64, ARM64                                                                    |
 | Python       | 3.11 or newer                                                                    |

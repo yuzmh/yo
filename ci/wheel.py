@@ -1,11 +1,10 @@
 """Builds the wheel of one platform, with everything that makes it fast.
 
-    LLVM_SYS_231_PREFIX=<prefix> python ci/wheel.py <target> [--tag <tag>] [--no-pgo]
+    LLVM_SYS_231_PREFIX=<prefix> python ci/wheel.py <target> [--tag <tag>]
 
 The standard library of Rust is compiled too, so that it is optimized together with Yo.
 The module is built twice: the first one records what the examples of the documentation
-do, and the second is optimized for that. A machine that cannot run the target leaves
-that out with `--no-pgo`.
+do, and the second is optimized for that.
 
 It needs nightly Rust with `rust-src` and `llvm-tools`, and maturin.
 """
@@ -101,17 +100,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("target", help="the target as Rust names it")
     parser.add_argument("--tag", help="the oldest system that the wheel is for")
-    parser.add_argument("--no-pgo", action="store_true")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
-        folder, flags = pathlib.Path(name), []
+        folder = pathlib.Path(name)
+        first = build(args.target, None, record(args.target, folder / "raw"), folder / "first")
+        profile = train(args.target, first, folder)
 
-        if not args.no_pgo:
-            first = build(args.target, None, record(args.target, folder / "raw"), folder / "first")
-            flags = [f"-Cprofile-use={train(args.target, first, folder)}"]
-
-        print(build(args.target, args.tag, flags, ROOT / "dist"))
+        print(build(args.target, args.tag, [f"-Cprofile-use={profile}"], ROOT / "dist"))
 
 
 if __name__ == "__main__":

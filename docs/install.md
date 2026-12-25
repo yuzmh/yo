@@ -68,11 +68,11 @@ The [quick start](start.md) goes on from here.
 
 Wheels are built and tested for these platforms, but not published yet:
 
-| System       | Processors                                                                 |
-| ------------ | -------------------------------------------------------------------------- |
-| Linux, glibc | x86-64 and ARM64 (glibc 2.28); RISC-V and little-endian POWER (glibc 2.39) |
-| Linux, musl  | x86-64 and ARM64 (musl 1.2)                                                |
-| Windows      | x86-64 and ARM64                                                           |
+| System       | Processors                    |
+| ------------ | ----------------------------- |
+| Linux, glibc | x86-64 and ARM64 (glibc 2.28) |
+| Linux, musl  | x86-64 and ARM64 (musl 1.2)   |
+| Windows      | x86-64 and ARM64              |
 
 There are no wheels for macOS.
 
