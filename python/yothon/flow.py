@@ -16,8 +16,9 @@ the kernel runs
     (k, s) = _yo._for(yl.loop(n), _yo_body, ("k", "s"), 1, (...))
 
 A block takes the variables that it assigns, and returns them. Everything else it sees
-as a closure. Statements that leave a block with ``return``, ``break`` or ``continue``
-stay as they are: they work for constants, and are an error on traced values.
+as a closure. Statements stay as they are if their blocks cannot be functions, as with
+``return``, ``break``, ``continue`` and ``del``: they work for constants, and are an error on
+traced values.
 
 The compiler does all this only if a kernel needs it. Line numbers stay the same.
 """
@@ -36,15 +37,21 @@ from yothon import _yo
 #: The name of the native module in rewritten code.
 _NATIVE = "_yo_flow"
 
-_SCOPES = (
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.ClassDef,
-    ast.Lambda,
-    ast.ListComp,
-    ast.SetComp,
-    ast.DictComp,
-    ast.GeneratorExp,
+#: What has variables of its own.
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+#: What has only the variables of its loops for itself.
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+#: What a block cannot have once it is a function.
+_LEAVES = (
+    ast.Return,
+    ast.Global,
+    ast.Nonlocal,
+    ast.Delete,
+    ast.Yield,
+    ast.YieldFrom,
+    ast.Await,
 )
 
 
@@ -53,13 +60,21 @@ def rewrite(func: Callable[..., Any]) -> Callable[..., Any]:
 
     Without anything to rewrite, or without source code, it is the same function.
     """
-    try:
-        lines, first = inspect.getsourcelines(func)
-        tree = ast.parse(_dedent(lines))
-    except (OSError, SyntaxError, TypeError):
+    if not isinstance(func, types.FunctionType):
         return func
 
-    node = tree.body[0] if len(tree.body) == 1 else None
+    # Python gives a function with `__wrapped__` the source of another one.
+    plain = types.FunctionType(func.__code__, func.__globals__, closure=func.__closure__)
+    try:
+        lines, first = inspect.getsourcelines(plain)
+        # A block around it takes the indentation.
+        inside = lines[0][0].isspace()
+        tree = ast.parse("".join(["if 1:\n", *lines] if inside else lines))
+    except (OSError, SyntaxError):
+        return func
+
+    body = tree.body[0].body if inside else tree.body
+    node = body[0] if len(body) == 1 else None
     if not isinstance(node, ast.FunctionDef):
         return func
 
@@ -72,7 +87,7 @@ def rewrite(func: Callable[..., Any]) -> Callable[..., Any]:
     node.args.defaults = []
     node.args.kw_defaults = [None] * len(node.args.kwonlyargs)
     _forget_annotations(node)
-    code = _compile(node, func, max(first, 1) - 1)
+    code = _compile(node, func, max(first, 1) - 1 - inside)
 
     # The variables around the original keep their cells, so that later changes show.
     cells = dict(zip(func.__code__.co_freevars, func.__closure__ or ()))
@@ -113,9 +128,8 @@ def _copy(
     """Returns a function like another, with other code and variables."""
     new = types.FunctionType(code, names, func.__name__, func.__defaults__, closure)
     new.__kwdefaults__ = func.__kwdefaults__
-    new.__qualname__ = func.__qualname__
 
-    return new
+    return functools.update_wrapper(new, func)
 
 
 def func(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -138,15 +152,6 @@ def func(function: Callable[..., Any]) -> Callable[..., Any]:
     return call
 
 
-def _dedent(lines: list[str]) -> str:
-    """Removes the indentation of the first line from all."""
-    width = len(lines[0]) - len(lines[0].lstrip())
-
-    return "".join(
-        line[width:] if line[:width].isspace() else line for line in lines
-    )
-
-
 def _forget_annotations(node: ast.FunctionDef) -> None:
     """Removes what would be evaluated again when the function is defined."""
     node.returns = None
@@ -162,33 +167,24 @@ def _forget_annotations(node: ast.FunctionDef) -> None:
 
 def _compile(node: ast.FunctionDef, func: Callable[..., Any], shift: int) -> types.CodeType:
     """Compiles a function so that it finds the same variables around it."""
-    # A function around it makes closures of the variables that were some before.
-    names = [*func.__code__.co_freevars, _NATIVE]
-    outer = ast.FunctionDef(
-        name="_yo_outer",
-        args=_arguments(names),
-        body=[node],
-        decorator_list=[],
-        returns=None,
-    )
-    if hasattr(outer, "type_params"):
-        outer.type_params = []
+    # A function around it makes closures of the variables that were some before. In a
+    # class, Python adds its name to those such as `__x`, but not if the name is `_`.
+    names = ", ".join([*func.__code__.co_freevars, _NATIVE])
+    scope = func.__qualname__.split(".")[-2:-1]
+    group = scope[0] if scope and scope[0].isidentifier() else "_"
 
-    module = ast.Module(body=[outer], type_ignores=[])
+    module = ast.parse(f"def _yo_outer({names}):\n class {group}: pass")
+    module.body[0].body[0].body = [node]
     ast.increment_lineno(node, shift)
-    ast.copy_location(outer, node)
     ast.fix_missing_locations(module)
 
     code = compile(module, func.__code__.co_filename, "exec", dont_inherit=True)
 
-    return _child(_child(code, "_yo_outer"), node.name)
+    for name in ("_yo_outer", group, node.name):
+        parts = (c for c in code.co_consts if isinstance(c, types.CodeType))
+        code = next(c for c in parts if c.co_name == name)
 
-
-def _child(code: types.CodeType, name: str) -> types.CodeType:
-    """Returns the code of a function that is defined in other code."""
-    found = (c for c in code.co_consts if isinstance(c, types.CodeType) and c.co_name == name)
-
-    return next(found)
+    return code
 
 
 def _arguments(names: Iterable[str]) -> ast.arguments:
@@ -212,11 +208,18 @@ def _assigned(nodes: Iterable[ast.AST]) -> list[str]:
             out[node.name] = None
         if isinstance(node, _SCOPES):
             return
+        if isinstance(node, _COMPREHENSIONS):
+            out.update((n.target.id, None) for n in ast.walk(node) if isinstance(n, ast.NamedExpr))
+            return
 
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             out[node.id] = None
         if isinstance(node, ast.alias):
             out[(node.asname or node.name).split(".")[0]] = None
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            out[node.name] = None
+        if isinstance(node, ast.MatchMapping) and node.rest:
+            out[node.rest] = None
 
         for child in ast.iter_child_nodes(node):
             visit(child)
@@ -230,17 +233,18 @@ def _assigned(nodes: Iterable[ast.AST]) -> list[str]:
 def _leaves(nodes: Iterable[ast.AST], in_loop: bool = False) -> bool:
     """Returns whether statements jump out of the block that they are in."""
     for node in nodes:
-        if isinstance(node, (ast.Return, ast.Global, ast.Nonlocal)):
-            return True
-        if isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await)):
+        if isinstance(node, _LEAVES):
             return True
         if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
             return True
         if isinstance(node, _SCOPES):
             continue
 
-        inner = in_loop or isinstance(node, (ast.For, ast.While))
-        if _leaves(ast.iter_child_nodes(node), inner):
+        if isinstance(node, (ast.For, ast.While)):
+            # What follows `else` is no part of the loop.
+            if _leaves(node.body, True) or _leaves(node.orelse, in_loop):
+                return True
+        elif _leaves(ast.iter_child_nodes(node), in_loop):
             return True
 
     return False
@@ -275,6 +279,10 @@ class _Rewriter(ast.NodeTransformer):
 
         return out
 
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+        # Functions do not see the variables of a class around them.
+        return node
+
     def visit_If(self, node: ast.If) -> ast.stmt | list[ast.stmt]:
         names = _assigned([*node.body, *node.orelse])
         leaves = _leaves([*node.body, *node.orelse])
@@ -293,8 +301,9 @@ class _Rewriter(ast.NodeTransformer):
         return [*arms, call]
 
     def visit_While(self, node: ast.While) -> ast.stmt | list[ast.stmt]:
-        names = _assigned([node.test, *node.body])
-        leaves = _leaves(node.body) or node.orelse
+        names = _assigned(node.body)
+        # The body would not see what the test assigns.
+        leaves = _leaves(node.body) or node.orelse or self._binds(node.test)
         self.generic_visit(node)
         if leaves:
             return node
@@ -357,26 +366,25 @@ class _Rewriter(ast.NodeTransformer):
         return self._native("_not", [node.operand], node)
 
     def visit_Compare(self, node: ast.Compare) -> ast.expr:
-        """Turns ``a < b < c`` into ``a < b and b < c``, with each computed once."""
+        """Turns ``a < b < c`` into ``a < b and b < c``, with ``b`` computed once."""
         self.generic_visit(node)
-        if len(node.ops) == 1:
+        if len(node.ops) == 1 or self._binds(*node.comparators[1:]):
             return node
 
-        operands = [node.left, *node.comparators]
-        names = [f"_yo_{k}" for k in range(len(operands))]
-        pairs: list[ast.expr] = [
-            ast.Compare(left=_name(a), ops=[op], comparators=[_name(b)])
-            for a, op, b in zip(names, node.ops, names[1:])
-        ]
+        # Each comparison is a function of its two sides. It computes the next side only
+        # if it holds, so they are nested from the last to the first.
+        out: ast.expr | None = None
+        for k in reversed(range(len(node.ops))):
+            a, b = f"_yo_{k}", f"_yo_{k + 1}"
+            test: ast.expr = ast.Compare(left=_name(a), ops=[node.ops[k]], comparators=[_name(b)])
+            if out:
+                test = self._native("_and", [_lambda(test), _lambda(out)], node)
 
-        out = pairs[-1]
-        for pair in reversed(pairs[:-1]):
-            out = self._native("_and", [_lambda(pair), _lambda(out)], node)
+            sides = [_name(a) if k else node.left, node.comparators[k]]
+            link = ast.Lambda(args=_arguments([a, b]), body=test)
+            out = ast.Call(func=link, args=sides, keywords=[])
 
-        chain = ast.Lambda(args=_arguments(names), body=out)
-        call = ast.Call(func=chain, args=operands, keywords=[])
-
-        return ast.fix_missing_locations(ast.copy_location(call, node))
+        return ast.fix_missing_locations(ast.copy_location(out, node))
 
     def _function(
         self, name: str, names: list[str], body: list[ast.stmt], at: ast.stmt

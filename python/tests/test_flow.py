@@ -1,5 +1,7 @@
 """Loops and conditions, unrolled or as part of the kernel."""
 
+import functools
+
 import numpy as np
 from util import DEVICES, raises
 
@@ -309,3 +311,172 @@ def test_errors_of_control_flow():
     line = helper.__code__.co_firstlineno + 1
     with raises(TypeError, "@yl.func", f"test_flow.py:{line}"):
         calls[1](x, y)
+
+
+def test_a_block_that_fails_ends():
+    @yl.kernel
+    def caught(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        i = yl.group_id()
+
+        try:
+            if x[i] > 0:
+                raise KeyError
+        except KeyError:
+            pass
+
+        try:
+            for k in yl.loop(3):
+                y[i] = k + 0.5
+        except TypeError:
+            pass
+
+        y[i] = 7
+
+    assert run(caught, 4)[1] == [7] * 4
+
+
+def test_only_a_loop_takes_its_break():
+    @yl.kernel
+    def nested(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        i = yl.group_id()
+        n = 0
+
+        for _ in range(3):
+            for _ in range(2):
+                n += 1
+            else:
+                break
+
+        if x[i] > 0:
+            n = n + x[i]
+        y[i] = n
+
+    x, y = run(nested)
+    assert y == [2 + max(v, 0) for v in x]
+
+
+def test_all_ways_to_assign():
+    @yl.kernel
+    def assigns(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32), M: yl.const):
+        v = x[yl.group_id()]
+        last = 0
+
+        if M:
+            match M:
+                case (first, *rest, {"a": 3, **more}):
+                    pass
+            _ = [last := k for k in range(4)]
+
+        if v > 0:
+            v = v + first + len(rest) + len(more) + last
+        y[yl.group_id()] = v
+
+    class Hashed(dict):
+        def __hash__(self):
+            return 0
+
+    x, y = run(assigns, M=(10, 20, 30, Hashed(a=3, b=4)))
+    assert y == [v + 10 + 2 + 1 + 3 if v > 0 else v for v in x]
+
+
+def test_what_a_test_assigns_is_not_lost():
+    @yl.kernel
+    def walrus(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        v = x[yl.group_id()]
+        last = v
+
+        while (last := v - 1) > 0:
+            v = last
+        y[yl.group_id()] = v
+
+    with raises(TypeError, "no truth value", ":="):
+        run(walrus)
+
+
+def test_blocks_with_del():
+    @yl.kernel
+    def deletes(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32), M: yl.const):
+        v = x[yl.group_id()]
+        if M:
+            t = v + 1
+            v = t * 2
+            del t
+
+        if v > 0:
+            v = v + 1
+        y[yl.group_id()] = v
+
+    x, y = run(deletes, M=True)
+    assert y == [2 * v + 3 if v + 1 > 0 else 2 * v + 2 for v in x]
+
+
+def test_chains_stop_at_the_first_that_fails():
+    @yl.kernel
+    def chain(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32), M: yl.const):
+        v = x[yl.group_id()]
+        n = 1 if 0 < M < 8 // M < 5 else 0
+        y[yl.group_id()] = n + 2 if 0 <= v < 5 <= v + 3 else n
+
+    for m, n in ((0, 0), (2, 1), (1, 0)):
+        x, y = run(chain, M=m)
+        assert y == [n + 2 if v in (2, 3, 4) else n for v in x]
+
+
+def test_classes_in_kernels():
+    @yl.kernel
+    def grouped(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        class Two:
+            a = 1
+            b = 2 if a else 3
+
+        v = x[yl.group_id()]
+        if v > 0:
+            v = v * Two.b
+        y[yl.group_id()] = v
+
+    x, y = run(grouped)
+    assert y == [2 * v if v > 0 else v for v in x]
+
+
+class Adder:
+    __count = 3
+
+    @yl.func
+    def add(self, v, n: "int" = 1):
+        """Adds."""
+        text = """a
+            b"""
+        if v > 0:
+            v = v + self.__count + len(text) + n
+        return v
+
+
+def test_helpers_are_the_same_functions():
+    @yl.kernel
+    def private(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        i = yl.group_id()
+        y[i] = Adder().add(x[i])
+
+    x, y = run(private)
+    assert y == [v + 3 + 15 + 1 if v > 0 else v for v in x]
+    assert Adder.add.__doc__ == "Adds." and Adder.add.__annotations__ == {"n": "int"}
+
+    def twice(f):
+        @functools.wraps(f)
+        def call(x):
+            return f(x) * 2 if x.dtype == yl.i32 else x
+
+        return call
+
+    @yl.func
+    @twice
+    def one(x):
+        return x + 1
+
+    @yl.kernel
+    def wrapped(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32)):
+        i = yl.group_id()
+        y[i] = one(x[i])
+
+    x, y = run(wrapped)
+    assert y == [2 * (v + 1) for v in x]

@@ -24,7 +24,7 @@ use yo_lang::{Content, Fault, Operand, Unset, Var};
 
 use crate::{
     dtype::number,
-    trace::{self, Res, Stop, no_operand, operand, same},
+    trace::{self, Res, Stop, no_operand, same},
     val::Value,
 };
 
@@ -128,19 +128,14 @@ fn condition(x: &Any<'_>) -> Option<Operand> {
 
 /// The numbers of a loop that runs with the kernel. See `yl.loop`.
 #[pyclass(frozen, module = "yothon.lang")]
-pub struct Loop {
-    pub start: Py<PyAny>,
-    pub stop: Py<PyAny>,
-    pub step: i64,
-    pub parallel: bool,
-}
+pub struct Loop(pub yo_lang::Loop);
 
 #[pymethods]
 impl Loop {
     fn __iter__(&self) -> PyResult<()> {
         Err(trace::untraceable(
             "yl.loop works in a `for` of the kernel itself, or of a helper with @yl.func, \
-             unless the loop contains `return`, `break` or `continue`",
+             unless the loop contains `return`, `break`, `continue` or `del`",
         ))
     }
 }
@@ -162,15 +157,7 @@ pub fn for_<'py>(
     let mut state = slots(&state);
 
     if let Ok(l) = items.cast::<Loop>() {
-        let l = l.get();
-        state = trace::with(py, |t| {
-            let (start, stop) = (operand(t, l.start.bind(py))?, operand(t, l.stop.bind(py))?);
-            let l = yo_lang::Loop::new(start, stop)
-                .step(l.step)
-                .parallel(l.parallel);
-
-            t.count(&l, &names, targets, &state, body)
-        })?;
+        state = trace::with(py, |t| t.count(&l.get().0, &names, targets, &state, body))?;
     } else {
         for item in items.try_iter()? {
             state = body(Slot::Object(item?), state)?;

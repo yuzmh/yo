@@ -7,38 +7,30 @@
 
 use pyo3::{
     exceptions::{PyNameError, PyTypeError},
+    gc::{PyTraverseError, PyVisit},
     prelude::*,
-    types::{PyDict, PyInt, PyList, PyString, PyTuple},
+    types::{PyDict, PyInt, PyString, PyTuple},
 };
-use yo_lang::{Elem, Generic, Generics};
+use yo_lang::{Elem, Generic, Generics, Pick};
 
 use crate::{
     dtype::DType,
     elem::{self, meet},
 };
 
-/// What a type parameter stands for.
-#[derive(Clone, Copy, FromPyObject, IntoPyObject)]
-pub enum Pick {
-    Type(DType),
-    Int(i64),
-}
-
-impl From<Pick> for yo_lang::Pick {
-    fn from(pick: Pick) -> Self {
-        match pick {
-            Pick::Type(dtype) => Self::Type(dtype.core()),
-            Pick::Int(n) => Self::Int(n),
-        }
+/// Reads what a type parameter stands for: a type or a whole number.
+fn extract(v: &Bound<'_, PyAny>) -> PyResult<Pick> {
+    match v.extract::<DType>() {
+        Ok(dtype) => Ok(Pick::Type(dtype.0)),
+        Err(_) => v.extract().map(Pick::Int),
     }
 }
 
-impl From<yo_lang::Pick> for Pick {
-    fn from(pick: yo_lang::Pick) -> Self {
-        match pick {
-            yo_lang::Pick::Type(dtype) => Self::Type(dtype.into()),
-            yo_lang::Pick::Int(n) => Self::Int(n),
-        }
+/// Returns a pick as Python has it.
+fn object(py: Python<'_>, pick: Pick) -> PyResult<Bound<'_, PyAny>> {
+    match pick {
+        Pick::Type(dtype) => Bound::new(py, DType(dtype)).map(Bound::into_any),
+        Pick::Int(n) => Ok(n.into_pyobject(py)?.into_any()),
     }
 }
 
@@ -69,11 +61,8 @@ fn read(var: &Bound<'_, PyAny>, name: String) -> PyResult<Generic> {
         flatten(&known, &mut list)?;
     }
 
-    let picks: PyResult<Vec<Pick>> = list.iter().map(|v| v.extract()).collect();
-    let picks: Option<Vec<yo_lang::Pick>> =
-        (picks.ok()).map(|list| list.into_iter().map(Into::into).collect());
-
-    let picks = picks.filter(|picks| {
+    let picks: PyResult<Vec<Pick>> = list.iter().map(extract).collect();
+    let picks = picks.ok().filter(|picks| {
         let numbers = picks.iter().filter(|p| p.is_int()).count();
         is_int |= numbers > 0;
 
@@ -89,7 +78,7 @@ fn read(var: &Bound<'_, PyAny>, name: String) -> PyResult<Generic> {
     // Defaults are new in Python 3.13.
     let empty = py.import("typing")?.getattr_opt("NoDefault")?;
     let default = match (var.getattr_opt("__default__")?, empty) {
-        (Some(v), Some(empty)) if !v.is(&empty) => Some(v.extract::<Pick>()?.into()),
+        (Some(v), Some(empty)) if !v.is(&empty) => Some(extract(&v)?),
         _ => None,
     };
 
@@ -102,14 +91,18 @@ fn read(var: &Bound<'_, PyAny>, name: String) -> PyResult<Generic> {
 }
 
 /// Reads what an argument by name gives to a type parameter.
-pub fn pick(g: &Generic, v: &Bound<'_, PyAny>) -> Result<yo_lang::Pick, String> {
-    let pick = v.extract::<Pick>().ok().map(yo_lang::Pick::from);
+pub fn pick(g: &Generic, v: &Bound<'_, PyAny>) -> Result<Pick, String> {
+    let pick = extract(v).ok().filter(|p| p.is_int() == g.is_int);
 
-    pick.filter(|p| p.is_int() == g.is_int)
-        .ok_or_else(|| g.refuse(v))
+    pick.ok_or_else(|| g.refuse(v))
 }
 
 impl Vars {
+    /// Shows the objects to the garbage collector.
+    pub fn traverse(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.0.iter().try_for_each(|v| visit.call(&v.object))
+    }
+
     /// Returns the position of a type variable, which is added if it is new.
     pub fn add(&mut self, generics: &mut Generics, var: &Bound<'_, PyAny>) -> PyResult<usize> {
         if let Some(k) = self.0.iter().position(|v| v.object.is(var)) {
@@ -130,28 +123,25 @@ impl Vars {
     pub fn specialize<'py>(
         &self,
         func: &Bound<'py, PyAny>,
-        picks: &[yo_lang::Pick],
+        picks: &[Pick],
     ) -> PyResult<Bound<'py, PyAny>> {
         if self.0.is_empty() {
             return Ok(func.clone());
         }
 
         let py = func.py();
-        let pairs = (self.0.iter().zip(picks)).map(|(v, &p)| (&v.object, Pick::from(p)));
+        let pairs = (self.0.iter().zip(picks)).map(|(v, &p)| Ok((&v.object, object(py, p)?)));
+        let pairs: Vec<_> = pairs.collect::<PyResult<_>>()?;
 
         py.import("yothon.flow")?
-            .call_method1("specialize", (func, PyList::new(py, pairs)?))
+            .call_method1("specialize", (func, pairs))
     }
 
     /// Returns the picks by name.
-    pub fn dict<'py>(
-        &self,
-        py: Python<'py>,
-        picks: &[yo_lang::Pick],
-    ) -> PyResult<Bound<'py, PyDict>> {
+    pub fn dict<'py>(&self, py: Python<'py>, picks: &[Pick]) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         for (v, &pick) in self.0.iter().zip(picks) {
-            out.set_item(&v.name, Pick::from(pick))?;
+            out.set_item(&v.name, object(py, pick)?)?;
         }
 
         Ok(out)
@@ -269,6 +259,14 @@ pub fn _helper(
 
 #[pymethods]
 impl Helper {
+    /// A helper that calls itself has itself among its variables.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.func)?;
+        visit.call(&self.signature)?;
+
+        self.vars.traverse(&visit)
+    }
+
     #[pyo3(signature = (*args, **named))]
     fn __call__<'py>(
         &self,

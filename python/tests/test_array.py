@@ -1,5 +1,6 @@
 """Devices and arrays."""
 
+import ctypes
 import gc
 import pickle
 import subprocess
@@ -203,3 +204,98 @@ def test_numpy_is_optional():
         "assert a.tolist() == [[1.5, 2.0], [3.0, 4.0]]\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_errors_as_objects():
+    assert repr(pickle.loads(pickle.dumps(yo.Error("no")))) == "Error('no')"
+    assert yo.Error.__module__ == "yothon"
+
+
+def test_numbers_that_are_none():
+    dev = DEVICES[0]
+
+    class Endless:
+        def __index__(self):
+            return self
+
+    with raises(TypeError, "__index__"):
+        dev.full(3, Endless())
+
+    endless = []
+    endless.append(endless)
+    with raises(ValueError, "lists inside of each other"):
+        dev.array(endless)
+
+
+def test_great_shapes():
+    dev = DEVICES[0]
+
+    x = dev.ones(1).broadcast_to(2**62)
+    assert x.size == 2**62 and x.nbytes == 2**64
+
+    x = dev.empty((2**40, 2**40, 0))
+    assert x.size == x.nbytes == 0
+
+    for k in (2**32, 2**63 - 1, -(2**63)):
+        assert dev.eye(4, 4, k).tolist() == np.zeros((4, 4)).tolist()
+
+
+def test_wrong_indices():
+    x = DEVICES[0].ones((3, 2))
+    with raises(IndexError, "not within"):
+        x[2**70]
+    assert x[[]].shape == (0, 2) and x.take([], axis=1).shape == (3, 0)
+    assert x.reshape(np.int64(6)).shape == (6,)
+
+
+class View(ctypes.Structure):
+    """The start of `Py_buffer`."""
+
+    _fields_ = [
+        ("buf", ctypes.c_void_p),
+        ("obj", ctypes.c_void_p),
+        ("len", ctypes.c_ssize_t),
+        ("itemsize", ctypes.c_ssize_t),
+        ("readonly", ctypes.c_int),
+        ("ndim", ctypes.c_int),
+        ("format", ctypes.c_char_p),
+        ("shape", ctypes.c_void_p),
+        ("strides", ctypes.c_void_p),
+        ("rest", ctypes.c_void_p * 2),
+    ]
+
+
+def test_buffers():
+    dev = yo.device("cpu")
+    get, release = ctypes.pythonapi.PyObject_GetBuffer, ctypes.pythonapi.PyBuffer_Release
+    get.argtypes = [ctypes.py_object, ctypes.c_void_p, ctypes.c_int]
+    release.argtypes = [ctypes.c_void_p]
+    release.restype = None
+
+    simple, strides, rows, columns, either = 0, 0x18, 0x38, 0x58, 0x98
+    x = dev.arange(6).reshape(2, 3).eval()
+
+    for array, fits in (
+        (x, {simple, strides, rows, either}),
+        (x.T, {strides, columns, either}),
+        (x[:, ::2], {strides}),
+        (x[0], {simple, strides, rows, columns, either}),
+    ):
+        for flags in (simple, strides, rows, columns, either):
+            view = View(obj=1)
+
+            try:
+                get(array, ctypes.byref(view), flags)
+            except BufferError:
+                assert flags not in fits and view.obj is None
+                continue
+
+            assert flags in fits
+            assert (view.shape is None) == (view.strides is None) == (flags == simple)
+            release(ctypes.byref(view))
+
+
+def test_memory_without_a_format():
+    x = yo.device("cpu").ones(3, yl.bf16)
+    with raises(BufferError, "bf16"):
+        x.numpy(copy=False)

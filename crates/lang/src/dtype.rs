@@ -150,6 +150,23 @@ impl DType {
         }
     }
 
+    /// Returns the least and the greatest number, which are finite.
+    pub fn range(self) -> (Num, Num) {
+        let most = match self.elem {
+            Scalar::F16 => 65504.0,
+            Scalar::BF16 => self.decode(0x7F7F).real(),
+            Scalar::F32 => f64::from(f32::MAX),
+            Scalar::F64 => f64::MAX,
+
+            _ => {
+                let (least, greatest) = self.limits();
+                return (Num::Int(least), Num::Int(greatest));
+            }
+        };
+
+        (Num::Real(-most), Num::Real(most))
+    }
+
     /// Returns whether this type has all values of another, so that a conversion
     /// loses nothing.
     pub fn holds(self, other: Self) -> bool {

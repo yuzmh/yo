@@ -5,6 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use pyo3::{
+    conversion::FromPyObjectOwned,
     exceptions::{PyIndexError, PyTypeError},
     prelude::*,
     pyclass::CompareOp,
@@ -89,7 +90,7 @@ pub fn list(axes: &Option<Axes>) -> Option<&[i64]> {
 }
 
 /// Reads a shape or an order, given as several numbers or as one tuple or list.
-fn numbers(args: &Bound<'_, PyTuple>) -> PyResult<Vec<i64>> {
+pub fn several<'py, T: FromPyObjectOwned<'py>>(args: &Bound<'py, PyTuple>) -> PyResult<Vec<T>> {
     if args.len() == 1
         && let Ok(list) = args.get_item(0)?.extract()
     {
@@ -97,6 +98,14 @@ fn numbers(args: &Bound<'_, PyTuple>) -> PyResult<Vec<i64>> {
     }
 
     args.extract()
+}
+
+/// Fails for the third argument of `pow`.
+pub fn check_modulo(modulo: Option<Any<'_, '_>>) -> PyResult<()> {
+    match modulo {
+        Some(_) => Err(PyTypeError::new_err("there are no powers with a modulo")),
+        None => Ok(()),
+    }
 }
 
 /// Defines operators in both orders.
@@ -157,13 +166,13 @@ impl Value {
 
     /// Converts the elements. See `yl.cast`.
     fn astype(&self, py: Python<'_>, dtype: DType) -> PyResult<Self> {
-        self.alone(py, |t, v| t.cast(v, dtype.core()))
+        self.alone(py, |t, v| t.cast(v, dtype.0))
     }
 
     /// The same elements in another shape. One extent may be -1.
     #[pyo3(signature = (*shape))]
     fn reshape(&self, py: Python<'_>, shape: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let dims = numbers(shape)?;
+        let dims = several(shape)?;
 
         self.alone(py, |t, v| t.reshape(v, &dims))
     }
@@ -171,7 +180,7 @@ impl Value {
     /// Exchanges the dimensions. Each number names the old axis that goes there.
     #[pyo3(signature = (*axes))]
     fn permute(&self, py: Python<'_>, axes: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let axes = numbers(axes)?;
+        let axes = several(axes)?;
 
         self.alone(py, |t, v| t.permute(v, &axes))
     }
@@ -233,8 +242,10 @@ impl Value {
         &self,
         py: Python<'_>,
         other: Any<'_, '_>,
-        _modulo: Option<Any<'_, '_>>,
+        modulo: Option<Any<'_, '_>>,
     ) -> PyResult<Self> {
+        check_modulo(modulo)?;
+
         self.on(py, other, |t, a, b| t.pow(a, b))
     }
 
@@ -242,8 +253,10 @@ impl Value {
         &self,
         py: Python<'_>,
         other: Any<'_, '_>,
-        _modulo: Option<Any<'_, '_>>,
+        modulo: Option<Any<'_, '_>>,
     ) -> PyResult<Self> {
+        check_modulo(modulo)?;
+
         self.on(py, other, |t, a, b| t.pow(b, a))
     }
 
@@ -279,8 +292,8 @@ impl Value {
         Err(trace::untraceable(
             "a traced value has no truth value while Python runs. In the kernel itself, and \
              in helpers with @yl.func, `if`, `while`, `and`, `or` and `not` work on scalars, \
-             unless they contain `return`, `break` or `continue`. Elsewhere use yl.select, \
-             and &, | and ~",
+             unless they contain `return`, `break`, `continue` or `del`, or a `while` has `:=` in \
+             its condition. Elsewhere use yl.select, and &, | and ~",
         ))
     }
 

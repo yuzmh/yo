@@ -34,7 +34,7 @@ pub fn read(args: &Bound<'_, PyTuple>) -> PyResult<Elem> {
     flatten(args.as_any(), &mut list)?;
 
     let one = |v: &Bound<'_, PyAny>| {
-        v.extract::<DType>().map(DType::core).map_err(|_| {
+        v.extract::<DType>().map(|dtype| dtype.0).map_err(|_| {
             PyTypeError::new_err(format!(
                 "elements are types such as yl.f32, one type variable or one yl.Vec, not {v}"
             ))
@@ -96,7 +96,7 @@ pub fn meet(
         _ => None,
     };
 
-    Ok(elem.meet(generics, picks, name, dtype.map(DType::core), lanes))
+    Ok(elem.meet(generics, picks, name, dtype.map(|dtype| dtype.0), lanes))
 }
 
 /// Returns what an annotation says about a parameter, if it does.

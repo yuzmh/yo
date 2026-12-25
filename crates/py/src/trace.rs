@@ -17,7 +17,7 @@ use yo_lang::{Fault, Operand, Trace};
 use crate::{dev::Error, dtype::number, flow::Undefined, val::Value};
 
 create_exception!(
-    yo,
+    yothon._yo,
     Untraceable,
     PyBaseException,
     "A traced value steers Python. The kernel is traced again with its control flow rewritten."

@@ -11,11 +11,12 @@ use std::{
 };
 
 use pyo3::{
-    exceptions::{PyBufferError, PyIndexError, PyTypeError, PyValueError},
+    exceptions::{PyBufferError, PyIndexError, PyOverflowError, PyTypeError, PyValueError},
     ffi,
     prelude::*,
     types::{
-        PyByteArray, PyBytes, PyEllipsis, PyInt, PyList, PySequence, PySlice, PyString, PyTuple,
+        PyByteArray, PyBytes, PyEllipsis, PyInt, PyList, PyMemoryView, PySequence, PySlice,
+        PyString, PyTuple,
     },
 };
 use yo::{At, Fun, Num, Operand, Tensor, unpack};
@@ -24,7 +25,7 @@ use crate::{
     dev::{Device, Dims, ask, raise, run},
     dtype::{DType, expect, number, object},
     host::{Data, Host, nest},
-    val::{Axes, Value},
+    val::{Axes, Value, several},
 };
 
 /// An array on a device.
@@ -51,7 +52,7 @@ pub struct Array {
     /// Nothing after `free`. An operation in place may replace it.
     tensor: Mutex<Option<Tensor>>,
     pub device: yo::Device,
-    pub dtype: DType,
+    pub dtype: yo::DType,
     shape: Vec<usize>,
 }
 
@@ -69,7 +70,7 @@ impl Array {
     pub fn new(tensor: Tensor) -> Self {
         Self {
             device: tensor.device().clone(),
-            dtype: tensor.dtype().into(),
+            dtype: tensor.dtype(),
             shape: tensor.shape().to_vec(),
             tensor: Mutex::new(Some(tensor)),
         }
@@ -79,21 +80,11 @@ impl Array {
         self.tensor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns the extent of the last axis.
-    pub fn last(&self) -> Option<usize> {
-        self.shape.last().copied()
-    }
-
     /// Returns the tensor, which lives at least as long as the result.
     pub fn tensor(&self) -> PyResult<Tensor> {
         let tensor = self.slot().clone();
 
         tensor.ok_or_else(|| PyValueError::new_err("the array was freed"))
-    }
-
-    /// Returns the memory for a kernel, or `None` if the elements have gaps.
-    pub fn data(&self, py: Python<'_>) -> PyResult<Option<yo::Array>> {
-        Ok(self.ready(py)?.array().ok())
     }
 
     /// Returns the only element.
@@ -121,7 +112,7 @@ impl Array {
         Ok(Host {
             shape: self.shape.clone(),
             dtype: self.dtype,
-            data: Data::Bytes(bytes.into(), self.dtype.elem.bits()),
+            data: Data::Bytes(bytes.into(), self.dtype.bits()),
         })
     }
 
@@ -259,7 +250,11 @@ impl Array {
             return self.positions(key).map(At::List);
         }
 
-        key.extract().map(At::One).map_err(|_| {
+        key.extract().map(At::One).map_err(|e| {
+            if e.is_instance_of::<PyOverflowError>(key.py()) {
+                return PyIndexError::new_err(format!("{key} is not within the axis"));
+            }
+
             PyTypeError::new_err(format!(
                 "an index is an integer, a slice, None, ... or an array of integers, not {}",
                 key.get_type()
@@ -269,13 +264,17 @@ impl Array {
 
     /// Reads an array of integers.
     pub fn positions(&self, key: &Bound<'_, PyAny>) -> PyResult<Tensor> {
-        let array = match key.cast::<Self>() {
+        let mut array = match key.cast::<Self>() {
             Ok(array) => array.get().tensor()?,
             Err(_) => Device(self.device.clone())
                 .array(key.py(), key, None)?
                 .tensor()?,
         };
 
+        // An empty list has no integers that tell its type.
+        if array.is_empty() {
+            array = run(key.py(), || array.cast(yo::DType::I32))?;
+        }
         if array.dtype() == yo::DType::U1 {
             return Err(PyIndexError::new_err(
                 "how many elements a mask leaves depends on it: use yothon.where, or assign to a[mask]",
@@ -288,12 +287,17 @@ impl Array {
         Ok(array)
     }
 
-    /// Returns the view and address for the host to share the memory, if the device is the
-    /// CPU. It may write only if `writes` is set.
-    fn share(&self, py: Python<'_>, writes: bool) -> PyResult<(yo::Array, *mut u8, Vec<isize>)> {
-        let (array, offset, strides) = self.ready(py)?.memory().map_err(raise)?;
+    /// Returns the memory of the tensor, the address of the first element for the host, and
+    /// the strides, if the device is the CPU. The host may write only if `writes` is set.
+    fn share(
+        &self,
+        py: Python<'_>,
+        tensor: &Tensor,
+        writes: bool,
+    ) -> PyResult<(yo::Array, *mut u8, Vec<isize>)> {
+        let (array, offset, strides) = run(py, || tensor.memory())?;
 
-        if self.dtype.elem.bits() < 8 {
+        if self.dtype.bits() < 8 {
             return Err(PyBufferError::new_err(format!(
                 "{} has no elements of whole bytes to share: use numpy()",
                 self.dtype.name()
@@ -314,7 +318,7 @@ impl Array {
             )));
         };
 
-        let first = first.wrapping_add(offset * self.dtype.elem.bits() as usize / 8);
+        let first = first.wrapping_add(offset * self.dtype.bits() as usize / 8);
 
         Ok((array, first, strides))
     }
@@ -339,14 +343,6 @@ fn range(slice: &Bound<'_, PySlice>) -> PyResult<At> {
     }
 
     Ok(At::Range { start, stop, step })
-}
-
-/// Reads a shape or an order, given as several numbers or as one tuple or list.
-fn numbers(args: &Bound<'_, PyTuple>) -> PyResult<Vec<isize>> {
-    match args.get_item(0) {
-        Ok(first) if args.len() == 1 && !first.is_instance_of::<PyInt>() => first.extract(),
-        _ => args.extract(),
-    }
 }
 
 /// What the memory of a shared array needs until Python lets it go.
@@ -374,7 +370,7 @@ impl Array {
     /// The type of the elements.
     #[getter]
     fn dtype(&self) -> DType {
-        self.dtype
+        self.dtype.into()
     }
 
     /// The device that holds the array.
@@ -386,13 +382,14 @@ impl Array {
     /// The number of elements.
     #[getter]
     fn size(&self) -> usize {
-        self.shape.iter().product()
+        yo::count(&self.shape).expect("the tensor exists")
     }
 
     /// The size in bytes. Elements of less than a byte are packed.
     #[getter]
-    fn nbytes(&self) -> usize {
-        (self.size() * self.dtype.elem.bits() as usize).div_ceil(8)
+    fn nbytes(&self) -> u128 {
+        // The elements of a repeated array may be more than memory can have.
+        (self.size() as u128 * u128::from(self.dtype.bits())).div_ceil(8)
     }
 
     /// Computes the elements now, and returns the array.
@@ -415,8 +412,9 @@ impl Array {
         let numpy = py.import("numpy")?;
 
         if !copy {
-            this.share(py, true)?;
-            return numpy.call_method1("asarray", (slf,));
+            this.share(py, &this.tensor()?, true)?;
+            // NumPy would take a copy of an array that has no view.
+            return numpy.call_method1("asarray", (PyMemoryView::from(slf)?,));
         }
 
         let tensor = this.tensor()?;
@@ -450,10 +448,10 @@ impl Array {
         }
 
         let out = Self::numpy(slf, true)?;
-        match dtype {
-            Some(dtype) => out.call_method1("astype", (dtype,)),
-            None => Ok(out),
-        }
+
+        slf.py()
+            .import("numpy")?
+            .call_method1("asarray", (out, dtype))
     }
 
     /// Lets the host see the memory of the CPU. It can write only what `numpy(copy=False)`
@@ -467,19 +465,27 @@ impl Array {
         view: *mut ffi::Py_buffer,
         flags: c_int,
     ) -> PyResult<()> {
-        let py = slf.py();
-        let this = slf.get();
-        let writes = flags & ffi::PyBUF_WRITABLE != 0;
-        let (array, first, strides) = this.share(py, writes)?;
+        // SAFETY: the view is valid. Python wants no object in it after an error.
+        unsafe { (*view).obj = ptr::null_mut() };
 
-        let size = this.dtype.elem.bits() as isize / 8;
-        let dense = this.tensor()?.array().is_ok();
-        let takes_gaps = flags & ffi::PyBUF_STRIDES == ffi::PyBUF_STRIDES
-            && flags & ffi::PyBUF_C_CONTIGUOUS != ffi::PyBUF_C_CONTIGUOUS
-            && flags & ffi::PyBUF_F_CONTIGUOUS != ffi::PyBUF_F_CONTIGUOUS;
-        if !dense && !takes_gaps {
+        let this = slf.get();
+        let tensor = this.tensor()?;
+        let asks = |flag| flags & flag == flag;
+        let writes = asks(ffi::PyBUF_WRITABLE);
+        let (array, first, strides) = this.share(slf.py(), &tensor, writes)?;
+
+        let rows = || tensor.array().is_ok();
+        let columns = || tensor.transpose().is_ok_and(|t| t.array().is_ok());
+        let fits = if asks(ffi::PyBUF_C_CONTIGUOUS) || !asks(ffi::PyBUF_STRIDES) {
+            rows()
+        } else if asks(ffi::PyBUF_F_CONTIGUOUS) {
+            columns()
+        } else {
+            !asks(ffi::PyBUF_ANY_CONTIGUOUS) || rows() || columns()
+        };
+        if !fits {
             return Err(PyBufferError::new_err(
-                "the elements have gaps: take a copy()",
+                "the elements have gaps or another order: take a copy()",
             ));
         }
 
@@ -502,6 +508,7 @@ impl Array {
             }
         };
 
+        let size = this.dtype.bits() as isize / 8;
         let is_exposed = writes || array.is_exposed();
         let mut export = Box::new(Export {
             _array: array,
@@ -516,14 +523,22 @@ impl Array {
             (*view).len = this.size() as isize * size;
             (*view).readonly = c_int::from(!is_exposed);
             (*view).itemsize = size;
-            (*view).format = if flags & ffi::PyBUF_FORMAT == ffi::PyBUF_FORMAT {
+            (*view).format = if asks(ffi::PyBUF_FORMAT) {
                 format.as_ptr().cast_mut()
             } else {
                 ptr::null_mut()
             };
             (*view).ndim = export.shape.len() as c_int;
-            (*view).shape = export.shape.as_mut_ptr();
-            (*view).strides = export.strides.as_mut_ptr();
+            (*view).shape = if asks(ffi::PyBUF_ND) {
+                export.shape.as_mut_ptr()
+            } else {
+                ptr::null_mut()
+            };
+            (*view).strides = if asks(ffi::PyBUF_STRIDES) {
+                export.strides.as_mut_ptr()
+            } else {
+                ptr::null_mut()
+            };
             (*view).suboffsets = ptr::null_mut();
             (*view).internal = Box::into_raw(export).cast::<c_void>();
             (*view).obj = slf.into_any().into_ptr();
@@ -546,7 +561,7 @@ impl Array {
         let bytes = run(py, || tensor.read())?;
 
         // One after another, as a list of all numbers takes much more memory and time.
-        let mut items = unpack(&bytes, self.dtype.elem.bits()).map(|v| self.dtype.number(v));
+        let mut items = unpack(&bytes, self.dtype.bits()).map(|v| self.dtype.decode(v));
 
         nest(py, &self.shape, &mut items)
     }
@@ -604,11 +619,13 @@ impl Array {
 impl Array {
     /// The elements in another type, as a new array. Floats become integers with saturation.
     fn astype(&self, py: Python<'_>, dtype: DType) -> PyResult<Self> {
+        let dtype = dtype.0;
+
         self.make(py, |t| {
-            if t.dtype() == dtype.core() {
+            if t.dtype() == dtype {
                 t.renew()
             } else {
-                t.cast(dtype.core())
+                t.cast(dtype)
             }
         })
     }
@@ -626,7 +643,7 @@ impl Array {
     /// Gives every element the same number.
     fn fill(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let num = expect(value)?;
-        self.dtype.bits(num).map_err(PyValueError::new_err)?;
+        self.dtype.encode(num).map_err(PyValueError::new_err)?;
         let tensor = self.tensor()?;
 
         run(py, || tensor.fill(num))
@@ -652,7 +669,7 @@ impl Array {
     /// memory if the elements follow each other.
     #[pyo3(signature = (*shape))]
     fn reshape(&self, py: Python<'_>, shape: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let dims = numbers(shape)?;
+        let dims = several(shape)?;
 
         self.make(py, |t| t.reshape(&dims))
     }
@@ -668,7 +685,7 @@ impl Array {
         if axes.is_empty() {
             return self.make(py, Tensor::transpose);
         }
-        let order = numbers(axes)?;
+        let order = several(axes)?;
 
         self.make(py, |t| t.permute(&order))
     }
@@ -722,7 +739,7 @@ impl Array {
     ) -> PyResult<()> {
         let value = self.expect(py, value)?;
         if let Operand::Num(n) = value {
-            self.dtype.bits(n).map_err(PyValueError::new_err)?;
+            self.dtype.encode(n).map_err(PyValueError::new_err)?;
         }
 
         if let Some(mask) = self.mask(at)? {

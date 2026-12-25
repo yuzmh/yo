@@ -417,13 +417,7 @@ impl<C> Spec<C> {
     }
 
     /// Returns what the device takes for the arguments, but for the extents of arrays.
-    fn words(
-        &self,
-        key: &Key,
-        args: &[Given],
-        arrays: &[Array],
-        kernel: &Kernel,
-    ) -> Res<Vec<u64>> {
+    fn words(&self, key: &Key, args: &[Given], arrays: &[Array], kernel: &Kernel) -> Res<Vec<u64>> {
         let mut out = Vec::with_capacity(kernel.source().params.len());
         let word = |k, arg| kernel.word(k, &arg).map_err(|e| Fault::Device(e.0));
         let mut arrays = arrays.iter();

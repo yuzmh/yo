@@ -7,6 +7,7 @@ use std::hash::Hasher;
 
 use pyo3::{
     exceptions::PyValueError,
+    gc::{PyTraverseError, PyVisit},
     prelude::*,
     types::{PyDict, PyTuple},
 };
@@ -225,6 +226,10 @@ pub struct Launcher {
 
 #[pymethods]
 impl Launcher {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.kernel)
+    }
+
     #[pyo3(signature = (*args, **named))]
     fn __call__(
         &self,

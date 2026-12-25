@@ -7,6 +7,7 @@ use std::{
 
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
+    gc::{PyTraverseError, PyVisit},
     prelude::*,
     types::{PyDict, PyTuple},
 };
@@ -222,6 +223,27 @@ impl Kernel {
 
 #[pymethods]
 impl Kernel {
+    /// The function mostly has the kernel among its variables.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.func)?;
+        visit.call(self.rewritten.get())?;
+        self.vars.traverse(&visit)?;
+
+        for slot in &self.slots {
+            visit.call(&slot.default)?;
+        }
+
+        for variant in self.spec.variants() {
+            // Two handles are that of the cache and this one. Others, as `Compiled` has, need
+            // the constants even if nothing else does.
+            if Arc::strong_count(&variant) == 2 {
+                variant.constants.iter().try_for_each(|v| visit.call(v))?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Returns the kernel with a grid of one to three axes, ready to be launched.
     fn __getitem__(slf: Py<Self>, grid: &Bound<'_, PyAny>) -> PyResult<Launcher> {
         let grid = slf.get().grid(grid)?;
@@ -295,7 +317,7 @@ impl Kernel {
             used += usize::from(v.is_some());
 
             args.push(match (&param.kind, v) {
-                (Kind::Ptr { .. }, Some(v)) => Given::Type(v.extract::<DType>()?.core()),
+                (Kind::Ptr { .. }, Some(v)) => Given::Type(v.extract::<DType>()?.0),
 
                 (Kind::Const, v) => {
                     let default = || slot.default.as_ref().map(|v| v.bind(py).clone());

@@ -12,13 +12,13 @@ use yo::{Num, pack, unpack};
 
 use crate::{
     array::Array,
-    dtype::{DType, number, object},
+    dtype::{number, object},
 };
 
 /// Numbers that came from Python.
 pub struct Host {
     pub shape: Vec<usize>,
-    pub dtype: DType,
+    pub dtype: yo::DType,
     pub data: Data,
 }
 
@@ -51,7 +51,7 @@ impl Host {
 
         Ok(Self {
             shape,
-            dtype: dtype.into(),
+            dtype,
             data: Data::Numbers(numbers),
         })
     }
@@ -63,12 +63,12 @@ impl Host {
         let kind = format.trim_start_matches(['@', '=', '<']);
 
         let dtype = match (kind, size) {
-            ("?", 1) => Some(DType::U1),
-            ("e", _) => DType::named("f16"),
-            ("f", _) => DType::named("f32"),
-            ("d", _) => DType::named("f64"),
-            ("b" | "h" | "i" | "l" | "q", _) => DType::named(&format!("i{}", 8 * size)),
-            ("B" | "H" | "I" | "L" | "Q", _) => DType::named(&format!("u{}", 8 * size)),
+            ("?", 1) => Some(yo::DType::U1),
+            ("e", _) => yo::DType::named("f16"),
+            ("f", _) => yo::DType::named("f32"),
+            ("d", _) => yo::DType::named("f64"),
+            ("b" | "h" | "i" | "l" | "q", _) => yo::DType::named(&format!("i{}", 8 * size)),
+            ("B" | "H" | "I" | "L" | "Q", _) => yo::DType::named(&format!("u{}", 8 * size)),
             _ => None,
         };
         let dtype = dtype.ok_or_else(|| {
@@ -86,8 +86,8 @@ impl Host {
     }
 
     /// Returns the elements in the layout of a device.
-    pub fn convert(&self, py: Python<'_>, to: DType) -> PyResult<Cow<'_, [u8]>> {
-        let bits = to.elem.bits();
+    pub fn convert(&self, py: Python<'_>, to: yo::DType) -> PyResult<Cow<'_, [u8]>> {
+        let bits = to.bits();
         let from = self.dtype;
 
         let out: Result<Cow<'_, [u8]>, String> = py.detach(|| match &self.data {
@@ -97,13 +97,13 @@ impl Host {
 
             Data::Bytes(bytes, width) => {
                 let items = unpack(bytes, *width).take(self.shape.iter().product());
-                let items: Result<Vec<u64>, _> = items.map(|v| to.bits(from.number(v))).collect();
+                let items: Result<Vec<u64>, _> = items.map(|v| to.encode(from.decode(v))).collect();
 
                 Ok(pack(items?.into_iter(), bits).into())
             }
 
             Data::Numbers(numbers) => {
-                let items: Result<Vec<u64>, _> = numbers.iter().map(|&n| to.bits(n)).collect();
+                let items: Result<Vec<u64>, _> = numbers.iter().map(|&n| to.encode(n)).collect();
 
                 Ok(pack(items?.into_iter(), bits).into())
             }
@@ -112,6 +112,9 @@ impl Host {
         out.map_err(PyValueError::new_err)
     }
 }
+
+/// The most lists inside of each other. A list that contains itself has no end.
+const DEPTH: usize = 64;
 
 /// Adds the numbers of nested lists to `out`, and their extents to `shape`.
 fn flatten(
@@ -139,6 +142,12 @@ fn flatten(
             data.get_type()
         )));
     };
+
+    if depth == DEPTH {
+        return Err(PyValueError::new_err(format!(
+            "there are more than {DEPTH} lists inside of each other"
+        )));
+    }
 
     let len = list.len()?;
     match shape.get(depth) {

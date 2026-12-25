@@ -1,7 +1,10 @@
 """Launches: arguments, variants, contracts and tuning."""
 
+import gc
 import threading
 import time
+import weakref
+from typing import TypeVar
 
 import numpy as np
 from util import DEVICES, raises
@@ -401,3 +404,76 @@ def test_a_kernel_without_source():
 
     with raises(TypeError, "<string>:3", "no truth value"):
         names["f"][1](DEVICES[0].zeros(1, yl.i32))
+
+
+def test_kernels_are_collected():
+    class Thing:
+        pass
+
+    def itself():
+        @yl.kernel
+        def fill(y: yl.ptr(yl.i32)):
+            y[yl.group_id()] = 1 if fill else 2
+
+        return fill, fill
+
+    def constant():
+        @yl.kernel
+        def fill(y: yl.ptr(yl.i32), c: yl.const):
+            y[yl.group_id()] = 1
+
+        thing = Thing()
+        thing.kernel = fill
+        fill[1](DEVICES[0].zeros(1, yl.i32), c=thing)
+
+        return fill, thing
+
+    def helper():
+        thing = Thing()
+
+        @yl.func
+        def twice(x: T, n):
+            assert thing
+            return twice(x + x, n - 1) if n else x
+
+        return twice, thing
+
+    T = TypeVar("T")
+
+    for make in (itself, constant, helper):
+        gone = weakref.ref(make()[1])
+        gc.collect()
+        assert gone() is None, make.__name__
+
+
+def test_constants_live_as_long_as_a_variant():
+    class Thing:
+        pass
+
+    def compiled():
+        @yl.kernel
+        def fill(y: yl.ptr(yl.i32), c: yl.const):
+            y[yl.group_id()] = 1
+
+        c = Thing()
+        c.list = [Thing(), fill]
+        c.list.append(c)
+
+        return fill.compile(DEVICES[0], c=c)
+
+    variant = compiled()
+    gc.collect()
+    assert len(variant.constants["c"].list) == 3
+
+
+def test_powers_have_no_modulo():
+    x = DEVICES[0].ones(2, yl.i32)
+    with raises(TypeError, "modulo"):
+        pow(x, 2, 3)
+
+    @yl.kernel
+    def power(y: yl.ptr(yl.i32)):
+        y[0] = pow(yl.group_id(), 2, 3)
+
+    with raises(TypeError, "modulo"):
+        power[1](x)

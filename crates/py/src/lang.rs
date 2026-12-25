@@ -8,8 +8,8 @@ use crate::{
     elem::{known, read},
     flow::Loop,
     mem::Pointer,
-    trace::{self, Res, operand, operands, raise},
-    val::{Axes, Value, list},
+    trace::{self, Res, operand, operands},
+    val::{Axes, Value, list, several},
 };
 
 pub type Any<'a, 'py> = &'a Bound<'py, PyAny>;
@@ -250,7 +250,7 @@ pub fn atomic_cas(
 #[pyo3(signature = (*shape, lanes=None))]
 pub fn iota(py: Python<'_>, shape: &Bound<'_, PyTuple>, lanes: Option<u32>) -> PyResult<Value> {
     trace::with(py, |t| {
-        let dims = dims(shape)?;
+        let dims = several(shape)?;
 
         Ok(Value(match lanes {
             Some(n) if dims.is_empty() => t.iota_lanes(n)?,
@@ -260,14 +260,6 @@ pub fn iota(py: Python<'_>, shape: &Bound<'_, PyTuple>, lanes: Option<u32>) -> P
     })
 }
 
-/// Reads extents that stand alone or in one tuple.
-fn dims(args: &Bound<'_, PyTuple>) -> PyResult<Vec<u32>> {
-    match args.get_item(0) {
-        Ok(first) if args.len() == 1 => first.extract().or_else(|_| args.extract()),
-        _ => args.extract(),
-    }
-}
-
 /// Repeats a value so that it has a shape, under the rules of NumPy.
 #[pyfunction]
 #[pyo3(signature = (x, *shape))]
@@ -275,7 +267,7 @@ pub fn broadcast_to(py: Python<'_>, x: Any<'_, '_>, shape: &Bound<'_, PyTuple>) 
     trace::with(py, |t| {
         let x = operand(t, x)?;
 
-        Ok(Value(t.broadcast_to(x, &dims(shape)?)?))
+        Ok(Value(t.broadcast_to(x, &several::<u32>(shape)?)?))
     })
 }
 
@@ -328,13 +320,13 @@ pub fn scan(py: Python<'_>, x: Any<'_, '_>, op: &str, axis: i64) -> PyResult<Val
 /// of the type; NaN becomes 0. As u1, everything but 0 is 1.
 #[pyfunction]
 pub fn cast(py: Python<'_>, x: Any<'_, '_>, dtype: DType) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| t.cast(x, dtype.core())).map(Value)
+    apply(py, [x], |t, [x]| t.cast(x, dtype.0)).map(Value)
 }
 
 /// Takes the bits of a value as another type of the same width.
 #[pyfunction]
 pub fn bitcast(py: Python<'_>, x: Any<'_, '_>, dtype: DType) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| t.bitcast(x, dtype.core())).map(Value)
+    apply(py, [x], |t, [x]| t.bitcast(x, dtype.0)).map(Value)
 }
 
 /// States that a condition holds, for all elements if it is a tile.
@@ -354,22 +346,20 @@ pub fn assume(py: Python<'_>, cond: Any<'_, '_>) -> PyResult<()> {
 #[pyo3(name = "loop", signature = (start, stop=None, step=1, *, parallel=false))]
 pub fn loop_(
     py: Python<'_>,
-    start: Py<PyAny>,
-    stop: Option<Py<PyAny>>,
+    start: Any<'_, '_>,
+    stop: Option<Any<'_, '_>>,
     step: i64,
     parallel: bool,
 ) -> PyResult<Loop> {
-    check_step(step).map_err(raise)?;
+    trace::with(py, |t| {
+        check_step(step)?;
 
-    let (start, stop) = match stop {
-        Some(stop) => (start, stop),
-        None => (0i64.into_pyobject(py)?.into_any().unbind(), start),
-    };
+        let first = operand(t, start)?;
+        let l = match stop {
+            Some(stop) => yo_lang::Loop::new(first, operand(t, stop)?),
+            None => yo_lang::Loop::new(0, first),
+        };
 
-    Ok(Loop {
-        start,
-        stop,
-        step,
-        parallel,
+        Ok(Loop(l.step(step).parallel(parallel)))
     })
 }

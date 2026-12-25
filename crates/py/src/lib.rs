@@ -62,7 +62,7 @@ mod _yo {
             sub_reduce, sub_scan, thread_id, thread_range, vec,
         },
         launch::Launcher,
-        math::{_concatenate, _pick, _split, _stack},
+        math::{_pick, choose, concatenate, split, stack},
         mem::Pointer,
         param::{Contract, ptr, scalar},
         trace::Untraceable,

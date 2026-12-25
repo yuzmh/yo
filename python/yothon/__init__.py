@@ -9,8 +9,19 @@ documentation for how that becomes kernels.
 """
 
 from yothon import lang
-from yothon._yo import Array, Device, Error, Tuned, device, tune
-from yothon.func import concatenate, max, min, split, stack, where
+from yothon._yo import (
+    Array,
+    Device,
+    Error,
+    Tuned,
+    concatenate,
+    device,
+    split,
+    stack,
+    tune,
+    where,
+)
+from yothon.func import max, min
 
 __all__ = [
     "Array",

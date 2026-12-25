@@ -17,7 +17,7 @@ use crate::{
 };
 
 create_exception!(
-    yo,
+    yothon,
     Error,
     PyRuntimeError,
     "A device cannot do something, or a launch breaks a rule of its kernel."
@@ -80,10 +80,10 @@ pub fn device(py: Python<'_>, name: &str, level: &str) -> PyResult<Device> {
 pub struct Device(pub yo::Device);
 
 impl Device {
-    fn filled(&self, py: Python<'_>, dtype: DType, shape: Dims, value: Num) -> PyResult<Array> {
-        dtype.bits(value).map_err(PyValueError::new_err)?;
+    fn filled(&self, py: Python<'_>, dtype: yo::DType, shape: Dims, value: Num) -> PyResult<Array> {
+        dtype.encode(value).map_err(PyValueError::new_err)?;
         check(&shape.0)?;
-        let out = run(py, || Tensor::full(&self.0, &shape.0, value, dtype.core()))?;
+        let out = run(py, || Tensor::full(&self.0, &shape.0, value, dtype))?;
 
         Ok(Array::new(out))
     }
@@ -113,7 +113,7 @@ fn floats(
     f: impl FnOnce() -> yo::Result<Tensor> + Send,
 ) -> PyResult<Array> {
     let out = py.detach(f).map_err(|e| {
-        if dtype.is_float() {
+        if dtype.0.is_float() {
             PyValueError::new_err(e.0)
         } else {
             PyTypeError::new_err(e.0)
@@ -166,11 +166,11 @@ impl Device {
         dtype: Option<DType>,
     ) -> PyResult<Array> {
         let host = Host::read(data)?;
-        let dtype = dtype.unwrap_or(host.dtype);
+        let dtype = dtype.map_or(host.dtype, |dtype| dtype.0);
         let bytes = host.convert(py, dtype)?;
 
         run(py, || {
-            Tensor::from_bytes(&self.0, &bytes, &host.shape, dtype.core())
+            Tensor::from_bytes(&self.0, &bytes, &host.shape, dtype)
         })
         .map(Array::new)
     }
@@ -180,19 +180,19 @@ impl Device {
     fn empty(&self, py: Python<'_>, shape: Dims, dtype: DType) -> PyResult<Array> {
         check(&shape.0)?;
 
-        run(py, || Tensor::empty(&self.0, &shape.0, dtype.core())).map(Array::new)
+        run(py, || Tensor::empty(&self.0, &shape.0, dtype.0)).map(Array::new)
     }
 
     /// A new array of zeros.
     #[pyo3(signature = (shape, dtype=DType::F32))]
     fn zeros(&self, py: Python<'_>, shape: Dims, dtype: DType) -> PyResult<Array> {
-        self.filled(py, dtype, shape, Num::Int(0))
+        self.filled(py, dtype.0, shape, Num::Int(0))
     }
 
     /// A new array of ones.
     #[pyo3(signature = (shape, dtype=DType::F32))]
     fn ones(&self, py: Python<'_>, shape: Dims, dtype: DType) -> PyResult<Array> {
-        self.filled(py, dtype, shape, Num::Int(1))
+        self.filled(py, dtype.0, shape, Num::Int(1))
     }
 
     /// A new array with the same number everywhere.
@@ -208,7 +208,7 @@ impl Device {
 
         self.filled(
             py,
-            dtype.unwrap_or(DType::from(value.dtype())),
+            dtype.map_or(value.dtype(), |dtype| dtype.0),
             shape,
             value,
         )
@@ -235,7 +235,7 @@ impl Device {
         ask(py, || {
             let out = Tensor::range(&self.0, first, last, step)?;
             match dtype {
-                Some(dtype) => out.cast(dtype.core()),
+                Some(dtype) => out.cast(dtype.0),
                 None => Ok(out),
             }
         })
@@ -253,7 +253,7 @@ impl Device {
         dtype: DType,
     ) -> PyResult<Array> {
         ask(py, || {
-            Tensor::linspace(&self.0, start, stop, count)?.cast(dtype.core())
+            Tensor::linspace(&self.0, start, stop, count)?.cast(dtype.0)
         })
         .map(Array::new)
     }
@@ -270,7 +270,7 @@ impl Device {
     ) -> PyResult<Array> {
         let columns = columns.unwrap_or(rows);
 
-        ask(py, || Tensor::eye(&self.0, rows, columns, k, dtype.core())).map(Array::new)
+        ask(py, || Tensor::eye(&self.0, rows, columns, k, dtype.0)).map(Array::new)
     }
 
     /// Random floats from `low` to `high`. One seed gives the same numbers on every device,
@@ -286,7 +286,7 @@ impl Device {
         dtype: DType,
     ) -> PyResult<Array> {
         floats(py, dtype, || {
-            Tensor::uniform(&self.0, &shape.0, [low, high], seed, dtype.core())
+            Tensor::uniform(&self.0, &shape.0, [low, high], seed, dtype.0)
         })
     }
 
@@ -302,7 +302,7 @@ impl Device {
         dtype: DType,
     ) -> PyResult<Array> {
         floats(py, dtype, || {
-            Tensor::normal(&self.0, &shape.0, [mean, std], seed, dtype.core())
+            Tensor::normal(&self.0, &shape.0, [mean, std], seed, dtype.0)
         })
     }
 
@@ -318,7 +318,7 @@ impl Device {
         dtype: DType,
     ) -> PyResult<Array> {
         ask(py, || {
-            Tensor::ints(&self.0, &shape.0, [low, high], seed, dtype.core())
+            Tensor::ints(&self.0, &shape.0, [low, high], seed, dtype.0)
         })
         .map(Array::new)
     }

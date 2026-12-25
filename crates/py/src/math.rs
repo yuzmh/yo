@@ -10,7 +10,7 @@ use yo::{Fun, Operand, Tensor};
 use crate::{
     array::{Array, Other, Out},
     dev::ask,
-    val::Axes,
+    val::{Axes, check_modulo},
 };
 
 /// Defines methods that apply a function to each element.
@@ -162,18 +162,14 @@ impl Array {
 
     /// The position of the first least element along an axis, or in row-major order.
     #[pyo3(signature = (axis=None, keepdims=false))]
-    fn argmin(&self, py: Python<'_>, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
-        let axis = axis.map(|k| Axes::One(k as i64));
-
-        self.fold(py, axis, keepdims, Tensor::argmin)
+    fn argmin(&self, py: Python<'_>, axis: Option<i64>, keepdims: bool) -> PyResult<Self> {
+        self.fold(py, axis.map(Axes::One), keepdims, Tensor::argmin)
     }
 
     /// The position of the first greatest element along an axis, or in row-major order.
     #[pyo3(signature = (axis=None, keepdims=false))]
-    fn argmax(&self, py: Python<'_>, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
-        let axis = axis.map(|k| Axes::One(k as i64));
-
-        self.fold(py, axis, keepdims, Tensor::argmax)
+    fn argmax(&self, py: Python<'_>, axis: Option<i64>, keepdims: bool) -> PyResult<Self> {
+        self.fold(py, axis.map(Axes::One), keepdims, Tensor::argmax)
     }
 
     /// The running sums along an axis, or over all elements in row-major order.
@@ -213,11 +209,15 @@ impl Array {
         self.make(py, |t| t.take(&at, axis))
     }
 
-    fn __pow__(&self, py: Python<'_>, other: Other<'_>, _modulo: Option<Py<PyAny>>) -> Out {
+    fn __pow__(&self, py: Python<'_>, other: Other<'_>, modulo: Option<&Bound<'_, PyAny>>) -> Out {
+        check_modulo(modulo)?;
+
         self.with(py, Fun::Pow, other, false)
     }
 
-    fn __rpow__(&self, py: Python<'_>, other: Other<'_>, _modulo: Option<Py<PyAny>>) -> Out {
+    fn __rpow__(&self, py: Python<'_>, other: Other<'_>, modulo: Option<&Bound<'_, PyAny>>) -> Out {
+        check_modulo(modulo)?;
+
         self.with(py, Fun::Pow, other, true)
     }
 
@@ -268,13 +268,16 @@ impl Array {
     }
 }
 
-/// Puts arrays one after another along an axis.
+/// The elements of `a` where the condition is true or not zero, else those of `b`.
 #[pyfunction]
-#[pyo3(signature = (arrays, axis=0))]
-pub fn _concatenate(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) -> PyResult<Array> {
-    let list = tensors(&arrays)?;
-
-    ask(py, || Tensor::concat(&list, axis)).map(Array::new)
+#[pyo3(name = "where")]
+pub fn choose(
+    py: Python<'_>,
+    condition: &Array,
+    a: Bound<'_, PyAny>,
+    b: Bound<'_, PyAny>,
+) -> PyResult<Array> {
+    condition.choose(py, a, b)
 }
 
 /// The lesser or the greater of the elements of two arrays, or of an array and a number.
@@ -286,31 +289,44 @@ pub fn _pick(py: Python<'_>, x: &Array, y: Bound<'_, PyAny>, least: bool) -> PyR
     x.make(py, |x| Tensor::call(fun, x, y))
 }
 
+/// Puts arrays one after another along an axis.
+#[pyfunction]
+#[pyo3(signature = (arrays, axis=0))]
+pub fn concatenate(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) -> PyResult<Array> {
+    let list = tensors(&arrays)?;
+
+    ask(py, || Tensor::concat(&list, axis)).map(Array::new)
+}
+
 /// Puts arrays of one shape together along a new axis.
 #[pyfunction]
 #[pyo3(signature = (arrays, axis=0))]
-pub fn _stack(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) -> PyResult<Array> {
+pub fn stack(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) -> PyResult<Array> {
     let list = tensors(&arrays)?;
 
     ask(py, || Tensor::stack(&list, axis)).map(Array::new)
 }
 
-/// How `split` cuts an array.
-#[derive(FromPyObject)]
-pub enum Parts {
-    Equal(isize),
-    Before(Vec<isize>),
-}
-
-/// Cuts an array along an axis into equal parts, or before the given positions.
+/// Cuts an array along an axis, into equal parts or before the given positions. The parts
+/// share the memory of the array.
 #[pyfunction]
 #[pyo3(signature = (array, parts, axis=0))]
-pub fn _split(py: Python<'_>, array: &Array, parts: Parts, axis: isize) -> PyResult<Vec<Array>> {
+pub fn split(
+    py: Python<'_>,
+    array: &Array,
+    parts: &Bound<'_, PyAny>,
+    axis: isize,
+) -> PyResult<Vec<Array>> {
     let tensor = array.ready(py)?;
-    let list = ask(py, || match parts {
-        Parts::Equal(count) => tensor.split(count, axis),
-        Parts::Before(ends) => tensor.split_at(&ends, axis),
-    })?;
+
+    let list = if let Ok(count) = parts.extract() {
+        ask(py, || tensor.split(count, axis))?
+    } else {
+        let ends: PyResult<Vec<isize>> = parts.try_iter()?.map(|k| k?.extract()).collect();
+        let ends = ends?;
+
+        ask(py, || tensor.split_at(&ends, axis))?
+    };
 
     Ok(list.into_iter().map(Array::new).collect())
 }

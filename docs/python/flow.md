@@ -159,9 +159,9 @@ if it is needed, which the `while` above relies on.
 
 ## Limits
 
-`return`, `break` and `continue` cannot stand in an `if`, `while` or `yl.loop` that runs with
-the kernel. Yo leaves such a statement to Python, which raises `TypeError`, since a value of
-the kernel has no truth value there. Write the result into a variable instead, as in `clamp`
+`return`, `break`, `continue` and `del` cannot stand in an `if`, `while` or `yl.loop` that runs
+with the kernel, nor `:=` in the condition of a `while`. Yo leaves such a statement to Python,
+which raises `TypeError`, since a value of the kernel has no truth value there. Write the result into a variable instead, as in `clamp`
 above, and put the reason to stop into the condition of a `while`.
 
 Only variables keep their values after a loop or condition. A list to which the body appends

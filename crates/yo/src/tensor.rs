@@ -142,11 +142,12 @@ impl Expr {
 /// Returns the strides of elements that follow each other in row-major order.
 pub(crate) fn dense(shape: &[usize]) -> Vec<isize> {
     let mut out = vec![0; shape.len()];
-    let mut n = 1;
+    let mut n = 1isize;
 
     for (stride, &d) in out.iter_mut().zip(shape).rev() {
         *stride = n;
-        n *= d as isize;
+        // Without elements, some extents may have a product that is too large.
+        n = n.saturating_mul(d as isize);
     }
 
     out
@@ -180,16 +181,14 @@ impl Place {
     /// Returns the elements as an array that a kernel can take, if they follow each
     /// other.
     pub(crate) fn array(&self, shape: &[usize]) -> Option<Array> {
-        let len = shape.iter().product();
-
-        if len == 0 {
+        if shape.contains(&0) {
             return self.array.slice(0, 0).ok();
         }
         if !self.is_dense(shape) {
             return None;
         }
 
-        self.array.slice(self.offset, len).ok()
+        self.array.slice(self.offset, shape.iter().product()).ok()
     }
 
     /// Returns the first and the last position.

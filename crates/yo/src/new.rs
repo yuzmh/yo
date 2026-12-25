@@ -126,6 +126,9 @@ impl Tensor {
         shift: isize,
         dtype: DType,
     ) -> Result<Self> {
+        // Beyond the corners there are no ones. An i32 holds all others.
+        let most = |n: usize| isize::try_from(n).unwrap_or(isize::MAX);
+        let shift = shift.clamp(-most(rows), most(columns));
         let expr = Expr::Line(shift, vec![1, -1]);
         let line = Self::lazy(device, DType::I32, vec![rows, columns], expr)?;
 

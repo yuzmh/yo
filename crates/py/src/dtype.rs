@@ -1,14 +1,11 @@
 //! Element types and numbers as Python has them.
 
-use std::ops::Deref;
-
 use pyo3::{
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
     types::{PyBool, PyFloat, PyInt, PyType},
 };
 use yo::Num;
-use yo_yl::Scalar;
 
 use crate::{array::Array, lang::apply, val::Value};
 
@@ -17,7 +14,7 @@ use crate::{array::Array, lang::apply, val::Value};
 /// Calling it converts a value: `yl.f32(x)`.
 #[pyclass(frozen, eq, hash, module = "yothon.lang", from_py_object)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct DType(yo::DType);
+pub struct DType(pub yo::DType);
 
 impl From<yo::DType> for DType {
     fn from(t: yo::DType) -> Self {
@@ -25,50 +22,9 @@ impl From<yo::DType> for DType {
     }
 }
 
-impl Deref for DType {
-    type Target = yo::DType;
-
-    fn deref(&self) -> &yo::DType {
-        &self.0
-    }
-}
-
 impl DType {
-    pub const U1: Self = Self(yo::DType::U1);
     pub const I32: Self = Self(yo::DType::I32);
     pub const F32: Self = Self(yo::DType::F32);
-
-    /// Returns the type as the crate `yo` has it.
-    pub fn core(self) -> yo::DType {
-        self.0
-    }
-
-    /// Returns the type with a name.
-    pub fn named(name: &str) -> Option<Self> {
-        yo::DType::named(name).map(Self)
-    }
-
-    /// Returns the bits of a number, or why the type has no such number. A float
-    /// takes the nearest value.
-    pub fn bits(self, num: Num) -> Result<u64, String> {
-        self.0.encode(num)
-    }
-
-    /// Returns the greatest number, which is finite.
-    fn most(self) -> Num {
-        match self.elem {
-            Scalar::F16 => Num::Real(65504.0),
-            Scalar::BF16 => self.number(0x7F7F),
-            Scalar::F32 => Num::Real(f64::from(f32::MAX)),
-            Scalar::F64 => Num::Real(f64::MAX),
-            _ => Num::Int(self.limits().1),
-        }
-    }
-
-    /// Returns the number with the given bits.
-    pub fn number(self, bits: u64) -> Num {
-        self.0.decode(bits)
-    }
 }
 
 #[pymethods]
@@ -76,7 +32,7 @@ impl DType {
     /// Returns the type with a name.
     #[new]
     fn py_new(name: &str) -> PyResult<Self> {
-        Self::named(name).ok_or_else(|| {
+        yo::DType::named(name).map(Self).ok_or_else(|| {
             let names = yo::DType::ALL.map(|(name, _)| name).join(", ");
             PyValueError::new_err(format!("no type `{name}`: there are {names}"))
         })
@@ -88,42 +44,37 @@ impl DType {
     }
 
     /// The name.
-    #[getter(name)]
-    fn py_name(&self) -> &'static str {
-        self.name()
+    #[getter]
+    fn name(&self) -> &'static str {
+        self.0.name()
     }
 
     /// The width. Elements of less than 8 bits are packed in memory.
-    #[getter(bits)]
-    fn width(&self) -> u32 {
-        self.elem.bits()
+    #[getter]
+    fn bits(&self) -> u32 {
+        self.0.bits()
     }
 
     /// Whether numbers may be negative.
-    #[getter(signed)]
-    fn is_signed(&self) -> bool {
-        self.signed
+    #[getter]
+    fn signed(&self) -> bool {
+        self.0.signed
     }
 
     /// The least integer, or the least finite number.
     #[getter]
     fn min<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let least = match self.most() {
-            Num::Real(v) => Num::Real(-v),
-            _ => Num::Int(self.limits().0),
-        };
-
-        object(py, least)
+        object(py, self.0.range().0)
     }
 
     /// The greatest integer, or the greatest finite number.
     #[getter]
     fn max<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        object(py, self.most())
+        object(py, self.0.range().1)
     }
 
     fn __repr__(&self) -> String {
-        format!("yl.{}", self.name())
+        format!("yl.{}", self.0)
     }
 
     /// Lets `pickle` and `copy` find the type again.
@@ -143,26 +94,23 @@ pub fn number(obj: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
         return Ok(Some(Num::Bool(v.is_true())));
     }
 
-    if obj.is_instance_of::<PyInt>() {
+    if let Ok(v) = obj.cast::<PyFloat>() {
+        return Ok(Some(Num::Real(v.value())));
+    }
+
+    // NumPy and others have integers and floats of their own.
+    if obj.is_instance_of::<PyInt>() || obj.hasattr("__index__")? {
         if let Ok(v) = obj.extract::<i64>() {
             return Ok(Some(Num::Int(i128::from(v))));
         }
 
         return match obj.extract::<u64>() {
             Ok(v) => Ok(Some(Num::Int(i128::from(v)))),
-            Err(_) => Err(PyOverflowError::new_err(format!(
-                "{obj} has more than 64 bits"
-            ))),
+            Err(e) if e.is_instance_of::<PyOverflowError>(obj.py()) => Err(
+                PyOverflowError::new_err(format!("{obj} has more than 64 bits")),
+            ),
+            Err(e) => Err(e),
         };
-    }
-
-    if let Ok(v) = obj.cast::<PyFloat>() {
-        return Ok(Some(Num::Real(v.value())));
-    }
-
-    // Scalars of NumPy and the like.
-    if obj.hasattr("__index__")? {
-        return number(&obj.call_method0("__index__")?);
     }
     if obj.hasattr("__float__")? {
         return Ok(Some(Num::Real(obj.extract()?)));

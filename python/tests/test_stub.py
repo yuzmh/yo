@@ -92,7 +92,7 @@ def test_classes_have_the_members_of_the_stub():
 
 def test_the_language_gives_all_functions():
     native = {n for n in names(TREE.body) if not n.startswith("_")}
-    host = {"Error", "Untraceable", "Undefined", "Device", "Array", "device", "Tuned", "tune"}
+    host = set(yo.__all__) - {"lang", "min", "max"} | {"Untraceable", "Undefined"}
 
     assert set(yl.__all__) == (native - host) | {"func"}
 
