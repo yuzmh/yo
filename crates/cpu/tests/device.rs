@@ -23,6 +23,20 @@ fn add() -> Func {
     b.finish()
 }
 
+/// Compiles a kernel that writes a constant, and checks what it does.
+fn write_constant(cpu: &Cpu, c: i32) {
+    let mut b = Builder::new("constant");
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::Write));
+    let i = b.group_id(0);
+    let v = b.int(Ty::I32, c.into());
+    b.store(y, i, v);
+
+    let code = cpu.compile(&b.finish()).unwrap();
+    let mem = cpu.alloc(4).unwrap();
+    cpu.launch(&*code, [1, 1, 1], &[mem.addr]).unwrap();
+    assert_eq!(words(cpu, mem), [c]);
+}
+
 fn words(cpu: &Cpu, mem: Mem) -> Vec<i32> {
     let mut out = vec![0; mem.bytes];
     cpu.read(mem, 0, &mut out).unwrap();
@@ -321,21 +335,33 @@ fn kernels_do_not_share_files() {
         for _ in 0..4 {
             s.spawn(|| {
                 for c in 0..5 {
-                    let mut b = Builder::new("constant");
-                    let y = b.param(Param::ptr("y", Scalar::I32, Access::Write));
-                    let i = b.group_id(0);
-                    let v = b.int(Ty::I32, c);
-                    b.store(y, i, v);
-                    let code = cpu.compile(&b.finish()).unwrap();
-                    let mem = cpu.alloc(4).unwrap();
-                    cpu.launch(&*code, [1, 1, 1], &[mem.addr]).unwrap();
-                    assert_eq!(words(&cpu, mem), [c as i32]);
+                    write_constant(&cpu, c);
                 }
             });
         }
     });
 
     assert_eq!(dir.files().len(), 5);
+}
+
+/// A file may end up under the name of another kernel, if processes write at once or a
+/// person moves it.
+#[test]
+fn code_of_another_kernel_is_not_used() {
+    let dir = Folder::new("moved");
+    let open = || Cpu::with_cache(Some(dir.0.clone()), Level::Balanced).unwrap();
+
+    write_constant(&open(), 1);
+    let first = dir.files().remove(0);
+    let code = fs::read(&first).unwrap();
+
+    write_constant(&open(), 2);
+    for path in dir.files() {
+        fs::write(path, &code).unwrap();
+    }
+
+    write_constant(&open(), 1);
+    write_constant(&open(), 2);
 }
 
 #[test]
