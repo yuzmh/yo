@@ -1,8 +1,14 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/yuzmh/yo/main/docs/assets/logo.svg" alt="The logo of Yo" width="112">
+
 # Yo
 
 [![CI](https://github.com/yuzmh/yo/actions/workflows/ci.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/ci.yml)
 [![Docs](https://github.com/yuzmh/yo/actions/workflows/docs.yml/badge.svg)](https://yuzmh.github.io/yo/)
 [![Wheels](https://github.com/yuzmh/yo/actions/workflows/wheels.yml/badge.svg)](https://github.com/yuzmh/yo/actions/workflows/wheels.yml)
+
+</div>
 
 Yo compiles kernels written in Python to vectorized, multithreaded machine code for the
 CPU. It also has arrays with the operators of NumPy, whose expressions become kernels. LLVM
