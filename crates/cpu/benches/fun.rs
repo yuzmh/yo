@@ -24,7 +24,7 @@ const N: usize = 1 << 13;
 /// The elements of a tile.
 const TILE: usize = 256;
 
-/// A function of `yo_yl::math`.
+/// An operation, or a function of `yo_yl::math`.
 type Yo = fn(&mut Builder, Val, Flags) -> Val;
 
 /// The same function of the library, in both precisions.
@@ -99,13 +99,58 @@ unsafe fn slices<'a, T>(mem: &[Mem; 3]) -> (&'a [T], &'a [T], &'a mut [T]) {
 }
 
 fn functions(cpu: &Cpu, mem: &[Mem; 3]) {
-    let list: [(&str, Yo, Single, Double); 5] = [
+    let list: [(&str, Yo, Single, Double); 12] = [
+        (
+            "exp",
+            |b, v, f| b.elem(Op::Exp, &[v], f),
+            f32::exp,
+            f64::exp,
+        ),
+        (
+            "exp2",
+            |b, v, f| b.elem(Op::Exp2, &[v], f),
+            f32::exp2,
+            f64::exp2,
+        ),
+        ("log", |b, v, f| b.elem(Op::Log, &[v], f), f32::ln, f64::ln),
+        (
+            "log2",
+            |b, v, f| b.elem(Op::Log2, &[v], f),
+            f32::log2,
+            f64::log2,
+        ),
+        (
+            "sin",
+            |b, v, f| b.elem(Op::Sin, &[v], f),
+            f32::sin,
+            f64::sin,
+        ),
+        (
+            "cos",
+            |b, v, f| b.elem(Op::Cos, &[v], f),
+            f32::cos,
+            f64::cos,
+        ),
+        (
+            "tanh",
+            |b, v, f| b.elem(Op::Tanh, &[v], f),
+            f32::tanh,
+            f64::tanh,
+        ),
         ("atan", math::atan, f32::atan, f64::atan),
         ("expm1", math::expm1, f32::exp_m1, f64::exp_m1),
         ("log1p", math::log1p, f32::ln_1p, f64::ln_1p),
         ("erf", math::erf, |x| erff(x), |x| erf(x)),
         ("cbrt", math::cbrt, f32::cbrt, f64::cbrt),
     ];
+
+    // Numbers of double precision up to 8, in no order.
+    let vals = (0..N).map(|k| (k * 37 % N) as f64 / N as f64 * 8.0 + 0.1);
+    let bytes: Vec<u8> = vals.flat_map(f64::to_ne_bytes).collect();
+    let wide = [0; 3].map(|_| cpu.alloc(bytes.len()).unwrap());
+    wide[..2]
+        .iter()
+        .for_each(|m| cpu.write(*m, 0, &bytes).unwrap());
 
     for (name, yo, single, double) in list {
         // SAFETY: only this thread uses the memory, for one kernel or loop at a time.
@@ -114,12 +159,27 @@ fn functions(cpu: &Cpu, mem: &[Mem; 3]) {
         let rust = || z.iter_mut().zip(x).for_each(|(z, &x)| *z = single(x));
         row(cpu, &format!("{name}, f32"), &f, mem, rust, None);
 
-        // SAFETY: as above, with half as many numbers in the same buffers.
-        let (x, _, z) = unsafe { slices::<f64>(mem) };
+        // SAFETY: as above.
+        let (x, _, z) = unsafe { slices::<f64>(&wide) };
         let f = kernel(Scalar::F64, |b, v, _, _| yo(b, v, Flags::NONE));
         let rust = || z.iter_mut().zip(x).for_each(|(z, &x)| *z = double(x));
-        row(cpu, &format!("{name}, f64"), &f, mem, rust, None);
+        row(cpu, &format!("{name}, f64"), &f, &wide, rust, None);
     }
+
+    for (name, flags) in [("pow", Flags::NONE), ("pow.afn", Flags::AFN)] {
+        // SAFETY: as above.
+        let (x, y, z) = unsafe { slices::<f64>(&wide) };
+        let f = kernel(Scalar::F64, |b, v, w, _| b.elem(Op::Pow, &[v, w], flags));
+
+        let rust = || {
+            for ((z, &x), &y) in z.iter_mut().zip(x).zip(y) {
+                *z = x.powf(y);
+            }
+        };
+        row(cpu, &format!("{name}, f64"), &f, &wide, rust, None);
+    }
+
+    wide.into_iter().for_each(|m| cpu.free(m));
 }
 
 fn products(cpu: &Cpu, mem: &[Mem; 3]) {
