@@ -53,42 +53,24 @@ impl Sum<'_> {
 
         let inst = f.inst(v);
         let args = f.args(v);
-        let nuw = self.nuw;
+
+        // The factors of both operands, or of the first if the second is a constant.
+        let (first, second) = match inst.op {
+            Op::Add => (Some(by), Some(by)),
+            Op::Sub => (Some(by), Some(by.wrapping_neg())),
+            Op::Mul => (f.bits(args[1]).map(|c| by.wrapping_mul(c)), None),
+            Op::Shl => (f.bits(args[1]).filter(|&c| c < 64).map(|c| by << c), None),
+            _ => (None, None),
+        };
+
+        let Some(first) = first else {
+            return self.term(v, by);
+        };
+
+        self.old += cost(inst.op);
         self.nuw &= inst.flags.has(Flags::NUW) && inst.op != Op::Sub;
 
-        match inst.op {
-            Op::Add => {
-                self.old += cost(inst.op);
-
-                self.add(args[0], by, false) && self.add(args[1], by, false)
-            }
-
-            Op::Sub => {
-                self.old += cost(inst.op);
-
-                self.add(args[0], by, false) && self.add(args[1], by.wrapping_neg(), false)
-            }
-
-            Op::Mul | Op::Shl => {
-                let Some(c) = f.bits(args[1]) else {
-                    self.nuw = nuw;
-                    return self.term(v, by);
-                };
-                self.old += cost(inst.op);
-
-                match inst.op {
-                    Op::Mul => self.add(args[0], by.wrapping_mul(c), false),
-                    _ if c < 64 => self.add(args[0], by << c, false),
-                    _ => self.term(v, by),
-                }
-            }
-
-            _ => {
-                self.nuw = nuw;
-
-                self.term(v, by)
-            }
-        }
+        self.add(args[0], first, false) && second.is_none_or(|by| self.add(args[1], by, false))
     }
 
     /// Adds `v * by` without looking into `v`.
@@ -122,11 +104,7 @@ fn signed(elem: Scalar, c: u64) -> (bool, u64) {
 
 /// Returns a cheaper sum that equals the sum or difference `v`.
 pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> {
-    let inst = *rw.dst.inst(v);
-
-    if !matches!(inst.op, Op::Add | Op::Sub) {
-        return None;
-    }
+    let ty = rw.dst.ty(v);
 
     let mut sum = Sum {
         func: &rw.dst,
@@ -157,7 +135,7 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         return None;
     }
 
-    let elem = inst.ty.elem();
+    let elem = ty.elem();
     let constant = constant & elem.mask();
 
     // Terms that are added come first, so that the others need no negation. Those
@@ -194,7 +172,7 @@ pub(crate) fn combine(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> 
         Flags::NONE
     };
 
-    Some(build(rw, inst.ty, terms, constant, flags, depth))
+    Some(build(rw, ty, terms, constant, flags, depth))
 }
 
 /// Emits a sum whose negative terms come last.

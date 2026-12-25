@@ -10,11 +10,14 @@
 //! LLVM does the same, and knows better what is cheap on a processor. So backends that
 //! use it get the division itself.
 
-use yo_ana::{Fact, Facts, uses};
+use yo_ana::{Facts, uses};
 use yo_rule::rules;
 use yo_yl::{Builder, Flags, Func, Op, Scalar, Ty, Val};
 
-use crate::copy::{Copier, rebuild};
+use crate::{
+    copy::{Copier, rebuild},
+    word::with,
+};
 
 rules! {
     use crate::lang;
@@ -48,8 +51,8 @@ rules! {
     x %s C if pow2(-C), C <s -1 => x - (biased(x, C) & C);
 }
 
-/// The width that GPUs compute with. Smaller numbers are widened, which makes the upper
-/// half of one product enough.
+/// The least width that GPUs compute with. Smaller numbers are widened, which makes the
+/// upper half of one product enough.
 const WORD: Scalar = Scalar::I32;
 
 /// Returns whether an instruction divides whole bytes by a constant other than zero.
@@ -82,23 +85,32 @@ pub(crate) fn expand(f: &Func) -> Func {
         let fact = facts.get(args[0]);
         let d = c.src.bits(args[1])?;
 
+        let signed = matches!(inst.op, Op::SDiv | Op::SRem);
         let x = c.get(args[0]);
         let b = &mut c.b;
-        let signed = sext(inst.ty, d);
+        let x = widen(b, x, signed);
 
-        Some(match inst.op {
-            Op::UDiv => quotient(b, x, d, fact.max),
-            Op::URem => remainder(b, x, d, fact.max),
+        // The sign of the divisor has no influence on the remainder.
+        let d = match inst.op {
+            Op::SDiv => sext(inst.ty, d),
+            Op::SRem => sext(inst.ty, d).wrapping_abs(),
+            _ => d as i64,
+        };
 
-            Op::SDiv => signed_quotient(b, x, signed, magnitude(fact)),
-            _ => signed_remainder(b, x, signed.unsigned_abs(), magnitude(fact)),
-        })
+        let mut out = if signed {
+            let most = fact.smax.unsigned_abs().max(fact.smin.unsigned_abs());
+            signed_quotient(b, x, d, most)
+        } else {
+            quotient(b, x, d as u64, fact.max)
+        };
+
+        if matches!(inst.op, Op::URem | Op::SRem) {
+            let product = with(b, Op::Mul, out, d as u64);
+            out = b.binary(Op::Sub, x, product);
+        }
+
+        Some(b.resize(out, false, inst.ty.elem()))
     })
-}
-
-/// Returns the greatest magnitude of a signed number.
-fn magnitude(fact: &Fact) -> u64 {
-    fact.smax.unsigned_abs().max(fact.smin.unsigned_abs())
 }
 
 /// Returns the bits of an element of the type as a signed number.
@@ -108,11 +120,13 @@ fn sext(ty: Ty, bits: u64) -> i64 {
     (bits as i64) << shift >> shift
 }
 
-/// Returns `op` of a value and a constant.
-fn with(b: &mut Builder, op: Op, x: Val, c: u64) -> Val {
-    let c = b.bits(b.ty(x), c);
-
-    b.binary(op, x, c)
+/// Returns a number in a type that GPUs compute with.
+fn widen(b: &mut Builder, x: Val, signed: bool) -> Val {
+    if b.ty(x).elem().bits() < WORD.bits() {
+        b.resize(x, signed, WORD)
+    } else {
+        x
+    }
 }
 
 /// Returns the number with `d * inverse(d) = 1` modulo 2^64, for an odd `d`.
@@ -152,16 +166,8 @@ fn reciprocal(bits: u32, d: u64, max: u64) -> Option<(u64, u32)> {
 
 /// Returns `x / d` without sign, for `x` up to `max`.
 fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
-    let elem = b.ty(x).elem();
-    let bits = elem.bits();
+    let bits = b.ty(x).elem().bits();
     let zeros = d.trailing_zeros();
-
-    if bits < WORD.bits() {
-        let x = b.cast(Op::Zext, x, WORD);
-        let q = quotient(b, x, d, max);
-
-        return b.cast(Op::Trunc, q, elem);
-    }
 
     if let Some((m, s)) = reciprocal(bits, d, max) {
         let q = with(b, Op::MulHiU, x, m);
@@ -189,37 +195,11 @@ fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     with(b, Op::LShr, sum, u64::from(s) - 1)
 }
 
-/// Returns the remainder without sign, for `x` up to `max`.
-fn remainder(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
-    let elem = b.ty(x).elem();
-
-    if elem.bits() < WORD.bits() {
-        let x = b.cast(Op::Zext, x, WORD);
-        let r = remainder(b, x, d, max);
-
-        return b.cast(Op::Trunc, r, elem);
-    }
-
-    let q = quotient(b, x, d, max);
-    let product = with(b, Op::Mul, q, d);
-
-    b.binary(Op::Sub, x, product)
-}
-
 /// Returns `x / d` with signs, rounded toward zero, for magnitudes of `x` up to `max`.
 fn signed_quotient(b: &mut Builder, x: Val, d: i64, max: u64) -> Val {
-    let elem = b.ty(x).elem();
-    let bits = elem.bits();
-    let size = d.unsigned_abs();
+    let bits = b.ty(x).elem().bits();
 
-    if bits < WORD.bits() {
-        let x = b.cast(Op::Sext, x, WORD);
-        let q = signed_quotient(b, x, d, max);
-
-        return b.cast(Op::Trunc, q, elem);
-    }
-
-    let (m, s) = reciprocal(bits, size, max).expect("a magnitude has one bit less");
+    let (m, s) = reciprocal(bits, d.unsigned_abs(), max).expect("a magnitude has one bit less");
     let mut q = with(b, Op::MulHiS, x, m);
 
     // The product takes such a factor for `m - 2^bits`.
@@ -237,24 +217,6 @@ fn signed_quotient(b: &mut Builder, x: Val, d: i64, max: u64) -> Val {
     } else {
         b.binary(Op::Sub, sign, q)
     }
-}
-
-/// Returns the remainder with the sign of `x`, for magnitudes of `x` up to `max`. The
-/// sign of the divisor has no influence.
-fn signed_remainder(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
-    let elem = b.ty(x).elem();
-
-    if elem.bits() < WORD.bits() {
-        let x = b.cast(Op::Sext, x, WORD);
-        let r = signed_remainder(b, x, d, max);
-
-        return b.cast(Op::Trunc, r, elem);
-    }
-
-    let q = signed_quotient(b, x, d as i64, max);
-    let product = with(b, Op::Mul, q, d);
-
-    b.binary(Op::Sub, x, product)
 }
 
 /// Compares a remainder that nothing else uses with a constant, which without sign may
@@ -286,7 +248,7 @@ fn divisible(c: &mut Copier<'_>, v: Val, uses: &[u32]) -> Option<Val> {
         return None;
     }
 
-    let mut x = c.get(args[0]);
+    let x = c.get(args[0]);
     let b = &mut c.b;
     let equal = src.inst(v).op == Op::Eq;
 
@@ -296,10 +258,7 @@ fn divisible(c: &mut Copier<'_>, v: Val, uses: &[u32]) -> Option<Val> {
         return Some(with(b, if equal { Op::Eq } else { Op::Ne }, low, rest));
     }
 
-    if b.ty(x).elem().bits() < WORD.bits() {
-        x = b.cast(if signed { Op::Sext } else { Op::Zext }, x, WORD);
-    }
-
+    let x = widen(b, x, signed);
     let elem = b.ty(x).elem();
     let zeros = d.trailing_zeros();
     let factor = inverse(d >> zeros);

@@ -70,8 +70,8 @@ fn in_words(b: &mut Builder, op: Op, x: Val, y: Val) -> Val {
 }
 
 /// Appends an operation whose second operand is a constant.
-fn with(b: &mut Builder, op: Op, x: Val, c: i64) -> Val {
-    let c = b.int(b.ty(x), c);
+pub(crate) fn with(b: &mut Builder, op: Op, x: Val, c: u64) -> Val {
+    let c = b.bits(b.ty(x), c);
 
     b.binary(op, x, c)
 }
@@ -85,7 +85,7 @@ fn moves(b: &mut Builder, mask: Val) -> Vec<Val> {
     let mut out = Vec::new();
 
     // Ones at the places above each zero.
-    let zeros = with(b, Op::Xor, mask, -1);
+    let zeros = with(b, Op::Xor, mask, u64::MAX);
     let mut above = with(b, Op::Shl, zeros, 1);
 
     for k in 0..bits.ilog2() {
@@ -104,7 +104,7 @@ fn moves(b: &mut Builder, mask: Val) -> Vec<Val> {
         let down = with(b, Op::LShr, moved, 1 << k);
         mask = b.binary(Op::Or, left, down);
 
-        let even = with(b, Op::Xor, odd, -1);
+        let even = with(b, Op::Xor, odd, u64::MAX);
         above = b.binary(Op::And, above, even);
     }
 
@@ -168,13 +168,13 @@ fn clmul_hi(b: &mut Builder, x: Val, y: Val, bits: u32) -> Val {
     if 2 * bits <= word {
         let out = clmul(b, x, y);
 
-        return with(b, Op::LShr, out, i64::from(bits));
+        return with(b, Op::LShr, out, bits.into());
     }
 
     // Reversed, the upper bits of a product are the lower ones. Operands at the top of
     // the word leave the upper half there.
     let [x, y] = [x, y].map(|v| {
-        let v = with(b, Op::Shl, v, i64::from(word - bits));
+        let v = with(b, Op::Shl, v, (word - bits).into());
         b.unary(Op::BitRev, v)
     });
     let out = clmul(b, x, y);
@@ -183,7 +183,7 @@ fn clmul_hi(b: &mut Builder, x: Val, y: Val, bits: u32) -> Val {
     // The product has one bit less than both operands.
     let up = with(b, Op::LShr, out, 1);
 
-    with(b, Op::LShr, up, i64::from(word - bits))
+    with(b, Op::LShr, up, (word - bits).into())
 }
 
 /// Chooses between two halves of the table by each bit of the index.
@@ -236,7 +236,7 @@ fn compress(b: &mut Builder, v: Val, mask: Val) -> Val {
 
     while step < n {
         let from: Vec<u32> = (step..n + step).collect();
-        let bit = with(b, Op::And, by, i64::from(step));
+        let bit = with(b, Op::And, by, step.into());
         let leaves = b.binary(Op::Ne, bit, stay);
         let no = b.bits(ty.with(Scalar::BOOL), 0);
         let comes = word::shuffle(b, leaves, no, &from);

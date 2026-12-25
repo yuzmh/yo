@@ -121,13 +121,9 @@ impl Logic<'_, '_> {
     }
 }
 
-/// Returns cheaper logic that equals `v`.
+/// Returns cheaper logic that equals the logic operation `v`.
 pub(crate) fn minimize(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val> {
-    let inst = *rw.dst.inst(v);
-
-    if !matches!(inst.op, Op::And | Op::Or | Op::Xor) {
-        return None;
-    }
+    let ty = rw.dst.ty(v);
 
     let mut logic = Logic {
         rw,
@@ -153,7 +149,7 @@ pub(crate) fn minimize(rw: &mut Rewriter<'_>, v: Val, depth: u32) -> Option<Val>
         return None;
     }
 
-    Some(build(rw, table, inst.ty, &leaves[..len], depth))
+    Some(build(rw, table, ty, &leaves[..len], depth))
 }
 
 /// Emits the best way to compute a truth table.

@@ -10,6 +10,8 @@
 //! mixed: a mask says which belong to the copy. This file chooses masks and the number of
 //! threads that need the fewest accesses together.
 
+use std::cmp::Reverse;
+
 use yo_device::Caps;
 use yo_yl::{Blk, Class, Func, Inst, Op, Shape, Ty, Val, eval};
 
@@ -211,7 +213,7 @@ impl Search<'_> {
             self.spread(n, (n / threads).ilog2(), 0, 0, &mut all);
 
             // The first is the usual one, which stays unless another is better.
-            all.sort_by_key(|&mask| u32::MAX - mask);
+            all.sort_by_key(|&mask| Reverse(mask));
 
             let cost = |&mask: &u32| self.price(n, n / threads, |k| deposit(k, mask));
             let best = all.into_iter().min_by_key(cost);

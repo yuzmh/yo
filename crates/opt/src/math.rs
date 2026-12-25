@@ -179,9 +179,8 @@ rules! {
         let v = (q & 1) !=u 0 ? cos : fma(sin * z, r, r),
         bitcast.f32(bits(v) ^ ((q & 2) <<u 30));
 
-    // Great angles are rare, but their reduction takes
-    // thrice as long as the whole function. So a vector only computes it if it has one,
-    // which costs about 15 %.
+    // Great angles are rare, but their reduction takes thrice as long as the whole
+    // function. So a vector only computes it if it has one, which costs about 15 %.
     let sin_near(x) = wave(near_r(x), near_q(x));
     let cos_near(x) = wave(near_r(x), near_q(x) +u 1);
     let is_far(x) = 262_144.0 < fabs(x);
