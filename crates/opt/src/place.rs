@@ -424,12 +424,20 @@ impl Tiles<'_> {
         self.b.binary(Op::Add, first, lane)
     }
 
-    /// Returns a vector whose lanes are computed one by one.
-    fn each(&mut self, ty: Ty, mut lane: impl FnMut(&mut Self, u32) -> Val) -> Val {
+    /// Returns a part whose elements are computed one by one. Each goes into the vector at
+    /// once, as `norm` in the benchmarks is slower if all of them wait for the last one.
+    fn each(
+        &mut self,
+        elem: Scalar,
+        pos: &Pos,
+        mut eval: impl FnMut(&mut Self, &Pos) -> Val,
+    ) -> Val {
+        let ty = lanes(elem, pos.lanes);
         let mut out = self.b.bits(ty, 0);
 
-        for k in 0..ty.lanes() {
-            let one = lane(self, k);
+        for k in 0..pos.lanes {
+            let one = self.lane(pos, k);
+            let one = eval(self, &one);
             let new = Inst::new(Op::Insert, ty, &[out, one]);
 
             out = self.b.push(new.with_imm(k));
@@ -532,15 +540,16 @@ impl Tiles<'_> {
             .iter()
             .map(|&a| self.eval(a, pos, memo))
             .collect();
-        let zero = self.b.bits(ty, 0);
 
         let lane = |b: &mut Builder, k: u32| {
             let mut args = vec![ptr];
-            args.extend(operands.iter().map(|&v| extract(b, v, k)));
+            args.extend(operands.iter().map(|&v| b.lane(v, k)));
 
             let new = b.func_mut().make(inst.op, one, &args);
             b.push(new.with_sub(inst.sub))
         };
+
+        let zero = self.b.bits(ty, 0);
 
         // Nobody asks for the old elements.
         if self.users[v.idx()].is_empty() {
@@ -554,19 +563,13 @@ impl Tiles<'_> {
         }
 
         let run = |b: &mut Builder| {
-            let mut out = zero;
+            let old: Vec<Val> = (0..pos.lanes).map(|k| lane(b, k)).collect();
 
-            for k in 0..pos.lanes {
-                let old = lane(b, k);
-
-                out = if ty.is_scalar() {
-                    old
-                } else {
-                    b.push(Inst::new(Op::Insert, ty, &[out, old]).with_imm(k))
-                };
+            if ty.is_scalar() {
+                old[0]
+            } else {
+                b.vector(&old)
             }
-
-            out
         };
 
         match pos.active {
@@ -602,9 +605,8 @@ impl Tiles<'_> {
         }
 
         // They may lie in different rows of the other shape.
-        self.each(lanes(old.elem(), pos.lanes), |s, k| {
-            let one = s.lane(pos, k);
-            let one = s.view(&one, old, last(s.src.shape(old)));
+        self.each(old.elem(), pos, |s, one| {
+            let one = s.view(one, old, last(s.src.shape(old)));
 
             s.far(from, &one)
         })
@@ -729,11 +731,7 @@ impl Tiles<'_> {
         let along = (0..=last).rev().find(|&k| !folds(k)).unwrap_or(last);
 
         if pos.lanes > 1 && !self.is_smooth(from, along) {
-            return self.each(lanes(elem, pos.lanes), |s, k| {
-                let one = s.lane(pos, k);
-
-                s.fold(v, &one)
-            });
+            return self.each(elem, pos, |s, one| s.fold(v, one));
         }
 
         // The index in the dimensions that stay.
@@ -786,15 +784,4 @@ impl Tiles<'_> {
 
         if wide { self.across(inst, sum) } else { sum }
     }
-}
-
-/// Returns one lane of a value.
-fn extract(b: &mut Builder, v: Val, k: u32) -> Val {
-    let ty = b.ty(v);
-
-    if ty.is_scalar() {
-        return v;
-    }
-
-    b.push(Inst::new(Op::Extract, Ty::scalar(ty.elem()), &[v]).with_imm(k))
 }

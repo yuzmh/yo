@@ -435,9 +435,8 @@ impl Tiles<'_> {
         };
 
         // Atomics return what other threads left, so no thread has their elements alone.
-        let own = matches!(how, How::Read) || !inst.op.has(Class::READ);
-
-        let own = own && src.ty(args[1]).is_tile() && self.is_own(args[1]);
+        let returns = how != How::Read && inst.op.has(Class::READ);
+        let own = !returns && src.ty(args[1]).is_tile() && self.is_own(args[1]);
 
         Some(Touch {
             ptr: self.one(args[0]),
