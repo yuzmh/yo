@@ -33,6 +33,16 @@ fn cell(elem: Scalar) -> u32 {
     elem.bits().next_power_of_two().max(8) / 8
 }
 
+/// Returns the alignment in bytes of the memory of an `alloc`: that of its size, up to a
+/// line of the cache.
+fn align(alloc: &Inst) -> u32 {
+    let size = cell(Scalar::from_code(alloc.sub));
+
+    (alloc.imm().saturating_mul(size))
+        .clamp(1, 64)
+        .next_power_of_two()
+}
+
 /// Finds a place for each `alloc`, and returns the size of the scratch memory.
 fn places(f: &Func) -> (Vec<(Val, Place)>, usize) {
     let mut out = Vec::new();
@@ -90,9 +100,7 @@ impl<'m> Body<'m, '_> {
                 Place::Stack => {
                     let ty = self.ctx.int(size * 8).array(inst.imm().into());
                     let ptr = self.b.alloca(ty, "");
-                    let bytes = inst.imm().saturating_mul(size).max(1);
-                    let align = bytes.next_power_of_two().min(64);
-                    ptr.as_inst().expect("an alloca").set_align(align);
+                    ptr.as_inst().expect("an alloca").set_align(align(inst));
                     ptr
                 }
 
@@ -139,22 +147,18 @@ impl<'m> Body<'m, '_> {
         let from = self.f.inst(ptr);
 
         if from.op == Op::Alloc {
-            let size = cell(elem);
-            let own = self.ty(Ty::scalar(elem));
+            let bits = cell(elem) * 8;
+            let ty = if bits == elem.bits() {
+                self.ty(Ty::scalar(elem))
+            } else {
+                self.ctx.int(bits)
+            };
 
             return Ok(Cells {
                 ptr: self.get(ptr),
-                ty: if size * 8 == elem.bits() {
-                    own
-                } else {
-                    self.ctx.int(size * 8)
-                },
-                bits: size * 8,
-                align: from
-                    .imm()
-                    .saturating_mul(size)
-                    .clamp(1, 64)
-                    .next_power_of_two(),
+                ty,
+                bits,
+                align: align(from),
                 shared: false,
             });
         }
@@ -219,7 +223,7 @@ impl<'m> Body<'m, '_> {
         }
         if at.ty().is_vector() {
             // Gathers look for a sign extension.
-            return self.b.sext(at, i64.vector(at.ty().len() as u32), "");
+            return self.b.sext(at, self.like(at.ty(), i64), "");
         }
         if self.facts.get(index).smin < 0 {
             return self.b.sext(at, i64, "");
@@ -291,13 +295,28 @@ impl<'m> Body<'m, '_> {
 
     /// Converts between the type of a value and the one that it has in memory.
     fn convert(&self, v: Value<'m>, to: Type<'m>) -> Value<'m> {
-        if v.ty() == to {
-            v
-        } else if v.ty().is_vector() == to.is_vector() && v.ty().scalar().is_int() {
+        let from = v.ty();
+        let ints = from.scalar().is_int() && to.scalar().is_int();
+
+        if ints && from.is_vector() == to.is_vector() {
             self.b.int_cast(v, to, false, "")
         } else {
             self.b.bitcast(v, to, "")
         }
+    }
+
+    /// Reads from an address.
+    fn read(
+        &self,
+        cells: &Cells<'m>,
+        ty: Type<'m>,
+        (ptr, align): (Value<'m>, u32),
+    ) -> Instruction<'m> {
+        let out = self.b.load(ty, ptr, "").as_inst().expect("a load");
+        out.set_align(align);
+        self.mark(out, cells);
+
+        out
     }
 
     pub(crate) fn load(&mut self, inst: &Inst, args: &[Val]) -> Result<Value<'m>> {
@@ -311,28 +330,25 @@ impl<'m> Body<'m, '_> {
 
         let out = match mask {
             None if near => {
-                let out = self.b.load(from, ptr, "");
-                let new = out.as_inst().expect("a load");
-                new.set_align(align);
-                self.mark(new, &cells);
+                let new = self.read(&cells, from, (ptr, align));
                 if cells.shared {
                     self.promise(new, inst.flags);
                 }
-                out
+
+                *new
             }
 
             Some(mask) if !inst.ty.is_vector() => {
                 let before = self.here();
                 let exit = self.guard(mask);
-                let new = self.b.load(from, ptr, "");
-                new.as_inst().expect("a load").set_align(align);
-                self.mark(new.as_inst().expect("a load"), &cells);
+                let new = *self.read(&cells, from, (ptr, align));
                 let then = self.here();
                 self.b.br(exit);
 
                 self.b.at_end(exit);
                 let phi = self.b.phi(from, "");
                 phi.add_incoming(&[(from.null(), before), (new, then)]);
+
                 *phi
             }
 
@@ -455,21 +471,12 @@ impl<'m> Body<'m, '_> {
             _ => ty,
         };
 
-        let [old, new] = [old, new].map(|v| self.cast_bits(v, bits));
+        let [old, new] = [old, new].map(|v| self.convert(v, bits));
         let order = (Ordering::Monotonic, Ordering::Monotonic);
         let pair = self.b.cmpxchg(ptr, old, new, order, SyncScope::SYSTEM);
         let was = self.b.extract(*pair, 0, "");
 
-        (self.cast_bits(was, ty), self.b.extract(*pair, 1, ""))
-    }
-
-    /// Reinterprets a scalar.
-    fn cast_bits(&self, v: Value<'m>, to: Type<'m>) -> Value<'m> {
-        if v.ty() == to {
-            v
-        } else {
-            self.b.bitcast(v, to, "")
-        }
+        (self.convert(was, ty), self.b.extract(*pair, 1, ""))
     }
 
     /// Combines one element with a value, and returns the old one.

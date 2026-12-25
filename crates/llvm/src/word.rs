@@ -3,11 +3,9 @@
 //! LLVM finds most instructions in plain code. Here are the others: products of parts,
 //! which it only finds in some shapes, and moves of lanes that depend on data.
 
-use std::cmp::Ordering;
-
 use llvr::{IntPred, Linkage, Type, Value, intrinsic as intr};
 use yo_device::Result;
-use yo_yl::{Op, Scalar, Ty, Val};
+use yo_yl::{Op, Scalar, Ty};
 
 use crate::body::{Body, repeat};
 
@@ -25,25 +23,12 @@ const NEON: u32 = 128;
 
 /// Bits.
 impl<'m> Body<'m, '_> {
-    /// Returns the upper half of a product without carries.
-    pub(crate) fn clmul_hi(&self, x: Value<'m>, y: Value<'m>) -> Result<Value<'m>> {
-        let b = &self.b;
-        let ty = x.ty();
-        let bits = ty.scalar().bits();
-        let wide = self.like(ty, self.ctx.int(bits * 2));
-
-        let [x, y] = [x, y].map(|v| b.zext(v, wide, ""));
-        let all = self.call(intr::CLMUL, &[wide], &[x, y])?;
-        let up = b.lshr(all, repeat(wide, bits.into()), "");
-
-        Ok(b.trunc(up, ty, ""))
-    }
-
-    /// Adds the products of the parts of words. `args` are the operands of the kernel.
+    /// Adds the products of the parts of words. `short` tells that each byte of the first
+    /// operand has seven bits.
     pub(crate) fn dot(
         &self,
         op: Op,
-        args: &[Val],
+        short: bool,
         [x, y, sum]: [Value<'m>; 3],
     ) -> Result<Value<'m>> {
         if !self.has("+ssse3") {
@@ -58,9 +43,6 @@ impl<'m> Body<'m, '_> {
         };
         let wide = lanes > 4 && self.has("+avx2");
         let part = if wide { 8 } else { 4 };
-
-        // Whether each byte of the first operand has seven bits.
-        let short = self.facts.get(args[0]).zero & 0x8080_8080 == 0x8080_8080;
 
         let parts: Result<Vec<Value>> = (0..lanes.div_ceil(part))
             .map(|k| {
@@ -78,14 +60,9 @@ impl<'m> Body<'m, '_> {
         let ty = x.ty();
         let (count, bits) = if op == Op::SDot2 { (2, 16) } else { (4, 8) };
         let part = |v: Value<'m>, k: u64, signed: bool| {
-            let by = repeat(ty, 32 - bits);
             let up = b.shl(v, repeat(ty, 32 - bits - bits * k), "");
 
-            if signed {
-                b.ashr(up, by, "")
-            } else {
-                b.lshr(up, by, "")
-            }
+            self.shr(up, repeat(ty, 32 - bits), signed)
         };
 
         (0..count).fold(sum, |sum, k| {
@@ -145,13 +122,7 @@ impl<'m> Body<'m, '_> {
             let v = b.bitcast(v, halves, "");
             let up = b.shl(v, by, "");
 
-            [up, v].map(|v| {
-                if signed {
-                    b.ashr(v, by, "")
-                } else {
-                    b.lshr(v, by, "")
-                }
-            })
+            [up, v].map(|v| self.shr(v, by, signed))
         });
 
         let even = pairs(x[0], y[0])?;
@@ -165,14 +136,10 @@ impl<'m> Body<'m, '_> {
     fn dot_vnni(&self, op: Op, [x, y, sum]: [Value<'m>; 3]) -> Result<Value<'m>> {
         let b = &self.b;
         let ty = x.ty();
-        let name = if ty.len() == 8 {
-            "llvm.x86.avx512.vpdpbusd.256"
-        } else {
-            "llvm.x86.avx512.vpdpbusd.128"
-        };
+        let wide = ty.len() == 8;
 
         if op == Op::SDot2 {
-            let name = if ty.len() == 8 {
+            let name = if wide {
                 "llvm.x86.avx512.vpdpwssd.256"
             } else {
                 "llvm.x86.avx512.vpdpwssd.128"
@@ -183,6 +150,11 @@ impl<'m> Body<'m, '_> {
             return self.call(name, &[], &[sum, x, y]);
         }
 
+        let name = if wide {
+            "llvm.x86.avx512.vpdpbusd.256"
+        } else {
+            "llvm.x86.avx512.vpdpbusd.128"
+        };
         let bytes = self.ctx.i8().vector(ty.len() as u32 * 4);
         let dot = |sum, x, y| {
             let [x, y] = [x, y].map(|v| b.bitcast(v, bytes, ""));
@@ -216,15 +188,6 @@ impl<'m> Body<'m, '_> {
 
 /// Lanes.
 impl<'m> Body<'m, '_> {
-    /// Returns a type with other elements and the same lanes.
-    fn like(&self, ty: Type<'m>, elem: Type<'m>) -> Type<'m> {
-        if ty.is_vector() {
-            elem.vector(ty.len() as u32)
-        } else {
-            elem
-        }
-    }
-
     /// Returns the bits of an element.
     fn width(&self, elem: Type<'m>) -> u32 {
         if elem.is_int() {
@@ -249,7 +212,6 @@ impl<'m> Body<'m, '_> {
         }
 
         let lanes = ty.len() as u32;
-
         if first == 0 && count == lanes {
             return v;
         }
@@ -283,20 +245,12 @@ impl<'m> Body<'m, '_> {
         }
     }
 
-    /// Returns the width that lanes of a width are moved with, of whole bytes.
-    fn whole(&self, width: u32) -> u32 {
-        width.next_power_of_two().max(8)
-    }
-
     /// Returns the lanes of a table that an index names.
     pub(crate) fn lookup(&self, table: Value<'m>, index: Value<'m>) -> Result<Value<'m>> {
         let b = &self.b;
 
         if !table.ty().is_vector() {
-            return Ok(match index.ty().is_vector() {
-                true => self.splat(table, index.ty().len() as u32),
-                false => table,
-            });
+            return Ok(self.splat(table, self.like(index.ty(), table.ty())));
         }
         if !index.ty().is_vector() {
             return Ok(b.extract_elem(table, index, ""));
@@ -304,11 +258,10 @@ impl<'m> Body<'m, '_> {
 
         let lanes = table.ty().len() as u32;
         let elem = table.ty().scalar();
-
         let width = self.width(elem);
 
-        if width != self.whole(width) {
-            let wide = self.ctx.int(self.whole(width)).vector(lanes);
+        if width != whole(width) {
+            let wide = self.ctx.int(whole(width)).vector(lanes);
             let out = self.lookup(b.zext(table, wide, ""), index)?;
 
             return Ok(b.trunc(out, self.like(index.ty(), elem), ""));
@@ -353,7 +306,7 @@ impl<'m> Body<'m, '_> {
                 let from = (0..size).map(|j| (k * size + j) % count);
                 let from = self.lanes(self.ctx.i32(), from);
                 let index = b.shuffle(index, index.ty().poison(), from, "");
-                let index = self.resize_index(index, shape);
+                let index = b.int_cast(index, shape, false, "");
 
                 let mut out = table.ty().poison();
 
@@ -368,17 +321,6 @@ impl<'m> Body<'m, '_> {
             .collect();
 
         Ok(self.join(&parts, self.like(index.ty(), elem)))
-    }
-
-    /// Returns an index, which is within its table, as lanes of another width.
-    fn resize_index(&self, index: Value<'m>, to: Type<'m>) -> Value<'m> {
-        let (old, new) = (index.ty().scalar().bits(), to.scalar().bits());
-
-        match old.cmp(&new) {
-            Ordering::Less => self.b.zext(index, to, ""),
-            Ordering::Equal => index,
-            Ordering::Greater => self.b.trunc(index, to, ""),
-        }
     }
 
     /// Returns the lanes of a table in at most four registers that an index names, on ARM.
@@ -405,7 +347,7 @@ impl<'m> Body<'m, '_> {
 
         // Each lane becomes the numbers of its bytes.
         let all = i8.vector(count * bytes);
-        let index = self.resize_index(index, i8.vector(count));
+        let index = b.int_cast(index, i8.vector(count), false, "");
         let from = self.lanes(self.ctx.i32(), (0..count * bytes).map(|k| k / bytes));
         let index = b.shuffle(index, index.ty().poison(), from, "");
         let index = b.mul(index, repeat(all, bytes.into()), "");
@@ -428,7 +370,7 @@ impl<'m> Body<'m, '_> {
 
     /// Returns how much memory [`Body::compress`] needs for a type, in bytes.
     pub(crate) fn compress_bytes(&self, ty: Ty) -> u32 {
-        let width = self.whole(self.width(self.ty(ty).scalar()));
+        let width = whole(self.width(self.ty(ty).scalar()));
         let step = self.compress_step(width);
 
         if ty.lanes() > step {
@@ -469,8 +411,8 @@ impl<'m> Body<'m, '_> {
         let (elem, lanes) = (ty.scalar(), ty.len() as u32);
         let width = self.width(elem);
 
-        if width != self.whole(width) {
-            let wide = self.ctx.int(self.whole(width)).vector(lanes);
+        if width != whole(width) {
+            let wide = self.ctx.int(whole(width)).vector(lanes);
             let out = self.compress(b.zext(v, wide, ""), mask)?;
 
             return Ok(b.trunc(out, ty, ""));
@@ -530,11 +472,7 @@ impl<'m> Body<'m, '_> {
             // A register has at most 64 lanes.
             let (i32, i64) = (self.ctx.i32(), self.ctx.i64());
             let bits = b.bitcast(mask, self.ctx.int(ty.len() as u32), "");
-            let bits = if ty.len() < 64 {
-                b.zext(bits, i64, "")
-            } else {
-                bits
-            };
+            let bits = b.int_cast(bits, i64, false, "");
             let count = self.call(intr::CTPOP, &[i64], &[bits])?;
 
             let name = intr::EXPERIMENTAL_VECTOR_COMPRESS;
@@ -588,4 +526,9 @@ impl<'m> Body<'m, '_> {
 
         *table
     }
+}
+
+/// Returns the width that lanes of a width are moved with, of whole bytes.
+fn whole(width: u32) -> u32 {
+    width.next_power_of_two().max(8)
 }

@@ -22,19 +22,19 @@ pub const ENTRY: &str = "yo_entry";
 /// # Contract
 ///
 /// The first `x` is below the last. The grid has at least one point, and at most
-/// `i32::MAX` in each dimension. Scratch memory has [`scratch`](crate::scratch) bytes, is aligned to
-/// 64 bytes, and nothing else uses it during the call.
+/// `i32::MAX` in each dimension. Scratch memory has [`scratch`](crate::scratch) bytes, is
+/// aligned to 64 bytes, and nothing else uses it during the call.
 pub type Entry = unsafe extern "C" fn(*const u64, *const [u32; 3], u32, u32, u32, u32, *mut u8);
 
-/// Changes with the source of this crate, so that stored code is not used with another
-/// version of the translation.
+/// Changes with the source of this crate and with releases of Yo, whose analyses it uses,
+/// so that stored code is not used with another version of the translation.
 pub const VERSION: u64 = {
-    let head = hash(include_bytes!("unit.rs"), 0);
-    let body = hash(include_bytes!("body.rs"), head);
+    let all = hash(env!("CARGO_PKG_VERSION").as_bytes(), 0);
+    let all = hash(include_bytes!("unit.rs"), all);
+    let all = hash(include_bytes!("body.rs"), all);
+    let all = hash(include_bytes!("mem.rs"), all);
 
-    let mem = hash(include_bytes!("mem.rs"), body);
-
-    hash(include_bytes!("word.rs"), mem)
+    hash(include_bytes!("word.rs"), all)
 };
 
 const fn hash(bytes: &[u8], seed: u64) -> u64 {
@@ -76,7 +76,7 @@ pub fn translate<'c>(ctx: &'c Context, f: &Func, features: &str) -> Result<Modul
 /// Checks what the types and the head of a kernel ask for.
 fn supported(f: &Func) -> Result<()> {
     if f.threads != 1 || f.subgroup > 1 {
-        return Err(Error::new("a group on a CPU has one thread"));
+        return Err(Error::new("LLVM code needs groups of one thread"));
     }
 
     let mut wrong = None;
@@ -173,13 +173,12 @@ fn declare<'m>(
                 if noalias {
                     attrs.push(Attr::flag(ctx, "noalias"));
                 }
-                let how = match used[k] {
-                    (false, false) => Some("readnone"),
-                    (true, false) => Some("readonly"),
-                    (false, true) => Some("writeonly"),
-                    (true, true) => None,
-                };
-                attrs.extend(how.map(|how| Attr::flag(ctx, how)));
+                match used[k] {
+                    (false, false) => attrs.push(Attr::flag(ctx, "readnone")),
+                    (true, false) => attrs.push(Attr::flag(ctx, "readonly")),
+                    (false, true) => attrs.push(Attr::flag(ctx, "writeonly")),
+                    (true, true) => {}
+                }
             }
 
             ParamKind::Scalar { .. } if param.elem.is_int() => {
@@ -270,18 +269,10 @@ fn entry<'m>(
             continue;
         }
 
-        let to = type_of(ctx, Ty::scalar(param.elem));
         let word = b.load(i64, slot, "");
         word.as_inst().expect("a load").set_align(8);
-        let bits = match param.elem.bits() {
-            64 => word,
-            n => b.trunc(word, ctx.int(n), ""),
-        };
-        args.push(if to.is_int() {
-            bits
-        } else {
-            b.bitcast(bits, to, "")
-        });
+        let bits = b.int_cast(word, ctx.int(param.elem.bits()), false, "");
+        args.push(b.bitcast(bits, type_of(ctx, Ty::scalar(param.elem)), ""));
     }
 
     args.extend(&given[2..6]);

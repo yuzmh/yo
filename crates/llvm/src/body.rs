@@ -394,7 +394,11 @@ impl<'m, 'f> Body<'m, 'f> {
 
             let out = match inst.op {
                 op if op.has(Class::FLOAT) => self.float(inst, &args)?,
-                op if op.is_dot() => self.dot(op, f.args(v), [args[0], args[1], args[2]])?,
+                op if op.is_dot() => {
+                    // Whether each byte of the first operand has seven bits.
+                    let short = self.facts.get(f.args(v)[0]).zero & 0x8080_8080 == 0x8080_8080;
+                    self.dot(op, short, [args[0], args[1], args[2]])?
+                }
                 Op::Select => self.b.select(args[0], args[1], args[2], ""),
                 _ => self.integer(inst, &args)?,
             };
@@ -402,11 +406,9 @@ impl<'m, 'f> Body<'m, 'f> {
         }
 
         let out = match inst.op {
-            Op::Splat if inst.ty.is_scalar() => self.get(args[0]),
-            Op::Splat => self.splat(self.get(args[0]), inst.ty.lanes()),
+            Op::Splat => self.splat(self.get(args[0]), ty),
             Op::Iota if inst.ty.is_scalar() => ty.val(0),
             Op::Iota => self.lanes(ty.scalar(), 0..inst.ty.lanes()),
-            Op::Extract if f.ty(args[0]).is_scalar() => self.get(args[0]),
             Op::Extract => self.lane(self.get(args[0]), inst.imm()),
             Op::Insert if inst.ty.is_scalar() => self.get(args[1]),
             Op::Insert => {
@@ -448,10 +450,24 @@ impl<'m, 'f> Body<'m, 'f> {
         Value::const_vector(&vals)
     }
 
-    pub(crate) fn splat(&self, v: Value<'m>, lanes: u32) -> Value<'m> {
-        let none = v.ty().vector(lanes).poison();
+    /// Returns a type with other elements and the same lanes.
+    pub(crate) fn like(&self, ty: Type<'m>, elem: Type<'m>) -> Type<'m> {
+        if ty.is_vector() {
+            elem.vector(ty.len() as u32)
+        } else {
+            elem
+        }
+    }
+
+    /// Returns a scalar in every lane of a type, or itself if that is a scalar too.
+    pub(crate) fn splat(&self, v: Value<'m>, to: Type<'m>) -> Value<'m> {
+        if !to.is_vector() {
+            return v;
+        }
+
+        let none = to.poison();
         let one = self.b.insert_elem(none, v, self.index(0), "");
-        let mask = self.lanes(self.ctx.i32(), (0..lanes).map(|_| 0));
+        let mask = repeat(self.like(to, self.ctx.i32()), 0);
 
         self.b.shuffle(one, none, mask, "")
     }
@@ -486,7 +502,7 @@ impl<'m, 'f> Body<'m, 'f> {
             }
 
             Op::UDiv | Op::SDiv | Op::URem | Op::SRem => self.divide(inst, x, y),
-            Op::MulHiU | Op::MulHiS => self.upper(inst.op == Op::MulHiS, x, y),
+            Op::MulHiU | Op::MulHiS | Op::ClMulHi => self.upper(inst.op, x, y)?,
             Op::And => b.and(x, y, ""),
             Op::Xor => b.xor(x, y, ""),
 
@@ -499,11 +515,7 @@ impl<'m, 'f> Body<'m, 'f> {
             }
 
             Op::LShr | Op::AShr => {
-                let out = if inst.op == Op::LShr {
-                    b.lshr(x, y, "")
-                } else {
-                    b.ashr(x, y, "")
-                };
+                let out = self.shr(x, y, inst.op == Op::AShr);
                 if let Some(new) = self.fresh(out, args) {
                     new.set_exact(flags.has(Flags::EXACT));
                 }
@@ -527,7 +539,6 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::Pdep => self.call(intr::PDEP, &ty, &[x, y])?,
             Op::Pext => self.call(intr::PEXT, &ty, &[x, y])?,
             Op::ClMul => self.call(intr::CLMUL, &ty, &[x, y])?,
-            Op::ClMulHi => self.clmul_hi(x, y)?,
 
             Op::Eq => b.icmp(IntPred::Eq, x, y, ""),
             Op::Ne => b.icmp(IntPred::Ne, x, y, ""),
@@ -582,23 +593,32 @@ impl<'m, 'f> Body<'m, 'f> {
         out
     }
 
-    /// Returns the upper half of a product.
-    fn upper(&self, signed: bool, x: Value<'m>, y: Value<'m>) -> Value<'m> {
+    /// Shifts to the right, and fills up with the sign or with zeros.
+    pub(crate) fn shr(&self, v: Value<'m>, by: Value<'m>, signed: bool) -> Value<'m> {
+        if signed {
+            self.b.ashr(v, by, "")
+        } else {
+            self.b.lshr(v, by, "")
+        }
+    }
+
+    /// Returns the upper half of a product, which may have a sign or be one without
+    /// carries.
+    fn upper(&self, op: Op, x: Value<'m>, y: Value<'m>) -> Result<Value<'m>> {
         let b = &self.b;
         let ty = x.ty();
         let bits = ty.scalar().bits();
-        let twice = self.ctx.int(bits * 2);
-        let wide = if ty.is_vector() {
-            twice.vector(ty.len() as u32)
-        } else {
-            twice
-        };
+        let wide = self.like(ty, self.ctx.int(bits * 2));
 
-        let [x, y] = [x, y].map(|v| b.int_cast(v, wide, signed, ""));
-        let all = b.mul(x, y, "");
+        let [x, y] = [x, y].map(|v| b.int_cast(v, wide, op == Op::MulHiS, ""));
+        let all = if op == Op::ClMulHi {
+            self.call(intr::CLMUL, &[wide], &[x, y])?
+        } else {
+            b.mul(x, y, "")
+        };
         let up = b.lshr(all, repeat(wide, bits.into()), "");
 
-        b.trunc(up, ty, "")
+        Ok(b.trunc(up, ty, ""))
     }
 
     pub(crate) fn float(&self, inst: &Inst, args: &[Value<'m>]) -> Result<Value<'m>> {
@@ -693,7 +713,6 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::FToU => self.call(intr::FPTOUI_SAT, &[ty, v.ty()], &[v])?,
             Op::FCast if from.bits() < to.bits() => b.fp_ext(v, ty, ""),
             Op::FCast => b.fp_trunc(v, ty, ""),
-            _ if v.ty() == ty => v,
             _ => b.bitcast(v, ty, ""),
         };
 
