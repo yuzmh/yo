@@ -17,48 +17,21 @@ rules! {
     x ^ 0 => x;
     x ^ x => 0;
 
-    // Complements and absorption.
-    (x ^ C) ^ D => x ^ (C ^ D);
-    x & ~x => 0;
-    x | ~x => -1;
-    x & (x ^ y) => x & ~y;
-    x | (x ^ y) => x | y;
-
     for (a, o) in [(&, |), (|, &)] {
         x a (x o y) => x;
         x a (x a y) => x a y;
-        x a (~x o y) => x a y;
-        ~x a ~y => ~(x o y);
-        ~(~x a y) => x o ~y;
-        (x a y) o (x a z) => x a (y o z);
         (x a C) a D => x a (C a D);
         (x a C) a y => (x a y) a C;
     }
 
     // Exclusive or cancels, or becomes a mask.
     x ^ (x ^ y) => y;
-    (x ^ y) ^ (x ^ z) => y ^ z;
-    (x ^ C) ^ y => (x ^ y) ^ C;
-    x ^ (x & y) => x & ~y;
-    x ^ (x | y) => y & ~x;
-    (x & y) ^ (x & z) => x & (y ^ z);
-    (x | y) ^ (x | z) => (y ^ z) & ~x;
 
     // Logic, sums and differences of the same values.
-    (x & y) ^ (x | y) => x ^ y;
-    (x & y) | (x ^ y) => x | y;
-    (x & y) ^ (x ^ y) => x | y;
     (x | y) & ~(x & y) => x ^ y;
-    (x | y) - (x & y) => x ^ y;
-    (x & y) + (x | y) => x +us y;
-    (x ^ y) + (x & y) => x | y;
     (x ^ y) + ((x & y) << 1) => x +us y;
-    (x + y) - (x & y) => x | y;
-    (x + y) - (x | y) => x & y;
-    (x | y) - (x ^ y) => x & y;
 
     // Unions and intersections with a complement.
-    x & ~y | y & ~x => x ^ y;
     x & y | ~(x | y) => ~(x ^ y);
     x & y | x & ~y => x;
     (x | y) & (x | ~y) => x;
@@ -70,7 +43,6 @@ rules! {
     (x | y) & z if y & z == 0 => x & z;
     (x | C) & D => x & D | C & D;
     (x & C) | D if C | D == -1 => x | D;
-    (x ^ C) & D if C & D == 0 => x & D;
 
     // Masks that known bits decide.
     x & y if x | ~y == -1 => y;
@@ -81,10 +53,8 @@ rules! {
     -x & 1 => x & 1;
     x * C & 1 if C & 1 == 1 => x & 1;
     x * x & 1 => x & 1;
-    x * x & 2 if 1 < |x| => 0;
 
     // Sums without carries, in the form that addresses like.
-    x ^ C if 1 < |x|, C == 1 << |x| - 1 => x + C;
     x + C if x & C == 0 => x |disjoint C;
     x ^ y if x & y == 0 => x |disjoint y;
 }
@@ -130,17 +100,13 @@ rules! {
     for o in [&, |, ^] {
         (x o C) >> D if D < |x| => (x >> D) o (C >> D);
         (x >> z) o (y >> z) => (x o y) >> z;
-        (x << z) o (y << z) => (x o y) <<us z;
     }
 
     for (o, s) in [(&, <<), (|, <<uw), (^, <<)] {
         (x o C) << D if D < |x| => (x s D) o (C s D);
     }
 
-    (x + C) << D if D < |x| => (x <<uw D) +uw (C << D);
-
     // Rotations.
-    x << C | y >> D if C != 0, C < |x|, D == |x| - C => fshl(x, y, C);
     x << z | y >> C - z if C == |x| => fshl(x, y, z);
     x << (z & C) | x >> (-z & C) if C == |x| - 1, popcnt(|x|) == 1 => fshl(x, x, z);
     fshl(x, y, 0) => x;
@@ -150,26 +116,11 @@ rules! {
     turn(turn(x, C), D) if C < |x|, D < |x|, C < |x| - D => turn(x, C + D);
     turn(turn(x, C), D) if C < |x|, D < |x|, C >= |x| - D => turn(x, C - (|x| - D));
 
-    for o in [&, |, ^] {
-        turn(x, z) o turn(y, z) => turn(x o y, z);
-        bitrev(x) o bitrev(y) => bitrev(x o y);
-    }
-
-    // Reversals.
-    bitrev(bitrev(x)) => x;
-    ctz(bitrev(x)) => clz(x);
-    clz(bitrev(x)) => ctz(x);
-
     // Numbers of ones.
     popcnt(bitrev(x)) => popcnt(x);
     popcnt(turn(x, y)) => popcnt(x);
-    popcnt(x & y) + popcnt(x & ~y) => popcnt(x);
     popcnt(x & y) + popcnt(x | y) => popcnt(x) +u popcnt(y);
     popcnt(x) + popcnt(~x) => |x|;
     popcnt(~x & x + -1) => ctz(x);
     popcnt(x) if x <= 1 => x;
-
-    // Trailing zeros.
-    ctz(-x) => ctz(x);
-    ctz(x & -x) => ctz(x);
 }

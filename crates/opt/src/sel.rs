@@ -13,12 +13,6 @@ rules! {
     c ? x : x => x;
     !c ? x : y => c ? y : x;
     c ? c : x => c ? 1 : x;
-    c ? x : c => c ? x : 0;
-
-    // Between Booleans, a choice is logic. The other operand is only evaluated where
-    // it is chosen, so it must be free of poison, which loads and comparisons are.
-    c ? 1 : 0 if |root| == 1 => c;
-    c ? 0 : 1 if |root| == 1 => !c;
 
     // Nested choices on the same condition.
     c ? (c ? x : y) : z => c ? x : z;
@@ -28,7 +22,6 @@ rules! {
     // Conditions on equality.
     x == y ? x : y => y;
     x != y ? x : y => x;
-    x == 0 ? 0 : x * y => x *us y;
 
     // An operation on one arm moves out if the other is neutral for it.
     for (o, id) in [(+us, 0), (-us, 0), (|, 0), (^, 0), (&, -1)] {
@@ -52,18 +45,10 @@ rules! {
             min(x, x) => x;
             min(x, y) if x o y => x;
 
-            // Constants gather at the end.
-            min(min(x, C), D) => min(x, min(C, D));
-
-            // Absorption.
-            min(x, min(x, y)) => min(x, y);
-
             // Common operands and complements move out.
             max(min(x, y), min(x, z)) => min(x, max(y, z));
             min(~x, ~y) => ~max(x, y);
         }
-
-        min.s(x, y) + max.s(x, y) => x +us y;
     }
 
     // The same without sign is among the comparisons.
@@ -77,35 +62,19 @@ rules! {
         min.s(x +nsw z, y +nsw z) => min.s(x, y) +us z;
     }
 
-    // Saturation with zero, and that never or always happens.
-    add_sat.s(x, 0) => x;
-    sub_sat.s(x, 0) => x;
-
+    // Saturation that never or always happens.
     for s in [u, s] {
         sub_sat.s(x, x) => 0;
     }
 
     sub_sat(x, y) if y <= x => x - y;
     add_sat(x, y) if x <= ~y => x + y;
-    ~x < y ? -1 : x + y => add_sat(x, y);
     C < x ? -1 : x + D if C == ~D => add_sat(x, D);
-
-    // Constants of saturated sums gather at the end.
-    add_sat(add_sat(x, C), D) => add_sat(x, add_sat(C, D));
-    sub_sat(sub_sat(x, C), D) => sub_sat(x, add_sat(C, D));
-
-    // Differences that stop at zero.
-    max(x, y) - y => sub_sat(x, y);
-    x - min(x, y) => sub_sat(x, y);
 
     for o in [<, <=] {
         y o x ? x - y : 0 => sub_sat(x, y);
         x o y ? 0 : x - y => sub_sat(x, y);
     }
-
-    // Sums and differences with a saturated difference.
-    sub_sat(x, y) + y => max(x, y);
-    x - sub_sat(x, y) => min(x, y);
 
     // Absolute value.
     x <s 0 ? -x : x => max.s(x, -s x);

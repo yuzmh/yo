@@ -13,25 +13,15 @@ rules! {
     x + 0 => x;
     x - x => 0;
     x * 1 => x;
-    x * -1 => -s x;
 
     for s in [u, s] {
         x /s 1 => x;
         x /s x => 1;
-        x %s x => 0;
     }
 
     // Without sign, the limits of these are known.
-    0 /s x => 0;
-    0 %s x => 0;
     x %s -1 => 0;
     x /s -1 => -nsw x;
-    mulhi.s(x, 1) if 1 < |x| => x >>s |x| - 1;
-
-    // Arithmetic of Booleans is logic.
-    x + y if |root| == 1 => x ^ y;
-    x - y if |root| == 1 => x ^ y;
-    x * y if |root| == 1 => x & y;
 
     // Constants of sums gather at the end.
     x - C if C != -C => x +s -C;
@@ -40,67 +30,23 @@ rules! {
     (x + C) + D => x +uw (C + D);
     (x + C) + y => (x +uw y) +uw C;
     (x |disjoint C) + y => (x +uw y) +uw C;
-    (x + C) - y => (x - y) + C;
-    x - (y + C) => (x -uw y) + -C;
-    (C - x) + D => (C + D) - x;
-    C - (D - x) => x + (C - D);
     C - (x + D) => (C - D) -uw x;
     (C - x) + y => (y - x) + C;
 
     // Constants of products gather at the end.
-    (x * C) * D if mulhi.s(C, D) == C * D >>s |x| - 1 => x *us (C * D);
-    (x * C) * D => x *uw (C * D);
-    (x * C) * y => (x * y) *uw C;
     (x + C) * D => x *uw D +uw C * D;
     (x << C) * D => x *uw (D << C);
     (x << C) * y => (x *us y) <<us C;
     (x * C) << D => x *uw (C << D);
 
-    // Sums and differences that cancel.
-    (x - y) + y => x;
-    (x + y) - y => x;
-    x - (x - y) => y;
-    (x - y) - x => -us y;
-    x - (x + y) => -us y;
-    (x + y) - (x + z) => y -us z;
-    (x - y) - (x - z) => z -us y;
-    (x - z) - (y - z) => x -us y;
-    (x - y) + (y - z) => x -us z;
-
     // Negation moves into its user.
     x + -y => x -us y;
     x - -y => x +us y;
-    -(x - y) => y -us x;
-    -(x * C) => x *us -C;
-    -x * C => x *uw -C;
-    -x * -y => x *us y;
-    -((x - y) * z) => (y - x) *us z;
-
-    // The complement is the negation less one.
-    ~x + 1 => -x;
-    ~-x => x +us -1;
-    ~(x - y) => (y - x) + -1;
-    ~(x + C) => ~C -us x;
-    -1 - x => ~x;
-    ~x - ~y => y -us x;
-    x + ~x => -1;
-    x - ~y => (x + y) + 1;
 
     // Common factors and shifts.
     x + x if 1 < |x| => x <<us 1;
     x * y + x * z => x *uw (y + z);
     x * y - x * z => x *uw (y - z);
-    x * y + x => x *u (y + 1);
-    x * y - x => x *us (y + -1);
-    x - x * C => x *u (1 - C);
-
-    for o in [+, -] {
-        (x << z) o (y << z) => (x o.us y) <<us z;
-    }
-
-    // Binomials.
-    x * x - y * y => (x + y) *us (x -uw y);
-    x * x + y * y + (x * y << 1) => let t = x +us y, t *us t;
 
     // Products with powers of two and their neighbors.
     x * C if pow2(C), 0 <s C => x <<us ctz(C);
@@ -108,8 +54,6 @@ rules! {
     x * C if pow2(-C) => -(x <<u ctz(C));
     x * C if pow2(C - 1), 2 < C => (x <<u ctz(C - 1)) +uw x;
     x * C if pow2(C + 1), 2 < C => (x << ctz(C + 1)) - x;
-    (1 << x) * y => y <<us x;
-    mulhi(x, C) if pow2(C), 1 < C => x >> |x| - ctz(C);
 
     // Quotients and remainders by powers of two.
     x / C if pow2(C) => x >> ctz(C);
@@ -143,7 +87,6 @@ rules! {
     }
 
     x % C % D if D != 0, C % D == 0 => x % D;
-    x % y / y => 0;
 
     // Signed quotients and remainders.
     x *nsw y /s y => x;
@@ -160,7 +103,6 @@ rules! {
     }
 
     // Differences from a part of the same bits.
-    x - (x & y) => x & ~y;
     (x & y) - x => -us (x & ~y);
     (x | y) - x => y & ~x;
 }

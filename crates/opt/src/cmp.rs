@@ -10,15 +10,6 @@ rules! {
     let pow2(c) = popcnt(c) == 1;
     let sign(x) = 1 << |x| - 1;
 
-    // The complement of a comparison is a comparison.
-    !(x == y) => x != y;
-    !(x != y) => x == y;
-
-    for s in [u, s] {
-        !(x <s y) => y <=s x;
-        !(x <=s y) => y <s x;
-    }
-
     // Equality of Booleans.
     x == 1 if |x| == 1 => x;
     x == 0 if |x| == 1 => !x;
@@ -61,8 +52,6 @@ rules! {
 
         // Equality of products, shifts and reversals.
         x * C e 0 if C & 1 == 1 => x e 0;
-        x *nuw C e 0 if C != 0 => x e 0;
-        x <<nuw C e 0 => x e 0;
         bitrev(x) e bitrev(y) => x e y;
 
         bitrev(x) e C => x e bitrev(C);
@@ -76,26 +65,8 @@ rules! {
 
     // Equality that is an order.
     for (e, o) in [(==, <), (!=, >=)] {
-        x >> C e 0 if C < |x| => x o 1 << C;
-        clz(x) e 0 => x o.s 0;
         x / y e 0 => x o y;
     }
-
-    sub_sat(x, y) == 0 => x <= y;
-    sub_sat(x, y) != 0 => y < x;
-
-    // Order of leading zeros is order of the numbers.
-    C < clz(x) if C < |x| => x < 1 << |x| - 1 - C;
-    clz(x) < C if 0 < C, C < |x| => -1 >> C < x;
-
-    // One bit compared with zero or itself.
-    for (e, not) in [(==, !=), (!=, ==)] {
-        x & C e C if pow2(C) => x & C not 0;
-        ctz(x) e 0 => x & 1 not 0;
-    }
-
-    x & C == 0 if C == sign(x) => 0 <=s x;
-    x & C != 0 if C == sign(x) => x <s 0;
 
     // Order after arithmetic that does not wrap.
     for (s, nw) in [(u, nuw), (s, nsw)] {
@@ -104,15 +75,7 @@ rules! {
         }
     }
 
-    x +nsw C <s D if 1 < |x|, C != -C, add_sat.s(D, -C) == D - C => x <s D - C;
-    x +nuw C < D if C <= D => x < D - C;
-    x *nuw C < y *nuw C if C != 0 => x < y;
     x <<nuw z < y <<nuw z => x < y;
-
-    // Order of a sum or difference tells whether it wrapped.
-    x + y < x => ~x < y;
-    x < x - y => x < y;
-    x -nsw y <s 0 => x <s y;
 
     // Complements turn the order around.
     for s in [u, s] {
@@ -130,34 +93,12 @@ rules! {
     }
 
     for high in [x | y, max(x, y), add_sat(x, y)] {
-        x <= high => 1;
-        high < x => 0;
-        min(x, high) => x;
         sub_sat(x, high) => 0;
     }
 
-    min.s(x, y) <=s x => 1;
-    x <=s max.s(x, y) => 1;
-    x <s min.s(x, y) => 0;
-    max.s(x, y) <s x => 0;
     x % y < y => 1;
 
-    // Equality with an operand.
-    for s in [u, s] {
-        min.s(x, y) == x => x <=s y;
-        max.s(x, y) == x => y <=s x;
-    }
-
     // Logic between comparisons of the same values.
-    x == y && x != y => 0;
-    x == y || x != y => 1;
-
-    // The same comparison of two values with zero.
-    x == 0 && y == 0 if |x| == |y| => x | y == 0;
-    x != 0 || y != 0 if |x| == |y| => x | y != 0;
-    -1 <s x && -1 <s y if |x| == |y| => -1 <s x | y;
-    x <s 0 || y <s 0 if |x| == |y| => x | y <s 0;
-
     for s in [u, s] {
         x <=s y && y <=s x => x == y;
         x <s y || y <s x => x != y;
