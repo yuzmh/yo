@@ -1,8 +1,8 @@
-//! Conversions between floating-point formats, rounded to nearest, ties to even.
+//! The narrow floating-point formats, which Rust does not have.
 
-/// Rounds `v` to a format with `exp` exponent bits and `man` mantissa bits. The
-/// range has to be far smaller than that of doubles.
-fn narrow(v: f64, exp: u32, man: u32) -> u64 {
+/// Returns the bits of `v` in a format with `exp` exponent bits and `man` mantissa bits,
+/// rounded to nearest, ties to even. The range has to be far smaller than that of doubles.
+pub(crate) fn narrow(v: f64, exp: u32, man: u32) -> u64 {
     let bits = v.to_bits();
     let sign = (bits >> 63) << (exp + man);
     let max = (1u64 << exp) - 1;
@@ -44,36 +44,16 @@ fn narrow(v: f64, exp: u32, man: u32) -> u64 {
     sign | out.min(max << man)
 }
 
-/// Converts double to half precision.
-pub fn f64_to_f16(v: f64) -> u16 {
-    narrow(v, 5, 10) as u16
-}
-
-/// Converts single to half precision.
-pub fn f32_to_f16(v: f32) -> u16 {
-    narrow(f64::from(v), 5, 10) as u16
-}
-
-/// Converts single precision to bfloat16.
-pub fn f32_to_bf16(v: f32) -> u16 {
-    narrow(f64::from(v), 8, 7) as u16
-}
-
-/// Converts double precision to bfloat16.
-pub(crate) fn f64_to_bf16(v: f64) -> u16 {
-    narrow(v, 8, 7) as u16
-}
-
-/// Converts half to single precision, exactly.
-pub fn f16_to_f32(v: u16) -> f32 {
-    let sign = if v >> 15 == 1 { -1.0f32 } else { 1.0 };
-    let e = i32::from(v >> 10 & 31);
-    let m = f32::from(v & 1023);
+/// Returns the number with the given bits of half precision.
+pub(crate) fn widen(bits: u16) -> f64 {
+    let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+    let e = i32::from(bits >> 10 & 31);
+    let m = f64::from(bits & 1023);
 
     sign * match e {
-        0 => m * 2f32.powi(-24),
-        31 if m == 0.0 => f32::INFINITY,
-        31 => f32::NAN,
-        _ => (1024.0 + m) * 2f32.powi(e - 25),
+        0 => m * 2f64.powi(-24),
+        31 if m == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + m) * 2f64.powi(e - 25),
     }
 }

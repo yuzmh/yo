@@ -8,10 +8,7 @@
 
 use yo_device::{Caps, Kind};
 use yo_opt::{Level, lower, optimize};
-use yo_yl::{
-    Access, Arg, Builder, Flags, Func, Machine, Op, Param, Scalar, eval, f16_to_f32, f32_to_bf16,
-    f32_to_f16,
-};
+use yo_yl::{Access, Arg, Builder, Flags, Func, Machine, Op, Param, Scalar, eval};
 
 /// The distance of the tested bit patterns. It is odd, so that all lower bits occur.
 const STEP: usize = 4093;
@@ -443,22 +440,8 @@ fn check_small(caps: &Caps, elem: Scalar, op: Op) {
     let mut m = Machine::new(vec![bytes]);
     m.run(&f, [1, 1, 1], &[Arg::Mem(0, 0)]).unwrap();
 
-    let is_half = elem == Scalar::F16;
-    let power = if is_half {
-        f32_to_f16(1.7)
-    } else {
-        f32_to_bf16(1.7)
-    };
-
-    let is_nan = |v: u16| {
-        let v = if is_half {
-            f16_to_f32(v)
-        } else {
-            f32::from_bits(u32::from(v) << 16)
-        };
-
-        v.is_nan()
-    };
+    let power = elem.round(1.7) as u16;
+    let is_nan = |v: u16| elem.real(v.into()).is_nan();
 
     for (&v, got) in vals.iter().zip(m.mem[0].as_chunks().0) {
         let got = u16::from_le_bytes(*got);

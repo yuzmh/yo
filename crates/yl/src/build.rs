@@ -2,9 +2,7 @@
 
 use std::mem;
 
-use crate::{
-    Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, Val, fold::from_f64,
-};
+use crate::{Blk, Class, Flags, Func, Inst, Op, Param, Scalar, Shape, Space, Ty, Val};
 
 /// Appends instructions to a kernel.
 ///
@@ -107,7 +105,7 @@ impl Builder {
     pub fn real(&mut self, ty: Ty, v: f64) -> Val {
         assert!(ty.elem().is_float(), "{ty:?} is not a floating-point type");
 
-        self.bits(ty, from_f64(ty.elem(), v))
+        self.bits(ty, ty.elem().round(v))
     }
 
     /// Appends an operation that works on each element. Comparisons give Booleans.
@@ -350,6 +348,19 @@ impl Builder {
 
     /// Appends a counted loop. `body` gets the counter and the carried values, and
     /// returns their next values. Returns the final ones.
+    ///
+    /// ```
+    /// use yo_yl::{Builder, Flags, Op, Ty};
+    ///
+    /// let mut b = Builder::new("sum");
+    /// let bounds = [0, 10, 1].map(|v| b.int(Ty::I32, v));
+    ///
+    /// // The sum of the numbers from 0 to 9.
+    /// let sum = b.for_loop(bounds, &[bounds[0]], Flags::NONE, |b, i, sum| {
+    ///     vec![b.binary(Op::Add, sum[0], i)]
+    /// });
+    /// # assert_eq!(b.ty(sum[0]), Ty::I32);
+    /// ```
     pub fn for_loop(
         &mut self,
         bounds: [Val; 3],

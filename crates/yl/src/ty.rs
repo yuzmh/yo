@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::half::{narrow, widen};
+
 /// The largest number of dimensions of a tile.
 pub const MAX_RANK: usize = 4;
 
@@ -106,6 +108,49 @@ impl Scalar {
             n => u64::MAX >> (64 - n),
         }
     }
+
+    /// Returns the bits of an integer as a number with sign.
+    ///
+    /// ```
+    /// # use yo_yl::Scalar;
+    /// assert_eq!(Scalar::I8.signed(0xFF), -1);
+    /// ```
+    pub const fn signed(self, bits: u64) -> i64 {
+        let shift = 64 - self.bits();
+
+        (bits as i64) << shift >> shift
+    }
+
+    /// Returns the floating-point number with the given bits, exactly.
+    ///
+    /// ```
+    /// # use yo_yl::Scalar;
+    /// assert_eq!(Scalar::F16.real(0x3C00), 1.0);
+    /// ```
+    pub fn real(self, bits: u64) -> f64 {
+        match self {
+            Self::F16 => widen(bits as u16),
+            Self::BF16 => f64::from(f32::from_bits((bits as u32) << 16)),
+            Self::F32 => f64::from(f32::from_bits(bits as u32)),
+            _ => f64::from_bits(bits),
+        }
+    }
+
+    /// Returns the bits of the number of this floating-point type that is nearest to
+    /// `v`, and even if there are two.
+    ///
+    /// ```
+    /// # use yo_yl::Scalar;
+    /// assert_eq!(Scalar::BF16.round(1.0), 0x3F80);
+    /// ```
+    pub fn round(self, v: f64) -> u64 {
+        match self {
+            Self::F16 => narrow(v, 5, 10),
+            Self::BF16 => narrow(v, 8, 7),
+            Self::F32 => u64::from((v as f32).to_bits()),
+            _ => v.to_bits(),
+        }
+    }
 }
 
 impl fmt::Display for Scalar {
@@ -132,8 +177,8 @@ impl fmt::Debug for Scalar {
 
 /// The type of a value: a scalar, a vector of lanes, or a tile.
 ///
-/// The bits are, from the lowest: 8 for the element, 7 for the lanes, 1 for
-/// scalable vectors, and 16 for the index of a tile shape in the [`Func`](crate::Func).
+/// The bits are, from the lowest: 8 for the element, 8 for the lanes, and 16 for the
+/// index of a tile shape in the [`Func`](crate::Func).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ty(u32);
 
@@ -154,16 +199,11 @@ impl Ty {
         Self(elem.0 as u32 | 1 << 8)
     }
 
-    /// Returns a fixed vector of 1 to 127 lanes. One lane is a scalar.
+    /// Returns a vector of 1 to 127 lanes. One lane is a scalar.
     pub const fn vector(elem: Scalar, lanes: u32) -> Self {
         assert!(lanes >= 1 && lanes <= 127, "vectors have 1 to 127 lanes");
 
         Self(elem.0 as u32 | lanes << 8)
-    }
-
-    /// Returns a vector with a multiple of `lanes` lanes that the target chooses.
-    pub const fn scalable(elem: Scalar, lanes: u32) -> Self {
-        Self(Self::vector(elem, lanes).0 | 1 << 15)
     }
 
     /// Returns a tile with the shape of an index that the function gave.
@@ -178,12 +218,7 @@ impl Ty {
 
     /// Returns the number of lanes, which is 1 for scalars and tiles.
     pub const fn lanes(self) -> u32 {
-        self.0 >> 8 & 0x7F
-    }
-
-    /// Returns whether the target multiplies the lanes.
-    pub const fn is_scalable(self) -> bool {
-        self.0 >> 15 & 1 == 1
+        self.0 >> 8 & 0xFF
     }
 
     /// Returns the index of the shape, which is 0 for anything but a tile.
@@ -196,9 +231,9 @@ impl Ty {
         self.shape() != 0
     }
 
-    /// Returns whether this is a fixed or scalable vector.
+    /// Returns whether this is a vector.
     pub const fn is_vector(self) -> bool {
-        self.lanes() > 1 || self.is_scalable()
+        self.lanes() > 1
     }
 
     /// Returns whether this is neither a vector nor a tile.
@@ -221,11 +256,10 @@ impl fmt::Debug for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let elem = self.elem();
 
-        match (self.shape(), self.lanes(), self.is_scalable()) {
-            (0, 1, false) => write!(f, "{elem}"),
-            (0, n, false) => write!(f, "<{n} x {elem}>"),
-            (0, n, true) => write!(f, "<vscale x {n} x {elem}>"),
-            (s, ..) => write!(f, "tile#{s}<{elem}>"),
+        match (self.shape(), self.lanes()) {
+            (0, 1) => write!(f, "{elem}"),
+            (0, n) => write!(f, "<{n} x {elem}>"),
+            (s, _) => write!(f, "tile#{s}<{elem}>"),
         }
     }
 }

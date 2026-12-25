@@ -1,8 +1,7 @@
 //! Construction, verification, printing and interpretation.
 
 use yo_yl::{
-    Access, Arg, Builder, Flags, Inst, Machine, Op, Param, Scalar, Shape, Trap, Ty, eval,
-    f16_to_f32, f32_to_bf16, f32_to_f16, verify,
+    Access, Arg, Builder, Flags, Inst, Machine, Op, Param, Scalar, Shape, Trap, Ty, eval, verify,
 };
 
 #[test]
@@ -12,9 +11,7 @@ fn types_are_packed() {
 
     let v = Ty::vector(Scalar::int(4), 16);
     assert_eq!((v.elem().bits(), v.lanes()), (4, 16));
-    assert!(v.is_vector() && !v.is_scalable() && !v.is_tile());
-
-    assert!(Ty::scalable(Scalar::F32, 4).is_scalable());
+    assert!(v.is_vector() && !v.is_tile());
 }
 
 #[test]
@@ -185,20 +182,24 @@ fn poison_and_bounds_trap() {
 
 #[test]
 fn half_precision_rounds_once() {
-    // Every half converts to single and back, and midpoints go to even.
-    for v in 0..=u16::MAX {
-        let x = f16_to_f32(v);
+    let (half, brain) = (Scalar::F16, Scalar::BF16);
 
-        if !x.is_nan() {
-            assert_eq!(f32_to_f16(x), v);
+    // Every number converts to double and back, and midpoints go to even.
+    for elem in [half, brain] {
+        for v in 0..=0xFFFF {
+            let x = elem.real(v);
+
+            if !x.is_nan() {
+                assert_eq!(elem.round(x), v);
+            }
         }
     }
 
-    assert_eq!(f32_to_f16(1.0 + 2f32.powi(-11)), 0x3C00);
-    assert_eq!(f32_to_f16(1.0 + 3.0 * 2f32.powi(-11)), 0x3C02);
-    assert_eq!(f32_to_f16(65520.0), 0x7C00);
-    assert_eq!(f32_to_f16(2f32.powi(-25)), 0);
-    assert_eq!(f32_to_bf16(1.0 + 2f32.powi(-8)), 0x3F80);
+    assert_eq!(half.round(1.0 + 2f64.powi(-11)), 0x3C00);
+    assert_eq!(half.round(1.0 + 3.0 * 2f64.powi(-11)), 0x3C02);
+    assert_eq!(half.round(65520.0), 0x7C00);
+    assert_eq!(half.round(2f64.powi(-25)), 0);
+    assert_eq!(brain.round(1.0 + 2f64.powi(-8)), 0x3F80);
 }
 
 #[test]

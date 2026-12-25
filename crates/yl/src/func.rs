@@ -135,6 +135,14 @@ impl Inst {
         (self.op == Op::Const).then(|| u64::from(low) | u64::from(high) << 32)
     }
 
+    /// Returns the dimension of the operand of a [`Op::Permute`] that becomes dimension
+    /// `k` of the result.
+    pub fn source(&self, k: usize) -> usize {
+        debug_assert!(self.op == Op::Permute);
+
+        (self.words[2] >> (4 * k) & 15) as usize
+    }
+
     /// Returns the operation in the small immediate of a reduction or an atomic.
     pub fn monoid(&self) -> Op {
         Op::from_code(self.sub)

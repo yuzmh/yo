@@ -148,6 +148,12 @@ impl Math<'_> {
         self.pick(127, 1023)
     }
 
+    /// Returns a number that leaves no room for a fraction, so that a small integer that
+    /// is added to it lands in the lowest bits.
+    fn shift(&self) -> f64 {
+        1.5 * 2f64.powi(self.digits() as i32)
+    }
+
     /// Returns the magnitude from which on the error function is one.
     fn far(&self) -> f64 {
         self.pick(3.95, 5.95)
@@ -228,6 +234,16 @@ impl Math<'_> {
         self.b.select(over, limit, x)
     }
 
+    /// Returns whether `b` is greater than `a`, the greater and the lesser. A NaN is in one
+    /// of the two, whatever the comparison says.
+    fn order(&mut self, a: Val, b: Val) -> (Val, Val, Val) {
+        let above = self.op(Op::FLt, a, b);
+        let most = self.b.select(above, b, a);
+        let least = self.b.select(above, a, b);
+
+        (above, most, least)
+    }
+
     /// Evaluates a polynomial.
     ///
     /// Halves with the even and the odd powers do not wait for each other, which matters
@@ -260,9 +276,8 @@ impl Math<'_> {
 impl Math<'_> {
     /// Splits `e^x`. The exponent has to be small enough for an integer in the mantissa.
     fn power(&mut self, x: Val) -> Power {
-        // Added to this number, `n` lands in the lowest bits.
-        let shift = 1.5 * 2f64.powi(self.digits() as i32);
-        let (scale, shift) = (self.real(LOG2_E), self.real(shift));
+        // The lowest bits of `t` are `n`.
+        let (scale, shift) = (self.real(LOG2_E), self.real(self.shift()));
         let t = self.fma(x, scale, shift);
         let n = self.op(Op::FSub, t, shift);
 
@@ -486,7 +501,7 @@ impl Math<'_> {
         // Of a steep angle this is the rest of a quarter turn.
         let minus = self.b.unary(Op::FNeg, arc);
         let arc = self.b.select(steep, minus, arc);
-        let [hi, lo] = self.turn(0.5).map(|v| self.real(v));
+        let [hi, lo] = self.angle(0.5);
         let hi = self.b.select(steep, hi, zero);
         let lo = self.b.select(steep, lo, zero);
         let arc = self.op(Op::FAdd, arc, lo);
@@ -496,20 +511,17 @@ impl Math<'_> {
     }
 
     /// Returns two parts of `k * pi`, where `k` is a power of two.
-    fn turn(&self, k: f64) -> [f64; 2] {
+    fn angle(&mut self, k: f64) -> [Val; 2] {
         let (hi, lo) = self.split(PI, 1.224_646_799_147_353_2e-16);
 
-        [hi * k, lo * k]
+        [hi, lo].map(|v| self.real(v * k))
     }
 
     fn atan2(&mut self, y: Val, x: Val) -> Val {
         let (a, b) = (self.abs(x), self.abs(y));
         let (zero, one) = (self.real(0.0), self.real(1.0));
 
-        // A NaN is in one of the two, whatever the comparison says.
-        let steep = self.op(Op::FLt, a, b);
-        let most = self.b.select(steep, b, a);
-        let least = self.b.select(steep, a, b);
+        let (steep, most, least) = self.order(a, b);
         let t = self.op(Op::FDiv, least, most);
 
         // Two zeros and two infinities have no quotient.
@@ -527,7 +539,7 @@ impl Math<'_> {
         let arc = self.b.select(back, minus, arc);
 
         // The angle is counted from the nearest axis.
-        let [half, quarter] = [1.0, 0.5].map(|k| self.turn(k).map(|v| self.real(v)));
+        let [half, quarter] = [1.0, 0.5].map(|k| self.angle(k));
         let [hi, lo] = [0, 1].map(|k| {
             let flat = self.b.select(left, half[k], zero);
             self.b.select(steep, quarter[k], flat)
@@ -563,7 +575,7 @@ impl Math<'_> {
         let (big, s, more) = self.half_angle(x);
         let small = self.op(Op::FAdd, s, more);
 
-        let [hi, lo] = self.turn(0.5).map(|v| self.real(v));
+        let [hi, lo] = self.angle(0.5);
         let twice = self.op(Op::FAdd, s, s);
         let more = self.op(Op::FAdd, more, more);
         let more = self.op(Op::FSub, more, lo);
@@ -580,7 +592,7 @@ impl Math<'_> {
         let left = self.op(Op::FLt, x, zero);
 
         // Twice the half angle from the end, or the angle from the middle.
-        let [half, quarter] = [1.0, 0.5].map(|k| self.turn(k).map(|v| self.real(v)));
+        let [half, quarter] = [1.0, 0.5].map(|k| self.angle(k));
         let [hi, lo] = [0, 1].map(|k| {
             let end = self.b.select(left, half[k], zero);
             self.b.select(big, end, quarter[k])
@@ -623,16 +635,14 @@ impl Math<'_> {
         let y = self.fma(turns, minus, x);
 
         // The quarter that is nearest lands in the lowest bits of this sum.
-        let shift = 1.5 * 2f64.powi(self.digits() as i32);
-        let (two, shift) = (self.real(2.0), self.real(shift));
+        let (two, shift) = (self.real(2.0), self.real(self.shift()));
         let t = self.fma(y, two, shift);
         let n = self.op(Op::FSub, t, shift);
         let by = self.real(-0.5);
         let r = self.fma(n, by, y);
         let z = self.op(Op::FMul, r, r);
 
-        let (hi, lo) = self.split(PI, 1.224_646_799_147_353_2e-16);
-        let (hi, lo) = (self.real(hi), self.real(lo));
+        let [hi, lo] = self.angle(1.0);
         let p = self.poly(z, &SINPI);
         let p = self.fma(p, z, lo);
         let p = self.op(Op::FMul, p, r);
@@ -753,9 +763,7 @@ impl Math<'_> {
 
     fn hypot(&mut self, x: Val, y: Val) -> Val {
         let (a, b) = (self.abs(x), self.abs(y));
-        let steep = self.op(Op::FLt, a, b);
-        let most = self.b.select(steep, b, a);
-        let least = self.b.select(steep, a, b);
+        let (_, most, least) = self.order(a, b);
 
         // Powers of two keep the squares within the range.
         let ([high, down], [low, up]) =

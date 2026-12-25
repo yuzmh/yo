@@ -238,13 +238,13 @@ impl Verifier<'_> {
             Op::Lookup => {
                 let (from, index) = (at(0), at(1));
 
-                rule!(v, !from.is_tile() && !from.is_scalable(), "needs a vector");
+                rule!(v, !from.is_tile(), "needs a vector");
                 rule!(v, index.elem().is_int(), "indices are integers");
                 rule!(v, ty == index.with(from.elem()), "gives other elements");
             }
 
             Op::Compress => {
-                rule!(v, !ty.is_tile() && !ty.is_scalable(), "needs a vector");
+                rule!(v, !ty.is_tile(), "needs a vector");
                 rule!(v, at(0) == ty, "gives another type");
                 rule!(v, at(1) == ty.with(Scalar::BOOL), "the mask is {:?}", at(1));
             }
@@ -261,10 +261,9 @@ impl Verifier<'_> {
 
             Op::Permute => {
                 let (from, to) = (f.shape(at(0)).dims(), f.shape(ty).dims());
-                let source = |k: usize| (inst.imm() >> (4 * k) & 15) as usize;
 
                 let ok = from.len() == to.len()
-                    && (0..to.len()).all(|k| from.get(source(k)) == Some(&to[k]));
+                    && (0..to.len()).all(|k| from.get(inst.source(k)) == Some(&to[k]));
 
                 rule!(v, ok, "shapes do not fit");
             }

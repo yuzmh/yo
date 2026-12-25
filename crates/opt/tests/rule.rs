@@ -5,7 +5,7 @@ mod check;
 use check::{Typed, Types, is_real};
 use yo_opt::{CATALOGS, DIVISIONS};
 use yo_rule::{Kind, Rule, Src};
-use yo_yl::{Class, Flags, Op, Scalar, eval, f64_to_f16};
+use yo_yl::{Class, Flags, Op, Scalar};
 
 /// Returns every rule with the name of its catalog.
 fn all() -> impl Iterator<Item = (&'static str, &'static Rule<Op>)> {
@@ -214,7 +214,7 @@ fn specials() -> Vec<u64> {
         f64::NAN,
     ]
     .iter()
-    .map(|&v| u64::from(f64_to_f16(v)))
+    .map(|&v| Scalar::F16.round(v))
     .collect();
 
     // A few numbers without any pattern.
@@ -229,7 +229,7 @@ fn specials() -> Vec<u64> {
 
 /// Returns the value of the bits of an `F16`.
 fn real(bits: u64) -> f64 {
-    f64::from_bits(eval(Op::FCast, Scalar::F16, Scalar::F64, &[bits]).unwrap())
+    Scalar::F16.real(bits)
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::{fmt, ops::BitOr};
 
-use crate::{Scalar, fold::from_f64};
+use crate::Scalar;
 
 /// Properties of an operation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -370,16 +370,15 @@ impl Op {
     pub fn identity(self, elem: Scalar) -> u64 {
         let ones = elem.mask();
         let sign = 1u64 << (elem.bits() - 1);
-        let real = |v: f64| from_f64(elem, v);
 
         match self {
             Self::Mul => 1,
             Self::And | Self::UMin => ones,
             Self::SMin => ones >> 1,
             Self::SMax => sign,
-            Self::FAdd => real(-0.0),
-            Self::FMul => real(1.0),
-            Self::FMin | Self::FMax => real(f64::NAN),
+            Self::FAdd => elem.round(-0.0),
+            Self::FMul => elem.round(1.0),
+            Self::FMin | Self::FMax => elem.round(f64::NAN),
             _ => 0,
         }
     }

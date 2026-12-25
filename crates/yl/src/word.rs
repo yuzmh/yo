@@ -19,10 +19,10 @@ fn with(b: &mut Builder, op: Op, x: Val, c: i64) -> Val {
     b.binary(op, x, c)
 }
 
-/// The bytes in the opposite order. The elements have whole bytes.
+/// The bytes in the opposite order. Elements have 8, 16, 32 or 64 bits.
 pub fn bswap(b: &mut Builder, x: Val) -> Val {
     let bits = b.ty(x).elem().bits();
-    assert!(bits.is_multiple_of(8), "{bits} bits are no whole bytes");
+    assert!(bits >= 8 && bits.is_power_of_two(), "{bits} bits");
 
     if bits == 8 {
         return x;
@@ -52,15 +52,15 @@ pub fn bswap(b: &mut Builder, x: Val) -> Val {
 
 /// Half of the sum of two integers, without overflow. A rest of 1/2 is rounded up or down.
 pub fn average(b: &mut Builder, x: Val, y: Val, signed: bool, up: bool) -> Val {
-    let shift = if signed { Op::AShr } else { Op::LShr };
-    let differ = b.binary(Op::Xor, x, y);
-
     if b.ty(x).elem() == Scalar::BOOL {
         // Rounded toward the greater number, which is 0 with a sign and 1 without.
         let op = if up == signed { Op::And } else { Op::Or };
+
         return b.binary(op, x, y);
     }
 
+    let shift = if signed { Op::AShr } else { Op::LShr };
+    let differ = b.binary(Op::Xor, x, y);
     let half = with(b, shift, differ, 1);
 
     if up {
