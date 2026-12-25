@@ -8,17 +8,23 @@ and builds tensors and tuning on top of them.
 - `Device::array`, `Array` (`elem`, `len`, `slice`, `read`, `write`, `fill`, `overlaps`), see
   [Devices and arrays](../../rust/devices.md).
 - `Device::compile` gives an `Arc<Kernel>`. `Kernel::launch(grid, args)` checks the arguments and runs
-  the kernel. `Arg` is an array or the bits of a number. `access` and `overlaps` describe memory.
+  the kernel. `Arg` is an array or the bits of a number. `access` tells how a `Func` uses its
+  arrays, and `overlaps` which arrays share memory. `Kernel::report` is the `Report` of the optimizer.
 - `Program` is a kernel whose body is a closure in the [typed language](../../rust/lang.md), compiled for
-  each combination of types and constants. `Spec` is the part of it that the Python bindings share: the
-  `Key` and cache of `Variant`s, and the checks of a launch.
-- `Tensor` is a lazy array. The operations of `ops` and `fold` build expressions, `fuse` turns an
-  expression into one kernel, and `plan` cuts it into tiles. `At` is an index along one axis, such as
+  each combination of types and constants. The closure gets its parameters as `Args`, and a launch gives a
+  `Given` for each. `Spec` is the part of it that the Python bindings share: the
+  `Key` and cache of `Variant`s with its `Stats`, and the checks that lead to a `Launch`.
+- `Tensor` is a lazy array. Its methods and operators build expressions, which run when the elements
+  are needed: `read`, `to_vec`, `numbers`, `item` or `eval`. `min` and `max` take two tensors, or one and a number.
+  `At` is an index along one axis, such as
   `At::from(1..)`, and `Axes` names those that a reduction takes away: `x.sum(..)`, `x.sum(-1)`.
 - `Tuner` searches constants over named choices. `Pick` is one choice for each axis, `Trial` a measured
   pick, and `Tuned` the result of a search.
 - `Level`, `Caps`, `Error`, `Result` and `Kind` are re-exported from the crates below.
 - `Operand`, `Element`, `Num`, `DType` and `Fun` describe the values and functions that expressions take.
   `Element`, `Num` and `DType` come from [`yo-lang`](lang.md).
+
+- `pack` and `unpack` convert elements to bytes, with those of less than a byte packed. `count` gives the number of
+  elements of a shape.
 
 The crate has tests in `crates/yo/tests` and an example, `crates/yo/examples/tune.rs`.

@@ -31,10 +31,12 @@ The simplifier, which applies the rewrite rules, runs after each pass.
 3. **Pack.** Narrow elements (less than a byte) are computed in whole words.
 4. **Distribute.** Tiles are cut into the work of one group and one thread. Vectors
    transpose a tile in square blocks.
-5. **Jam or unroll.** On a CPU, loops are jammed so that the code fits the registers. On a
-   device with thread groups, loops with large bodies are unrolled for the accesses. LLVM
-   unrolls the small ones.
-6. **Lower.** Operations that the backend lacks are replaced by sequences that it has. On a
+5. **Combine late.** Threads of a subgroup add their own values first, also over a whole loop, and
+   combine the sums once.
+6. **Jam or unroll.** On a CPU, loops are joined or split so that their running values fit the
+   registers. On a GPU, loops that walk along memory are unrolled, so that neighbors are read
+   together. LLVM unrolls those with small bodies.
+7. **Lower.** Operations that the backend lacks are replaced by sequences that it has. On a
    GPU so are those that LLVM makes worse code for: divisions by constants, products without
    carries, and choices of lanes.
 
@@ -43,13 +45,10 @@ what the `none` level of a device runs.
 
 ## 3. Backend
 
-The CPU backend turns the lowered `Func` into an LLVM module with one public function (`yo_llvm::ENTRY`),
-which runs the grid points of a part of one row. `yo-llvm` uses LLVR for the LLVM bindings. LLVM
-then runs its pipeline: O2 for `balanced` and `none`, O3 for `max`. `yo-cpu` compiles the module in
-memory, and stores the machine code in the cache on disk.
-
-A launch of a device runs the code on the groups of the grid. On the CPU the groups are spread over
-a thread pool.
+`yo-llvm` turns the lowered `Func` into an LLVM module with one public function (`yo_llvm::ENTRY`). On
+a CPU it runs the grid points of a part of one row, and on a GPU it is what each thread runs. LLVM
+then runs its pipeline: O2 for `balanced` and `none`, O3 for `max`. The machine code goes into the
+cache on disk. [Backends](backends.md) says how it is loaded and launched.
 
 ## Caches
 
@@ -59,7 +58,7 @@ a thread pool.
 | compiled GPU code           | `$XDG_CACHE_HOME/yo/rocm/`            | a hash of the kernel, chip and compiler        |
 | results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/`            | the kernel name, device, level, choices, sizes |
 | variants of a Python kernel | memory, until `clear()` of the kernel | types, constants, device and layout            |
-| compiled kernels of Rust    | memory of the device                  | the `Func` itself                              |
+| compiled kernels of Rust    | memory of the device                  | the text of the `Func`                         |
 
 If `XDG_CACHE_HOME` is not an absolute path, `$HOME/.cache` takes its place, and without `HOME`
 `%LOCALAPPDATA%`. When the folder of compiled code grows above 256 MiB, the oldest files go. A
