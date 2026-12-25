@@ -4,8 +4,8 @@ use yo_device::{Caps, Kind, Level, Result};
 use yo_yl::{Blk, Func};
 
 use crate::{
-    Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, tile::is_tiled,
-    unroll::unroll, ver::version,
+    Stats, compact, distribute, jam::jam, late::late, low::lowered, pack::pack, simp,
+    tile::is_tiled, unroll::unroll, ver::version,
 };
 
 /// What the passes did.
@@ -52,6 +52,12 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
 
     if has_tiles(&f) {
         f = run(&distribute(&f, caps)?, &mut report);
+    }
+
+    if f.subgroup > 1
+        && let Some(new) = late(&f)
+    {
+        f = run(&new, &mut report);
     }
 
     // Loops fit the registers of a CPU, and the accesses of a GPU.
