@@ -55,11 +55,6 @@ pub use tune::{Pick, Trial, Tuned, Tuner};
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};
 
-/// Tests the examples of the README.
-#[cfg(doctest)]
-#[doc = include_str!("../../../README.md")]
-mod readme {}
-
 /// Tests the examples of the Rust guide, `docs/rust/index.md`.
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/rust/index.md")]

@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from test_docs import parses
+
 EXAMPLES = pathlib.Path(__file__).parents[1] / "examples"
 
 
@@ -30,6 +32,9 @@ def test_readme():
     text = (EXAMPLES.parents[1] / "README.md").read_text()
     blocks = re.findall(r"^```python\n(.*?)^```$", text, re.M | re.S)
     assert blocks
+
+    # Python 3.11 lacks the syntax of type parameters.
+    blocks = [block for block in blocks if parses([block])]
 
     # Kernels with loops need a file, as Yo reads their source.
     with tempfile.TemporaryDirectory() as folder:
