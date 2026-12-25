@@ -2,9 +2,8 @@
 //!
 //! - Half precision without hardware, and always bfloat16, computes in single
 //!   precision. Backends see bfloat16 only as 16 bits that move.
-//! - Functions of single precision become polynomials. Those of half precision go
-//!   through single precision. Those of double precision stay: a CPU calls its C
-//!   library for each lane, and other backends have to refuse them.
+//! - Functions of single and double precision become polynomials. Those of half precision
+//!   go through single precision.
 //! - Quotients and remainders by constants become products on GPUs, see [`div`].
 //! - Operations on bits and lanes become simpler ones on GPUs, see [`word`].
 //! - Elements of less than a byte are read from, and combined into, bytes.
@@ -26,7 +25,7 @@ use crate::{
     math, small, word,
 };
 
-/// The functions that devices may have.
+/// The functions that devices may have in single and half precision.
 const NATIVE: [Op; 6] = [Op::Exp, Op::Exp2, Op::Log, Op::Log2, Op::Sin, Op::Cos];
 
 /// Returns an equivalent kernel that only needs what the device has.
@@ -225,7 +224,10 @@ impl Lower<'_> {
     /// Returns whether an instruction is a function that the device has. They are
     /// approximated, and define the power only for positive numbers.
     fn has(&self, inst: &Inst) -> bool {
-        NATIVE.contains(&inst.op) && self.caps.native_math && inst.flags.has(Flags::AFN)
+        NATIVE.contains(&inst.op)
+            && self.caps.native_math
+            && inst.flags.has(Flags::AFN)
+            && inst.ty.elem() != Scalar::F64
     }
 
     /// Returns whether an instruction computes with a soft type, or is a function of half
@@ -305,7 +307,7 @@ impl Lower<'_> {
     }
 }
 
-/// Returns whether an operation is a function that only single precision has.
+/// Returns whether an operation is a function that half precision lacks.
 fn is_function(op: Op) -> bool {
     op == Op::Tanh || op == Op::Pow || NATIVE.contains(&op)
 }

@@ -852,7 +852,11 @@ impl<'a> Parser<'a> {
         self.at += 1;
 
         let hex = text.strip_prefix("0x");
-        let int = hex.map_or_else(|| text.parse().ok(), |h| i64::from_str_radix(h, 16).ok());
+        let int = match hex {
+            // The upper half of the numbers of 64 bits are negative ones.
+            Some(h) => u64::from_str_radix(h, 16).ok().map(u64::cast_signed),
+            None => text.parse().ok(),
+        };
 
         match int {
             Some(v) => Ok(Src::Int(v)),

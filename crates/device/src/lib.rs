@@ -72,7 +72,8 @@ pub struct Caps {
     /// Atomic sums of single precision.
     pub atomic_f32: bool,
 
-    /// Functions such as `exp` exist, though with few correct digits.
+    /// Functions such as `exp` exist for single and half precision, though with few correct
+    /// digits.
     pub native_math: bool,
 
     /// Changes whenever code for this device has to be compiled again.

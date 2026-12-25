@@ -12,7 +12,7 @@ use llvr::{
 use yo_device::{Caps, Level};
 use yo_llvm::gpu;
 use yo_opt::optimize;
-use yo_yl::{Access, Builder, Func, Op, Param, Scalar, Ty};
+use yo_yl::{Access, Builder, Flags, Func, Op, Param, Scalar, Ty};
 
 /// Chips of each family that ROCm drives, with the threads of their subgroups.
 const CHIPS: [(&str, u32); 11] = [
@@ -63,6 +63,39 @@ fn assembly(machine: &TargetMachine, f: &Func) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Returns a kernel for each function of double precision. LLVM has no code for most of them.
+fn functions() -> impl Iterator<Item = (String, Func)> {
+    let ops = [
+        Op::Exp,
+        Op::Exp2,
+        Op::Log,
+        Op::Log2,
+        Op::Sin,
+        Op::Cos,
+        Op::Tanh,
+        Op::Pow,
+    ];
+
+    ops.into_iter().flat_map(|op| {
+        [("", Flags::NONE), (".fast", Flags::FAST)]
+            .map(|(kind, flags)| (format!("{op:?}{kind}"), function(op, flags)))
+    })
+}
+
+/// Returns a kernel in which each thread applies a function to one element.
+fn function(op: Op, flags: Flags) -> Func {
+    let mut b = Builder::new("math");
+    let x = b.param(Param::ptr("x", Scalar::F64, Access::ReadWrite));
+    let y = b.param(Param::ptr("y", Scalar::F64, Access::Read));
+
+    let i = b.group_id(0);
+    let args = [x, y].map(|p| b.load(Ty::scalar(Scalar::F64), p, i));
+    let out = b.elem(op, &args[..op.arity()], flags);
+    b.store(x, i, out);
+
+    b.finish()
+}
+
 #[test]
 fn kernels_compile() {
     if !is_there() {
@@ -84,7 +117,10 @@ fn compile(chip: &str, subgroup: u32) {
         ..kern::gpu()
     };
 
-    for (name, kernel) in kern::kernels() {
+    let kernels = kern::kernels().into_iter();
+    let kernels = kernels.map(|(name, f)| (name.to_owned(), f));
+
+    for (name, kernel) in kernels.chain(functions()) {
         for level in [Level::None, Level::Balanced] {
             let (f, _) = optimize(&kernel, &caps, level).unwrap();
             let text = assembly(&machine, &f);
