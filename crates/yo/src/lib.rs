@@ -32,7 +32,6 @@ mod array;
 mod code;
 mod dev;
 mod dot;
-mod dtype;
 mod fun;
 mod fuse;
 mod kernel;
@@ -46,13 +45,13 @@ mod tune;
 
 pub use array::Array;
 pub use dev::{Device, open};
-pub use dtype::{DType, Element, Num};
 pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use ops::{Operand, max, min};
 pub use tensor::{At, Tensor, pack, unpack};
 pub use tune::{Pick, Trial, Tuned, Tuner};
 pub use yo_device::{Caps, Error, Kind, Result};
+pub use yo_lang::{DType, Element, Num};
 pub use yo_opt::{Level, Report};
 
 /// Tests the examples of the README.

@@ -68,6 +68,42 @@ impl DType {
         ("f64", Self::F64),
     ];
 
+    /// Integers without a sign.
+    pub const UINT: &[Self] = Self::NUM.split_at(6).0;
+    /// Integers with a sign.
+    pub const SINT: &[Self] = Self::INT.split_at(6).1;
+    /// All integers.
+    pub const INT: &[Self] = Self::NUM.split_at(10).0;
+    /// All types with a fraction.
+    pub const FLOAT: &[Self] = Self::NUM.split_at(10).1;
+
+    /// All types but the Boolean.
+    pub const NUM: &[Self] = &[
+        Self::U2,
+        Self::U4,
+        Self::U8,
+        Self::U16,
+        Self::U32,
+        Self::U64,
+        Self::I8,
+        Self::I16,
+        Self::I32,
+        Self::I64,
+        Self::F16,
+        Self::BF16,
+        Self::F32,
+        Self::F64,
+    ];
+
+    /// The groups of types with their names.
+    pub const GROUPS: [(&'static str, &'static [Self]); 5] = [
+        ("UInt", Self::UINT),
+        ("SInt", Self::SINT),
+        ("Int", Self::INT),
+        ("Float", Self::FLOAT),
+        ("Num", Self::NUM),
+    ];
+
     const fn unsigned(elem: Scalar) -> Self {
         Self {
             elem,
@@ -141,6 +177,16 @@ impl DType {
         }
     }
 
+    /// Returns the type of the two that has all values of the other, if one does. A
+    /// kernel converts its operands to it.
+    pub fn join(self, other: Self) -> Option<Self> {
+        if self.holds(other) {
+            Some(self)
+        } else {
+            other.holds(self).then_some(other)
+        }
+    }
+
     /// Returns the type of a result from two tensors.
     ///
     /// It is the smallest type that has all values of both. There are two exceptions,
@@ -172,6 +218,7 @@ impl DType {
 
     /// Returns the bits of a number, or why the type has no such number. A float
     /// takes the nearest value.
+    #[inline]
     pub fn encode(self, num: Num) -> Result<u64, String> {
         if self.is_float() {
             let real = match num {
@@ -254,6 +301,15 @@ impl Num {
             Self::Bool(v) => f64::from(u8::from(v)),
             Self::Int(v) => v as f64,
             Self::Real(v) => v,
+        }
+    }
+
+    /// Returns whether both are the same constant. Unlike with `==`, a NaN is itself, and
+    /// the zeros of both signs differ.
+    pub fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Real(a), Self::Real(b)) => a.to_bits() == b.to_bits(),
+            _ => self == other,
         }
     }
 }
