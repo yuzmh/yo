@@ -1,6 +1,7 @@
 //! Functions of elements: their types, and their code.
 
-use yo_yl::{Builder, Flags, Op, Scalar, Val};
+use yo_lang::{Arith, emit};
+use yo_yl::{Builder, Flags, Op, Val};
 
 use crate::DType;
 
@@ -143,57 +144,44 @@ impl Fun {
     pub(crate) fn op(self, dtype: DType) -> Option<Op> {
         use Fun::*;
 
-        let by_sign = |s, u| Some(if dtype.signed { s } else { u });
+        let arith = match self {
+            Add => Arith::Add,
+            Sub => Arith::Sub,
+            Mul => Arith::Mul,
+            Div => Arith::Div,
+            Min => Arith::Min,
+            Max => Arith::Max,
+            And => Arith::And,
+            Or => Arith::Or,
+            Xor => Arith::Xor,
+            MulHi => Arith::MulHi,
+            Eq => Arith::Eq,
+            Ne => Arith::Ne,
+            Lt => Arith::Lt,
+            Le => Arith::Le,
 
-        if dtype.is_float() {
-            return Some(match self {
-                Neg => Op::FNeg,
-                Abs => Op::FAbs,
-                Sqrt => Op::Sqrt,
-                Exp => Op::Exp,
-                Exp2 => Op::Exp2,
-                Log => Op::Log,
-                Log2 => Op::Log2,
-                Sin => Op::Sin,
-                Cos => Op::Cos,
-                Tanh => Op::Tanh,
-                Floor => Op::Floor,
-                Ceil => Op::Ceil,
-                Round => Op::Round,
-                Trunc => Op::FTrunc,
-                Add => Op::FAdd,
-                Sub => Op::FSub,
-                Mul => Op::FMul,
-                Div => Op::FDiv,
-                Pow => Op::Pow,
-                Min => Op::FMin,
-                Max => Op::FMax,
-                Eq => Op::FEq,
-                Ne => Op::FNe,
-                Lt => Op::FLt,
-                Le => Op::FLe,
-                Where => Op::Select,
-                Not | FloorDiv | Mod | And | Or | Xor | Shl | Shr | MulHi => return None,
-            });
-        }
+            Where => return Some(Op::Select),
+            _ if !dtype.is_float() => return None,
 
-        match self {
-            Add => Some(Op::Add),
-            Sub => Some(Op::Sub),
-            Mul => Some(Op::Mul),
-            And => Some(Op::And),
-            Or => Some(Op::Or),
-            Xor => Some(Op::Xor),
-            Eq => Some(Op::Eq),
-            Ne => Some(Op::Ne),
-            Min => by_sign(Op::SMin, Op::UMin),
-            Max => by_sign(Op::SMax, Op::UMax),
-            MulHi => by_sign(Op::MulHiS, Op::MulHiU),
-            Lt => by_sign(Op::Slt, Op::Ult),
-            Le => by_sign(Op::Sle, Op::Ule),
-            Where => Some(Op::Select),
-            _ => None,
-        }
+            Neg => return Some(Op::FNeg),
+            Abs => return Some(Op::FAbs),
+            Sqrt => return Some(Op::Sqrt),
+            Exp => return Some(Op::Exp),
+            Exp2 => return Some(Op::Exp2),
+            Log => return Some(Op::Log),
+            Log2 => return Some(Op::Log2),
+            Sin => return Some(Op::Sin),
+            Cos => return Some(Op::Cos),
+            Tanh => return Some(Op::Tanh),
+            Floor => return Some(Op::Floor),
+            Ceil => return Some(Op::Ceil),
+            Round => return Some(Op::Round),
+            Trunc => return Some(Op::FTrunc),
+            Pow => return Some(Op::Pow),
+            Not | FloorDiv | Mod | Shl | Shr => return None,
+        };
+
+        arith.op(dtype)
     }
 
     /// Appends the function. The operands have one shape and the type `dtype`.
@@ -203,24 +191,11 @@ impl Fun {
         }
 
         let x = args[0];
-        let ty = b.ty(x).with(dtype.elem);
 
         match self {
-            Self::Neg => {
-                let zero = b.bits(ty, 0);
-                b.binary(Op::Sub, zero, x)
-            }
-
-            Self::Abs if dtype.signed => {
-                let zero = b.bits(ty, 0);
-                let minus = b.binary(Op::Sub, zero, x);
-                b.binary(Op::SMax, x, minus)
-            }
-
-            Self::Not => {
-                let ones = b.bits(ty, dtype.elem.mask());
-                b.binary(Op::Xor, x, ones)
-            }
+            Self::Neg => emit::negate(b, x),
+            Self::Abs => emit::abs(b, dtype, x),
+            Self::Not => emit::not(b, x),
 
             Self::FloorDiv | Self::Mod if dtype.is_float() => {
                 let quot = b.binary(Op::FDiv, x, args[1]);
@@ -250,55 +225,43 @@ fn divide(b: &mut Builder, dtype: DType, x: Val, y: Val, rest: bool) -> Val {
     let ty = b.ty(x);
     let zero = b.bits(ty, 0);
     let one = b.bits(ty, 1);
-    let known = b.func().bits(y).filter(|&n| n != 0);
+    // Every bit is one, which is -1 with a sign.
+    let ones = dtype.elem.mask();
+
+    if let Some(n) = b.func().bits(y)
+        && n != 0
+        && !(dtype.signed && n == ones)
+    {
+        return emit::divide(b, dtype, x, y, rest);
+    }
+
+    let by_zero = b.binary(Op::Eq, y, zero);
 
     if !dtype.signed {
-        let by_zero = b.binary(Op::Eq, y, zero);
-        let safe = match known {
-            Some(_) => y,
-            None => b.select(by_zero, one, y),
-        };
-        let out = b.binary(if rest { Op::URem } else { Op::UDiv }, x, safe);
+        let safe = b.select(by_zero, one, y);
+        let out = emit::divide(b, dtype, x, safe, rest);
 
-        return match known {
-            Some(_) => out,
-            None => b.select(by_zero, zero, out),
+        // A division by one leaves nothing.
+        return if rest {
+            out
+        } else {
+            b.select(by_zero, zero, out)
         };
     }
 
-    let least = b.bits(ty, dtype.elem.mask());
-    let by_zero = b.binary(Op::Eq, y, zero);
+    let least = b.bits(ty, ones);
     let by_least = b.binary(Op::Eq, y, least);
-    let safe = if known.is_some_and(|n| n != dtype.elem.mask()) {
-        y
-    } else {
-        let either = b.binary(Op::Or, by_zero, by_least);
-        b.select(either, one, y)
-    };
-
-    // The quotient is rounded toward zero, which is one too much if the signs differ.
-    let left = b.binary(Op::SRem, x, safe);
-    let some = b.binary(Op::Ne, left, zero);
-    let signs = b.binary(Op::Xor, left, y);
-    let differ = b.binary(Op::Slt, signs, zero);
-    let off = b.binary(Op::And, some, differ);
-
+    let either = b.binary(Op::Or, by_zero, by_least);
+    let safe = b.select(either, one, y);
+    let out = emit::divide(b, dtype, x, safe, rest);
     if rest {
-        let fix = b.select(off, y, zero);
-        return b.binary(Op::Add, left, fix);
+        return out;
     }
 
-    let quot = b.binary(Op::SDiv, x, safe);
-    let fix = b.cast(Op::Sext, off, dtype.elem);
-    let quot = b.binary(Op::Add, quot, fix);
-    if safe == y {
-        return quot;
-    }
+    let minus = emit::negate(b, x);
+    let out = b.select(by_least, minus, out);
 
-    let minus = b.binary(Op::Sub, zero, x);
-    let quot = b.select(by_least, minus, quot);
-
-    b.select(by_zero, zero, quot)
+    b.select(by_zero, zero, out)
 }
 
 /// Shifts integers by any amount. Yolang leaves those from the width on undefined.
@@ -329,56 +292,10 @@ fn shift(b: &mut Builder, dtype: DType, x: Val, by: Val, left: bool) -> Val {
     b.select(fits, out, zero)
 }
 
-/// Squares and multiplies integers. The exponent is a constant.
+/// Returns the power of integers. The exponent is a constant.
 fn power(b: &mut Builder, x: Val, exp: Val) -> Val {
-    let mut n = b.func().bits(exp).unwrap_or(1);
-    let mut base = x;
-    let ty = b.ty(x);
-    let mut out = None;
-
-    while n > 0 {
-        if n & 1 == 1 {
-            out = Some(match out {
-                Some(out) => b.binary(Op::Mul, out, base),
-                None => base,
-            });
-        }
-
-        n >>= 1;
-        if n > 0 {
-            base = b.binary(Op::Mul, base, base);
-        }
-    }
-
-    out.unwrap_or_else(|| b.bits(ty, 1))
-}
-
-/// Converts elements to any type. Floats become integers with saturation, and Booleans
-/// by a comparison with zero.
-pub(crate) fn cast(b: &mut Builder, v: Val, from: DType, to: DType) -> Val {
-    let ty = b.ty(v);
-
-    match (from.is_float(), to.is_float()) {
-        _ if from == to => v,
-
-        _ if to == DType::U1 => {
-            let zero = b.bits(ty, 0);
-            b.binary(if from.is_float() { Op::FNe } else { Op::Ne }, v, zero)
-        }
-
-        (false, false) => b.resize(v, from.signed, to.elem),
-        (true, true) => b.cast(Op::FCast, v, to.elem),
-        (true, false) => b.cast(if to.signed { Op::FToS } else { Op::FToU }, v, to.elem),
-
-        (false, true) => {
-            let op = if from.signed { Op::SToF } else { Op::UToF };
-            if from.bits() <= 32 || to.bits() >= 32 {
-                return b.cast(op, v, to.elem);
-            }
-
-            // Nothing converts 64 to 16 bits at once.
-            let single = b.cast(op, v, Scalar::F32);
-            b.cast(Op::FCast, single, to.elem)
-        }
+    match b.func().bits(exp) {
+        Some(0) => b.bits(b.ty(x), 1),
+        n => emit::power(x, n.unwrap_or(1), |x, y| b.binary(Op::Mul, x, y)),
     }
 }

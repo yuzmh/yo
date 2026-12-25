@@ -5,6 +5,7 @@ default-members = [
     "crates/ana",
     "crates/cpu",
     "crates/device",
+    "crates/lang",
     "crates/llvm",
     "crates/mac",
     "crates/opt",
@@ -32,6 +33,7 @@ yo = { version = "0.1.0", path = "crates/yo" }
 yo-ana = { version = "0.1.0", path = "crates/ana" }
 yo-cpu = { version = "0.1.0", path = "crates/cpu" }
 yo-device = { version = "0.1.0", path = "crates/device" }
+yo-lang = { version = "0.1.0", path = "crates/lang" }
 yo-llvm = { version = "0.1.0", path = "crates/llvm" }
 yo-mac = { version = "0.1.0", path = "crates/mac" }
 yo-opt = { version = "0.1.0", path = "crates/opt" }

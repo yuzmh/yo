@@ -1,120 +1,121 @@
-//! Functions of `yothon.lang` for elements and lanes that have no operator: products of
-//! parts, bits, random numbers, and functions of floats.
+//! Functions of `yothon.lang` for elements and lanes.
 
 use pyo3::{prelude::*, types::PyTuple};
-use yo_yl::{Builder, Flags, Op, Scalar, Val, math, word};
 
 use crate::{
-    dtype::DType,
     lang::{Any, apply},
-    trace::{self, Fault, Operand, Res, Trace},
+    trace::{self, operands},
     val::Value,
 };
 
-/// Returns operands with one type and shape.
-fn alike<const N: usize>(t: &mut Trace, args: [Operand; N]) -> Res<(DType, [Val; N])> {
-    let (dtype, mut args) = t.unify(args)?;
-    t.fit(&mut args)?;
-
-    Ok((dtype, args))
-}
-
-/// Returns integers with one type and shape, whose width is one of `widths` if there
-/// are any.
-fn ints<const N: usize>(
-    t: &mut Trace,
-    args: [Operand; N],
-    widths: &[u32],
-) -> Res<(DType, [Val; N])> {
-    let (dtype, args) = alike(t, args)?;
-    let bits = dtype.elem.bits();
-
-    if dtype.is_float() || !widths.is_empty() && !widths.contains(&bits) {
-        let name = dtype.name();
-        return Fault::ty(match widths {
-            [] => format!("this works on integers, not on {name}"),
-            _ => format!("this works on integers of {widths:?} bits, not on {name}"),
-        });
-    }
-
-    Ok((dtype, args))
-}
-
-/// Appends a function of floats that is made of operations.
-fn real<const N: usize>(
-    t: &mut Trace,
-    args: [Operand; N],
-    f: impl FnOnce(&mut Builder, [Val; N], Flags) -> Val,
-) -> Res<Value> {
-    let (dtype, args) = alike(t, args)?;
-
-    if !dtype.is_float() {
-        return Fault::ty(format!(
-            "this works on floats, not on {}: convert with yl.f32(x)",
-            dtype.name()
-        ));
-    }
-
-    let flags = t.math;
-    let out = f(&mut t.b, args, flags);
-
-    Ok(t.wrap(out, dtype))
-}
-
-/// Appends the sum of `c` and the products of parts of `a` and `b`.
-fn dot(t: &mut Trace, bits: u32, [a, b, c]: [Operand; 3]) -> Res<Value> {
-    let types = [a, b].map(|x| t.dtype(x));
-
-    if types.iter().any(|d| d.elem != Scalar::I32) {
-        let [a, b] = types.map(DType::name);
-        return Fault::ty(format!(
-            "this takes words of type i32 or u32, not {a} and {b}"
-        ));
-    }
-
-    let (op, swap) = match (bits, types.map(|d| d.signed)) {
-        (16, [true, true]) => (Op::SDot2, false),
-        (16, _) => return Fault::ty("the products of halves need two words of type i32"),
-        (_, [false, false]) => (Op::UDot4, false),
-        (_, [true, true]) => (Op::SDot4, false),
-        (_, [signed, _]) => (Op::USDot4, signed),
-    };
-
-    let to = DType {
-        elem: Scalar::I32,
-        signed: op != Op::UDot4,
-    };
-    let mut args = [
-        t.convert(a, types[0])?,
-        t.convert(b, types[1])?,
-        t.convert(c, to)?,
-    ];
-    t.fit(&mut args)?;
-
-    if swap {
-        args.swap(0, 1);
-    }
-
-    let out = t.b.elem(op, &args, Flags::NONE);
-
-    Ok(t.wrap(out, to))
-}
-
-macro_rules! reals {
+/// Defines functions of operands, which give one value.
+macro_rules! functions {
     ($($(#[$doc:meta])* $name:ident($($arg:ident),*);)*) => {
         $(
             $(#[$doc])*
             #[pyfunction]
             pub fn $name(py: Python<'_>, $($arg: Any<'_, '_>),*) -> PyResult<Value> {
-                apply(py, [$($arg),*], |t, args| {
-                    real(t, args, |b, [$($arg),*], flags| math::$name(b, $($arg,)* flags))
-                })
+                apply(py, [$($arg),*], |t, [$($arg),*]| t.$name($($arg),*)).map(Value)
             }
         )*
     };
 }
 
-reals! {
+functions! {
+    /// The lesser of two. Of a number and a NaN it is the number.
+    min(a, b);
+    /// The greater of two. Of a number and a NaN it is the number.
+    max(a, b);
+    /// The magnitude.
+    abs(x);
+    /// The quotient of integers, rounded toward zero. It is as fast as the device
+    /// allows, where `//` rounds down as in Python. Division by zero is undefined.
+    quot(a, b);
+    /// The remainder that belongs to `yl.quot`, with the sign of `a`.
+    rem(a, b);
+    /// The upper half of the product of integers.
+    mulhi(a, b);
+    /// The sum of integers, which stops at the limits of the type.
+    add_sat(a, b);
+    /// The difference of integers, which stops at the limits of the type.
+    sub_sat(a, b);
+    /// The number of ones.
+    popcnt(x);
+    /// The number of zeros above the highest one.
+    clz(x);
+    /// The number of zeros below the lowest one.
+    ctz(x);
+    /// The bits in the opposite order.
+    bitrev(x);
+    /// Upper bits of `a:b`, as one number of twice the width, shifted to the left by `c`
+    /// modulo the width.
+    fshl(a, b, c);
+    /// Rotates the bits to the left. The number is taken modulo the width.
+    rotl(x, by);
+    /// `a` where `cond` is true, else `b`. Both are computed.
+    select(cond, a, b);
+    /// The bytes in the opposite order.
+    bswap(x);
+    /// Half of the sum, rounded down, without overflow.
+    avg_floor(a, b);
+    /// Half of the sum, rounded up, without overflow.
+    avg_ceil(a, b);
+    /// The distance of two integers, as a type without sign.
+    abs_diff(a, b);
+    /// `c` and the sum of the products of the four bytes of the words `a` and `b`.
+    ///
+    /// The bytes of an i32 have a sign, those of a u32 have none. The sum wraps, and is a
+    /// u32 if both words are.
+    dot4(a, b, c);
+    /// `c` and the sum of the products of the two halves of the words `a` and `b`, which
+    /// are of type i32. The halves have a sign, and the sum wraps.
+    dot2(a, b, c);
+    /// The lowest bits of `x`, in their order, at the places where `mask` has ones.
+    pdep(x, mask);
+    /// The bits of `x` where `mask` has ones, moved to the lowest places.
+    pext(x, mask);
+    /// A hash of 32 or 64 bits. Different numbers have different ones.
+    mix(x);
+    /// A random number from 0 up to 1, exclusive: f32 from 32 random bits, or f64 from 64.
+    uniform(bits);
+    /// The lane of a vector that each element of `index` names. The index has any shape,
+    /// and names lanes that exist.
+    lookup(table, index);
+    /// The lanes of a vector where `mask` is true, moved to the front, and then zeros.
+    compress(x, mask);
+    /// The first lanes of a vector, moved to the places where `mask` is true. Others are
+    /// zero. This undoes `yl.compress`.
+    expand(x, mask);
+
+    /// `a * b + c`, rounded once.
+    fma(a, b, c);
+    /// The magnitude of `a` with the sign of `b`.
+    copysign(a, b);
+    /// The square root.
+    sqrt(x);
+    /// Rounds down.
+    floor(x);
+    /// Rounds up.
+    ceil(x);
+    /// Rounds to the nearest integer, and to the even one of two.
+    round(x);
+    /// Rounds toward zero.
+    trunc(x);
+    /// The exponential.
+    exp(x);
+    /// The power of two.
+    exp2(x);
+    /// The natural logarithm.
+    log(x);
+    /// The binary logarithm.
+    log2(x);
+    /// The sine. In f32 it is exact to about two units in the last place up to 2^20.
+    /// Beyond it loses digits, and from about 2^24 on the result means nothing.
+    sin(x);
+    /// The cosine, with the limits of `yl.sin`.
+    cos(x);
+    /// The hyperbolic tangent.
+    tanh(x);
     /// The tangent.
     tan(x);
     /// The inverse sine.
@@ -153,202 +154,57 @@ reals! {
     gelu(x);
 }
 
-macro_rules! functions {
-    ($($(#[$doc:meta])* $name:ident($t:ident, $($arg:ident),*) -> $to:ty $body:block)*) => {
+/// Defines functions of operands, which give two values.
+macro_rules! pairs {
+    ($($(#[$doc:meta])* $name:ident($($arg:ident),*);)*) => {
         $(
             $(#[$doc])*
             #[pyfunction]
-            pub fn $name(py: Python<'_>, $($arg: Any<'_, '_>),*) -> PyResult<$to> {
-                apply(py, [$($arg),*], |$t, [$($arg),*]| $body)
+            pub fn $name(py: Python<'_>, $($arg: Any<'_, '_>),*) -> PyResult<(Value, Value)> {
+                let (a, b) = apply(py, [$($arg),*], |t, [$($arg),*]| t.$name($($arg),*))?;
+
+                Ok((Value(a), Value(b)))
             }
         )*
     };
 }
 
-functions! {
-    /// `c` and the sum of the products of the four bytes of the words `a` and `b`.
-    ///
-    /// The bytes of an i32 have a sign, those of a u32 have none. The sum wraps, and is a
-    /// u32 if both words are.
-    dot4(t, a, b, c) -> Value { dot(t, 8, [a, b, c]) }
-
-    /// `c` and the sum of the products of the two halves of the words `a` and `b`, which
-    /// are of type i32. The halves have a sign, and the sum wraps.
-    dot2(t, a, b, c) -> Value { dot(t, 16, [a, b, c]) }
-
-    /// The lowest bits of `x`, in their order, at the places where `mask` has ones.
-    pdep(t, x, mask) -> Value { t.bitwise(Op::Pdep, [x, mask]) }
-
-    /// The bits of `x` where `mask` has ones, moved to the lowest places.
-    pext(t, x, mask) -> Value { t.bitwise(Op::Pext, [x, mask]) }
-
-    /// The bytes in the opposite order.
-    bswap(t, x) -> Value {
-        let (dtype, [x]) = ints(t, [x], &[8, 16, 32, 64])?;
-        let out = word::bswap(&mut t.b, x);
-
-        Ok(t.wrap(out, dtype))
-    }
-
-    /// Half of the sum, rounded down, without overflow.
-    avg_floor(t, a, b) -> Value {
-        let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-        let out = word::average(&mut t.b, a, b, dtype.signed, false);
-
-        Ok(t.wrap(out, dtype))
-    }
-
-    /// Half of the sum, rounded up, without overflow.
-    avg_ceil(t, a, b) -> Value {
-        let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-        let out = word::average(&mut t.b, a, b, dtype.signed, true);
-
-        Ok(t.wrap(out, dtype))
-    }
-
-    /// The distance of two integers, as a type without sign.
-    abs_diff(t, a, b) -> Value {
-        let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-        let out = word::distance(&mut t.b, a, b, dtype.signed);
-
-        Ok(t.wrap(out, DType { signed: false, ..dtype }))
-    }
-
+pairs! {
     /// The lower and the upper half of the product. The lower one has no sign.
-    mul_wide(t, a, b) -> (Value, Value) {
-        let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-        let [low, high] = word::wide_mul(&mut t.b, a, b, dtype.signed);
-
-        Ok((t.wrap(low, DType { signed: false, ..dtype }), t.wrap(high, dtype)))
-    }
-
+    mul_wide(a, b);
     /// The lower and the upper half of the product without carries, which combines its
     /// parts by exclusive or.
-    clmul(t, a, b) -> (Value, Value) {
-        let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-        let [low, high] = word::wide_clmul(&mut t.b, a, b);
-
-        Ok((t.wrap(low, dtype), t.wrap(high, dtype)))
-    }
-
+    clmul(a, b);
     /// `a + b + carry`, and the carry for the next word of a longer number.
-    add_carry(t, a, b, carry) -> (Value, Value) { carried(t, [a, b, carry], word::add_carry) }
-
+    add_carry(a, b, carry);
     /// `a - b - borrow`, and the borrow for the next word of a longer number.
-    sub_borrow(t, a, b, borrow) -> (Value, Value) {
-        carried(t, [a, b, borrow], word::sub_borrow)
-    }
-
-    /// A hash of 32 or 64 bits. Different numbers have different ones.
-    mix(t, x) -> Value {
-        let (dtype, [x]) = ints(t, [x], &[32, 64])?;
-        let out = word::mix(&mut t.b, x);
-
-        Ok(t.wrap(out, dtype))
-    }
-
-    /// A random number from 0 up to 1, exclusive: f32 from 32 random bits, or f64 from 64.
-    uniform(t, bits) -> Value {
-        let (dtype, [bits]) = ints(t, [bits], &[32, 64])?;
-        let out = word::uniform(&mut t.b, bits);
-        let elem = if dtype.elem == Scalar::I32 { Scalar::F32 } else { Scalar::F64 };
-
-        Ok(t.wrap(out, DType { elem, signed: true }))
-    }
-
+    sub_borrow(a, b, borrow);
     /// Two random numbers with mean 0 and variance 1, from two words of 32 random bits.
-    normal(t, a, b) -> (Value, Value) {
-        let (_, bits) = ints(t, [a, b], &[32])?;
-        let [x, y] = word::normal(&mut t.b, bits);
-
-        Ok((t.wrap(x, DType::F32), t.wrap(y, DType::F32)))
-    }
-
-    /// The lane of a vector that each element of `index` names. The index has any shape,
-    /// and names lanes that exist.
-    lookup(t, table, index) -> Value {
-        let (to, table) = lanes(t, table)?;
-        let (_, [index]) = ints(t, [index], &[])?;
-        let out = t.b.lookup(table, index);
-
-        Ok(t.wrap(out, to))
-    }
-
-    /// The lanes of a vector where `mask` is true, moved to the front, and then zeros.
-    compress(t, x, mask) -> Value {
-        let (dtype, x) = lanes(t, x)?;
-        let mask = choice(t, x, mask)?;
-        let out = t.b.compress(x, mask);
-
-        Ok(t.wrap(out, dtype))
-    }
-
-    /// The first lanes of a vector, moved to the places where `mask` is true. Others are
-    /// zero. This undoes `yl.compress`.
-    expand(t, x, mask) -> Value {
-        let (dtype, x) = lanes(t, x)?;
-        let mask = choice(t, x, mask)?;
-        let out = word::expand(&mut t.b, x, mask);
-
-        Ok(t.wrap(out, dtype))
-    }
+    normal(a, b);
 }
 
-fn carried(
-    t: &mut Trace,
-    [a, b, carry]: [Operand; 3],
-    f: fn(&mut Builder, Val, Val, Val) -> [Val; 2],
-) -> Res<(Value, Value)> {
-    let (dtype, [a, b]) = ints(t, [a, b], &[])?;
-    let mut args = [a, b, t.boolean(carry)?];
-    t.fit(&mut args)?;
-
-    let [out, more] = f(&mut t.b, args[0], args[1], args[2]);
-
-    Ok((t.wrap(out, dtype), t.wrap(more, DType::U1)))
-}
-
-/// Returns a vector and its type.
-fn lanes(t: &mut Trace, x: Operand) -> Res<(DType, Val)> {
-    let dtype = t.dtype(x);
-    let v = t.convert(x, dtype)?;
-
-    if !t.ty(v).is_vector() {
-        let text = t.shape_text(t.ty(v));
-        return Fault::ty(format!(
-            "this needs a vector, as yl.vec(..) gives, not {text}"
-        ));
-    }
-
-    Ok((dtype, v))
-}
-
-/// Returns a mask with the lanes of `x`.
-fn choice(t: &mut Trace, x: Val, mask: Operand) -> Res<Val> {
-    let mask = t.boolean(mask)?;
-    let to = t.ty(x).with(Scalar::BOOL);
-
-    if t.ty(mask) != to && !t.ty(mask).is_scalar() {
-        return Fault::value("the mask and the vector have different lanes");
-    }
-
-    Ok(t.b.broadcast(mask, to))
+/// `a` to the power of `b`, as `a ** b`.
+///
+/// `positive=True` states that `a` is greater than zero. This allows a faster way,
+/// which gives NaN for others, and which some devices need.
+#[pyfunction]
+#[pyo3(signature = (a, b, positive=false))]
+pub fn pow(py: Python<'_>, a: Any<'_, '_>, b: Any<'_, '_>, positive: bool) -> PyResult<Value> {
+    apply(py, [a, b], |t, [a, b]| {
+        if positive {
+            t.pow_positive(a, b)
+        } else {
+            t.pow(a, b)
+        }
+    })
+    .map(Value)
 }
 
 /// `x / 2**by` for a constant `by`, rounded to the nearest integer, and up in the middle
 /// of two. The result wraps at the width.
 #[pyfunction]
 pub fn round_shift(py: Python<'_>, x: Any<'_, '_>, by: u32) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let (dtype, [x]) = ints(t, [x], &[])?;
-        if by >= dtype.elem.bits() {
-            return Fault::value(format!("{} has no bit {by}", dtype.name()));
-        }
-
-        let out = word::round_shift(&mut t.b, x, by, dtype.signed);
-
-        Ok(t.wrap(out, dtype))
-    })
+    apply(py, [x], |t, [x]| t.round_shift(x, by)).map(Value)
 }
 
 /// Four words of 32 random bits for each counter and key (Philox4x32-10).
@@ -362,33 +218,16 @@ pub fn philox<'py>(
     counter: [Bound<'py, PyAny>; 4],
     key: Option<[Bound<'py, PyAny>; 2]>,
 ) -> PyResult<(Value, Value, Value, Value)> {
-    let u32 = DType {
-        elem: Scalar::I32,
-        signed: false,
-    };
-    let [a, b, c, d] = counter.each_ref();
     let zero = 0i32.into_pyobject(py)?.into_any();
     let key = key.unwrap_or_else(|| [zero.clone(), zero]);
+    let [a, b, c, d] = counter.each_ref();
     let [k, l] = key.each_ref();
 
-    apply(py, [a, b, c, d, k, l], |t, args| {
-        let mut out = [Val::NONE; 6];
+    let words = apply(py, [a, b, c, d, k, l], |t, [a, b, c, d, k, l]| {
+        t.philox([a, b, c, d], [k, l])
+    })?;
 
-        for (slot, x) in out.iter_mut().zip(args) {
-            // The sign of an index does not matter.
-            *slot = match x {
-                Operand::Num(_) => t.convert(x, u32)?,
-                _ if t.dtype(x).elem == Scalar::I32 => t.convert(x, t.dtype(x))?,
-                _ => return Fault::ty("counters and keys have 32 bits"),
-            };
-        }
-
-        t.fit(&mut out)?;
-        let [a, b, c, d, k, l] = out;
-        let [a, b, c, d] = word::philox(&mut t.b, [a, b, c, d], [k, l]).map(|v| t.wrap(v, u32));
-
-        Ok((a, b, c, d))
-    })
+    Ok(words.map(Value).into())
 }
 
 /// Sorts several values at each place: the first result has the least of them there.
@@ -396,28 +235,9 @@ pub fn philox<'py>(
 #[pyfunction]
 #[pyo3(signature = (*vals))]
 pub fn sort<'py>(py: Python<'py>, vals: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyTuple>> {
-    let out = trace::with(py, |t| {
-        let args: Res<Vec<Operand>> = vals.iter().map(|x| t.operand(&x)).collect();
-        let args = args?;
-        let dtype = t.join(&args)?;
+    let out = trace::with(py, |t| Ok(t.sort(&operands(t, vals)?)?))?;
 
-        let list: Res<Vec<Val>> = args.into_iter().map(|x| t.convert(x, dtype)).collect();
-        let mut list = list?;
-        t.fit(&mut list)?;
-
-        let less = match (dtype.is_float(), dtype.signed) {
-            (true, _) => Op::FLt,
-            (_, true) => Op::Slt,
-            _ => Op::Ult,
-        };
-        word::sort(&mut t.b, &mut list, less);
-
-        let out: Vec<Value> = list.into_iter().map(|v| t.wrap(v, dtype)).collect();
-
-        Ok(out)
-    })?;
-
-    PyTuple::new(py, out)
+    PyTuple::new(py, out.into_iter().map(Value))
 }
 
 /// A vector of the lanes of `x` with the given constant numbers, in this order. Numbers
@@ -430,23 +250,8 @@ pub fn shuffle(
     lanes: Vec<u32>,
     y: Option<Any<'_, '_>>,
 ) -> PyResult<Value> {
-    let other = y.unwrap_or(x);
-
-    apply(py, [x, other], |t, args| {
-        let (dtype, [x, y]) = t.unify(args)?;
-        let ty = t.ty(x);
-
-        if !ty.is_vector() || t.ty(y) != ty {
-            return Fault::ty("this needs vectors with the same number of lanes");
-        }
-
-        let count = if y == x { ty.lanes() } else { 2 * ty.lanes() };
-        if lanes.is_empty() || lanes.len() > 64 || lanes.iter().any(|&k| k >= count) {
-            return Fault::value(format!("1 to 64 numbers from 0 to {}", count - 1));
-        }
-
-        let out = word::shuffle(&mut t.b, x, y, &lanes);
-
-        Ok(t.wrap(out, dtype))
+    apply(py, [x, y.unwrap_or(x)], |t, [x, other]| {
+        t.shuffle(x, &lanes, y.map(|_| other))
     })
+    .map(Value)
 }

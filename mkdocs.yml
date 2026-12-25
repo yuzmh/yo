@@ -95,6 +95,7 @@ nav:
       - Guide:
           - rust/index.md
           - Devices and arrays: rust/devices.md
+          - The typed language: rust/lang.md
           - Building kernels: rust/builder.md
           - Optimizing and inspecting: rust/optimize.md
           - Writing a backend: rust/backend.md
@@ -102,6 +103,7 @@ nav:
       - Reference:
           - reference/rust/index.md
           - yo-yl: reference/rust/yl.md
+          - yo-lang: reference/rust/lang.md
           - yo-rule and yo-mac: reference/rust/rule.md
           - yo-ana: reference/rust/ana.md
           - yo-opt: reference/rust/opt.md

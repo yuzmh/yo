@@ -2,7 +2,8 @@
 
 The Rust side of Yo is a set of crates, one for each part of the compiler, with the crate
 `yo` on top. Use `yo` to open a device, make arrays and launch kernels. Use `yo-yl` to build
-kernels in Yolang yourself. Everything the Python package does is in these crates, so a
+kernels in Yolang yourself, and `yo-lang` to write them with the types and rules of
+Python kernels. Everything the Python package does is in these crates, so a
 Rust program can do it without Python.
 
 The crates, from the bottom up:
@@ -10,6 +11,7 @@ The crates, from the bottom up:
 | Crate               | Folder                      | What it holds                                                                    |
 | ------------------- | --------------------------- | -------------------------------------------------------------------------------- |
 | `yo-yl`             | `crates/yl`                 | the Yolang representation: types, operations, `Func`, `Builder`, the interpreter |
+| `yo-lang`           | `crates/lang`               | the typed language of kernels: `Trace`, `DType`, parameters and type parameters  |
 | `yo-rule`, `yo-mac` | `crates/rule`, `crates/mac` | the `rules!` macro and the matcher of rewrite rules                              |
 | `yo-ana`            | `crates/ana`                | facts about values: bits, ranges, aliasing, strides, liveness                    |
 | `yo-opt`            | `crates/opt`                | rule catalogs, the simplifier, tile distribution, lowering and `optimize`        |
@@ -61,6 +63,7 @@ Read the steps in order:
 ## Guide
 
 - [Devices and arrays](devices.md): opening devices, arrays, launches, and errors.
+- [The typed language](lang.md): kernels with types, broadcasting and type parameters.
 - [Building kernels](builder.md): the `Builder`, parameters, loops and conditions.
 - [Optimizing and inspecting](optimize.md): levels, the report, and the text of a kernel.
 - [Writing a backend](backend.md): the `Device` trait, to run kernels on a new target.

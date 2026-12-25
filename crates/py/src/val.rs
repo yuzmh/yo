@@ -1,4 +1,8 @@
 //! Traced values, which behave like numbers of Python.
+//!
+//! The code that `pymethods` makes for operators of a macro calls its unsafe functions
+//! without a block, which only this file can permit.
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use pyo3::{
     exceptions::{PyIndexError, PyTypeError},
@@ -6,39 +10,31 @@ use pyo3::{
     pyclass::CompareOp,
     types::PyTuple,
 };
-use yo_yl::{Inst, Op, Ty, Val};
+use yo_lang::{Arith, Operand, Trace};
 
 use crate::{
     dtype::DType,
-    trace::{self, Arith, Fault, Operand, Res, Trace},
+    trace::{self, operand},
 };
 
 /// A value that a kernel computes: a scalar, a vector or a tile.
 ///
 /// Arithmetic on it adds instructions to the kernel that is being compiled.
 #[pyclass(frozen, module = "yothon.lang")]
-pub struct Value {
-    /// The number of the scope that made it.
-    pub scope: u64,
-    pub val: Val,
-    pub dtype: DType,
-}
+pub struct Value(pub yo_lang::Value);
 
 type Any<'a, 'py> = &'a Bound<'py, PyAny>;
 
 impl Value {
-    /// Appends an operation on this value and another operand.
-    fn on(
+    /// Calls `f` with the kernel under construction and this value.
+    fn ask<T>(
         &self,
         py: Python<'_>,
-        other: Any<'_, '_>,
-        f: impl FnOnce(&mut Trace, Operand, Operand) -> Res<Self>,
-    ) -> PyResult<Self> {
+        f: impl FnOnce(&Trace, yo_lang::Value) -> yo_lang::Res<T>,
+    ) -> PyResult<T> {
         trace::with(py, |t| {
-            t.check_scope(self.scope)?;
-            let other = t.operand(other)?;
-
-            f(t, Operand::Traced(self.val, self.dtype), other)
+            t.check(self.0)?;
+            Ok(f(t, self.0)?)
         })
     }
 
@@ -46,21 +42,24 @@ impl Value {
     fn alone(
         &self,
         py: Python<'_>,
-        f: impl FnOnce(&mut Trace, Val) -> Res<Self>,
+        f: impl FnOnce(&Trace, yo_lang::Value) -> yo_lang::Res<yo_lang::Value>,
+    ) -> PyResult<Self> {
+        self.ask(py, f).map(Self)
+    }
+
+    /// Appends an operation on this value and another operand.
+    fn on(
+        &self,
+        py: Python<'_>,
+        other: Any<'_, '_>,
+        f: impl FnOnce(&Trace, Operand, Operand) -> yo_lang::Res<yo_lang::Value>,
     ) -> PyResult<Self> {
         trace::with(py, |t| {
-            t.check_scope(self.scope)?;
-            f(t, self.val)
+            t.check(self.0)?;
+            let other = operand(t, other)?;
+
+            Ok(Self(f(t, self.0.into(), other)?))
         })
-    }
-
-    fn arith(&self, py: Python<'_>, op: Arith, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.arith(op, a, b))
-    }
-
-    /// Like [`arith`](Self::arith), with this value on the right.
-    fn swapped(&self, py: Python<'_>, op: Arith, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.arith(op, b, a))
     }
 
     fn reduce(
@@ -70,7 +69,7 @@ impl Value {
         axis: Option<Axes>,
         keepdims: bool,
     ) -> PyResult<Self> {
-        self.alone(py, |t, v| reduce(t, v, self.dtype, op, axis, keepdims))
+        self.alone(py, |t, v| t.reduce(v, op, list(&axis), keepdims))
     }
 }
 
@@ -81,49 +80,12 @@ pub enum Axes {
     Many(Vec<i64>),
 }
 
-/// Combines the elements along some axes, or all of them.
-pub fn reduce(
-    t: &mut Trace,
-    v: Val,
-    dtype: DType,
-    op: Arith,
-    axes: Option<Axes>,
-    keepdims: bool,
-) -> Res<Value> {
-    let ty = t.ty(v);
-    if !ty.is_tile() {
-        if axes.is_some() || keepdims {
-            return Fault::ty(format!("{} has no axes", t.shape_text(ty)));
-        }
-
-        let v = t.reduce(v, dtype, op, 1)?;
-        return Ok(t.wrap(v, dtype));
-    }
-
-    let mut dims = t.dims(v)?;
-    let list = match axes {
-        None => (0..dims.len() as i64).collect(),
-        Some(Axes::One(k)) => vec![k],
-        Some(Axes::Many(list)) => list,
-    };
-
-    let mut set = 0;
-    for k in list {
-        let k = Trace::axis(k, dims.len())?;
-        set |= 1 << k;
-        dims[k] = 1;
-    }
-    if set == 0 {
-        return Ok(t.wrap(v, dtype));
-    }
-
-    let mut out = t.reduce(v, dtype, op, set)?;
-    if keepdims {
-        let dims: Vec<i64> = dims.into_iter().map(i64::from).collect();
-        out = t.reshape(out, &dims)?;
-    }
-
-    Ok(t.wrap(out, dtype))
+/// Returns the axes, or nothing for all.
+pub fn list(axes: &Option<Axes>) -> Option<&[i64]> {
+    axes.as_ref().map(|axes| match axes {
+        Axes::One(k) => std::slice::from_ref(k),
+        Axes::Many(list) => list,
+    })
 }
 
 /// Reads a shape or an order, given as several numbers or as one tuple or list.
@@ -137,48 +99,65 @@ fn numbers(args: &Bound<'_, PyTuple>) -> PyResult<Vec<i64>> {
     args.extract()
 }
 
+/// Defines operators in both orders.
+macro_rules! operators {
+    ($($name:ident $swapped:ident $op:ident;)*) => {
+        #[pymethods]
+        impl Value {
+            $(fn $name(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
+                self.on(py, other, |t, a, b| t.$op(a, b))
+            }
+
+            fn $swapped(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
+                self.on(py, other, |t, a, b| t.$op(b, a))
+            })*
+        }
+    };
+}
+
+operators! {
+    __add__ __radd__ add;
+    __sub__ __rsub__ sub;
+    __mul__ __rmul__ mul;
+    __truediv__ __rtruediv__ div;
+    __floordiv__ __rfloordiv__ floor_div;
+    __mod__ __rmod__ modulo;
+    __and__ __rand__ and;
+    __or__ __ror__ or;
+    __xor__ __rxor__ xor;
+    __lshift__ __rlshift__ shl;
+    __rshift__ __rrshift__ shr;
+}
+
 #[pymethods]
 impl Value {
     /// The element type.
     #[getter]
     fn dtype(&self) -> DType {
-        self.dtype
+        self.0.dtype.into()
     }
 
     /// The extents of a tile. Scalars and vectors have none.
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let dims = trace::with(py, |t| {
-            t.check_scope(self.scope)?;
-            Ok(t.func().shape(t.ty(self.val)).dims().to_vec())
-        })?;
-
-        PyTuple::new(py, dims)
+        PyTuple::new(py, self.ask(py, Trace::dims)?)
     }
 
     /// The number of lanes of a vector, and 1 for others.
     #[getter]
     fn lanes(&self, py: Python<'_>) -> PyResult<u32> {
-        trace::with(py, |t| {
-            t.check_scope(self.scope)?;
-            Ok(t.ty(self.val).lanes())
-        })
+        self.ask(py, Trace::lanes)
     }
 
     /// The tile with its dimensions in the opposite order.
     #[getter(T)]
     fn transposed(&self, py: Python<'_>) -> PyResult<Self> {
-        self.alone(py, |t, v| {
-            let order: Vec<usize> = (0..t.dims(v)?.len()).rev().collect();
-            let v = t.permute(v, &order)?;
-
-            Ok(t.wrap(v, self.dtype))
-        })
+        self.alone(py, |t, v| t.transpose(v))
     }
 
     /// Converts the elements. See `yl.cast`.
     fn astype(&self, py: Python<'_>, dtype: DType) -> PyResult<Self> {
-        self.alone(py, |t, v| t.cast(Operand::Traced(v, self.dtype), dtype))
+        self.alone(py, |t, v| t.cast(v, dtype.core()))
     }
 
     /// The same elements in another shape. One extent may be -1.
@@ -186,10 +165,7 @@ impl Value {
     fn reshape(&self, py: Python<'_>, shape: &Bound<'_, PyTuple>) -> PyResult<Self> {
         let dims = numbers(shape)?;
 
-        self.alone(py, |t, v| {
-            let v = t.reshape(v, &dims)?;
-            Ok(t.wrap(v, self.dtype))
-        })
+        self.alone(py, |t, v| t.reshape(v, &dims))
     }
 
     /// Exchanges the dimensions. Each number names the old axis that goes there.
@@ -197,13 +173,7 @@ impl Value {
     fn permute(&self, py: Python<'_>, axes: &Bound<'_, PyTuple>) -> PyResult<Self> {
         let axes = numbers(axes)?;
 
-        self.alone(py, |t, v| {
-            let rank = t.dims(v)?.len();
-            let order: Res<Vec<usize>> = axes.iter().map(|&k| Trace::axis(k, rank)).collect();
-            let v = t.permute(v, &order?)?;
-
-            Ok(t.wrap(v, self.dtype))
-        })
+        self.alone(py, |t, v| t.permute(v, &axes))
     }
 
     /// The sum along one axis, several, or all.
@@ -233,19 +203,13 @@ impl Value {
     /// Whether any element is true.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn any(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.alone(py, |t, v| {
-            let v = t.boolean(Operand::Traced(v, self.dtype))?;
-            reduce(t, v, DType::U1, Arith::Or, axis, keepdims)
-        })
+        self.alone(py, |t, v| t.any(v, list(&axis), keepdims))
     }
 
     /// Whether all elements are true.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn all(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.alone(py, |t, v| {
-            let v = t.boolean(Operand::Traced(v, self.dtype))?;
-            reduce(t, v, DType::U1, Arith::And, axis, keepdims)
-        })
+        self.alone(py, |t, v| t.all(v, list(&axis), keepdims))
     }
 
     /// One lane of a vector.
@@ -253,75 +217,16 @@ impl Value {
         let Ok(lane) = lane.extract::<i64>() else {
             return Err(PyTypeError::new_err("lanes have constant numbers"));
         };
+
+        // Python ends the iteration over a vector with this error.
         let lanes = i64::from(self.lanes(py)?);
-        let at = if lane < 0 { lane + lanes } else { lane };
+        if lanes > 1 && !(-lanes..lanes).contains(&lane) {
+            return Err(PyIndexError::new_err(format!(
+                "no lane {lane} among {lanes}"
+            )));
+        }
 
-        self.alone(py, |t, v| {
-            let ty = t.ty(v);
-            if !ty.is_vector() {
-                return Fault::ty(format!(
-                    "{} has no lanes to index: use sum, reshape, permute or yl.select",
-                    t.shape_text(ty)
-                ));
-            }
-            if at < 0 || at >= lanes {
-                let e = PyIndexError::new_err(format!("no lane {lane} among {lanes}"));
-                return Err(Fault::Raised(e));
-            }
-
-            let inst = Inst::new(Op::Extract, Ty::scalar(ty.elem()), &[v]).with_imm(at as u32);
-            let v = t.b.push(inst);
-
-            Ok(t.wrap(v, self.dtype))
-        })
-    }
-
-    fn __add__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Add, other)
-    }
-
-    fn __radd__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Add, other)
-    }
-
-    fn __sub__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Sub, other)
-    }
-
-    fn __rsub__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Sub, other)
-    }
-
-    fn __mul__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Mul, other)
-    }
-
-    fn __rmul__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Mul, other)
-    }
-
-    fn __truediv__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Div, other)
-    }
-
-    fn __rtruediv__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Div, other)
-    }
-
-    fn __floordiv__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.floor_div(a, b, false))
-    }
-
-    fn __rfloordiv__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.floor_div(b, a, false))
-    }
-
-    fn __mod__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.floor_div(a, b, true))
-    }
-
-    fn __rmod__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.floor_div(b, a, true))
+        self.alone(py, |t, v| t.lane(v, lane))
     }
 
     fn __pow__(
@@ -330,7 +235,7 @@ impl Value {
         other: Any<'_, '_>,
         _modulo: Option<Any<'_, '_>>,
     ) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.power(a, b))
+        self.on(py, other, |t, a, b| t.pow(a, b))
     }
 
     fn __rpow__(
@@ -339,83 +244,34 @@ impl Value {
         other: Any<'_, '_>,
         _modulo: Option<Any<'_, '_>>,
     ) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.power(b, a))
-    }
-
-    fn __and__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::And, other)
-    }
-
-    fn __rand__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::And, other)
-    }
-
-    fn __or__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Or, other)
-    }
-
-    fn __ror__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Or, other)
-    }
-
-    fn __xor__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.arith(py, Arith::Xor, other)
-    }
-
-    fn __rxor__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.swapped(py, Arith::Xor, other)
-    }
-
-    fn __lshift__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.shift(a, b, true))
-    }
-
-    fn __rlshift__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.shift(b, a, true))
-    }
-
-    fn __rshift__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.shift(a, b, false))
-    }
-
-    fn __rrshift__(&self, py: Python<'_>, other: Any<'_, '_>) -> PyResult<Self> {
-        self.on(py, other, |t, a, b| t.shift(b, a, false))
+        self.on(py, other, |t, a, b| t.pow(b, a))
     }
 
     fn __neg__(&self, py: Python<'_>) -> PyResult<Self> {
-        self.alone(py, |t, v| t.negate(Operand::Traced(v, self.dtype)))
+        self.alone(py, |t, v| t.neg(v))
     }
 
     fn __pos__(&self, py: Python<'_>) -> PyResult<Self> {
-        self.alone(py, |t, v| Ok(t.wrap(v, self.dtype)))
+        self.alone(py, |_, v| Ok(v))
     }
 
     fn __abs__(&self, py: Python<'_>) -> PyResult<Self> {
-        self.alone(py, |t, v| t.abs(Operand::Traced(v, self.dtype)))
+        self.alone(py, |t, v| t.abs(v))
     }
 
     fn __invert__(&self, py: Python<'_>) -> PyResult<Self> {
-        self.alone(py, |t, v| {
-            if self.dtype.is_float() {
-                return Fault::ty("~ works on integers, not on floats");
-            }
-
-            let ones = t.b.bits(t.ty(v), u64::MAX);
-            let v = t.b.binary(Op::Xor, v, ones);
-
-            Ok(t.wrap(v, self.dtype))
-        })
+        self.alone(py, |t, v| t.not(v))
     }
 
     fn __richcmp__(&self, py: Python<'_>, other: Any<'_, '_>, op: CompareOp) -> PyResult<Self> {
-        match op {
-            CompareOp::Eq => self.arith(py, Arith::Eq, other),
-            CompareOp::Ne => self.arith(py, Arith::Ne, other),
-            CompareOp::Lt => self.arith(py, Arith::Lt, other),
-            CompareOp::Le => self.arith(py, Arith::Le, other),
-            CompareOp::Gt => self.swapped(py, Arith::Lt, other),
-            CompareOp::Ge => self.swapped(py, Arith::Le, other),
-        }
+        self.on(py, other, |t, a, b| match op {
+            CompareOp::Eq => t.eq(a, b),
+            CompareOp::Ne => t.ne(a, b),
+            CompareOp::Lt => t.lt(a, b),
+            CompareOp::Le => t.le(a, b),
+            CompareOp::Gt => t.gt(a, b),
+            CompareOp::Ge => t.ge(a, b),
+        })
     }
 
     /// Fails, which tells the compiler to look at the control flow of the kernel.
@@ -442,13 +298,9 @@ impl Value {
     }
 
     fn __repr__(&self, py: Python<'_>) -> String {
-        let name = self.dtype.name();
-        let shape = trace::with(py, |t| {
-            t.check_scope(self.scope)?;
-            Ok(t.shape_text(t.ty(self.val)))
-        });
+        let name = self.0.dtype;
 
-        match shape {
+        match self.ask(py, Trace::text) {
             Ok(shape) => format!("<{shape} of {name}>"),
             Err(_) => format!("<{name} of another kernel>"),
         }

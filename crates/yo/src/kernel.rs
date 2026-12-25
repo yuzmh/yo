@@ -201,8 +201,7 @@ impl Kernel {
                     return Err(self.error(format_args!("`{name}` is wider than {}", param.elem)));
                 }
 
-                let shift = 64 - param.elem.bits();
-                let number = (bits as i64) << shift >> shift;
+                let number = param.elem.signed(bits);
                 if let Some((min, max)) = range
                     && !(min..=max).contains(&number)
                 {

@@ -9,9 +9,10 @@
 //! A mask leaves out what lies outside of the result, for reads as well as writes, so no
 //! group touches memory that a tensor does not have.
 
+use yo_lang::emit;
 use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Ty, Val, word};
 
-use crate::{Arg, DType, Fun, fun};
+use crate::{Arg, DType, Fun};
 
 /// A value of a kernel. Operands are the numbers of values before it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -500,7 +501,7 @@ impl<'k> Gen<'k> {
                 Item::Line(dtype, leaf) => {
                     let (at, on) = self.position(leaf as usize, None, false);
 
-                    (fun::cast(&mut self.b, at, self.int, dtype), on)
+                    (emit::cast(&mut self.b, at, self.int, dtype), on)
                 }
 
                 Item::Num(_) => (nums.next().expect("one for each"), [false; 2]),
@@ -509,7 +510,7 @@ impl<'k> Gen<'k> {
                 Item::Cast(from, to, x) => {
                     let (v, on) = vals[x as usize];
 
-                    (fun::cast(&mut self.b, v, from, to), on)
+                    (emit::cast(&mut self.b, v, from, to), on)
                 }
 
                 Item::Fun(fun, dtype, ids) => {
@@ -527,7 +528,7 @@ impl<'k> Gen<'k> {
 
                 Item::Take(dtype, leaf, from, at) => {
                     let (at, on) = vals[at as usize];
-                    let at = fun::cast(&mut self.b, at, from, self.int);
+                    let at = emit::cast(&mut self.b, at, from, self.int);
                     let size = self.slot(Slot::Size(leaf as usize));
                     let size = self.b.splat(size, self.b.ty(at));
                     // Negative positions are large without a sign.

@@ -304,6 +304,7 @@ dependencies = [
  "rustc-hash",
  "yo-cpu",
  "yo-device",
+ "yo-lang",
  "yo-opt",
  "yo-yl",
 ]
@@ -330,6 +331,13 @@ dependencies = [
 
 [[package]]
 name = "yo-device"
+version = "0.1.0"
+dependencies = [
+ "yo-yl",
+]
+
+[[package]]
+name = "yo-lang"
 version = "0.1.0"
 dependencies = [
  "yo-yl",
@@ -368,6 +376,7 @@ dependencies = [
  "pyo3",
  "rustc-hash",
  "yo",
+ "yo-lang",
  "yo-yl",
 ]
 

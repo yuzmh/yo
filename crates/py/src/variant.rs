@@ -1,4 +1,4 @@
-//! Variants of kernels: what they are compiled for, and how Python looks at them.
+//! Variants of kernels: how Python looks at them.
 
 use std::sync::Arc;
 
@@ -6,41 +6,15 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyString},
 };
+use yo::Variant;
 use yo_yl::ParamKind;
 
-use crate::{dev::Device, dtype::DType, generic::Pick};
-
-/// What a variant is compiled for, apart from the device and constants.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Key {
-    /// The types of the arrays.
-    pub dtypes: Vec<DType>,
-    /// What the type parameters stand for.
-    pub types: Vec<Pick>,
-    /// Pairs of arrays that overlap, as [`yo::overlaps`] gives them.
-    pub overlap: u64,
-    /// All arrays are aligned to [`ALIGN`](crate::param::ALIGN).
-    pub aligned: bool,
-}
-
-/// A compiled kernel for one key.
-pub struct Variant {
-    pub key: Key,
-    pub constants: Vec<Py<PyAny>>,
-    pub device: yo::Device,
-    pub kernel: Arc<yo::Kernel>,
-
-    /// The greatest number of indices that a group owns along each axis.
-    pub spans: [u32; 3],
-
-    /// The arrays whose extents follow the arguments, by their position among them.
-    pub extents: Vec<usize>,
-}
+use crate::{dev::Device, dtype::DType};
 
 /// A variant of a kernel, to look at.
 #[pyclass(frozen, module = "yothon.lang")]
 pub struct Compiled {
-    pub variant: Arc<Variant>,
+    pub variant: Arc<Variant<Py<PyAny>>>,
     /// The names of the constants.
     pub names: Vec<Py<PyString>>,
 
@@ -95,7 +69,9 @@ impl Compiled {
     /// The types of the arrays in order.
     #[getter]
     fn dtypes(&self) -> Vec<DType> {
-        self.variant.key.dtypes.clone()
+        (self.variant.key.dtypes.iter())
+            .map(|&dtype| dtype.into())
+            .collect()
     }
 
     /// Whether some arrays share memory that the kernel writes.
@@ -135,24 +111,43 @@ impl Compiled {
 }
 
 /// What the cache of a kernel did.
-#[pyclass(frozen, get_all, module = "yothon.lang")]
-pub struct Stats {
-    /// Launches that found their variant.
-    pub hits: u64,
-    /// Variants that had to be compiled.
-    pub misses: u64,
-    /// Variants that exist.
-    pub variants: usize,
-    /// The time spent on compilation.
-    pub seconds: f64,
-}
+#[pyclass(frozen, module = "yothon.lang")]
+pub struct Stats(pub yo::Stats);
 
 #[pymethods]
 impl Stats {
+    /// Launches that found their variant.
+    #[getter]
+    fn hits(&self) -> u64 {
+        self.0.hits
+    }
+
+    /// Variants that had to be compiled.
+    #[getter]
+    fn misses(&self) -> u64 {
+        self.0.misses
+    }
+
+    /// Variants that exist.
+    #[getter]
+    fn variants(&self) -> usize {
+        self.0.variants
+    }
+
+    /// The time spent on compilation.
+    #[getter]
+    fn seconds(&self) -> f64 {
+        self.0.seconds
+    }
+
     fn __repr__(&self) -> String {
-        format!(
-            "Stats(hits={}, misses={}, variants={}, seconds={:.3})",
-            self.hits, self.misses, self.variants, self.seconds
-        )
+        let yo::Stats {
+            hits,
+            misses,
+            variants,
+            seconds,
+        } = self.0;
+
+        format!("Stats(hits={hits}, misses={misses}, variants={variants}, seconds={seconds:.3})")
     }
 }

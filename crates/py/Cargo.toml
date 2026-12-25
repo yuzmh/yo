@@ -19,6 +19,7 @@ doctest = false
 pyo3.workspace = true
 rustc-hash.workspace = true
 yo.workspace = true
+yo-lang.workspace = true
 yo-yl.workspace = true
 
 [lints]
