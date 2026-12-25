@@ -4,7 +4,7 @@ mod check;
 
 use check::{Typed, Types, is_real};
 use yo_opt::{
-    CATALOGS, DIVISIONS,
+    CATALOGS,
     lang::{flag, literal},
     simp,
 };
@@ -72,13 +72,10 @@ fn run(t: &Typed) -> Result<u64, String> {
 
 #[test]
 fn integer_rules_hold_for_all_small_numbers() {
-    let (name, rules) = DIVISIONS;
-    let lowering = rules.iter().map(|r| (name, r));
-
     let mut bad = Vec::new();
     let mut count = 0;
 
-    for (catalog, rule) in all().chain(lowering) {
+    for (catalog, rule) in all() {
         let types = Types::new(rule);
         if is_real(&types) {
             continue;

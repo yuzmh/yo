@@ -40,7 +40,7 @@ pub use cost::cost;
 pub use low::lower;
 pub use pack::pack;
 pub use pipe::{Report, optimize};
-pub use rule::{CATALOGS, Catalog, DIVISIONS, rules};
+pub use rule::{CATALOGS, Catalog, rules};
 pub use simp::{Stats, compact, simp};
 pub use tile::distribute;
 pub use ver::version;

@@ -3,7 +3,7 @@
 use yo_device::{Caps, Kind};
 use yo_opt::{Level, Report, lower, optimize, simp};
 use yo_yl::{
-    Access, Arg, Builder, Flags, Func, Machine, Op, Param, ParamKind, Scalar, Ty, Val, verify,
+    Access, Arg, Blk, Builder, Flags, Func, Machine, Op, Param, ParamKind, Scalar, Ty, Val, verify,
 };
 
 fn cpu() -> Caps {
@@ -319,6 +319,40 @@ fn unaligned_narrow_elements_keep_their_neighbors() {
 }
 
 #[test]
+fn elements_of_a_byte_are_found_at_any_address() {
+    // GPUs read whole words at multiples of their size, and these begin at an odd byte.
+    for bits in [1, 2, 4] {
+        let e = Scalar::int(bits);
+        let mut b = Builder::new("odd");
+        let x = b.param(Param::ptr("x", e, Access::ReadWrite));
+        let i = b.group_id(0);
+
+        let v = b.load(Ty::scalar(e), x, i);
+        let one = b.int(Ty::scalar(e), 1);
+        let v = b.binary(Op::Xor, v, one);
+        b.store(x, i, v);
+
+        let f = b.finish();
+        let g = lower(&f, &gpu());
+
+        g.walk(Blk::ENTRY, &mut |v| {
+            if matches!(g.inst(v).op, Op::Load | Op::Atomic) {
+                assert_eq!(g.ty(v), Ty::scalar(Scalar::I8), "{g}");
+            }
+        });
+
+        let run = |f: &Func| {
+            let mut m = Machine::new(vec![noise(8, 5)]);
+            m.run(f, [7 * 8 / bits, 1, 1], &[Arg::Mem(0, 1)]).unwrap();
+
+            m.mem
+        };
+
+        assert_eq!(run(&g), run(&f), "{g}");
+    }
+}
+
+#[test]
 fn small_floats_compute_in_single_precision() {
     for e in [Scalar::F16, Scalar::BF16] {
         let mut b = Builder::new("small");
@@ -450,12 +484,6 @@ fn check_quotients(elem: Scalar, d: u64, vals: &[u64], limit: Option<u64>) {
     let out = total * vals.len() * size;
     let (g, bad) = lowered(&b.finish(), &gpu(), &bytes(elem, &vals), out);
 
-    let text = g.to_string();
-    let left = ["udiv", "sdiv", "urem", "srem"]
-        .iter()
-        .any(|op| text.contains(op));
-    assert!(!left, "{text}");
-
     if let Some(at) = bad {
         let (k, at) = (at / size / vals.len(), at / size % vals.len());
 
@@ -557,6 +585,167 @@ fn known_limits_make_quotients_one_product() {
         text.contains("mulhi_u") && !text.contains("shr") && !text.contains("sub"),
         "{text}"
     );
+}
+
+#[test]
+fn carryless_products_are_made_of_others() {
+    for elem in [Scalar::I8, Scalar::I16, Scalar::I32, Scalar::I64] {
+        for op in [Op::ClMul, Op::ClMulHi] {
+            let mut b = Builder::new("clmul");
+            let x = ptr(&mut b, "x", elem);
+            let y = ptr(&mut b, "y", elem);
+
+            let t = b.tile(Scalar::I32, &[256]);
+            let at = b.iota(t);
+            let v = b.load(t.with(elem), x, at);
+            let last = b.int(t, 255);
+            let back = b.binary(Op::Sub, last, at);
+            let w = b.load(t.with(elem), x, back);
+            let out = b.binary(op, v, w);
+            b.store(y, at, out);
+
+            let size = elem.bits() as usize / 8;
+            let mut vals = noise(256 * size, 21);
+            vals[..4 * size].fill(0xFF);
+            vals[252 * size..].fill(0xFF);
+
+            let (g, bad) = lowered(&b.finish(), &gpu(), &vals, 256 * size);
+            assert_eq!(bad, None, "{op:?} of {elem}\n{g}");
+            assert_eq!(count(&g, op) == 0, elem.bits() > 8, "{g}");
+        }
+    }
+}
+
+#[test]
+fn lanes_are_chosen_and_packed_without_memory() {
+    for lanes in [4, 8, 16, 32, 64] {
+        for elem in [Scalar::I8, Scalar::I32] {
+            for op in [Op::Lookup, Op::Compress] {
+                let mut b = Builder::new("lanes");
+                let x = ptr(&mut b, "x", elem);
+                let y = ptr(&mut b, "y", elem);
+                let ty = Ty::vector(elem, lanes);
+
+                let i = b.group_id(0);
+                let size = b.int(Ty::I32, lanes.into());
+                let at = b.binary(Op::Mul, i, size);
+                let next = b.binary(Op::Add, at, size);
+                let v = b.load(ty, x, at);
+                let w = b.load(ty, x, next);
+
+                let out = if op == Op::Lookup {
+                    let last = b.int(ty, i64::from(lanes) - 1);
+                    let index = b.binary(Op::And, w, last);
+                    b.lookup(v, index)
+                } else {
+                    let half = b.int(ty, 100);
+                    let keep = b.binary(Op::Slt, w, half);
+                    b.compress(v, keep)
+                };
+                b.store(y, at, out);
+
+                let bytes = (lanes * elem.bits() / 8) as usize;
+                let (g, bad) = lowered(&b.finish(), &gpu(), &noise(2 * bytes, 4), bytes);
+                assert_eq!(bad, None, "{op:?} of {lanes} {elem}\n{g}");
+
+                let is_weak = op == Op::Compress || lanes > 4 && bytes > 8;
+                assert_eq!(count(&g, op) == 0, is_weak, "{g}");
+            }
+        }
+    }
+}
+
+/// Returns how often an operation stands in a kernel, whatever its type.
+fn count(f: &Func, op: Op) -> usize {
+    let mut out = 0;
+    f.walk(Blk::ENTRY, &mut |v| out += usize::from(f.inst(v).op == op));
+
+    out
+}
+
+/// Lowers a kernel for a GPU that replaces a number by what `body` makes of it.
+fn divided(body: impl FnOnce(&mut Builder, Val) -> Val) -> Func {
+    let mut b = Builder::new("div");
+    let x = ptr(&mut b, "x", Scalar::I32);
+    let i = b.group_id(0);
+
+    let v = b.load(Ty::I32, x, i);
+    let out = body(&mut b, v);
+    let out = b.resize(out, false, Scalar::I32);
+    b.store(x, i, out);
+
+    lower(&b.finish(), &gpu())
+}
+
+#[test]
+fn divisions_that_llvm_does_as_well_stay() {
+    let by = |op, d, flags| {
+        divided(move |b, v| {
+            let d = b.int(Ty::I32, d);
+            b.elem(op, &[v, d], flags)
+        })
+    };
+
+    for op in [Op::UDiv, Op::SDiv, Op::URem, Op::SRem] {
+        assert_eq!(count(&by(op, 7, Flags::NONE), op), 0);
+        assert_eq!(count(&by(op, 16, Flags::NONE), op), 1);
+    }
+
+    for op in [Op::UDiv, Op::SDiv] {
+        assert_eq!(count(&by(op, 7, Flags::EXACT), op), 1);
+    }
+
+    // A comparison decides with one product, but not for all remainders with a sign.
+    for (op, rest, stays) in [
+        (Op::URem, 0, 1),
+        (Op::URem, 2, 1),
+        (Op::SRem, 0, 1),
+        (Op::SRem, 2, 0),
+    ] {
+        let f = divided(|b, v| {
+            let (d, rest) = (b.int(Ty::I32, 7), b.int(Ty::I32, rest));
+            let r = b.binary(op, v, d);
+            let c = b.binary(Op::Eq, r, rest);
+
+            b.cast(Op::Zext, c, Scalar::I32)
+        });
+
+        assert_eq!(count(&f, op), stays, "{f}");
+    }
+}
+
+#[test]
+fn quotients_take_few_operations() {
+    // A product, a shift for the sign, and a difference.
+    let f = divided(|b, v| {
+        let three = b.int(Ty::I32, 3);
+        b.binary(Op::SDiv, v, three)
+    });
+    let (f, _) = simp(&f);
+
+    assert_eq!(count(&f, Op::AShr), 1, "{f}");
+    assert_eq!(count(&f, Op::Add), 0, "{f}");
+
+    // Numbers that fit into 32 bits are divided there.
+    for op in [Op::UDiv, Op::SDiv, Op::URem, Op::SRem] {
+        let cast = if matches!(op, Op::UDiv | Op::URem) {
+            Op::Zext
+        } else {
+            Op::Sext
+        };
+
+        let f = divided(|b, v| {
+            let v = b.cast(cast, v, Scalar::I64);
+            let seven = b.int(Ty::I64, 7);
+            b.binary(op, v, seven)
+        });
+
+        f.walk(Blk::ENTRY, &mut |v| {
+            let inst = f.inst(v);
+            let is_wide = matches!(inst.op, Op::MulHiU | Op::MulHiS) && inst.ty == Ty::I64;
+            assert!(!is_wide, "{f}");
+        });
+    }
 }
 
 #[test]
