@@ -50,7 +50,7 @@ table[1](y, B=3)
 assert y.tolist() == [0, 1, 2, 10, 11, 12, 20, 21, 22]
 ```
 
-`yl.range(B, axis=1)` is a tile of shape `(1, B)`, so `row * B + column` has the shape
+`yl.range(B, axis=1)` is a tile of shape `(B,)`, so `row * B + column` has the shape
 `(B, B)`. `yl.range(n, axis=k)` takes the axis `k` of the result in the same way.
 
 A tile has 1 to 4 dimensions, and fewer than 2^32 elements. Other ways to build one:

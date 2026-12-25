@@ -16,7 +16,7 @@ which is one of the monoids that Yo knows:
 
 Tiles have methods for the usual ones: `x.sum()`, `x.prod()`, `x.min()`, `x.max()`,
 `x.any()` and `x.all()`. The functions `yl.reduce` and `yl.scan` take `op` as an
-argument.
+argument. The sum of Booleans is their count, in `i32`: `(x > 0).sum()`.
 
 ```python
 import yothon as yo

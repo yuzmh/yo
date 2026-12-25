@@ -132,25 +132,27 @@ impl Trace {
     }
 
     /// Combines a scalar over the threads of the subgroup. `op` is one that
-    /// [`Arith::monoid`] knows.
+    /// [`Arith::monoid`] knows. Sums count Booleans in i32.
     pub fn sub_reduce(&self, x: impl Into<Operand>, op: Arith) -> Res<Value> {
         self.combine(x.into(), op, Op::SubReduce)
     }
 
-    /// Combines a scalar over the threads of the subgroup up to this one.
+    /// Combines a scalar over the threads of the subgroup up to this one. Sums count Booleans
+    /// in i32.
     pub fn sub_scan(&self, x: impl Into<Operand>, op: Arith) -> Res<Value> {
         self.combine(x.into(), op, Op::SubScan)
     }
 
     fn combine(&self, x: Operand, op: Arith, how: Op) -> Res<Value> {
-        let op = op.monoid_for(x.dtype())?;
-        let mut v = self.plain(x)?;
+        let x = self.counted(x, op)?;
+        let op = op.monoid_for(x.dtype)?;
+        let mut v = x.val;
 
         if self.subgroup()? > 1 {
             v = self.emit(|b| b.push(Inst::new(how, b.ty(v), &[v]).with_sub(op as u8)));
         }
 
-        Ok(self.wrap(v, x.dtype()))
+        Ok(self.wrap(v, x.dtype))
     }
 
     /// Waits until all threads of the group are here, and makes their writes visible to
