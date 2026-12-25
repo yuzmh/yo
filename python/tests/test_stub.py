@@ -28,16 +28,25 @@ def names(body):
     return out
 
 
+def text(default):
+    """Returns a default as `repr` writes it."""
+    try:
+        return repr(ast.literal_eval(default))
+    except ValueError:
+        return ast.unparse(default)
+
+
 def parameters(args):
-    """Returns names, kinds and presence of defaults, as `inspect` has them."""
+    """Returns names, kinds and defaults, as `inspect` has them."""
     last = [*args.posonlyargs, *args.args]
     first = len(last) - len(args.defaults)
-    out = [(a.arg, k >= first) for k, a in enumerate(last)]
+    defaults = [None] * first + [text(d) for d in args.defaults]
+    out = [(a.arg, d) for a, d in zip(last, defaults)]
     if args.vararg:
-        out.append(("*" + args.vararg.arg, False))
-    out += [(a.arg, d is not None) for a, d in zip(args.kwonlyargs, args.kw_defaults)]
+        out.append(("*" + args.vararg.arg, None))
+    out += [(a.arg, d and text(d)) for a, d in zip(args.kwonlyargs, args.kw_defaults)]
     if args.kwarg:
-        out.append(("**" + args.kwarg.arg, False))
+        out.append(("**" + args.kwarg.arg, None))
 
     return out
 
@@ -46,7 +55,7 @@ def signature(function):
     star = {inspect.Parameter.VAR_POSITIONAL: "*", inspect.Parameter.VAR_KEYWORD: "**"}
 
     return [
-        (star.get(p.kind, "") + p.name, p.default is not p.empty)
+        (star.get(p.kind, "") + p.name, None if p.default is p.empty else repr(p.default))
         for p in inspect.signature(function).parameters.values()
     ]
 

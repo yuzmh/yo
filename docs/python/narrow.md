@@ -20,7 +20,7 @@ Elements are written from the least bit on, so element 0 is the lowest bits of t
 byte.
 
 Narrow elements work like any other type in a kernel. Yo computes operations on tiles of
-narrow types on whole words. You do not need to do anything for this.
+narrow types on whole words where it can.
 
 Two rules follow from the packing:
 

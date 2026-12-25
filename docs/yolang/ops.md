@@ -2,7 +2,7 @@
 
 Every operation of Yolang, in the order of its definition in `crates/yl/src/op.rs`. The
 `Op` column is the name in the text form. Operands are the values the operation reads;
-for operations with an immediate (such as `extract` or `round_shift`), the number is given
+for operations with an immediate (such as `extract` or `alloc`), the number is given
 in the instruction itself.
 
 The properties say how the optimizer may treat an operation:

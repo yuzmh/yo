@@ -27,7 +27,7 @@ assert y.tolist() == [3.0] * 1024
 
 The [quick start](start.md) explains this kernel line by line.
 
-Yo is young: there is no release yet, and its interface still changes.
+Yo is young, and its interface still changes.
 
 ## Where to go next
 

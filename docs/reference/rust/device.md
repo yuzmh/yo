@@ -8,4 +8,5 @@ The contract between Yo and its devices. It does not depend on any backend.
   types it has. The optimizer lowers kernels to these.
 - `Level` is the amount of optimization: `None`, `Balanced` and `Max`.
 - `Code` is compiled code, with `text` and `bytes`. `Mem` is memory with its address and size.
+- `cache` returns the folder where Yo keeps what it stores between runs.
 - `Error` and `Result` are the error type of devices.

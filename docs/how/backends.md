@@ -1,6 +1,6 @@
 # Backends
 
-A backend turns a lowered kernel into code that a device runs. Yo has three kinds of devices today:
+A backend turns a lowered kernel into code that a device runs. Yo has three kinds of devices:
 
 | Device | Backend                                           | How the code runs                                                                    |
 | ------ | ------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -15,10 +15,6 @@ A backend turns a lowered kernel into code that a device runs. Yo has three kind
 Memory of the device is memory of the process, aligned to 64 bytes. A launch runs the groups of the
 grid on a pool of threads.
 
-The level of a device is passed to the backend when it opens, so a device of `level="max"` runs
-O3 and one of `level="none"` runs O2 on code that Yo did not optimize; see
-[Devices and levels](../python/devices.md).
-
 Compiled code is kept on disk; see [Caches](pipeline.md#caches).
 
 ## The backend for GPUs of AMD
@@ -26,6 +22,7 @@ Compiled code is kept on disk; see [Caches](pipeline.md#caches).
 `yo_rocm::Rocm` runs kernels through HIP, the runtime of ROCm. It opens `libamdhip64` when the
 device is opened, so the same program or wheel runs on computers without ROCm.
 
+- **Chips.** Kernels compile for `gfx9` to `gfx12`. Only a Radeon RX 6600 (`gfx1032`) has run any.
 - **Code.** LLVM writes an object file for the chip of the card, such as `gfx1032`. The library
   `amd_comgr`, which comes with HIP, links it, and HIP loads the result. The disk cache keeps the
   linked file. `amd_comgr` brings an LLVM of its own, whose symbols have another version than those

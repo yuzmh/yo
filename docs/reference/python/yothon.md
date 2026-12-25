@@ -1,6 +1,7 @@
 # yothon
 
-The package `yothon` has devices, arrays, tuning and the language, which is in `yothon.lang`.
+The package `yothon` has devices, arrays and tuning. The language of kernels is in
+[`yothon.lang`](lang.md).
 
 ```python
 import yothon as yo
@@ -33,20 +34,20 @@ Properties:
 Methods that make new arrays. Each one returns an `Array` on the device. `shape` is a number
 or a sequence of numbers.
 
-| Method     | Signature                                                    | Meaning                                                                                                                                                |
-| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `array`    | `array(data, dtype=None)`                                    | A copy of `data`: a NumPy array, a buffer, or nested lists of numbers. Without `dtype` it takes the type of the data; lists give `f32`, `i32` or `u1`. |
-| `empty`    | `empty(shape, dtype=f32)`                                    | An array with undefined contents.                                                                                                                      |
-| `zeros`    | `zeros(shape, dtype=f32)`                                    | An array of zeros.                                                                                                                                     |
-| `ones`     | `ones(shape, dtype=f32)`                                     | An array of ones.                                                                                                                                      |
-| `full`     | `full(shape, value, dtype=None)`                             | An array with `value` everywhere. Without `dtype` it takes the type of the value: `full(3, 1)` is `i32`.                                               |
-| `arange`   | `arange(start, stop=None, step=None, dtype=None)`            | Numbers from `start` up to `stop`, exclusive. With one argument they go from 0 to `start`. Integers give `i32`.                                        |
-| `linspace` | `linspace(start, stop, count=50, dtype=f32)`                 | `count` numbers from `start` to `stop`, both included.                                                                                                 |
-| `eye`      | `eye(rows, columns=None, k=0, dtype=f32)`                    | Ones on the `k`-th diagonal, zeros elsewhere.                                                                                                          |
-| `uniform`  | `uniform(shape, low=0.0, high=1.0, *, seed=None, dtype=f32)` | Random numbers from `low` up to `high`, exclusive.                                                                                                     |
-| `normal`   | `normal(shape, mean=0.0, std=1.0, *, seed=None, dtype=f32)`  | Random numbers with the given mean and standard deviation.                                                                                             |
-| `ints`     | `ints(shape, low, high, *, seed=None, dtype=...)`            | Random integers from `low` up to `high`, exclusive. Default `i32`.                                                                                     |
-| `load`     | `load(path)`                                                 | Reads a `.npy` file, as written by `Array.save`.                                                                                                       |
+| Method     | Signature                                                    | Meaning                                                                                                                                                     |
+| ---------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `array`    | `array(data, dtype=None)`                                    | A copy of `data`: a NumPy array, a buffer, or nested lists of numbers. Without `dtype` it takes the type of the data; lists give `f32`, `i32` or `u1`.      |
+| `empty`    | `empty(shape, dtype=f32)`                                    | An array with undefined contents.                                                                                                                           |
+| `zeros`    | `zeros(shape, dtype=f32)`                                    | An array of zeros.                                                                                                                                          |
+| `ones`     | `ones(shape, dtype=f32)`                                     | An array of ones.                                                                                                                                           |
+| `full`     | `full(shape, value, dtype=None)`                             | An array with `value` everywhere. Without `dtype` it takes the type of the value: `full(3, 1)` is `i32`.                                                    |
+| `arange`   | `arange(start, stop=None, step=None, dtype=None)`            | Numbers from `start` up to `stop`, exclusive. With one argument they go from 0 to `start`. Integers give `i32`, or `i64` if they need it, and floats `f32`. |
+| `linspace` | `linspace(start, stop, count=50, dtype=f32)`                 | `count` numbers from `start` to `stop`, both included.                                                                                                      |
+| `eye`      | `eye(rows, columns=None, k=0, dtype=f32)`                    | Ones on the `k`-th diagonal, zeros elsewhere.                                                                                                               |
+| `uniform`  | `uniform(shape, low=0.0, high=1.0, *, seed=None, dtype=f32)` | Random numbers from `low` up to `high`, exclusive.                                                                                                          |
+| `normal`   | `normal(shape, mean=0.0, std=1.0, *, seed=None, dtype=f32)`  | Random numbers with the given mean and standard deviation.                                                                                                  |
+| `ints`     | `ints(shape, low, high, *, seed=None, dtype=...)`            | Random integers from `low` up to `high`, exclusive. Default `i32`.                                                                                          |
+| `load`     | `load(path)`                                                 | Reads a `.npy` file, as written by `Array.save`.                                                                                                            |
 
 Other methods:
 
@@ -63,8 +64,8 @@ assert dev.full(3, 1.5).tolist() == [1.5, 1.5, 1.5]
 ## Array
 
 An `Array` is memory on a device, with a shape and a type. Its operators and methods
-work as in NumPy, lazily: see [Tensors](../../python/tensors.md). Operators take an array,
-a number or a NumPy array on the right.
+work as in NumPy, lazily: see [Tensors](../../python/tensors.md). The other operand, on either side, is
+an array, a number, a NumPy array or a list.
 
 Properties:
 
@@ -80,42 +81,42 @@ Properties:
 
 Reading the elements:
 
-| Method                             | Signature             | Meaning                                                                                                |
-| ---------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
-| `numpy`                            | `numpy(*, copy=True)` | The elements as a NumPy array, after all work so far. With `copy=False` on a CPU it shares the memory. |
-| `tolist`                           | `tolist()`            | The elements as nested lists.                                                                          |
-| `item`                             | `item()`              | The one element of an array of one element, as a Python number.                                        |
-| `eval`                             | `eval()`              | Computes a lazy array, and returns it. See [Tensors](../../python/tensors.md).                         |
-| `__array__`                        |                       | NumPy reads the array with `np.asarray`.                                                               |
-| `__bool__`, `__int__`, `__float__` |                       | An array of one element converts to a Boolean, an integer or a float.                                  |
+| Method                             | Signature             | Meaning                                                                                                                                           |
+| ---------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `numpy`                            | `numpy(*, copy=True)` | The elements as a NumPy array, after all work so far. With `copy=False` it shares the memory of an array on `cpu`, and else raises `BufferError`. |
+| `tolist`                           | `tolist()`            | The elements as nested lists.                                                                                                                     |
+| `item`                             | `item()`              | The one element of an array of one element, as a Python number.                                                                                   |
+| `eval`                             | `eval()`              | Computes a lazy array, and returns it. See [Tensors](../../python/tensors.md).                                                                    |
+| `__array__`                        |                       | NumPy reads the array with `np.asarray`, without a copy if it can. See [Arrays and NumPy](../../python/arrays.md#numpy).                          |
+| `__bool__`, `__int__`, `__float__` |                       | An array of one element converts to a Boolean, an integer or a float.                                                                             |
 
 Writing and copying:
 
-| Method        | Signature        | Meaning                                                                                       |
-| ------------- | ---------------- | --------------------------------------------------------------------------------------------- |
-| `fill`        | `fill(value)`    | Gives every element the same number.                                                          |
-| `write`       | `write(data)`    | Replaces the contents by data of the same shape: an array, NumPy array or nested lists.       |
-| `__setitem__` | `a[key] = value` | Writes into the elements that `key` selects, in place. `key` may be an array of Booleans too. |
-| `copy`        | `copy()`         | A new array with the same elements.                                                           |
-| `astype`      | `astype(dtype)`  | A new array with the elements converted to `dtype`, even if the array has this type.          |
-| `to`          | `to(device)`     | A copy on another device.                                                                     |
-| `free`        | `free()`         | Gives the memory back now. Nothing may use the array after that.                              |
-| `save`        | `save(path)`     | Writes the array as a `.npy` file.                                                            |
+| Method        | Signature        | Meaning                                                                                                                       |
+| ------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `fill`        | `fill(value)`    | Gives every element the same number.                                                                                          |
+| `write`       | `write(data)`    | Replaces the contents by data of the same shape: an array, NumPy array or nested lists.                                       |
+| `__setitem__` | `a[key] = value` | Writes into the elements that `key` selects, in place. `key` may be an array of Booleans too, but not one of positions.       |
+| `copy`        | `copy()`         | A new array with the same elements.                                                                                           |
+| `astype`      | `astype(dtype)`  | A new array with the elements converted to `dtype`, even if the array has this type.                                          |
+| `to`          | `to(device)`     | A copy on another device.                                                                                                     |
+| `free`        | `free()`         | Gives up the array. Using it raises `ValueError` after that. The memory goes back once no view and no running kernel uses it. |
+| `save`        | `save(path)`     | Writes the array as a `.npy` file.                                                                                            |
 
 Shapes and views (views share the memory):
 
-| Method         | Signature               | Meaning                                                                                                               |
-| -------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `__getitem__`  | `a[key]`                | The elements that `key` selects: a view for integers, slices, `None` and `...`, and a copy for an array of positions. |
-| `reshape`      | `reshape(*shape)`       | The same elements in another shape. One extent may be `-1`. It copies the elements of an array with gaps.             |
-| `flatten`      | `flatten()`             | The elements in one axis, in row-major order.                                                                         |
-| `transpose`    | `transpose(*axes)`      | The axes in the given order.                                                                                          |
-| `broadcast_to` | `broadcast_to(*shape)`  | A view that repeats axes of length 1 to the shape.                                                                    |
-| `expand_dims`  | `expand_dims(axis)`     | Adds an axis of length 1.                                                                                             |
-| `squeeze`      | `squeeze(axis=None)`    | Removes axes of length 1.                                                                                             |
-| `take`         | `take(indices, axis=0)` | The elements at the given positions along an axis. Positions outside of the array read zeros.                         |
-| `__iter__`     |                         | Iterates over the first axis, as views.                                                                               |
-| `__len__`      |                         | The length of the first axis.                                                                                         |
+| Method         | Signature               | Meaning                                                                                                                         |
+| -------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `__getitem__`  | `a[key]`                | The elements that `key` selects: a view for integers, slices, `None` and `...`, and a copy for an array of positions.           |
+| `reshape`      | `reshape(*shape)`       | The same elements in another shape. One extent may be `-1`. It copies the elements of an array with gaps.                       |
+| `flatten`      | `flatten()`             | The elements in one axis, in row-major order.                                                                                   |
+| `transpose`    | `transpose(*axes)`      | The axes in the given order, or in the opposite one without arguments.                                                          |
+| `broadcast_to` | `broadcast_to(*shape)`  | A view that repeats axes of length 1 to the shape.                                                                              |
+| `expand_dims`  | `expand_dims(axis)`     | Adds an axis of length 1.                                                                                                       |
+| `squeeze`      | `squeeze(axis=None)`    | Removes an axis of length 1, or all of them.                                                                                    |
+| `take`         | `take(indices, axis=0)` | The elements at the given positions along an axis. Negative ones count from the end, and those outside of the array read zeros. |
+| `__iter__`     |                         | Iterates over the first axis, as views.                                                                                         |
+| `__len__`      |                         | The length of the first axis.                                                                                                   |
 
 Element functions, as methods. Each one gives a new array of the same shape:
 
@@ -128,20 +129,21 @@ Element functions, as methods. Each one gives a new array of the same shape:
 
 Operators: `+`, `-`, `*`, `/` (true division, which gives floats), `//`, `%`, `**`, `&`,
 `|`, `^`, `<<`, `>>`, `@` (matrix product), `==`, `!=`, `<`, `<=`, `>`, `>=`, each in both
-orders and in place (`+=` and so on). Comparisons give Boolean arrays. `a @ b` takes two
-arrays whose inner axes match, and gives `ValueError` with "no product" otherwise.
+orders. All but `**`, `@` and the comparisons also work in place, as `+=`. Comparisons give Boolean arrays. `a @ b` takes two
+arrays whose inner axes match.
 
-Reductions. Each takes `axis` (one axis, several, or `None` for all) and `keepdims`:
+Reductions. `axis` is one axis, a tuple of several, or `None` for all. `argmin`, `argmax`, `cumsum` and
+`cumprod` take one or `None`, which means all elements in row-major order:
 
-| Method              | Signature                                | Meaning                                                     |
-| ------------------- | ---------------------------------------- | ----------------------------------------------------------- |
-| `sum`, `prod`       | `sum(axis=None, keepdims=False)`         | The sum and the product.                                    |
-| `min`, `max`        | `min(axis=None, keepdims=False)`         | The least and the greatest. Over no elements, `ValueError`. |
-| `any`, `all`        | `any(axis=None, keepdims=False)`         | Whether any, or all, elements are true.                     |
-| `mean`              | `mean(axis=None, keepdims=False)`        | The mean.                                                   |
-| `var`, `std`        | `var(axis=None, keepdims=False, ddof=0)` | The variance and the standard deviation.                    |
-| `argmin`, `argmax`  | `argmin(axis=None, keepdims=False)`      | The positions of the least and the greatest.                |
-| `cumsum`, `cumprod` | `cumsum(axis=None)`                      | The partial sums and products along one axis.               |
+| Method              | Signature                                | Meaning                                                                                       |
+| ------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `sum`, `prod`       | `sum(axis=None, keepdims=False)`         | The sum and the product.                                                                      |
+| `min`, `max`        | `min(axis=None, keepdims=False)`         | The least and the greatest, without NaN if there is a number. Over no elements, `ValueError`. |
+| `any`, `all`        | `any(axis=None, keepdims=False)`         | Whether any, or all, elements are true.                                                       |
+| `mean`              | `mean(axis=None, keepdims=False)`        | The mean.                                                                                     |
+| `var`, `std`        | `var(axis=None, keepdims=False, ddof=0)` | The variance and the standard deviation.                                                      |
+| `argmin`, `argmax`  | `argmin(axis=None, keepdims=False)`      | The positions of the least and the greatest.                                                  |
+| `cumsum`, `cumprod` | `cumsum(axis=None)`                      | The partial sums and products.                                                                |
 
 ## Functions of arrays
 

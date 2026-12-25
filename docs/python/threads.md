@@ -5,8 +5,8 @@ and Yo decides how the work is split. A kernel can also be written for one _thre
 which run side by side in a group and exchange values.
 
 This needs a device whose groups have threads. GPUs do, while `ref` and `cpu` run
-one thread per group, as `dev.max_threads` tells. A launch with more raises `yo.Error`. So on
-these two, use tiles. The groups themselves do run in parallel on `cpu`.
+one thread per group, as `dev.max_threads` tells. There a kernel with more raises `yo.Error`, so
+use tiles.
 
 ## A kernel with threads
 
@@ -53,8 +53,7 @@ assert y.tolist() == [10, 11]
 ## Kernels with threads use scalars
 
 In a kernel with threads, values are scalars and vectors of one thread, not tiles. A
-kernel that has `yl.group(threads=...)` cannot use tiles at all. Index the arrays with
-`yl.thread_range()` to give each thread its own element.
+kernel that has `yl.group(threads=...)` with more than one cannot use tiles at all.
 
 ## Barriers
 

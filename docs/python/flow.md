@@ -41,8 +41,8 @@ blur. The code grows with the count.
 ## Loops of the kernel
 
 `for k in yl.loop(n)` counts from `0` to `n` exclusive, in the code of the kernel. The
-bound may be a value of the kernel, and the step is a positive constant. The
-variables that the loop changes are carried from one iteration to the next:
+bound may be a value of the kernel. The variables that the loop changes are carried from one
+iteration to the next:
 
 ```python
 @yl.kernel
@@ -60,13 +60,13 @@ total[1](x, y, 4)
 assert y.tolist() == [10.0]
 ```
 
-`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by 2. Pass
-`parallel=True` to state that no iteration needs the result of another, which lets the
-compiler reorder them. Yo does not check that statement.
+`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by 2. The step is a
+positive constant. Pass `parallel=True` to state that no iteration needs the result of another,
+which lets the compiler reorder them. Yo does not check that statement.
 
-A variable that a loop changes must keep its type. `s = yl.f32(0)` and then
-`s = s * yl.f32(0.5)` is fine, but a `s` that starts as `i32` and becomes `f32` raises
-`TypeError: i32 and f32 do not mix`.
+A variable that a loop changes keeps its type. If `s` starts as an `i32` and the body assigns
+an `f32` to it, the error is ``TypeError: `s` changes its type in a loop``. A variable that starts
+as a Python number takes the type that the body gives it.
 
 ## Conditions
 
@@ -90,7 +90,9 @@ clamp[2](x, y)
 assert y.tolist() == [0.0, 2.0]
 ```
 
-The condition must be one Boolean, a scalar. For a tile, use `yl.select`, which chooses
+`a if c else b` works as well, and so do comparisons such as `0 < v < 1`.
+
+The condition must be one Boolean, a scalar. An integer is none: write `n != 0`. For a tile, use `yl.select`, which chooses
 per element without a branch:
 
 ```python

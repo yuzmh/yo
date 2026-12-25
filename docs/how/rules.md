@@ -12,8 +12,7 @@ x * C if pow2(C), 0 <s C => x <<us ctz(C);
 ```
 
 The first rule removes adding zero. The second rewrites a multiplication by a power of two into a
-shift. `C` with an uppercase letter matches only constants, `x` matches any value, and the condition
-`pow2(C)` is checked when the rule is tried.
+shift. [Writing rules](../rust/rules.md) explains the syntax.
 
 The macro `rules!` turns a list of rules into a static slice. The matcher of `yo-rule` compiles
 the rules that a pass needs, and finds all of them in one walk over the kernel. A result replaces
@@ -24,5 +23,3 @@ The passes choose which catalogs to run; see [the pipeline](pipeline.md).
 
 Conditions about values use the facts of `yo-ana`: a condition such as `x < y` holds when the
 ranges of both values say so. If the analysis cannot tell, the rule does not apply.
-
-To add a rule, see [Writing rules](../rust/rules.md).

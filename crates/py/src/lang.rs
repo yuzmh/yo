@@ -307,7 +307,8 @@ pub fn reduce(
 /// Combines each element of a tile with all before it along an axis. `op` is as in
 /// `yl.reduce`.
 #[pyfunction]
-#[pyo3(signature = (x, op="add", axis=-1))]
+// Without the text, Python would show `...` for a negative number.
+#[pyo3(signature = (x, op="add", axis=-1), text_signature = "(x, op='add', axis=-1)")]
 pub fn scan(py: Python<'_>, x: Any<'_, '_>, op: &str, axis: i64) -> PyResult<Value> {
     apply(py, [x], |t, [x]| t.scan(x, Arith::monoid(op)?, axis)).map(Value)
 }

@@ -48,13 +48,15 @@ def test_reductions():
     check(lambda x: yl.reduce(x, "xor", 0), lambda x: np.bitwise_xor.reduce(x, 0))
     check(lambda x: (x > 0).any(1), lambda x: (x > 0).any(1), out=yl.u1)
     check(lambda x: (x > 0).all(0), lambda x: (x > 0).all(0), out=yl.u1)
-    check(lambda x: yl.i32(x > 0).sum(), lambda x: (x > 0).sum())
+    check(lambda x: (x > 0).sum(), lambda x: (x > 0).sum())
+    check(lambda x: (x > 0).sum(1), lambda x: (x > 0).sum(1))
 
 
 def test_scans():
     check(lambda x: yl.scan(x), lambda x: np.cumsum(x, 1, dtype=np.int32))
     check(lambda x: yl.scan(x, axis=0), lambda x: np.cumsum(x, 0, dtype=np.int32))
     check(lambda x: yl.scan(x, "mul"), lambda x: np.cumprod(x, 1, dtype=np.int32))
+    check(lambda x: yl.scan(x > 0), lambda x: np.cumsum(x > 0, 1, dtype=np.int32))
     check(lambda x: yl.scan(x, "max"), lambda x: np.maximum.accumulate(x, 1))
     check(lambda x: yl.scan(x, "min", 0), lambda x: np.minimum.accumulate(x, 0), dtype=yl.f32)
 

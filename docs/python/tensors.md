@@ -24,6 +24,7 @@ needs the elements:
 - reading them: `numpy()`, `tolist()`, `item()`, `bool()`, `float()` and `int()`;
 - passing the array to a kernel, as an argument;
 - writing it into another array with `y[...] = ...`;
+- taking a view of it, such as `e[0]`, `e.T` or `e.reshape(...)`;
 - calling `eval()`, which computes it and returns the array.
 
 When the work starts, Yo turns the whole expression into one kernel, so `a * b + 1`
@@ -65,19 +66,24 @@ The same holds for a view of an array, and for a kernel that writes the array la
 
 The type of a result follows these rules:
 
-| Operands                            | Result                                                                                    |
-| ----------------------------------- | ----------------------------------------------------------------------------------------- |
-| two arrays of different integers    | the smallest type that holds both: `u8 + i8` is `i16`. `u64` and a signed type give `i64` |
-| an integer and a float              | the float: `i32 + f32` is `f32`                                                           |
-| an array and a Python integer       | the type of the array: `i32 + 1` is `i32`                                                 |
-| an integer array and a Python float | `f32`: `i32 + 1.5` is `f32`                                                               |
-| division `/`                        | a float: `i32 / 2` is `f32`                                                               |
+| Operands                                   | Result                                                                                    |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| two arrays of different integers           | the smallest type that holds both: `u8 + i8` is `i16`. `u64` and a signed type give `i64` |
+| two arrays of different floats             | the smallest type that holds both: `f16 + bf16` is `f32`                                  |
+| an integer and a float                     | the float: `i32 + f32` is `f32`                                                           |
+| an array and a Python integer              | the type of the array: `i32 + 1` is `i32`                                                 |
+| an integer array and a Python float        | `f32`: `i32 + 1.5` is `f32`                                                               |
+| division `/`, and functions such as `sqrt` | a float, which is `f32` for integers                                                      |
 
 A Python number that the type cannot hold is an error: `u8 + 300` gives
 `ValueError: 300 does not fit into u8`. Operands that cannot be combined, such as a
 string and an array, give `TypeError: unsupported operand`.
 
-Sums of integers have at least 32 bits. Booleans behave as `i32` in arithmetic, and `&`, `|`, `^` and `~` work on them.
+Sums and products of integers have at least 32 bits, and `mean` of integers is `f32`. Booleans
+behave as `i32` in arithmetic, and `&`, `|`, `^` and `~` work on them.
+
+Unlike in kernels, no operation on integers is undefined: a division by zero gives zero, and so does
+a shift to the left by the width or more. The exponent of `**` on integers is a number from 0 on.
 
 ## Broadcasting
 
@@ -92,7 +98,7 @@ assert (x * y).shape == (3, 2)
 assert (x * y).tolist() == [[10.0, 20.0], [20.0, 40.0], [30.0, 60.0]]
 ```
 
-Shapes that do not match raise `ValueError` with the word "broadcast".
+Shapes that do not match raise `ValueError`. An array has at most 16 axes.
 
 ## Elements
 
@@ -101,7 +107,8 @@ Most NumPy functions exist as methods: `sqrt`, `exp`, `exp2`, `log`, `log2`, `si
 array of the same shape.
 
 Comparisons give a Boolean array. `yo.where(condition, a, b)` chooses between two arrays
-element by element, and `yo.min` and `yo.max` pick the lesser or greater:
+element by element, and `yo.min` and `yo.max` pick the lesser or greater. Of a NaN and a number,
+that is the number:
 
 ```python
 dev = yo.device("ref")
@@ -112,10 +119,11 @@ assert yo.max(x, 0.0).tolist() == [0.0, 0.5, 2.0]
 
 ## Reductions
 
-`sum`, `prod`, `min`, `max`, `any`, `all`, `mean`, `var`, `std`, `argmin` and `argmax`
-take `axis` and `keepdims`, as in NumPy. `axis=None` reduces all axes. `var` and `std`
-take `ddof`, which is 0 by default. `cumsum` and `cumprod` keep the partial results
-along one axis.
+`sum`, `prod`, `min`, `max`, `any`, `all`, `mean`, `var` and `std` take `axis` and `keepdims`, as
+in NumPy. `axis` is a number or a tuple, and `None` reduces all axes. `var` and `std`
+take `ddof`, which is 0 by default. `argmin` and `argmax` take a single axis, or `None` for the
+position among all elements in row-major order. `cumsum` and `cumprod` keep the partial results along
+one axis, or with `None` over all elements in that order.
 
 ```python
 dev = yo.device("ref")
@@ -126,13 +134,13 @@ assert x.max(axis=0, keepdims=True).shape == (1, 2)
 assert x.cumsum(axis=1).tolist() == [[1.0, 6.0], [7.0, 10.0]]
 ```
 
-`min` and `max` over no elements raise `ValueError`.
+`min` and `max` leave out NaN if there is a number. Over no elements they raise `ValueError`.
 
 ## Products of matrices
 
 `@` multiplies matrices, and `a.T` is the transpose. The last two axes are the matrix,
-and the axes before them are batched. The inner axes must match, or the call raises
-`ValueError` with "no product":
+and the axes before them are batched. If the inner axes do not match, the call raises
+`ValueError`:
 
 ```python
 dev = yo.device("ref")
@@ -149,8 +157,9 @@ These indices give a view, which shares the memory of the array:
 - `None`, which adds an axis of length 1, and `...`, which stands for the rest.
 
 One index may be an array of positions, which picks elements along the axis where it stands.
-The result is an array of its own. `take(indices, axis)` does the same. Positions outside of
-the array give zeros.
+The result is an array of its own, and `take(indices, axis)` gives the same. Negative positions count
+from the end, and those outside of the array give zeros. Such an index cannot be written:
+`a[positions] = 0` raises `IndexError`.
 
 `a[a > 0]` raises `IndexError`, since the size of the result would depend on the values: use
 `yo.where`. Writing with a mask works, as in `a[a > 0] = 0`.
@@ -160,11 +169,12 @@ the array give zeros.
 `a[key] = value`, `a[key] += 1` and the other in-place operators write into the memory
 of the array, and into every view that shares it. The value is computed before the
 write, so `b[1:] += b[:-1]` adds the old values, as NumPy does for an array that
-overlaps. A name that refers to the same array is the same array, while `e = a * 1`
-is a new one.
+overlaps.
 
-In-place operators keep the type of the array. `f += 0.5` on an `i32` array raises
-`ValueError: cannot hold` a float.
+`**=` and `@=` are no such operators: they give the name a new array.
+
+In-place operators keep the type of the array. `a += 0.5` on an `i32` array raises
+`ValueError: i32 cannot hold the result, which is f32`.
 
 ## Kernels with expressions
 
@@ -208,9 +218,9 @@ assert yo.concatenate([a, a], axis=0).shape == (4, 3)
 assert [p.shape for p in yo.split(a, [1], axis=1)] == [(2, 1), (2, 2)]
 ```
 
-## Random numbers and new arrays
+## New arrays and random numbers
 
-The device makes arrays of numbers that it computes by itself:
+Besides the methods in [Arrays and NumPy](arrays.md), a device has these:
 
 | Method                                          | Result                                                    |
 | ----------------------------------------------- | --------------------------------------------------------- |

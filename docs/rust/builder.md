@@ -1,7 +1,7 @@
 # Building kernels
 
-A kernel is a `Func` of Yolang. You can write one as text, or build it with `Builder`, which
-appends instructions in order. The builder is in `yo_yl`:
+A kernel is a `Func` of Yolang. The `Builder` of `yo_yl` builds one, and appends instructions in
+order:
 
 ```rust
 use yo::{Arg, Level, open};
@@ -64,7 +64,14 @@ assert_eq!(out[4..], 15i32.to_le_bytes());
 - `b.group_id(dim)` and `b.grid(dim)` give the index of the group and the extent of the grid.
 - `b.load(ty, ptr, idx)`, `b.store(ptr, idx, v)`, and the masked forms `load_mask` and `store_mask`.
 - `b.alloc(space, elem, count)` allocates memory of the group or the thread.
-- `b.reduce(op, v, axes)` combines the elements of a tile along the axes that the bit set names.
+- `b.reduce(op, v, axes)` combines the elements of a tile along the axes that the bit set names, or the
+  lanes of a vector.
+- `b.splat(v, ty)` repeats a scalar, `b.broadcast(v, ty)` a tile, and `b.iota(ty)` has the number of each
+  element.
+- `b.vector(lanes)` makes a vector of scalars, and `b.lane(v, k)` takes one out. `b.lookup(table, index)` and
+  `b.compress(v, mask)` move lanes.
+- `b.push(inst)` appends any other instruction. The modules `yo_yl::math` and `yo_yl::word` have functions
+  that are made of several.
 
 The operations are listed with their semantics in [Yolang operations](../yolang/ops.md).
 
@@ -81,7 +88,7 @@ use `Flags::NONE` when the iterations depend on each other.
 
 When the body of the loop has to be built in several steps, use `open` and `close`. `open` gives
 the counter and the carried values, and the instructions that follow are the body. `close` ends it
-with the next values.
+with the next values, and `end` does the same with flags.
 
 `repeat(init, body)` runs a body while its first result is true. The body returns that condition
 first, then the next values of the carried ones.

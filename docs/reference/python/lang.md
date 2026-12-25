@@ -62,21 +62,23 @@ Converting by calling a type: `yl.f32(x)` converts `x` to `f32`. The rules are i
 
 ## Memory
 
-| Name              | Signature                                                             | Meaning                                                                                                   |
-| ----------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `Pointer`         | class                                                                 | An array in a kernel. Indexed with `p[i]` and `p[i] = v`, with `dtype`, `lanes` and `size`.               |
-| `load`            | `load(ptr, i, *, boundary=False, other=None, where=None, lanes=None)` | Reads elements. `boundary=True` gives `other` for indices outside of the array. `lanes=k` reads a vector. |
-| `store`           | `store(ptr, i, value, *, boundary=False, where=None)`                 | Writes elements. With `boundary=True`, indices outside of the array write nothing.                        |
-| `shared`          | `shared(dtype, count)`                                                | Memory of `count` elements that the threads of the group share. Its contents are undefined at first.      |
-| `private`         | `private(dtype, count)`                                               | Memory of `count` elements for one thread.                                                                |
-| `atomic_add`      | `atomic_add(ptr, i, value)`                                           | Adds to elements at once, and returns the old ones.                                                       |
-| `atomic_min`      | `atomic_min(ptr, i, value)`                                           | Keeps the lesser of the elements and `value`, and returns the old ones.                                   |
-| `atomic_max`      | `atomic_max(ptr, i, value)`                                           | Keeps the greater of the elements and `value`, and returns the old ones.                                  |
-| `atomic_and`      | `atomic_and(ptr, i, value)`                                           | Bitwise and with `value`, and returns the old ones.                                                       |
-| `atomic_or`       | `atomic_or(ptr, i, value)`                                            | Bitwise or with `value`, and returns the old ones.                                                        |
-| `atomic_xor`      | `atomic_xor(ptr, i, value)`                                           | Bitwise exclusive or with `value`, and returns the old ones.                                              |
-| `atomic_exchange` | `atomic_exchange(ptr, i, value)`                                      | Replaces the elements by `value`, and returns the old ones.                                               |
-| `atomic_cas`      | `atomic_cas(ptr, i, expected, new)`                                   | Replaces the elements that equal `expected` by `new`, and returns the old ones.                           |
+| Name              | Signature                                                             | Meaning                                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Pointer`         | class                                                                 | An array in a kernel. Indexed with `p[i]` and `p[i] = v`, with `dtype`, `lanes` and `size`.                                                     |
+| `load`            | `load(ptr, i, *, boundary=False, other=None, where=None, lanes=None)` | Reads elements. Those outside of the array with `boundary=True`, and those where `where` is false, are `other`, or 0. `lanes=k` reads a vector. |
+| `store`           | `store(ptr, i, value, *, boundary=False, where=None)`                 | Writes elements, but none outside of the array with `boundary=True`, and none where `where` is false.                                           |
+| `shared`          | `shared(dtype, count)`                                                | Memory of `count` elements that the threads of the group share. Its contents are undefined at first.                                            |
+| `private`         | `private(dtype, count)`                                               | Memory of `count` elements for one thread.                                                                                                      |
+| `atomic_add`      | `atomic_add(ptr, i, value)`                                           | Adds to elements at once, and returns the old ones.                                                                                             |
+| `atomic_min`      | `atomic_min(ptr, i, value)`                                           | Keeps the lesser of the elements and `value`, and returns the old ones.                                                                         |
+| `atomic_max`      | `atomic_max(ptr, i, value)`                                           | Keeps the greater of the elements and `value`, and returns the old ones.                                                                        |
+| `atomic_and`      | `atomic_and(ptr, i, value)`                                           | Bitwise and with `value`, and returns the old ones.                                                                                             |
+| `atomic_or`       | `atomic_or(ptr, i, value)`                                            | Bitwise or with `value`, and returns the old ones.                                                                                              |
+| `atomic_xor`      | `atomic_xor(ptr, i, value)`                                           | Bitwise exclusive or with `value`, and returns the old ones.                                                                                    |
+| `atomic_exchange` | `atomic_exchange(ptr, i, value)`                                      | Replaces the elements by `value`, and returns the old ones.                                                                                     |
+| `atomic_cas`      | `atomic_cas(ptr, i, expected, new)`                                   | Replaces the elements that equal `expected` by `new`, and returns the old ones.                                                                 |
+
+Atomics work on elements of 32 and 64 bits, and the bitwise ones on integers.
 
 ```python
 @yl.kernel
@@ -88,12 +90,12 @@ def histogram(x: yl.ptr(yl.i32), h: yl.ptr(yl.i32), B: yl.const):
 
 | Name           | Signature                                        | Meaning                                                                                                                                                      |
 | -------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `iota`         | `iota(*shape, lanes=None)`                       | A tile with the number of each element in row-major order, or with `lanes=k` a vector with the number of each lane.                                          |
+| `iota`         | `iota(*shape, lanes=None)`                       | A tile of 1 to 4 dimensions with the number of each element in row-major order, or with `lanes=k` a vector with the number of each lane.                     |
 | `broadcast_to` | `broadcast_to(x, *shape)`                        | Repeats a value so that it has the shape, under the rules of NumPy.                                                                                          |
-| `vec`          | `vec(*lanes)`                                    | A vector of the given scalars.                                                                                                                               |
+| `vec`          | `vec(*lanes)`                                    | A vector of the given scalars, of which there are 2 to 64.                                                                                                   |
 | `splat`        | `splat(x, lanes)`                                | A vector with a scalar in every lane.                                                                                                                        |
 | `reduce`       | `reduce(x, op="add", axis=None, keepdims=False)` | Combines the elements of a tile along an axis, or the lanes of a vector. `op` is `add`, `mul`, `min`, `max`, `and`, `or` or `xor`. The order is unspecified. |
-| `scan`         | `scan(x, op="add", axis=-1)`                     | Combines each element of a tile with all before it along an axis.                                                                                            |
+| `scan`         | `scan(x, op="add", axis=-1)`                     | Combines each element of a tile with all before it along an axis. The order is unspecified.                                                                  |
 
 Tiles have methods for the usual reductions: `x.sum()`, `x.prod()`, `x.min()`,
 `x.max()`, `x.any()` and `x.all()`, each with `axis` and `keepdims`. See
@@ -101,56 +103,56 @@ Tiles have methods for the usual reductions: `x.sum()`, `x.prod()`, `x.min()`,
 
 ## Elements
 
-| Name                              | Signature                           | Meaning                                                                                                                           |
-| --------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `cast`                            | `cast(x, dtype)`                    | Converts to another type, whatever that loses.                                                                                    |
-| `bitcast`                         | `bitcast(x, dtype)`                 | Takes the bits of a value as another type of the same width.                                                                      |
-| `select`                          | `select(cond, a, b)`                | `a` where `cond` is true, else `b`. Both are computed.                                                                            |
-| `assume`                          | `assume(cond)`                      | States that a condition holds. The compiler relies on it, and if it does not hold, anything can happen.                           |
-| `min`, `max`                      | `min(a, b)`, `max(a, b)`            | The lesser and the greater of two. Of a number and a NaN it is the number.                                                        |
-| `abs`                             | `abs(x)`                            | The magnitude.                                                                                                                    |
-| `quot`, `rem`                     | `quot(a, b)`, `rem(a, b)`           | Integer quotient rounded toward zero, and the remainder with the sign of `a`. Division by zero is undefined.                      |
-| `mulhi`                           | `mulhi(a, b)`                       | The upper half of the product of integers.                                                                                        |
-| `add_sat`, `sub_sat`              | `add_sat(a, b)`, `sub_sat(a, b)`    | Sum and difference of integers, which stop at the limits of the type.                                                             |
-| `popcnt`                          | `popcnt(x)`                         | The number of ones.                                                                                                               |
-| `clz`, `ctz`                      | `clz(x)`, `ctz(x)`                  | The number of zeros above the highest one, and below the lowest one. The width for zero.                                          |
-| `bitrev`, `bswap`                 | `bitrev(x)`, `bswap(x)`             | The bits, and the bytes, in the opposite order.                                                                                   |
-| `fshl`                            | `fshl(a, b, c)`                     | The upper bits of `a:b`, shifted to the left by `c` modulo the width.                                                             |
-| `rotl`                            | `rotl(x, by)`                       | The bits rotated to the left, with `by` taken modulo the width.                                                                   |
-| `pdep`, `pext`                    | `pdep(x, mask)`, `pext(x, mask)`    | Deposits the lowest bits of `x` where `mask` has ones, or gathers those bits to the lowest places.                                |
-| `fma`                             | `fma(a, b, c)`                      | `a * b + c`, rounded once.                                                                                                        |
-| `copysign`                        | `copysign(a, b)`                    | The magnitude of `a` with the sign of `b`.                                                                                        |
-| `sqrt`, `cbrt`, `rsqrt`           | `sqrt(x)`, `cbrt(x)`, `rsqrt(x)`    | The square root, the cube root, and `1 / sqrt(x)`.                                                                                |
-| `floor`, `ceil`, `round`, `trunc` | `floor(x)`, ...                     | Rounds down, up, to the nearest integer (to the even one of two), and toward zero.                                                |
-| `exp`, `exp2`, `expm1`            | `exp(x)`, ...                       | `e**x`, `2**x`, and `exp(x) - 1` without loss of digits for small `x`.                                                            |
-| `log`, `log2`, `log1p`            | `log(x)`, ...                       | The natural and binary logarithms, and `log(1 + x)`.                                                                              |
-| `sin`, `cos`, `tan`               | `sin(x)`, ...                       | The trigonometric functions. The sine is accurate to about two units in the last place up to 2^20.                                |
-| `sinpi`, `cospi`                  | `sinpi(x)`, `cospi(x)`              | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size.                                                                    |
-| `asin`, `acos`, `atan`            | `asin(x)`, ...                      | The inverse functions.                                                                                                            |
-| `atan2`                           | `atan2(y, x)`                       | The angle of the point `x, y`, from -pi to pi.                                                                                    |
-| `sinh`, `cosh`, `tanh`            | `sinh(x)`, ...                      | The hyperbolic functions.                                                                                                         |
-| `hypot`                           | `hypot(x, y)`                       | `sqrt(x * x + y * y)`, without overflow in between.                                                                               |
-| `erf`                             | `erf(x)`                            | The error function.                                                                                                               |
-| `pow`                             | `pow(a, b, positive=False)`         | `a ** b`. `positive=True` states that `a > 0`.                                                                                    |
-| `sigmoid`, `softplus`, `gelu`     | `sigmoid(x)`, ...                   | `1 / (1 + exp(-x))`, `log(1 + exp(x))`, and `x * (1 + erf(x / sqrt(2))) / 2`.                                                     |
-| `mix`                             | `mix(x)`                            | A hash of 32 or 64 bits. Different numbers have different ones.                                                                   |
-| `dot4`                            | `dot4(a, b, c)`                     | `c` and the sum of the products of the four bytes of the words `a` and `b`.                                                       |
-| `dot2`                            | `dot2(a, b, c)`                     | `c` and the sum of the products of the two halves of the words `a` and `b`.                                                       |
-| `avg_floor`, `avg_ceil`           | `avg_floor(a, b)`, `avg_ceil(a, b)` | Half of the sum, rounded down or up, without overflow.                                                                            |
-| `abs_diff`                        | `abs_diff(a, b)`                    | The distance of two integers, as a type without sign.                                                                             |
-| `round_shift`                     | `round_shift(x, by)`                | `x / 2**by` for a constant `by`, rounded to the nearest integer, and up in the middle of two.                                     |
-| `mul_wide`                        | `mul_wide(a, b)`                    | The lower and the upper half of the product, as two values.                                                                       |
-| `clmul`                           | `clmul(a, b)`                       | The lower and the upper half of the product without carries.                                                                      |
-| `add_carry`                       | `add_carry(a, b, carry)`            | `a + b + carry` and the carry for the next word of a longer number. `carry` is a `u1`.                                            |
-| `sub_borrow`                      | `sub_borrow(a, b, borrow)`          | `a - b - borrow` and the borrow for the next word. `borrow` is a `u1`.                                                            |
-| `philox`                          | `philox(counter, key=None)`         | Four words of 32 random bits for each counter (four words) and key (two words), from Philox4x32-10.                               |
-| `uniform`                         | `uniform(bits)`                     | A random number from 0 up to 1, exclusive, from 32 random bits for `f32` or 64 for `f64`.                                         |
-| `normal`                          | `normal(a, b)`                      | Two random numbers with mean 0 and variance 1, from two words of 32 random bits.                                                  |
-| `sort`                            | `sort(*vals)`                       | Sorts several values at each place. The first result has the least.                                                               |
-| `shuffle`                         | `shuffle(x, lanes, y=None)`         | A vector of the lanes of `x` with the given constant numbers, in this order. Numbers from the count of lanes on are those of `y`. |
-| `lookup`                          | `lookup(table, index)`              | The lane of a vector that each element of `index` names.                                                                          |
-| `compress`                        | `compress(x, mask)`                 | The lanes of a vector where `mask` is true, moved to the front, then zeros.                                                       |
-| `expand`                          | `expand(x, mask)`                   | The first lanes of a vector, moved to the places where `mask` is true. Others are zero.                                           |
+| Name                              | Signature                           | Meaning                                                                                                                                    |
+| --------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cast`                            | `cast(x, dtype)`                    | Converts to another type, whatever that loses.                                                                                             |
+| `bitcast`                         | `bitcast(x, dtype)`                 | Takes the bits of a value as another type of the same width.                                                                               |
+| `select`                          | `select(cond, a, b)`                | `a` where `cond` is true, else `b`. Both are computed.                                                                                     |
+| `assume`                          | `assume(cond)`                      | States that a condition holds. The compiler relies on it, and if it does not hold, anything can happen.                                    |
+| `min`, `max`                      | `min(a, b)`, `max(a, b)`            | The lesser and the greater of two. Of a number and a NaN it is the number.                                                                 |
+| `abs`                             | `abs(x)`                            | The magnitude.                                                                                                                             |
+| `quot`, `rem`                     | `quot(a, b)`, `rem(a, b)`           | Integer quotient rounded toward zero, and the remainder with the sign of `a`. Division by zero is undefined.                               |
+| `mulhi`                           | `mulhi(a, b)`                       | The upper half of the product of integers.                                                                                                 |
+| `add_sat`, `sub_sat`              | `add_sat(a, b)`, `sub_sat(a, b)`    | Sum and difference of integers, which stop at the limits of the type.                                                                      |
+| `popcnt`                          | `popcnt(x)`                         | The number of ones.                                                                                                                        |
+| `clz`, `ctz`                      | `clz(x)`, `ctz(x)`                  | The number of zeros above the highest one, and below the lowest one. The width for zero.                                                   |
+| `bitrev`, `bswap`                 | `bitrev(x)`, `bswap(x)`             | The bits, and the bytes, in the opposite order.                                                                                            |
+| `fshl`                            | `fshl(a, b, c)`                     | The upper bits of `a:b`, shifted to the left by `c` modulo the width.                                                                      |
+| `rotl`                            | `rotl(x, by)`                       | The bits rotated to the left, with `by` taken modulo the width.                                                                            |
+| `pdep`, `pext`                    | `pdep(x, mask)`, `pext(x, mask)`    | Deposits the lowest bits of `x` where `mask` has ones, or gathers those bits to the lowest places.                                         |
+| `fma`                             | `fma(a, b, c)`                      | `a * b + c`, rounded once.                                                                                                                 |
+| `copysign`                        | `copysign(a, b)`                    | The magnitude of `a` with the sign of `b`.                                                                                                 |
+| `sqrt`, `cbrt`, `rsqrt`           | `sqrt(x)`, `cbrt(x)`, `rsqrt(x)`    | The square root, the cube root, and `1 / sqrt(x)`.                                                                                         |
+| `floor`, `ceil`, `round`, `trunc` | `floor(x)`, ...                     | Rounds down, up, to the nearest integer (to the even one of two), and toward zero.                                                         |
+| `exp`, `exp2`, `expm1`            | `exp(x)`, ...                       | `e**x`, `2**x`, and `exp(x) - 1` without loss of digits for small `x`.                                                                     |
+| `log`, `log2`, `log1p`            | `log(x)`, ...                       | The natural and binary logarithms, and `log(1 + x)`.                                                                                       |
+| `sin`, `cos`, `tan`               | `sin(x)`, ...                       | The trigonometric functions, for angles of any size. See [Accuracy](../../python/math.md#accuracy).                                        |
+| `sinpi`, `cospi`                  | `sinpi(x)`, `cospi(x)`              | `sin(pi * x)` and `cos(pi * x)`, exact for angles of any size.                                                                             |
+| `asin`, `acos`, `atan`            | `asin(x)`, ...                      | The inverse functions.                                                                                                                     |
+| `atan2`                           | `atan2(y, x)`                       | The angle of the point `x, y`, from -pi to pi.                                                                                             |
+| `sinh`, `cosh`, `tanh`            | `sinh(x)`, ...                      | The hyperbolic functions.                                                                                                                  |
+| `hypot`                           | `hypot(x, y)`                       | `sqrt(x * x + y * y)`, without overflow in between.                                                                                        |
+| `erf`                             | `erf(x)`                            | The error function.                                                                                                                        |
+| `pow`                             | `pow(a, b, positive=False)`         | `a ** b`. `positive=True` states that `a > 0`.                                                                                             |
+| `sigmoid`, `softplus`, `gelu`     | `sigmoid(x)`, ...                   | `1 / (1 + exp(-x))`, `log(1 + exp(x))`, and `x * (1 + erf(x / sqrt(2))) / 2`.                                                              |
+| `mix`                             | `mix(x)`                            | A hash of an integer of 32 or 64 bits. Different numbers have different ones.                                                              |
+| `dot4`                            | `dot4(a, b, c)`                     | `c` and the sum of the products of the four bytes of the words `a` and `b`. Those of an `i32` have a sign, and those of a `u32` have none. |
+| `dot2`                            | `dot2(a, b, c)`                     | `c` and the sum of the products of the two halves of the words `a` and `b`, which are `i32`.                                               |
+| `avg_floor`, `avg_ceil`           | `avg_floor(a, b)`, `avg_ceil(a, b)` | Half of the sum, rounded down or up, without overflow.                                                                                     |
+| `abs_diff`                        | `abs_diff(a, b)`                    | The distance of two integers, as a type without sign.                                                                                      |
+| `round_shift`                     | `round_shift(x, by)`                | `x / 2**by` for a constant `by`, rounded to the nearest integer, and up in the middle of two.                                              |
+| `mul_wide`                        | `mul_wide(a, b)`                    | The lower and the upper half of the product, as two values.                                                                                |
+| `clmul`                           | `clmul(a, b)`                       | The lower and the upper half of the product without carries.                                                                               |
+| `add_carry`                       | `add_carry(a, b, carry)`            | `a + b + carry` and the carry for the next word of a longer number. `carry` is a `u1`.                                                     |
+| `sub_borrow`                      | `sub_borrow(a, b, borrow)`          | `a - b - borrow` and the borrow for the next word. `borrow` is a `u1`.                                                                     |
+| `philox`                          | `philox(counter, key=None)`         | Four words of 32 random bits for each counter (four words) and key (two words, or zero), from Philox4x32-10.                               |
+| `uniform`                         | `uniform(bits)`                     | A random number from 0 up to 1, exclusive, from 32 random bits for `f32` or 64 for `f64`.                                                  |
+| `normal`                          | `normal(a, b)`                      | Two random numbers with mean 0 and variance 1, from two words of 32 random bits.                                                           |
+| `sort`                            | `sort(*vals)`                       | Sorts several values at each place. The first result has the least. A NaN may end up at any place.                                         |
+| `shuffle`                         | `shuffle(x, lanes, y=None)`         | A vector of the lanes of `x` with the given constant numbers, in this order. Numbers from the count of lanes on are those of `y`.          |
+| `lookup`                          | `lookup(table, index)`              | The lane of a vector that each element of `index` names.                                                                                   |
+| `compress`                        | `compress(x, mask)`                 | The lanes of a vector where `mask` is true, moved to the front, then zeros.                                                                |
+| `expand`                          | `expand(x, mask)`                   | The first lanes of a vector, moved to the places where `mask` is true. Others are zero.                                                    |
 
 ## Control flow
 

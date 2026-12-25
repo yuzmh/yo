@@ -50,23 +50,21 @@ table[1](y, B=3)
 assert y.tolist() == [0, 1, 2, 10, 11, 12, 20, 21, 22]
 ```
 
-`yl.range(B, axis=1)` is a tile of shape `(1, B)`, so `row * B + column` has the shape
+`yl.range(B, axis=1)` is a tile of shape `(B,)`, so `row * B + column` has the shape
 `(B, B)`. `yl.range(n, axis=k)` takes the axis `k` of the result in the same way.
 
-Other ways to build tiles:
+A tile has 1 to 4 dimensions, and fewer than 2^32 elements. Other ways to build one:
 
-| Function                     | Result                                                      |
-| ---------------------------- | ----------------------------------------------------------- |
-| `yl.iota(*shape)`            | the number of each element in row-major order               |
-| `yl.broadcast_to(x, *shape)` | `x` repeated to the shape                                   |
-| `yl.splat(x, lanes)`         | a vector with `x` in every lane (see [Vectors](vectors.md)) |
-| `yl.vec(*xs)`                | a vector of the given scalars                               |
+| Function                     | Result                                        |
+| ---------------------------- | --------------------------------------------- |
+| `yl.iota(*shape)`            | the number of each element in row-major order |
+| `yl.broadcast_to(x, *shape)` | `x` repeated to the shape                     |
 
 ## Reshape and permute
 
 `x.reshape(...)` gives the same elements another shape, in the same row-major order.
-One extent may be `-1`, and Yo then computes it. `x.permute(...)` exchanges the
-dimensions, and `x.T` reverses them.
+One extent may be `-1`, and Yo then computes it. `x.permute(1, 0)` names the dimensions of `x` in
+their new order, and `x.T` reverses them.
 
 ```python
 @yl.kernel

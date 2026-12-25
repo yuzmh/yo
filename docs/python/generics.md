@@ -105,8 +105,6 @@ assert move.variants[0].types == {"T": yl.f32, "N": 3}
   `yl.Vec(yl.f32, 4)(a, b, c, d)` one value in each. `yl.shared` and `yl.private` take
   vectors too.
 
-Vectors have 2 to 64 lanes. A processor computes them best if the lanes are a power of two.
-
 A type parameter with the bound `int` is not only for lanes. `N: int` is a constant that a
 launch gives by name, as in `N=8`, and `N: (4, 8)` permits only these numbers.
 

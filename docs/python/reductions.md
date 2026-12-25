@@ -16,7 +16,7 @@ which is one of the monoids that Yo knows:
 
 Tiles have methods for the usual ones: `x.sum()`, `x.prod()`, `x.min()`, `x.max()`,
 `x.any()` and `x.all()`. The functions `yl.reduce` and `yl.scan` take `op` as an
-argument.
+argument. The sum of Booleans is their count, in `i32`: `(x > 0).sum()`.
 
 ```python
 import yothon as yo
@@ -60,7 +60,9 @@ row_max[1](x, y, B=3)
 assert y.tolist() == [5.0, 7.0, 9.0]
 ```
 
-Along several axes, give a tuple: `x.sum(axis=(0, 1))`.
+Along several axes, give a tuple: `x.sum(axis=(0, 1))`. Negative axes count from the last one.
+
+`x.any()` and `x.all()` take Booleans. The lanes of a vector are combined without `axis`.
 
 ## Scans
 

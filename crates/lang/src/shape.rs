@@ -228,9 +228,19 @@ impl Trace {
 
     // Combinations of elements.
 
+    /// Returns what a combination takes for `x`: sums count Booleans in i32.
+    pub(crate) fn counted(&self, x: Operand, op: Arith) -> Res<Value> {
+        let dtype = match (op, x.dtype()) {
+            (Arith::Add, DType::U1) => DType::I32,
+            (_, dtype) => dtype,
+        };
+
+        Ok(self.wrap(self.convert(x, dtype)?, dtype))
+    }
+
     /// Combines the elements of a tile along some axes, or all of them, or the lanes of a
     /// vector. The order is unspecified. `op` is one that [`Arith::monoid`] knows, and with
-    /// `keep` the axes stay, with one element.
+    /// `keep` the axes stay, with one element. The sum of Booleans is their count, in i32.
     pub fn reduce(
         &self,
         x: impl Into<Operand>,
@@ -238,10 +248,9 @@ impl Trace {
         axes: Option<&[i64]>,
         keep: bool,
     ) -> Res<Value> {
-        let x = x.into();
-        let v = self.plain(x)?;
+        let x = self.counted(x.into(), op)?;
 
-        Ok(self.wrap(self.fold(v, x.dtype(), op, axes, keep)?, x.dtype()))
+        Ok(self.wrap(self.fold(x.val, x.dtype, op, axes, keep)?, x.dtype))
     }
 
     fn fold(&self, v: Val, dtype: DType, op: Arith, axes: Option<&[i64]>, keep: bool) -> Res<Val> {
@@ -294,22 +303,22 @@ impl Trace {
         Ok(self.wrap(self.fold(v, DType::U1, Arith::And, axes, keep)?, DType::U1))
     }
 
-    /// Combines each element of a tile with all before it along an axis.
+    /// Combines each element of a tile with all before it along an axis. Sums count Booleans
+    /// in i32.
     pub fn scan(&self, x: impl Into<Operand>, op: Arith, along: i64) -> Res<Value> {
-        let x = x.into();
-        let v = self.plain(x)?;
-        let op = op.monoid_for(x.dtype())?;
-        let rank = self.extents(v)?.len();
+        let x = self.counted(x.into(), op)?;
+        let op = op.monoid_for(x.dtype)?;
+        let rank = self.extents(x.val)?.len();
         let along = axis(along, rank)?;
 
         // Only the last dimension can be scanned, so the axis goes there and back.
         let mut order: Vec<usize> = (0..rank).collect();
         order.swap(along, rank - 1);
 
-        let v = self.order(v, &order)?;
+        let v = self.order(x.val, &order)?;
         let v = self.emit(|b| b.push(Inst::new(Op::Scan, b.ty(v), &[v]).with_sub(op as u8)));
 
-        Ok(self.wrap(self.order(v, &order)?, x.dtype()))
+        Ok(self.wrap(self.order(v, &order)?, x.dtype))
     }
 
     /// Sorts several values at each place: the first result has the least of them there.

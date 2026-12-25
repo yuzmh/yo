@@ -42,11 +42,11 @@ A compiled kernel keeps what the optimizer did:
 
 `Level` has three values, which the devices take at `open`:
 
-| Level             | Meaning                                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------------------- |
-| `Level::None`     | Yo does only what the backend needs. It helps to find out whether the optimizer breaks a kernel |
-| `Level::Balanced` | everything that pays for most kernels; LLVM runs O2. This is the default                        |
-| `Level::Max`      | as `Balanced`, but LLVM runs O3. Compiling takes longer, and only some kernels are faster       |
+| Level             | Meaning                                                                                                                           |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `Level::None`     | Yo does only what the backend needs. It helps to find out whether the optimizer breaks a kernel                                   |
+| `Level::Balanced` | everything that pays for most kernels; LLVM runs O2. This is the default                                                          |
+| `Level::Max`      | as `Balanced`, but LLVM runs O3 and tries harder to choose instructions. Compiling takes longer, and only some kernels are faster |
 
 The levels are the same in Python, where they are the strings `"none"`, `"balanced"` and `"max"`.
 Compare them on your kernel by launching it on each, as described in [Devices and levels](../python/devices.md).

@@ -16,9 +16,7 @@ def copy(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
 
 `x[i]` and `yl.load(x, i)` are the same read, and `y[i] = v` and `yl.store(y, i, v)`
 are the same write. The forms with `yl.load` and `yl.store` take the options below.
-An index can be a scalar, a vector or a tile, and the access has the shape of the index.
-
-Indices are integers of any type.
+An index is an integer of any type: a scalar, a vector or a tile. The access has its shape.
 
 ## Out of bounds
 
@@ -44,14 +42,16 @@ shift[1](x, y, B=4)
 assert y.tolist() == [-1.0, 1.0, 2.0, 3.0]
 ```
 
-`other` is a number or a value of the kernel, and 0 if it is not given.
+`other` is a number or a value of the kernel, and 0 if it is not given. It needs `boundary=True` or
+[`where`](#masks-where).
 
 When `boundary=True` is set, Yo also compiles a version of the kernel without the
 checks. A group that lies inside of all bounds runs that version, and the groups at the
 edges run the checked one. The `versioned` property of a variant tells whether the
 version exists.
 
-Negative indices do not count from the end, as they do in Python. They are out of bounds.
+Negative indices do not count from the end, as they do in Python. They are out of bounds, and a
+constant one, such as `x[-1]`, raises `ValueError`.
 
 ## Masks: `where`
 
@@ -113,15 +113,18 @@ assert h.tolist() == [2, 2, 1, 3]
 | `atomic_exchange(ptr, i, v)`        | replaces it by `v`                           |
 | `atomic_cas(ptr, i, expected, new)` | replaces it by `new` if it equals `expected` |
 
-Each of them returns the old element as a `Value`. `atomic_cas` is a compare-and-swap,
-which is the building block for other atomic updates. Atomics are slower than plain
+Each of them returns the old element. `atomic_cas` is a compare-and-swap, which is the
+building block for other atomic updates.
+
+Atomics work on elements of 32 and 64 bits, and the bitwise ones on integers. The value has the
+shape of the index. Other elements are not ordered by an atomic operation: a group that sees its
+result may not see yet what the same group wrote elsewhere. Atomics are slower than plain
 accesses, so use them where groups really meet on the same element.
 
 ## Size
 
 `ptr.size` is the number of elements of the array, as a value of the kernel. `ptr.dtype`
-is its type. These are the way for a kernel to know the length of an array that a
-launch gave:
+is its type:
 
 ```python
 @yl.kernel
@@ -129,6 +132,12 @@ def fill(y: yl.ptr(yl.i32)):
     i = yl.range(4)
     yl.store(y, i, 7, where=i < y.size)
 ```
+
+## Facts for the compiler
+
+`yl.assume(condition)` states that a condition holds, such as `yl.assume(n % 8 == 0)`. The compiler
+relies on it, and gives better code if the fact is of use. If the condition does not hold, the
+kernel is undefined. `ref` stops there.
 
 ## Memory of the group and the thread
 
