@@ -143,6 +143,31 @@ def test_views_share_memory():
         b.write(np.zeros(12, np.int32))
 
 
+def test_conversions_give_arrays_of_their_own():
+    for dev in DEVICES:
+        x = dev.arange(4)
+        y = x.astype(x.dtype)
+        y[0] = 9
+        assert (x.tolist(), y.tolist()) == ([0, 1, 2, 3], [9, 1, 2, 3])
+
+        # The write comes after the conversion.
+        y = x.astype(x.dtype)
+        x[1] = 7
+        assert (x.tolist(), y.tolist()) == ([0, 7, 2, 3], [0, 1, 2, 3])
+
+        # Neither is computed yet.
+        x = dev.arange(4) + 1
+        y = x.astype(x.dtype)
+        y[0] = 9
+        assert (x.tolist(), y.tolist()) == ([1, 2, 3, 4], [9, 2, 3, 4])
+
+        # Operations that change nothing do the same.
+        for f in (lambda a: a**1, lambda a: a[:1].cumsum()):
+            x = dev.arange(4)
+            f(x)[0] = 9
+            assert x.tolist() == [0, 1, 2, 3]
+
+
 def test_memory_lives_as_long_as_it_is_used():
     dev = yo.device(DEVICES[0].name)
     a = dev.array([1, 2, 3])

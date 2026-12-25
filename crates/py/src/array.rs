@@ -588,9 +588,15 @@ impl Array {
 /// Copies, writes and views.
 #[pymethods]
 impl Array {
-    /// The elements in another type. Floats become integers with saturation.
+    /// The elements in another type, as a new array. Floats become integers with saturation.
     fn astype(&self, py: Python<'_>, dtype: DType) -> PyResult<Self> {
-        self.make(py, |t| t.cast(dtype.core()))
+        self.make(py, |t| {
+            if t.dtype() == dtype.core() {
+                t.renew()
+            } else {
+                t.cast(dtype.core())
+            }
+        })
     }
 
     /// A new array with the same elements, one behind the other.
