@@ -180,7 +180,9 @@ pub fn tune(
             let call = kernel.bind(&args, Some(&pick))?;
             let launch = kernel.prepare(py, kernel.grid(&grid)?, call)?;
 
-            Ok((launch.kernel().clone(), move || py.detach(|| launch.run())))
+            Ok((launch.variant().kernel.clone(), move || {
+                py.detach(|| launch.run_general())
+            }))
         };
 
         build().map_err(fail)

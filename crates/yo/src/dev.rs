@@ -161,9 +161,14 @@ impl Device {
 
         // Others can use the device meanwhile. If two compile the same kernel, the
         // first result stays.
-        let new = Arc::new(Kernel::new(self.inner.raw.clone(), func, self.level())?);
+        let new = Arc::new(self.make(func)?);
 
         Ok(self.kernels().entry(key).or_insert(new).clone())
+    }
+
+    /// Optimizes and compiles a kernel that the device does not remember.
+    pub(crate) fn make(&self, func: &Func) -> Result<Kernel> {
+        Kernel::new(self.inner.raw.clone(), func, self.level())
     }
 
     /// Forgets all compiled kernels.

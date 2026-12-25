@@ -57,9 +57,17 @@ pub struct Kernel {
 /// `math="fast"` permits to regroup sums and products, to round once where the
 /// program rounds twice, to ignore the sign of zero, and to approximate functions
 /// other than powers. NaN and infinity keep their meaning.
+///
+/// Grids and lengths of arrays that come back get kernels of their own if they make the
+/// code much faster, which the background compiles. `sized=False` turns that off.
 #[pyfunction]
-#[pyo3(signature = (func=None, *, math="strict"))]
-pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<Py<PyAny>> {
+#[pyo3(signature = (func=None, *, math="strict", sized=true))]
+pub fn kernel(
+    py: Python<'_>,
+    func: Option<Py<PyAny>>,
+    math: &str,
+    sized: bool,
+) -> PyResult<Py<PyAny>> {
     let flags = match math {
         "strict" => Flags::NONE,
         "fast" => FAST,
@@ -70,13 +78,16 @@ pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<P
         let this = py.import("yothon.lang")?.getattr("kernel")?;
         let options = PyDict::new(py);
         options.set_item("math", math)?;
+        options.set_item("sized", sized)?;
         let partial = py.import("functools")?.getattr("partial")?;
 
         return Ok(partial.call((this,), Some(&options))?.unbind());
     };
 
     // The kernel takes the name and documentation of the function.
-    let new = Py::new(py, Kernel::new(func.bind(py), flags)?)?;
+    let mut new = Kernel::new(func.bind(py), flags)?;
+    new.spec.sized = sized;
+    let new = Py::new(py, new)?;
     let new = py
         .import("functools")?
         .call_method1("update_wrapper", (new, func))?;
@@ -350,15 +361,24 @@ impl Kernel {
         let build = |key: &Key| self.build(py, key, &constants);
         let variant = (self.spec).compile(&device.0, &args, types, hash, same, build)?;
 
-        self.compiled(py, variant)
+        let kernel = variant.kernel.clone();
+
+        self.compiled(py, variant, kernel, Vec::new())
     }
 
-    /// All variants that were compiled so far.
+    /// All variants that were compiled so far, and after them the kernels for certain sizes.
     #[getter]
     fn variants(&self, py: Python<'_>) -> PyResult<Vec<Compiled>> {
         let all = self.spec.variants();
+        let general = all.iter().map(|v| (v, v.kernel.clone(), Vec::new()));
+        let sized = (all.iter()).flat_map(|v| {
+            let kernels = v.sized().into_iter();
+            kernels.map(move |fit| (v, fit.kernel, fit.sizes))
+        });
 
-        all.into_iter().map(|v| self.compiled(py, v)).collect()
+        (general.chain(sized))
+            .map(|(v, kernel, sizes)| self.compiled(py, v.clone(), kernel, sizes))
+            .collect()
     }
 
     /// How often a launch found its variant, and how long compilation took.
@@ -383,7 +403,13 @@ impl Kernel {
         pick(&self.spec.generics.0[k], v).map_err(|text| self.wrong(text))
     }
 
-    fn compiled(&self, py: Python<'_>, variant: Arc<Variant<Py<PyAny>>>) -> PyResult<Compiled> {
+    pub fn compiled(
+        &self,
+        py: Python<'_>,
+        variant: Arc<Variant<Py<PyAny>>>,
+        kernel: Arc<yo::Kernel>,
+        sizes: Vec<(String, u64)>,
+    ) -> PyResult<Compiled> {
         let names = (self.spec.params.iter().zip(&self.slots))
             .filter(|(p, _)| matches!(p.kind, Kind::Const))
             .map(|(_, slot)| slot.key.clone_ref(py))
@@ -393,6 +419,8 @@ impl Kernel {
 
         Ok(Compiled {
             variant,
+            kernel,
+            sizes: sizes.into_iter().collect(),
             names,
             types,
         })

@@ -1,12 +1,12 @@
 //! Variants of kernels: how Python looks at them.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use pyo3::{
     prelude::*,
     types::{PyDict, PyString},
 };
-use yo::Variant;
+use yo::{Kernel, Variant};
 use yo_yl::ParamKind;
 
 use crate::{dev::Device, dtype::DType};
@@ -15,6 +15,14 @@ use crate::{dev::Device, dtype::DType};
 #[pyclass(frozen, module = "yothon.lang")]
 pub struct Compiled {
     pub variant: Arc<Variant<Py<PyAny>>>,
+
+    /// The kernel of the variant, or one of those for certain sizes.
+    pub kernel: Arc<Kernel>,
+
+    /// The sizes that the kernel is for, by name. Without any, it works for all.
+    #[pyo3(get)]
+    pub sizes: BTreeMap<String, u64>,
+
     /// The names of the constants.
     pub names: Vec<Py<PyString>>,
 
@@ -28,25 +36,25 @@ impl Compiled {
     /// The kernel in Yolang, as it was traced.
     #[getter]
     fn yl(&self) -> String {
-        self.variant.kernel.source().to_string()
+        self.kernel.source().to_string()
     }
 
     /// The kernel in Yolang after optimization for the device.
     #[getter]
     fn opt(&self) -> String {
-        self.variant.kernel.func().to_string()
+        self.kernel.func().to_string()
     }
 
     /// The assembly, or what the device has in its place.
     #[getter]
     fn asm(&self, py: Python<'_>) -> String {
-        py.detach(|| self.variant.kernel.text())
+        py.detach(|| self.kernel.text())
     }
 
     /// The size of the code in bytes.
     #[getter]
     fn size(&self) -> usize {
-        self.variant.kernel.bytes()
+        self.kernel.bytes()
     }
 
     /// The device.
@@ -77,7 +85,7 @@ impl Compiled {
     /// Whether some arrays share memory that the kernel writes.
     #[getter]
     fn overlap(&self) -> bool {
-        let params = &self.variant.kernel.source().params;
+        let params = &self.kernel.source().params;
 
         (params.iter()).any(|p| matches!(p.kind, ParamKind::Ptr { noalias: false, .. }))
     }
@@ -91,21 +99,25 @@ impl Compiled {
     /// Whether groups that are inside of all bounds run a version without checks.
     #[getter]
     fn versioned(&self) -> bool {
-        self.variant.kernel.report().versioned
+        self.kernel.report().versioned
     }
 
     /// Whether elements of less than a byte are computed many at once, in words.
     #[getter]
     fn packed(&self) -> bool {
-        self.variant.kernel.report().packed
+        self.kernel.report().packed
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let all = self.constants(py)?;
+        for (name, n) in &self.sizes {
+            all.set_item(name, n)?;
+        }
+
         Ok(format!(
-            "<{} for {} with {}>",
-            self.variant.kernel.source().name,
+            "<{} for {} with {all}>",
+            self.kernel.source().name,
             self.variant.key.device.name(),
-            self.constants(py)?
         ))
     }
 }
@@ -134,7 +146,13 @@ impl Stats {
         self.0.variants
     }
 
-    /// The time spent on compilation.
+    /// Kernels for certain sizes that exist.
+    #[getter]
+    fn sized(&self) -> usize {
+        self.0.sized
+    }
+
+    /// The time that launches waited for compilation.
     #[getter]
     fn seconds(&self) -> f64 {
         self.0.seconds
@@ -145,9 +163,13 @@ impl Stats {
             hits,
             misses,
             variants,
+            sized,
             seconds,
         } = self.0;
 
-        format!("Stats(hits={hits}, misses={misses}, variants={variants}, seconds={seconds:.3})")
+        format!(
+            "Stats(hits={hits}, misses={misses}, variants={variants}, sized={sized}, \
+             seconds={seconds:.3})"
+        )
     }
 }

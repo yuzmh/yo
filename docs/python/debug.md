@@ -70,7 +70,8 @@ print(add.variants[0].opt)
 ```
 
 Use `compile` to build a variant without a launch, and `variants` to see those that
-exist. `variants[k].constants` and `dtypes` tell what each one is for. See
+exist. `variants[k].constants` and `dtypes` tell what each one is for. After the variants come the
+kernels for [certain sizes](kernels.md#sizes), whose `sizes` are not empty. See
 [Yolang](../yolang/text.md) for how to read the text.
 
 ## Counts of the cache
@@ -81,7 +82,7 @@ at each call. Put the changing value into an argument, not a constant, to avoid 
 
 ```python
 stats = add.stats
-print(stats.hits, stats.misses, stats.variants, stats.seconds)
+print(stats.hits, stats.misses, stats.variants, stats.sized, stats.seconds)
 ```
 
 ## Errors and what they say
