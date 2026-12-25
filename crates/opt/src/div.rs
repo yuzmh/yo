@@ -12,7 +12,7 @@
 
 use yo_ana::{Facts, uses};
 use yo_rule::rules;
-use yo_yl::{Builder, Flags, Func, Op, Scalar, Ty, Val};
+use yo_yl::{Builder, Flags, Func, Op, Scalar, Val};
 
 use crate::{
     copy::{Copier, rebuild},
@@ -92,8 +92,8 @@ pub(crate) fn expand(f: &Func) -> Func {
 
         // The sign of the divisor has no influence on the remainder.
         let d = match inst.op {
-            Op::SDiv => sext(inst.ty, d),
-            Op::SRem => sext(inst.ty, d).wrapping_abs(),
+            Op::SDiv => inst.ty.elem().signed(d),
+            Op::SRem => inst.ty.elem().signed(d).wrapping_abs(),
             _ => d as i64,
         };
 
@@ -111,13 +111,6 @@ pub(crate) fn expand(f: &Func) -> Func {
 
         Some(b.resize(out, false, inst.ty.elem()))
     })
-}
-
-/// Returns the bits of an element of the type as a signed number.
-fn sext(ty: Ty, bits: u64) -> i64 {
-    let shift = 64 - ty.elem().bits();
-
-    (bits as i64) << shift >> shift
 }
 
 /// Returns a number in a type that GPUs compute with.
@@ -239,7 +232,7 @@ fn divisible(c: &mut Copier<'_>, v: Val, uses: &[u32]) -> Option<Val> {
     let args = src.args(rem);
     let d = src.bits(args[1])?;
     let d = if signed {
-        sext(src.ty(rem), d).unsigned_abs()
+        src.ty(rem).elem().signed(d).unsigned_abs()
     } else {
         d
     };

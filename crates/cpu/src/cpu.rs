@@ -249,10 +249,7 @@ fn check(f: &Func, args: &[u64]) -> Result<()> {
 
             ParamKind::Scalar {
                 range: Some((min, max)),
-            } if param.elem.is_int() => {
-                let shift = 64 - param.elem.bits();
-                (min..=max).contains(&((word as i64) << shift >> shift))
-            }
+            } if param.elem.is_int() => (min..=max).contains(&param.elem.signed(word)),
 
             ParamKind::Scalar { .. } => true,
         };
