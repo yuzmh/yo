@@ -133,11 +133,11 @@ rules! {
         (x << z) o (y << z) => (x o y) <<us z;
     }
 
-    for (o, s) in [(&, <<), (|, <<u), (^, <<)] {
+    for (o, s) in [(&, <<), (|, <<uw), (^, <<)] {
         (x o C) << D if D < |x| => (x s D) o (C s D);
     }
 
-    (x + C) << D if D < |x| => (x <<u D) +u (C << D);
+    (x + C) << D if D < |x| => (x <<uw D) +uw (C << D);
 
     // Rotations.
     x << C | y >> D if C != 0, C < |x|, D == |x| - C => fshl(x, y, C);

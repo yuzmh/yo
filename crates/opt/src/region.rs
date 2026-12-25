@@ -16,8 +16,9 @@ use crate::{
     wait::How,
 };
 
-/// The most vectors that a loop with a sum handles in each iteration.
-const INTERLEAVE: u32 = 4;
+/// How many running sums a reduction has at most. An addition waits for the one before, so
+/// a single sum would leave the processor idle.
+pub(crate) const INTERLEAVE: u32 = 4;
 
 /// The loops of a region.
 struct Nest<'r> {
@@ -111,7 +112,7 @@ impl Tiles<'_> {
         match self.fold_of(v).expect("a reduction of whole parts") {
             Fold::Rows(count) => {
                 let rows = parts.chunks(count).map(|row| {
-                    let sum = row[1..].iter().fold(row[0], |a, &b| self.join(inst, a, b));
+                    let sum = self.total(inst, row);
 
                     self.over_group(Op::SubReduce, inst, sum)
                 });
@@ -121,10 +122,9 @@ impl Tiles<'_> {
 
             Fold::Cols(count) => {
                 let cols = (0..count).map(|k| {
-                    let mut col = parts.iter().skip(k).step_by(count).copied();
-                    let first = col.next().expect("a tile has parts");
+                    let col: Vec<Val> = parts.iter().skip(k).step_by(count).copied().collect();
 
-                    col.fold(first, |a, b| self.join(inst, a, b))
+                    self.total(inst, &col)
                 });
 
                 let cols = cols.collect();
@@ -245,12 +245,7 @@ impl Tiles<'_> {
         // The results.
         for sum in &nest.sums {
             let inst = src.inst(sum.v);
-            let mut all = sum.wide[0];
-
-            for &wide in &sum.wide[1..] {
-                all = self.join(inst, all, wide);
-            }
-
+            let all = self.total(inst, &sum.wide);
             let all = self.across(inst, all);
             self.map[sum.v.idx()] = self.join(inst, all, sum.rest);
         }
@@ -341,7 +336,7 @@ impl Tiles<'_> {
     fn combine(&mut self, inst: &Inst, places: &[Pos], parts: impl Iterator<Item = Val>) -> Val {
         let op = inst.monoid();
         let elem = inst.ty.elem();
-        let (mut wide, mut rest) = (None, None);
+        let (mut wide, mut rest) = (Vec::new(), Vec::new());
 
         for (pos, mut part) in places.iter().zip(parts) {
             // An element that this thread repeats does not count.
@@ -351,23 +346,18 @@ impl Tiles<'_> {
             }
 
             // Shorter parts are combined apart, as single numbers.
-            let sum = if pos.lanes == places[0].lanes {
-                &mut wide
+            if pos.lanes == places[0].lanes {
+                wide.push(part);
             } else {
-                part = self.across(inst, part);
-                &mut rest
-            };
-
-            *sum = Some(match *sum {
-                Some(sum) => self.join(inst, sum, part),
-                None => part,
-            });
+                rest.push(self.across(inst, part));
+            }
         }
 
-        let mut out = self.across(inst, wide.expect("a tile has parts"));
+        let wide = self.total(inst, &wide);
+        let mut out = self.across(inst, wide);
 
-        if let Some(rest) = rest {
-            out = self.join(inst, out, rest);
+        for part in rest {
+            out = self.join(inst, out, part);
         }
 
         // The plan makes a group one subgroup if there are sums.
@@ -388,6 +378,29 @@ impl Tiles<'_> {
         self.b.func_mut().inst_mut(out).flags = real_flags(inst);
 
         out
+    }
+
+    /// Combines one or more values by the operation of a reduction, with several running
+    /// sums.
+    pub(crate) fn total(&mut self, inst: &Inst, parts: &[Val]) -> Val {
+        let (first, more) = parts.split_at(parts.len().min(INTERLEAVE as usize));
+        let mut sums = first.to_vec();
+
+        for (k, &part) in more.iter().enumerate() {
+            let slot = k % sums.len();
+            sums[slot] = self.join(inst, sums[slot], part);
+        }
+
+        while sums.len() > 1 {
+            let pairs = sums.chunks(2).map(|pair| match *pair {
+                [a, b] => self.join(inst, a, b),
+                _ => pair[0],
+            });
+
+            sums = pairs.collect();
+        }
+
+        sums[0]
     }
 
     /// Combines two values by the operation of a reduction or scan.

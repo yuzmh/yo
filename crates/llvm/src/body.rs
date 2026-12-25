@@ -681,8 +681,13 @@ impl<'m, 'f> Body<'m, 'f> {
             (Flags::REASSOC, FastMath::REASSOC),
             (Flags::AFN, FastMath::APPROX),
         ];
+
+        // Operations on vectors are in a good order already. LLVM would join sums that Yo
+        // keeps apart, and each addition would wait for the one before.
+        let is_vector = v.ty().is_vector();
+
         let math = (pairs.into_iter())
-            .filter(|(from, _)| flags.has(*from))
+            .filter(|(from, _)| flags.has(*from) && !(is_vector && *from == Flags::REASSOC))
             .fold(FastMath::NONE, |all, (_, to)| all | to);
 
         if math != FastMath::NONE

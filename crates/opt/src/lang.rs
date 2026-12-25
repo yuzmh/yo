@@ -1,7 +1,7 @@
 //! Yolang for the rewrite engine: names of operations, and matching.
 
 use yo_ana::Fact;
-use yo_rule::{Host, Lit, Plan, Sort, Src, Type};
+use yo_rule::{Call, Host, Lit, Plan, Sort, Src, Type};
 pub use yo_yl::Op;
 use yo_yl::{Class, Flags, Func, Scalar, Val, eval};
 
@@ -53,6 +53,9 @@ pub mod flag {
     }
 
     pub const same: u8 = u8::MAX;
+
+    /// Stands for `nsw` and `nuw` together among the flags that a result keeps.
+    pub const both: u8 = 128;
 }
 
 /// Names of the types that rules use.
@@ -201,6 +204,15 @@ impl View<'_> {
     fn width(&self, v: u8, vars: &[Val]) -> u64 {
         u64::from(self.bits(vars[v as usize]))
     }
+}
+
+/// Returns the flags of an integer operation in the result of a rule, given those that
+/// all operations of the pattern have.
+pub fn granted(call: &Call<Op>, all: Flags) -> Flags {
+    let both = Flags::NSW | Flags::NUW;
+    let pair = call.keep & flag::both != 0 && all.has(both);
+
+    Flags(call.flags | call.keep & all.0 & both.0 | if pair { both.0 } else { 0 })
 }
 
 /// Returns what a type of a plan stands for, given the values of the variables.

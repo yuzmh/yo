@@ -607,10 +607,10 @@ impl<'a> Parser<'a> {
             let text = name.to_string();
 
             if let Some(m) = MODES.iter().find(|m| **m == text) {
-                mode = m.chars().next().expect("a letter");
+                mode = m.chars().find(|&c| c != 'w').unwrap_or(mode);
 
                 // These do not depend on the sign, and tell which flags they keep.
-                for (sign, flag) in [('u', "nuw"), ('s', "nsw")] {
+                for (sign, flag) in [('u', "nuw"), ('s', "nsw"), ('w', "both")] {
                     if WRAP.contains(&op) && text.contains(sign) {
                         words.keep.push(Ident::new(flag, name.span()));
                     }

@@ -17,7 +17,7 @@ use yo_rule::{Found, Match, Matcher, Src, Type};
 use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Ty, Val, eval};
 
 use crate::{
-    lang::{View, elem, literal},
+    lang::{View, elem, granted, literal},
     logic,
     mem::Memory,
     rules, sum,
@@ -641,7 +641,7 @@ impl Rewriter<'_> {
             let flags = if is_relaxed(call.op) {
                 relaxed
             } else {
-                Flags(call.flags | call.keep & kept.0)
+                granted(call, kept)
             };
 
             let ty = root.with(elem(&self.dst, call.ty, found.vars()));

@@ -392,7 +392,7 @@ fn llvm_learns_every_promise() {
         "align 64, !llvm.access.group",
         "!noundef",
         "!invariant.load",
-        "fadd fast <8 x float>",
+        "fadd nnan ninf nsz arcp contract afn <8 x float>",
         "fmul nsz contract <8 x float>",
         "!llvm.access.group",
         "!\"llvm.loop.parallel_accesses\"",

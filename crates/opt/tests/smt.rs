@@ -2,15 +2,16 @@
 //!
 //! The test needs `z3` in `PATH`, and says so if it is missing. A rule passes if no
 //! counterexample exists. Where the solver gives up on a width, which happens for
-//! products and quotients, the exhaustive test of small widths remains.
+//! products and quotients, it is not asked about wider ones, and the exhaustive test of
+//! small widths remains.
 
 mod check;
 
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
-    io::Write as _,
-    process::{Command, Stdio},
+    io::{BufRead, BufReader, Lines, Write as _},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
 use check::{Typed, Types, is_real};
@@ -339,16 +340,59 @@ impl Script {
     }
 }
 
+/// A solver that answers one question after another.
+struct Solver {
+    child: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+}
+
+impl Solver {
+    fn new() -> Self {
+        let mut child = Command::new("z3")
+            .arg("-in")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("z3 starts");
+
+        Self {
+            input: child.stdin.take().expect("a pipe"),
+            output: BufReader::new(child.stdout.take().expect("a pipe")).lines(),
+            child,
+        }
+    }
+
+    /// Returns the answer to a script with one question.
+    fn answer(&mut self, script: &str) -> String {
+        self.input.write_all(script.as_bytes()).expect("z3 reads");
+        self.input.flush().expect("z3 reads");
+
+        self.output.next().expect("z3 answers").expect("z3 answers")
+    }
+}
+
+impl Drop for Solver {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Asks one solver about every rule whose number is `part` modulo `parts`. Returns
 /// the name of each rule, the widest type, and the answer.
 fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
-    let mut script = Script::default();
+    let mut solver = Solver::new();
     let ms = std::env::var("YO_SMT_MS").unwrap_or_else(|_| "300".into());
-    writeln!(script.text, "(set-option :timeout {ms})").unwrap();
+    let mut script = Script {
+        text: format!("(set-option :timeout {ms})\n"),
+        ..Script::default()
+    };
 
-    let mut asked = Vec::new();
+    let mut out = Vec::new();
     let rules = (CATALOGS.iter().chain([&DIVISIONS]))
         .flat_map(|(name, rules)| rules.iter().map(move |r| (name, r)));
+
     for (catalog, rule) in rules.skip(part).step_by(parts) {
         let types = Types::new(rule);
         if is_real(&types) {
@@ -362,45 +406,46 @@ fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
             &[&[1, 8, 16, 32]]
         };
 
-        for widths in sets {
-            for choice in types.choices(rule, widths) {
-                let mut typed = Typed::new(rule, &types, &choice);
-                let most = choice.values().map(|t| t.bits()).max().unwrap_or(1);
+        let widest = |choice: &BTreeMap<usize, Scalar>| {
+            let bits = choice.values().map(|t| t.bits());
+            bits.max().unwrap_or(1)
+        };
+        let mut choices: Vec<_> = sets.iter().flat_map(|w| types.choices(rule, w)).collect();
+        choices.sort_by_key(widest);
 
-                for given in typed.givens() {
+        // The least width without an answer, for each choice of flags. Wider types are harder,
+        // and would only take the time of a question without an answer.
+        let mut open = [u32::MAX; 4];
+
+        for choice in choices {
+            let mut typed = Typed::new(rule, &types, &choice);
+            let most = widest(&choice);
+
+            for given in typed.givens() {
+                let limit = &mut open[usize::from(given)];
+
+                let answer = if most > *limit {
+                    "unknown".into()
+                } else {
                     typed.given = given;
                     script.ask(&typed);
 
-                    asked.push((format!("{catalog}.{}", rule.name), most));
+                    let answer = solver.answer(&script.text);
+                    script.text.clear();
+
+                    answer
+                };
+
+                if answer == "unknown" {
+                    *limit = most.min(*limit);
                 }
+
+                out.push((format!("{catalog}.{}", rule.name), most, answer));
             }
         }
     }
 
-    let mut z3 = Command::new("z3")
-        .arg("-in")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("z3 starts");
-    let mut input = z3.stdin.take().expect("a pipe");
-    let text = script.text;
-    let writer = std::thread::spawn(move || input.write_all(text.as_bytes()));
-    let out = z3.wait_with_output().expect("z3 ends");
-    writer.join().unwrap().expect("z3 reads everything");
-
-    let out = String::from_utf8(out.stdout).unwrap();
-
-    assert_eq!(
-        out.lines().count(),
-        asked.len(),
-        "{}",
-        &out[..out.len().min(2000)]
-    );
-
-    (asked.into_iter().zip(out.lines()))
-        .map(|((name, bits), answer)| (name, bits, answer.into()))
-        .collect()
+    out
 }
 
 #[test]

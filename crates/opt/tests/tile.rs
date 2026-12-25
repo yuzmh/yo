@@ -860,3 +860,53 @@ fn an_index_that_wraps_stays_checked() {
 
     assert_eq!(run(&g, 9), run(&f, 9), "{g}");
 }
+
+/// One running sum would make each addition wait for the one before.
+#[test]
+fn reductions_have_several_running_sums() {
+    // All elements in a loop, the rows of a tile, and few vectors in straight code.
+    for (dims, axes) in [(&[256][..], 1), (&[4, 64], 2), (&[32], 1)] {
+        let mut b = Builder::new("sums");
+        let x = b.param(Param::ptr("x", Scalar::F32, Access::Read));
+        let y = b.param(Param::ptr("y", Scalar::F32, Access::Write));
+
+        let t = b.tile(Scalar::I32, dims);
+        let at = b.iota(t);
+        let v = b.load(t.with(Scalar::F32), x, at);
+        let sum = b.reduce(Op::FAdd, v, axes);
+
+        let ty = b.ty(sum);
+        let to = if ty.is_scalar() {
+            b.int(Ty::I32, 0)
+        } else {
+            b.iota(ty.with(Scalar::I32))
+        };
+        b.store(y, to, sum);
+
+        let f = distribute(&b.finish(), &cpu(256)).unwrap();
+        verify(&f).unwrap();
+
+        // How many sums of vectors a loop carries, and how many additions wait for each other.
+        let mut depth: HashMap<Val, u32> = HashMap::new();
+        let mut carried = 0;
+
+        f.walk(Blk::ENTRY, &mut |v| {
+            let inst = f.inst(v);
+
+            if inst.op == Op::Loop {
+                let sums = f.args(v)[3..].iter().filter(|&&a| !f.ty(a).is_scalar());
+                carried = carried.max(sums.count());
+            }
+            if inst.op == Op::FAdd && !inst.ty.is_scalar() {
+                let before = f.args(v).iter().filter_map(|a| depth.get(a)).max();
+                depth.insert(v, before.map_or(1, |n| n + 1));
+            }
+        });
+
+        let most = depth.values().max().copied();
+        assert!(
+            carried == 4 || carried == 0 && most == Some(2),
+            "{dims:?}\n{f}"
+        );
+    }
+}

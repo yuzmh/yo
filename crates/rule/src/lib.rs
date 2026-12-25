@@ -50,7 +50,8 @@
 //! - Flags, which a pattern needs and a result gets: `x +nsw y`, `x *nnan.nsz y`.
 //! - In a result, `u`, `s` or `us` after `+ - * <<` keep `nuw`, `nsw` or both. The new
 //!   operation has the flag if all sums, differences, products and shifts to the left
-//!   of the pattern have it.
+//!   of the pattern have it. With `w`, `uw` or `sw` it also has both flags if all of them
+//!   have both.
 //!
 //! # Conditions
 //!

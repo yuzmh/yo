@@ -11,6 +11,7 @@ use yo_yl::{Builder, Flags, Inst, MAX_RANK, Op, Scalar, Shape, Ty, Val};
 
 use crate::{
     near::deposit,
+    region::INTERLEAVE,
     split::{Part, lanes, last},
     tile::{Tiles, unsupported, when},
 };
@@ -752,35 +753,59 @@ impl Tiles<'_> {
             (pos.lanes, along)
         };
 
+        // Whole vectors of a row go to several sums in turn.
+        let count = if wide && width > 1 {
+            1 << (dims[last] / width)
+                .trailing_zeros()
+                .min(INTERLEAVE.ilog2())
+        } else {
+            1
+        };
+
         // One loop for each of the others.
-        let mut sum = self.b.bits(lanes(elem, width), op.identity(elem));
+        let none = self.b.bits(lanes(elem, width), op.identity(elem));
+        let mut sums = vec![none; count as usize];
         let mut open = Vec::with_capacity(dims.len());
 
         for k in (0..dims.len()).filter(|&k| folds(k)) {
             let hi = self.int(dims[k]);
             let step = if wide && k == last {
-                self.int(width)
+                self.int(width * count)
             } else {
                 one
             };
-            let (outer, i, carried) = self.b.open([zero, hi, step], &[sum]);
+            let (outer, i, carried) = self.b.open([zero, hi, step], &sums);
 
             coords[k] = i;
-            sum = carried[0];
+            sums = carried;
             open.push(outer);
         }
 
-        let flat = self.ravel(&coords[..dims.len()], &shape.strides());
-        let part = Pos {
-            along,
-            ..self.pos(src.ty(from), flat, coords, width)
-        };
-        let x = self.far(from, &part);
-        sum = self.join(inst, sum, x);
+        let first = coords[last];
+
+        for (k, sum) in sums.iter_mut().enumerate() {
+            if k > 0 {
+                let ahead = self.int(k as u32 * width);
+                coords[last] = self
+                    .b
+                    .elem(Op::Add, &[first, ahead], Flags::NSW | Flags::NUW);
+            }
+
+            let flat = self.ravel(&coords[..dims.len()], &shape.strides());
+            let part = Pos {
+                along,
+                ..self.pos(src.ty(from), flat, coords, width)
+            };
+
+            let x = self.far(from, &part);
+            *sum = self.join(inst, *sum, x);
+        }
 
         for outer in open.into_iter().rev() {
-            sum = self.b.close(outer, &[sum])[0];
+            sums = self.b.close(outer, &sums);
         }
+
+        let sum = self.total(inst, &sums);
 
         if wide { self.across(inst, sum) } else { sum }
     }

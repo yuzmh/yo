@@ -49,7 +49,7 @@ pub struct Step<O: 'static> {
     pub flags: u8,
 
     /// The flags that it gets in a result if all operations of the pattern that can
-    /// have them do.
+    /// have them do. The host tells what they mean.
     pub keep: u8,
 
     /// The type that a conversion gives, if it names one.

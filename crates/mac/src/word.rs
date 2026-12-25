@@ -9,7 +9,7 @@ pub type Mode = char;
 /// Sums, differences and products are the same with and without sign. In a result, `u`
 /// and `s` give them the flags `nuw` and `nsw` if every such operation of the pattern
 /// has them, and `us` gives both.
-pub const MODES: [&str; 4] = ["u", "s", "us", "f"];
+pub const MODES: [&str; 7] = ["u", "s", "us", "uw", "sw", "w", "f"];
 
 /// The operators that may promise not to wrap.
 pub const WRAP: [&str; 4] = ["+", "-", "*", "<<"];

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use yo_opt::lang::{View, literal};
+use yo_opt::lang::{View, flag, granted, literal};
 use yo_rule::{Call, Expr, Guard, Kind as VarKind, Lit, Plan, Rule, Src, Type};
 use yo_yl::{Class, Flags, Op, Scalar, eval};
 
@@ -287,7 +287,9 @@ impl Typed {
     pub fn givens(&self) -> Vec<u8> {
         let keep = self.to.calls.iter().fold(0, |all, c| all | c.keep);
 
-        (0..4).filter(|g| g & !keep == 0).collect()
+        let some = if keep & flag::both == 0 { keep } else { 3 };
+
+        (0..4).filter(|g| g & !some == 0).collect()
     }
 
     /// Returns the flags of an operation of the pattern.
@@ -302,7 +304,7 @@ impl Typed {
         let own = steps.filter(|s| may_wrap(s.op));
         let all = own.fold(!0, |all, s| all & (s.flags | self.given));
 
-        call.flags | call.keep & all
+        granted(call, Flags(all)).0
     }
 
     /// Evaluates the pattern, and sets the variables that it computes. Returns `None`

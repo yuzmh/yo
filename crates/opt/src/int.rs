@@ -37,24 +37,24 @@ rules! {
     x - C if C != -C => x +s -C;
     x - C => x + -C;
     (x + C) + D if add_sat.s(C, D) == C + D => x +us (C + D);
-    (x + C) + D => x +u (C + D);
-    (x + C) + y => (x +u y) +u C;
-    (x |disjoint C) + y => (x +u y) +u C;
+    (x + C) + D => x +uw (C + D);
+    (x + C) + y => (x +uw y) +uw C;
+    (x |disjoint C) + y => (x +uw y) +uw C;
     (x + C) - y => (x - y) + C;
-    x - (y + C) => (x -u y) + -C;
+    x - (y + C) => (x -uw y) + -C;
     (C - x) + D => (C + D) - x;
     C - (D - x) => x + (C - D);
-    C - (x + D) => (C - D) -u x;
+    C - (x + D) => (C - D) -uw x;
     (C - x) + y => (y - x) + C;
 
     // Constants of products gather at the end.
     (x * C) * D if mulhi.s(C, D) == C * D >>s |x| - 1 => x *us (C * D);
-    (x * C) * D => x *u (C * D);
-    (x * C) * y => (x * y) *u C;
-    (x + C) * D => x *u D +u C * D;
-    (x << C) * D => x *u (D << C);
+    (x * C) * D => x *uw (C * D);
+    (x * C) * y => (x * y) *uw C;
+    (x + C) * D => x *uw D +uw C * D;
+    (x << C) * D => x *uw (D << C);
     (x << C) * y => (x *us y) <<us C;
-    (x * C) << D => x *u (C << D);
+    (x * C) << D => x *uw (C << D);
 
     // Sums and differences that cancel.
     (x - y) + y => x;
@@ -72,7 +72,7 @@ rules! {
     x - -y => x +us y;
     -(x - y) => y -us x;
     -(x * C) => x *us -C;
-    -x * C => x *u -C;
+    -x * C => x *uw -C;
     -x * -y => x *us y;
     -((x - y) * z) => (y - x) *us z;
 
@@ -88,8 +88,8 @@ rules! {
 
     // Common factors and shifts.
     x + x if 1 < |x| => x <<us 1;
-    x * y + x * z => x *u (y + z);
-    x * y - x * z => x *u (y - z);
+    x * y + x * z => x *uw (y + z);
+    x * y - x * z => x *uw (y - z);
     x * y + x => x *u (y + 1);
     x * y - x => x *us (y + -1);
     x - x * C => x *u (1 - C);
@@ -99,14 +99,14 @@ rules! {
     }
 
     // Binomials.
-    x * x - y * y => (x + y) *us (x -u y);
+    x * x - y * y => (x + y) *us (x -uw y);
     x * x + y * y + (x * y << 1) => let t = x +us y, t *us t;
 
     // Products with powers of two and their neighbors.
     x * C if pow2(C), 0 <s C => x <<us ctz(C);
     x * C if pow2(C) => x <<u ctz(C);
     x * C if pow2(-C) => -(x <<u ctz(C));
-    x * C if pow2(C - 1), 2 < C => (x <<u ctz(C - 1)) +u x;
+    x * C if pow2(C - 1), 2 < C => (x <<u ctz(C - 1)) +uw x;
     x * C if pow2(C + 1), 2 < C => (x << ctz(C + 1)) - x;
     (1 << x) * y => y <<us x;
     mulhi(x, C) if pow2(C), 1 < C => x >> |x| - ctz(C);

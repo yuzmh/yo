@@ -3,7 +3,11 @@
 mod check;
 
 use check::{Typed, Types, is_real};
-use yo_opt::{CATALOGS, DIVISIONS, lang::literal, simp};
+use yo_opt::{
+    CATALOGS, DIVISIONS,
+    lang::{flag, literal},
+    simp,
+};
 use yo_rule::{Guard, Kind, Rule, Src};
 use yo_yl::{Access, Builder, Class, Flags, Func, Inst, Op, Param, Scalar, Ty, Val};
 
@@ -117,7 +121,9 @@ fn could_keep(rule: &'static Rule<Op>, types: &Types, step: usize, flag: u8) -> 
         let mut t = Typed::new(rule, types, choice);
         t.to.calls[step].keep |= flag;
 
-        [flag, 3].into_iter().all(|given| {
+        let given = if flag == flag::both { 3 } else { flag };
+
+        [given, 3].into_iter().all(|given| {
             t.given = given;
             run(&t).is_ok()
         })
@@ -141,8 +147,12 @@ fn no_rule_drops_a_flag_that_it_could_keep() {
                 continue;
             }
 
-            for (flag, name) in [(Flags::NUW.0, "nuw"), (Flags::NSW.0, "nsw")] {
-                let has = (step.flags | step.keep) & flag != 0;
+            let has = step.flags | step.keep;
+            let one = [(Flags::NUW.0, "nuw"), (Flags::NSW.0, "nsw")];
+
+            // What it keeps alone, it also keeps together with the other.
+            for (flag, name) in one.into_iter().chain([(flag::both, "both")]) {
+                let has = has & flag != 0 || flag == flag::both && has & 3 == 3;
 
                 if check::may_wrap(step.op) && !has && could_keep(rule, &types, k, flag) {
                     let (rule, op) = (rule.name, step.op);
