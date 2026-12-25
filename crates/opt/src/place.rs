@@ -75,28 +75,19 @@ impl Tiles<'_> {
     pub(crate) fn places(&mut self, ty: Ty) -> Vec<Pos> {
         let shape = *self.src.shape(ty);
         let threads = self.plan.threads;
+        let mask = self.plan.mask(shape.len());
         let parts = self.plan.parts(&shape);
         let mut out = Vec::with_capacity(parts.len());
 
         for (k, part) in parts.into_iter().enumerate() {
-            if let Some(mask) = self.plan.mask(shape.len()) {
-                let flat = self.field(mask, k, 0, shape.len().ilog2());
-                let coords = self.fields(mask, k, &shape);
-
-                out.push(Pos {
-                    part: Some(k),
-                    ..self.pos(ty, flat, coords, 1)
-                });
-
-                continue;
-            }
-
             let mut active = None;
 
-            let (flat, lanes) = match part {
-                Part::Run(start, len) => (self.int(start), len),
+            let (flat, lanes) = match (part, mask) {
+                (Part::Run(start, len), _) => (self.int(start), len),
 
-                Part::Copy(copy, n) => {
+                (Part::Copy(..), Some(mask)) => (self.field(mask, k, 0, shape.len().ilog2()), 1),
+
+                (Part::Copy(copy, n), None) => {
                     let thread = self.thread();
                     let base = self.int(copy * threads);
                     let mut flat = self.offset(thread, base);
@@ -112,7 +103,7 @@ impl Tiles<'_> {
                 }
             };
 
-            let coords = self.unravel(flat, &shape);
+            let coords = self.coords(flat, Some(k), &shape);
 
             out.push(Pos {
                 part: Some(k),
@@ -158,8 +149,13 @@ impl Tiles<'_> {
         self.offset(out, known)
     }
 
-    /// Returns the index of an element in each dimension, as [`field`](Self::field) does.
-    fn fields(&mut self, mask: u32, copy: usize, shape: &Shape) -> [Val; MAX_RANK] {
+    /// Returns the index of the first element of a part in each dimension. If threads have
+    /// neighbors, it takes fewer operations than from the number of the element.
+    fn coords(&mut self, flat: Val, part: Option<usize>, shape: &Shape) -> [Val; MAX_RANK] {
+        let (Some(mask), Some(copy)) = (self.plan.mask(shape.len()), part) else {
+            return self.unravel(flat, shape);
+        };
+
         let steps = shape.strides();
         let mut out = [self.int(0); MAX_RANK];
 
@@ -214,10 +210,7 @@ impl Tiles<'_> {
     fn view(&mut self, pos: &Pos, ty: Ty, along: usize) -> Pos {
         let shape = *self.src.shape(ty);
 
-        let coords = match (self.plan.mask(shape.len()), pos.part) {
-            (Some(mask), Some(copy)) => self.fields(mask, copy, &shape),
-            _ => self.unravel(pos.flat, &shape),
-        };
+        let coords = self.coords(pos.flat, pos.part, &shape);
 
         Pos {
             ty,
@@ -252,6 +245,10 @@ impl Tiles<'_> {
         let inst = f.inst(v);
         let args = f.args(v);
 
+        if let Some(bits) = inst.bits() {
+            return (bits as u32, bits as u32);
+        }
+
         let both = |f: fn(u32, u32) -> u32| {
             let ((a, b), (c, d)) = (self.range(args[0]), self.range(args[1]));
 
@@ -259,10 +256,6 @@ impl Tiles<'_> {
         };
 
         match inst.op {
-            Op::Const => (
-                inst.bits().unwrap_or(0) as u32,
-                inst.bits().unwrap_or(0) as u32,
-            ),
             Op::LocalId => (0, f.threads - 1),
             Op::Add => both(u32::saturating_add),
             Op::Mul => both(u32::saturating_mul),

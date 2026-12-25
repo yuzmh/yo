@@ -309,7 +309,8 @@ impl Tiles<'_> {
         }
 
         if inst.op == Op::Scan {
-            return self.scan(v);
+            self.scan(v);
+            return Ok(());
         }
 
         if self.region.is_none() {

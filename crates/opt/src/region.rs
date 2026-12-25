@@ -11,7 +11,7 @@ use yo_yl::{Class, Flags, Inst, MAX_RANK, Op, Shape, Space, Ty, Val};
 
 use crate::{
     place::{Memo, Pos},
-    split::{Fold, lanes},
+    split::{Fold, lanes, last},
     tile::{Home, Region, Tiles, unsupported},
     wait::How,
 };
@@ -57,10 +57,11 @@ impl Tiles<'_> {
 
         // Memory of the kernel, and tiles that this region reads from memory.
         let mut touches = region.touches.clone();
-        region
-            .items
-            .iter()
-            .for_each(|&v| self.far_reads(v, &mut touches));
+
+        for &v in &region.items {
+            self.far_reads(v, &mut touches);
+        }
+
         self.before(&touches);
 
         if self.plan.is_straight(src.shape(region.ty)) {
@@ -145,7 +146,7 @@ impl Tiles<'_> {
     fn looped(&mut self, region: &Region) -> Result<()> {
         let src = self.src;
         let shape = *src.shape(region.ty);
-        let last = shape.dims().len() - 1;
+        let last = last(&shape);
         let row = shape.dims()[last];
 
         if self.plan.threads > 1 {
@@ -397,74 +398,51 @@ impl Tiles<'_> {
     }
 
     /// Combines each element with those before it in its row.
-    pub(crate) fn scan(&mut self, v: Val) -> Result<()> {
+    pub(crate) fn scan(&mut self, v: Val) {
         let src = self.src;
         let inst = src.inst(v);
-        let ty = inst.ty;
-        let shape = *src.shape(ty);
-        let last = shape.dims().len() - 1;
-        let row = shape.dims()[last];
-
-        let one = Ty::scalar(ty.elem());
         let from = src.args(v)[0];
+        self.await_far(&[from]);
 
-        if self.plan.threads > 1 {
-            self.await_far(&[from]);
-            let mut parts = self.copies(from);
+        let threads = self.plan.threads;
 
-            if row.is_multiple_of(self.plan.threads) && self.plan.subgroup == self.plan.threads {
-                self.scan_rows(inst, &mut parts, (row / self.plan.threads) as usize);
-                self.keep(v, parts);
-
-                return Ok(());
-            }
-
-            let buf = self.alloc(Space::Shared, ty.elem(), shape.len());
-            let places = self.places(ty);
-            self.own(buf, How::Write);
-
-            // Each step doubles how many elements a part covers.
-            let mut reach = 1;
-
-            while reach < row {
-                for (pos, &part) in places.iter().zip(&parts) {
-                    self.put(buf, pos, part);
-                }
-
-                self.barrier();
-                let far = self.int(reach);
-
-                for (pos, part) in places.iter().zip(&mut parts) {
-                    let has = self.b.binary(Op::Ule, far, pos.coords[last]);
-                    let at = self.b.binary(Op::Sub, pos.flat, far);
-                    let before = self.b.load_mask(one, buf, at, has);
-
-                    let sum = self.join(inst, before, *part);
-                    *part = self.b.select(has, sum, *part);
-                }
-
-                // The next step writes the memory again.
-                self.barrier();
-                reach *= 2;
-            }
-
-            self.keep(v, parts);
-
-            return Ok(());
+        if threads == 1 {
+            self.scan_loop(v, from);
+            return;
         }
 
-        self.await_far(&[from]);
-        let buf = self.alloc(Space::Private, ty.elem(), shape.len());
+        let shape = src.shape(inst.ty);
+        let row = shape.dims()[last(shape)];
+        let mut parts = self.copies(from);
+
+        if row.is_multiple_of(threads) && self.plan.subgroup == threads {
+            self.scan_rows(inst, &mut parts, (row / threads) as usize);
+        } else {
+            self.scan_steps(inst, &mut parts);
+        }
+
+        self.keep(v, parts);
+    }
+
+    /// Scans a tile with a loop over each row. The result goes to memory.
+    fn scan_loop(&mut self, v: Val, from: Val) {
+        let src = self.src;
+        let inst = src.inst(v);
+        let elem = inst.ty.elem();
+        let shape = *src.shape(inst.ty);
+        let row = shape.dims()[last(&shape)];
+
+        let buf = self.alloc(Space::Private, elem, shape.len());
         let (zero, next) = (self.int(0), self.int(1));
         let (hi, step) = (self.int(shape.len()), self.int(row));
 
         let (rows, start, _) = self.b.open([zero, hi, step], &[]);
         let end = self.b.binary(Op::Add, start, step);
-        let none = self.b.bits(one, inst.monoid().identity(ty.elem()));
+        let none = self.b.bits(Ty::scalar(elem), inst.monoid().identity(elem));
         let (cols, i, sum) = self.b.open([start, end, next], &[none]);
 
         let coords = self.unravel(i, &shape);
-        let pos = self.pos(ty, i, coords, 1);
+        let pos = self.pos(inst.ty, i, coords, 1);
         let x = self.far(from, &pos);
         let sum = self.join(inst, sum[0], x);
         self.b.store(buf, i, sum);
@@ -477,8 +455,42 @@ impl Tiles<'_> {
         if self.plan.is_straight(&shape) {
             self.homes[v.idx()].copies = Some(self.copies(v));
         }
+    }
 
-        Ok(())
+    /// Scans rows through memory of the group. Each step doubles how many elements a part
+    /// covers.
+    fn scan_steps(&mut self, inst: &Inst, parts: &mut [Val]) {
+        let elem = inst.ty.elem();
+        let shape = *self.src.shape(inst.ty);
+        let last = last(&shape);
+
+        let buf = self.alloc(Space::Shared, elem, shape.len());
+        let places = self.places(inst.ty);
+        self.own(buf, How::Write);
+
+        let mut reach = 1;
+
+        while reach < shape.dims()[last] {
+            for (pos, &part) in places.iter().zip(&*parts) {
+                self.put(buf, pos, part);
+            }
+
+            self.barrier();
+            let far = self.int(reach);
+
+            for (pos, part) in places.iter().zip(&mut *parts) {
+                let has = self.b.binary(Op::Ule, far, pos.coords[last]);
+                let at = self.b.binary(Op::Sub, pos.flat, far);
+                let before = self.b.load_mask(Ty::scalar(elem), buf, at, has);
+
+                let sum = self.join(inst, before, *part);
+                *part = self.b.select(has, sum, *part);
+            }
+
+            // The next step writes the memory again.
+            self.barrier();
+            reach *= 2;
+        }
     }
 
     /// Scans rows of `count` copies each, where the threads of a copy are a subgroup.
