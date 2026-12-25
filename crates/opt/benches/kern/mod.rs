@@ -260,7 +260,7 @@ pub fn kernels() -> Vec<Kernel> {
         ("axpy", axpy()),
         ("dot", dot()),
         ("softmax", softmax()),
-        ("norm", norm()),
+        ("norm", norm(4, 64)),
         ("matmul", matmul(4, 8)),
         ("gemm", gemm()),
         ("transpose", transpose()),
@@ -361,19 +361,19 @@ fn softmax() -> Func {
 }
 
 /// Normalizes rows to a mean of 0 and a variance of 1, then scales them.
-fn norm() -> Func {
+pub fn norm(rows: u32, cols: u32) -> Func {
     let mut d = Draft::new("norm");
     let x = d.ptr("x", S::F32, Read);
     let scale = d.ptr("scale", S::F32, Read);
     let shift = d.ptr("shift", S::F32, Read);
     let y = d.ptr("y", S::F32, Write);
 
-    let start = d.start(0, 256);
-    let at = d.from(start, &[4, 64]);
+    let start = d.start(0, rows * cols);
+    let at = d.from(start, &[rows, cols]);
     let v = d.load(S::F32, x, at);
     let ty = d.b.ty(v);
 
-    let part = d.b.real(ty, 1.0 / 64.0);
+    let part = d.b.real(ty, 1.0 / f64::from(cols));
     let sum = d.rows(Op::FAdd, v);
     let mean = d.fast(Op::FMul, &[sum, part]);
     let v = d.fast(Op::FSub, &[v, mean]);
@@ -386,7 +386,7 @@ fn norm() -> Func {
     let v = d.fast(Op::FDiv, &[v, dev]);
 
     // The columns have their own scales.
-    let row = d.tile(S::I32, &[1, 64]);
+    let row = d.tile(S::I32, &[1, cols]);
     let col = d.b.iota(row);
     let (g, b) = (d.load(S::F32, scale, col), d.load(S::F32, shift, col));
     let (g, b) = (d.b.broadcast(g, ty), d.b.broadcast(b, ty));

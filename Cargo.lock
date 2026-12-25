@@ -324,6 +324,7 @@ dependencies = [
  "libc",
  "llvr",
  "rustc-hash",
+ "yo-ana",
  "yo-device",
  "yo-llvm",
  "yo-opt",
