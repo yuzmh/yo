@@ -109,8 +109,9 @@ functions! {
     log(x);
     /// The binary logarithm.
     log2(x);
-    /// The sine. In f32 it is exact to about two units in the last place up to 2^20.
-    /// Beyond it loses digits, and from about 2^24 on the result means nothing.
+    /// The sine, exact to about two units in the last place for all angles. With
+    /// `math="fast"` this holds up to 2^20, and to 2^40 in f64. Beyond it loses digits, and
+    /// from about 2^24 and 2^51 on the result means nothing.
     sin(x);
     /// The cosine, with the limits of `yl.sin`.
     cos(x);
