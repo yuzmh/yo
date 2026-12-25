@@ -12,7 +12,10 @@ use std::{
     any::Any,
     collections::BTreeMap,
     mem,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use yo::{Caps, Error, Kind, Result};
@@ -28,6 +31,9 @@ const LOCAL: u64 = 1 << 48;
 pub struct Card {
     caps: Caps,
     state: Mutex<State>,
+
+    /// The most instructions of a kernel so far.
+    longest: AtomicUsize,
 }
 
 /// Memory, and what has not happened yet.
@@ -91,6 +97,11 @@ impl Code for Program {
 }
 
 impl Card {
+    /// Returns the most instructions that a kernel had.
+    pub fn longest(&self) -> usize {
+        self.longest.load(Ordering::Relaxed)
+    }
+
     pub fn new() -> Self {
         Self {
             caps: Caps {
@@ -109,6 +120,7 @@ impl Card {
                 tag: "card".into(),
             },
             state: Mutex::default(),
+            longest: AtomicUsize::new(0),
         }
     }
 
@@ -232,6 +244,8 @@ impl Device for Card {
             "{} threads",
             func.threads
         );
+
+        self.longest.fetch_max(func.len(), Ordering::Relaxed);
 
         Ok(Box::new(Program(Arc::new(func.clone()))))
     }

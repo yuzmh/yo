@@ -16,8 +16,12 @@ use crate::{
 /// The elements of a tile along an axis without gaps.
 const LONG: u32 = 1024;
 
-/// The threads of a group of a GPU that needs no subgroup.
+/// The most threads of a group of a GPU that needs no subgroup.
 const THREADS: u32 = 256;
+
+/// About how many instructions a thread of a GPU has without a loop. Its registers and the
+/// cache for its code are small.
+const BODY: u32 = 256;
 
 /// Extents up to this one are part of the code, so that short rows need no masks.
 const SHORT: usize = 16;
@@ -33,8 +37,16 @@ struct Size {
     /// The results that a group carries through its loop.
     sums: u32,
 
-    /// The elements of a tile along an axis that is combined and has no gaps.
-    row: u32,
+    /// The elements of a tile along the innermost axis, if it has no gaps.
+    long: u32,
+
+    /// The fewest and the most elements of a tile along an axis that is combined and has no
+    /// gaps.
+    row: [u32; 2],
+
+    /// The elements of a tile whose rows are short, and the most rows of it.
+    short: u32,
+    many: u32,
 
     /// The most elements of a tile that has both, an axis that is combined and one that
     /// stays.
@@ -53,14 +65,26 @@ struct Size {
 }
 
 impl Size {
-    fn new(caps: &Caps) -> Self {
+    /// Returns the sizes for a device, and for elements that cost so many instructions.
+    fn new(caps: &Caps, cost: u32) -> Self {
+        // The elements that each thread of a GPU can have. The optimizer may choose only one
+        // subgroup of threads, if elements of less than a byte share their memory.
+        let body = 1 << (BODY / cost.max(1)).max(1).ilog2();
+        let most = body.min(16);
+        let few = body.min(4);
+        let whole = body * caps.subgroups.1.max(32);
+        let threads = THREADS.min(caps.max_threads);
+
         match caps.kind {
             // A block of 16 x 16 stays in the cache, and sums in registers. Each group
             // costs more than a loop, so there are only enough of them for all cores.
             Kind::Cpu => Self {
                 side: 16,
                 sums: 64,
-                row: LONG,
+                long: LONG,
+                row: [LONG / 16, LONG],
+                short: LONG,
+                many: LONG,
                 most: 4096,
                 rows: LONG as usize / 8,
                 has_threads: false,
@@ -72,10 +96,13 @@ impl Size {
             // results of its own, or one subgroup combines the row of a group. Groups cost
             // nothing, and there have to be thousands of threads.
             Kind::Gpu => Self {
-                side: 32,
-                sums: THREADS,
-                row: LONG.min(16 * caps.subgroups.1.max(1)),
-                most: 1024,
+                side: (8 * body).min(32),
+                sums: threads,
+                long: whole.min(threads * few),
+                row: [1, most].map(|n| n * caps.subgroups.1.max(1)),
+                short: whole.min(threads * most),
+                many: threads,
+                most: whole.min(threads * few),
                 rows: SHORT + 1,
                 has_threads: true,
                 groups: 1024,
@@ -134,7 +161,8 @@ impl Plan {
             leaf.anchor(&extents);
         }
 
-        let size = Size::new(caps);
+        let cost = graph.items.iter().map(|item| item.cost()).sum();
+        let size = Size::new(caps, cost);
         let tiles = cut(&size, &extents, folded, job, (&leaves, &out), split);
 
         let len = |axis: usize| {
@@ -382,9 +410,10 @@ fn cut(
 
     // A row that is combined needs no tile beyond its end.
     let row = |axis: usize| {
-        let whole = extents[axis].min(size.row as usize) as u32;
+        let [least, most] = size.row;
+        let whole = extents[axis].min(most as usize) as u32;
 
-        tile(axis, whole.next_power_of_two().max(size.row / 16))
+        tile(axis, whole.next_power_of_two().max(least))
     };
     // Vectors run along the axis that is last in memory.
     let pair = |a: Tile, b: Tile| {
@@ -414,16 +443,12 @@ fn cut(
 
         if last > 0 && n < LONG as usize / 8 {
             let own = short(n);
-            let rows = if size.has_threads && n <= SHORT {
-                THREADS
-            } else {
-                LONG / own
-            };
+            let rows = (size.short / own).clamp(1, size.many);
 
             return pair(tile(last - 1, rows), tile(last, own));
         }
 
-        return vec![tile(last, LONG)];
+        return vec![tile(last, size.long)];
     }
 
     let Some(r) = inner(true) else {

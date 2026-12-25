@@ -6,7 +6,7 @@
 use std::{env, fs, process, sync::Arc};
 
 use card::Card;
-use yo::{At, DType, Device, Level, Result, Tensor, max, open};
+use yo::{At, DType, Device, Level, Num, Result, Tensor, max, open};
 
 mod card;
 
@@ -140,6 +140,22 @@ fn combinations_of_any_axes() {
             numbers(d, &shape, 1, dtype)?.cumsum(axes[0])
         });
     }
+}
+
+#[test]
+fn costly_elements_have_short_kernels() {
+    let card = Arc::new(Card::new());
+    let device = Device::new("card", Level::Balanced, card.clone());
+
+    for n in [9, 1000, 1 << 18] {
+        let noise = |seed| Tensor::uniform(&device, &[n], [0.0, 1.0], seed, DType::F32).unwrap();
+        let differ = noise(1).ne(noise(2)).unwrap();
+
+        assert_eq!(differ.any(..).unwrap().item().unwrap(), Num::Bool(true));
+        noise(3).exp().unwrap().eval().unwrap();
+    }
+
+    assert!(card.longest() < 500, "{} instructions", card.longest());
 }
 
 #[test]

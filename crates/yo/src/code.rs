@@ -53,6 +53,20 @@ impl Item {
             Self::Noise(..) => DType::U32,
         }
     }
+
+    /// Returns about how many instructions compute the value.
+    pub(crate) fn cost(self) -> u32 {
+        use Fun::*;
+
+        match self {
+            Self::Noise(None, ..) => 200,
+            Self::Noise(..) => 60,
+            Self::Fun(Pow, ..) => 45,
+            Self::Fun(Exp | Exp2 | Log | Log2 | Sin | Cos | Tanh | FloorDiv | Mod, ..) => 20,
+            Self::Fun(Div | Sqrt, ..) => 8,
+            _ => 1,
+        }
+    }
 }
 
 /// What a kernel does with the elements.
