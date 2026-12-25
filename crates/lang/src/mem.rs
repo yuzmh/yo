@@ -4,7 +4,7 @@ use yo_yl::{Inst, Op, Scalar, Space, Ty, Val};
 
 use crate::{
     Arith, DType, Fault, Num, Operand, Res, Trace, Value,
-    trace::{fits, vector},
+    trace::{check_lanes, fits, vector},
 };
 
 /// Where the number of elements comes from.
@@ -77,6 +77,7 @@ impl Trace {
     }
 
     fn local(&self, space: Space, dtype: DType, lanes: Option<u32>, count: u32) -> Res<Pointer> {
+        lanes.map_or(Ok(()), check_lanes)?;
         let count = count.saturating_mul(lanes.unwrap_or(1));
         if count == 0 || count > i32::MAX as u32 {
             return Fault::value(format!("{count} elements are none or too many"));
@@ -399,7 +400,7 @@ impl Trace {
         op: Option<Arith>,
     ) -> Res<Value> {
         let (at, [v]) = self.atomic_args(p, i.into(), [v.into()])?;
-        let op = op.map_or(Ok(Op::Select), |op| op.pick(p.dtype))?;
+        let op = op.map_or(Ok(Op::Select), |op| op.monoid_for(p.dtype))?;
 
         let old = self.emit(|b| {
             let inst = Inst::new(Op::Atomic, b.ty(v), &[p.val, at, v]);

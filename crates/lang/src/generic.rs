@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::DType;
+use crate::{DType, Elem, Lanes};
 
 /// What a type parameter stands for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -112,8 +112,9 @@ impl Generic {
 
 /// The type parameters of a kernel in order.
 ///
-/// While arguments are read, a list has the picks that are known so far. Errors are
-/// texts, to which the caller adds the name of the kernel.
+/// The host has to [`check`](Self::check) the elements of each parameter first. While
+/// arguments are read, a list has the picks that are known so far. Errors are texts, to which
+/// the caller adds the name of the kernel.
 #[derive(Clone, Default, Debug)]
 pub struct Generics(pub Vec<Generic>);
 
@@ -134,6 +135,39 @@ impl Generics {
         self.0.iter().position(|g| g.name == name)
     }
 
+    /// Fails if the elements of the parameter `name` refer to a type parameter that does not
+    /// exist, or to a number in the place of a type.
+    pub fn check(&self, name: &str, elem: &Elem) -> Result<(), String> {
+        let lanes = match elem.lanes {
+            Some(Lanes::Var(k)) => Some(k),
+            _ => None,
+        };
+
+        for (k, is_int) in [(elem.var, false), (lanes, true)] {
+            let Some(k) = k else { continue };
+            let Some(g) = self.0.get(k) else {
+                return Err(format!(
+                    "`{name}` has the type parameter {k}, which does not exist"
+                ));
+            };
+
+            if g.is_int != is_int {
+                let (needs, is) = if is_int {
+                    ("number", "type")
+                } else {
+                    ("type", "number")
+                };
+
+                return Err(format!(
+                    "`{name}` needs a {needs}, but `{}` is a {is}",
+                    g.name
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
     /// Returns the pick so far, or the default.
     pub(crate) fn guess(&self, k: usize, picks: &[Option<Pick>]) -> Option<Pick> {
         picks[k].or(self.0[k].default)
@@ -149,11 +183,6 @@ impl Generics {
         pick: Pick,
     ) -> Result<(), String> {
         let g = &self.0[k];
-        if pick.is_int() != g.is_int {
-            let kind = if g.is_int { "number" } else { "type" };
-            return Err(format!("`{}` is no {kind}, as `{name}` uses it", g.name));
-        }
-
         let known = *picks[k].get_or_insert(pick);
         if known == pick {
             return Ok(());

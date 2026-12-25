@@ -240,7 +240,8 @@ impl Range {
 
     /// Returns the range for the compiler, which knows only those with a sign.
     fn bounds(self, dtype: DType) -> Option<(i64, i64)> {
-        if dtype.is_float() || self == Self::ALL {
+        // Launches refuse a range that the type does not have.
+        if self == Self::ALL || self.check(dtype).is_err() {
             return None;
         }
 
@@ -401,6 +402,7 @@ impl Trace {
     /// Adds an array. An index leads to a vector if there are `lanes`.
     pub fn pointer(&self, name: &str, dtype: DType, lanes: Option<u32>) -> Res<Pointer> {
         lanes.map_or(Ok(()), check_lanes)?;
+        self.early()?;
 
         let (val, k) = self.emit(|b| {
             let params = &b.func().params;
@@ -419,9 +421,19 @@ impl Trace {
         })
     }
 
+    /// Fails if the kernel has other values than parameters.
+    fn early(&self) -> Res<()> {
+        if self.emit(|b| b.func().len() > b.func().params.len()) {
+            return Fault::value("parameters come before anything else in a kernel");
+        }
+
+        Ok(())
+    }
+
     /// Adds a number.
     pub fn scalar(&self, name: &str, dtype: DType, range: Range) -> Res<Value> {
         range.check(dtype)?;
+        self.early()?;
 
         Ok(self.wrap(self.emit(|b| number(b, name, dtype, range)), dtype))
     }
@@ -435,6 +447,8 @@ impl Trace {
         types: &[Pick],
         sizes: &[(usize, Scalar)],
     ) -> Res<Vec<Argument>> {
+        self.early()?;
+
         let arrays = params.iter().filter(|p| matches!(p.kind, Kind::Ptr { .. }));
         let mut dtypes = dtypes.iter();
         let mut out = Vec::with_capacity(params.len());

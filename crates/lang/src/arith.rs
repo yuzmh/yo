@@ -45,7 +45,20 @@ pub enum Arith {
     SubSat,
 }
 
+const USE: &str = "use add, mul, min, max, and, or or xor";
+
 impl Arith {
+    /// The operations that combine many elements in any order, with their names.
+    const MONOIDS: [(&'static str, Self); 7] = [
+        ("add", Self::Add),
+        ("mul", Self::Mul),
+        ("min", Self::Min),
+        ("max", Self::Max),
+        ("and", Self::And),
+        ("or", Self::Or),
+        ("xor", Self::Xor),
+    ];
+
     /// Returns the operation of Yolang for a type, if there is one.
     pub fn op(self, dtype: DType) -> Option<Op> {
         let choose = |s, u| Some(if dtype.signed { s } else { u });
@@ -113,20 +126,20 @@ impl Arith {
 
     /// Returns the operation of a reduction, scan or atomic by its name, such as `add`.
     pub fn monoid(name: &str) -> Res<Self> {
-        Ok(match name {
-            "add" => Self::Add,
-            "mul" => Self::Mul,
-            "min" => Self::Min,
-            "max" => Self::Max,
-            "and" => Self::And,
-            "or" => Self::Or,
-            "xor" => Self::Xor,
-            _ => {
-                return Fault::value(format!(
-                    "\"{name}\" is no operation: use add, mul, min, max, and, or or xor"
-                ));
-            }
-        })
+        match Self::MONOIDS.iter().find(|(known, _)| *known == name) {
+            Some(&(_, op)) => Ok(op),
+            None => Fault::value(format!("\"{name}\" is no operation: {USE}")),
+        }
+    }
+
+    /// Returns the operation of Yolang that combines many elements of a type, or why there is
+    /// none.
+    pub(crate) fn monoid_for(self, dtype: DType) -> Res<Op> {
+        if !Self::MONOIDS.iter().any(|(_, op)| *op == self) {
+            return Fault::value(format!("{} does not combine elements: {USE}", self.name()));
+        }
+
+        self.pick(dtype)
     }
 
     /// Returns the operation of Yolang for a type, or why there is none.
@@ -148,13 +161,29 @@ impl Trace {
     /// Appends an operation on two operands.
     pub(crate) fn arith(&self, op: Arith, a: Operand, b: Operand) -> Res<Value> {
         let (dtype, mut args) = self.unify([a, b])?;
-        let op = op.pick(dtype)?;
+        let inst = op.pick(dtype)?;
+
+        if matches!(op, Arith::Quot | Arith::Rem) {
+            self.divisor(args[1])?;
+        }
         self.fit(&mut args)?;
 
-        let v = self.elem(op, &args);
-        let to = if op.has(Class::CMP) { DType::U1 } else { dtype };
+        let v = self.elem(inst, &args);
+        let to = if inst.has(Class::CMP) {
+            DType::U1
+        } else {
+            dtype
+        };
 
         Ok(self.wrap(v, to))
+    }
+
+    /// Returns the bits of a divisor if it is a constant, and fails if it is zero.
+    fn divisor(&self, v: Val) -> Res<Option<u64>> {
+        match self.known(v) {
+            Some(0) => Fault::value("division by zero"),
+            known => Ok(known),
+        }
     }
 
     /// Divides integers and rounds down. Returns the quotient or the rest.
@@ -167,10 +196,7 @@ impl Trace {
             );
         }
 
-        let known = self.known(args[1]);
-        if known == Some(0) {
-            return Fault::value("division by zero");
-        }
+        let known = self.divisor(args[1])?;
         self.fit(&mut args)?;
 
         let [a, b] = args;
@@ -198,29 +224,15 @@ impl Trace {
     /// Shifts the first operand, whose type the result has. A number takes the type
     /// of the amount.
     pub(crate) fn shift(&self, a: Operand, by: Operand, left: bool) -> Res<Value> {
-        let dtype = match a {
-            Operand::Traced(v) => v.dtype,
-            Operand::Num(_) => by.dtype(),
-        };
-        if dtype.is_float() || by.dtype().is_float() {
-            return Fault::ty("shifts work on integers");
+        let dtype = self.moved(&[a], by)?;
+        if let Operand::Num(Num::Int(k)) = by
+            && !(0..i128::from(dtype.bits())).contains(&k)
+        {
+            return Fault::value(format!("{dtype} has no bit {k} to shift to"));
         }
 
-        let a = self.convert(a, dtype)?;
-        let by = match by {
-            Operand::Num(Num::Int(k)) if k < 0 || k >= i128::from(dtype.bits()) => {
-                return Fault::value(format!("{dtype} has no bit {k} to shift to"));
-            }
-            Operand::Num(_) => self.convert(by, dtype)?,
-
-            // An amount that a conversion would change is not allowed anyway.
-            Operand::Traced(v) => {
-                self.see(v.scope)?;
-                self.emit(|b| b.resize(v.val, v.dtype.signed, dtype.elem))
-            }
-        };
-
-        let mut args = [a, by];
+        // An amount that a conversion would change is not allowed anyway.
+        let mut args = [self.convert(a, dtype)?, self.amount(by, dtype)?];
         self.fit(&mut args)?;
 
         let op = match (left, dtype.signed) {
@@ -231,6 +243,48 @@ impl Trace {
         let v = self.elem(op, &args);
 
         Ok(self.wrap(v, dtype))
+    }
+
+    /// Shifts `a:b` to the left by an amount modulo the width, and returns the upper half.
+    pub(crate) fn turn(&self, a: Operand, b: Operand, by: Operand) -> Res<Value> {
+        let dtype = self.moved(&[a, b], by)?;
+        let by = match by {
+            Operand::Num(Num::Int(k)) => Num::Int(k.rem_euclid(dtype.bits().into())).into(),
+            _ => by,
+        };
+
+        // Widths are powers of two, so a conversion keeps the amount modulo the width.
+        let mut args = [
+            self.convert(a, dtype)?,
+            self.convert(b, dtype)?,
+            self.amount(by, dtype)?,
+        ];
+        self.fit(&mut args)?;
+        let v = self.elem(Op::Fshl, &args);
+
+        Ok(self.wrap(v, dtype))
+    }
+
+    /// Returns the type of integers that are shifted. Numbers alone take that of the amount.
+    fn moved(&self, args: &[Operand], by: Operand) -> Res<DType> {
+        let open = args.iter().all(|x| matches!(x, Operand::Num(_)));
+        let dtype = if open { by.dtype() } else { self.join(args)? };
+
+        if dtype.is_float() || by.dtype().is_float() {
+            return Fault::ty("shifts work on integers");
+        }
+
+        Ok(dtype)
+    }
+
+    /// Returns the amount of a shift with the width of what is shifted.
+    fn amount(&self, by: Operand, dtype: DType) -> Res<Val> {
+        let Operand::Traced(v) = by else {
+            return self.convert(by, dtype);
+        };
+        self.see(v.scope)?;
+
+        Ok(self.emit(|b| b.resize(v.val, v.dtype.signed, dtype.elem)))
     }
 
     pub(crate) fn power(&self, a: Operand, b: Operand) -> Res<Value> {
@@ -302,7 +356,8 @@ impl Trace {
     /// Converts to another type, whatever that loses.
     ///
     /// Integers keep their lower bits. Floats lose their fraction, and stop at the limits
-    /// of the type; NaN becomes 0. As a Boolean, everything but 0 is true.
+    /// of the type; NaN becomes 0. As a Boolean, everything but 0 is true. A number of the
+    /// host has to fit.
     pub fn cast(&self, x: impl Into<Operand>, to: DType) -> Res<Value> {
         let x = x.into();
 
