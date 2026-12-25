@@ -677,40 +677,6 @@ impl Tiles<'_> {
         self.far(from, &pos)
     }
 
-    /// Returns whether vectors along a dimension of a tile are neighbors in memory
-    /// wherever they come from.
-    fn is_smooth(&self, v: Val, along: usize) -> bool {
-        let src = self.src;
-        let inst = src.inst(v);
-        let args = src.args(v);
-        let shape = src.shape(inst.ty);
-
-        if !self.lazy.has(v) {
-            return inst.op == Op::Const || along == last(shape);
-        }
-
-        match inst.op {
-            Op::Splat | Op::Iota => true,
-            Op::Load | Op::LoadMask => matches!(strides(src, args[1])[along], Some(0 | 1)),
-            Op::Permute => self.is_smooth(args[0], (inst.imm() >> (4 * along) & 15) as usize),
-
-            Op::Broadcast => {
-                let inner = src.shape(src.ty(args[0])).dims();
-                let skip = shape.dims().len() - inner.len();
-
-                along < skip || inner[along - skip] == 1 || self.is_smooth(args[0], along - skip)
-            }
-
-            Op::Reshape => {
-                let along = self.plan.turn(shape, along, src.shape(src.ty(args[0])));
-
-                along.is_some_and(|k| self.is_smooth(args[0], k))
-            }
-
-            _ => args.iter().all(|&a| self.is_smooth(a, along)),
-        }
-    }
-
     /// Combines the dimensions of a tile that the result lacks.
     ///
     /// Neighbors of the result are neighbors in memory if the last dimension stays, and
@@ -731,7 +697,7 @@ impl Tiles<'_> {
         // The dimension of the operand along which the lanes of the result lie.
         let along = (0..=last).rev().find(|&k| !folds(k)).unwrap_or(last);
 
-        if pos.lanes > 1 && !self.is_smooth(from, along) {
+        if pos.lanes > 1 && !self.lazy.is_smooth(src, &self.plan, from, along) {
             return self.each(elem, pos, |s, one| s.fold(v, one));
         }
 

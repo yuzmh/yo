@@ -11,6 +11,7 @@ use yo_yl::{Class, Func, MAX_RANK, Op, Space, Val};
 
 use crate::{
     access::is_distinct,
+    lazy::Lazy,
     place::Memo,
     split::{Plan, last},
     tile::Tiles,
@@ -19,50 +20,38 @@ use crate::{
 /// The most lanes of a block. More would become too much code.
 const LANES: u32 = 8;
 
-/// Returns whether a value is a tile that is best computed in blocks.
-pub(crate) fn has_blocks(f: &Func, plan: &Plan, users: &[Vec<Val>], v: Val) -> bool {
-    let inst = f.inst(v);
+impl Lazy {
+    /// Returns whether a value is a tile that is best computed in blocks.
+    pub(crate) fn has_blocks(&self, f: &Func, plan: &Plan, users: &[Vec<Val>], v: Val) -> bool {
+        let inst = f.inst(v);
 
-    if inst.op != Op::Permute || !(2..=LANES).contains(&plan.lanes) {
-        return false;
-    }
+        if inst.op != Op::Permute || !(2..=LANES).contains(&plan.lanes) {
+            return false;
+        }
 
-    let from = f.args(v)[0];
-    let old = f.shape(f.ty(from));
-    let (inner, outer) = (last(old), inst.source(last(old)));
+        let from = f.args(v)[0];
+        let old = f.shape(f.ty(from));
+        let (inner, outer) = (last(old), inst.source(last(old)));
 
-    // Whoever needs other parts than rows of the result can read the operand instead.
-    let is_plain = |&u: &Val| {
-        let op = f.inst(u).op;
+        // Whoever needs other parts than rows of the result can read the operand instead.
+        let is_plain = |&u: &Val| {
+            let op = f.inst(u).op;
 
-        matches!(op, Op::Store | Op::StoreMask) || op.has(Class::ELEM)
-    };
+            matches!(op, Op::Store | Op::StoreMask) || op.has(Class::ELEM)
+        };
 
-    outer != inner
-        && [inner, outer]
-            .iter()
-            .all(|&k| old.dims()[k].is_multiple_of(plan.lanes))
-        && users[v.idx()].iter().all(is_plain)
-        && is_apart(f, from, outer)
-        && !is_apart(f, from, inner)
-}
-
-/// Returns whether neighbors along a dimension of a tile are apart in memory.
-fn is_apart(f: &Func, v: Val, along: usize) -> bool {
-    let inst = f.inst(v);
-    let args = f.args(v);
-
-    match inst.op {
-        Op::Load | Op::LoadMask => !matches!(strides(f, args[1])[along], Some(0 | 1)),
-        Op::Permute => is_apart(f, args[0], inst.source(along)),
-        Op::Scan => along != last(f.shape(inst.ty)),
-        op if op.has(Class::ELEM) => args.iter().any(|&a| is_apart(f, a, along)),
-        _ => false,
+        outer != inner
+            && [inner, outer]
+                .iter()
+                .all(|&k| old.dims()[k].is_multiple_of(plan.lanes))
+            && users[v.idx()].iter().all(is_plain)
+            && self.is_smooth(f, plan, from, inner)
+            && !self.is_smooth(f, plan, from, outer)
     }
 }
 
 impl Tiles<'_> {
-    /// Returns the store that takes a tile that [`has_blocks`] right from the registers. The
+    /// Returns the store that takes a tile with blocks right from the registers. The
     /// operand has to be the same at that place, and no two elements go to the same one.
     fn taker(&self, v: Val) -> Option<Val> {
         let src = self.src;
@@ -86,7 +75,7 @@ impl Tiles<'_> {
         let is_store = src.inst(v).op == Op::Store;
         let tile = if is_store { src.args(v)[2] } else { v };
 
-        if !has_blocks(src, &self.plan, &self.users, tile) {
+        if !(self.lazy).has_blocks(src, &self.plan, &self.users, tile) {
             return Ok(false);
         }
 

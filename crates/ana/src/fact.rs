@@ -113,18 +113,6 @@ impl Fact {
         self.min > self.max || self.smin > self.smax || self.zero & self.one != 0
     }
 
-    /// Returns whether a value agrees with this.
-    pub fn admits(&self, bits: u64) -> bool {
-        if self.elem.is_float() {
-            return self.real.join(Real::of(self.elem, bits)) == self.real;
-        }
-
-        bits & self.zero == 0
-            && !bits & self.one == 0
-            && (self.min..=self.max).contains(&bits)
-            && (self.smin..=self.smax).contains(&self.elem.signed(bits))
-    }
-
     /// Returns what holds in either case.
     pub fn join(&self, other: &Self) -> Self {
         Self {
