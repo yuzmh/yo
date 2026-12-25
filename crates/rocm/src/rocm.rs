@@ -1,20 +1,15 @@
 //! The device: what a card can do, and launches.
 
-use std::{
-    any::Any,
-    path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-};
+use std::{any::Any, path::PathBuf, sync::Arc};
 
 use yo_device::{Caps, Code, Device, Error, Kind, Level, Mem, Result};
-use yo_llvm::Cache;
+use yo_llvm::{Cache, divide, tail};
 use yo_yl::{Func, ParamKind};
 
 use crate::{
     card::Card,
     chip::Chip,
     code::{Compiler, Kernel},
-    grid::{EXTRA, divide, tail},
     hip::{Hip, attr},
 };
 
@@ -62,9 +57,14 @@ impl Rocm {
             })?;
 
         let id = hip.chip(index)?;
-        let chip = Chip::new(&id)
-            .ok_or_else(|| Error::new(format!("rocm: {id:?} is not the name of a chip")))?;
-        let compiler = Compiler::new(chip.clone(), cache, level)?;
+        let subgroup = hip.attribute(index, attr::SUBGROUP)?;
+        if !id.starts_with("gfx") || ![32, 64].contains(&subgroup) {
+            return Err(Error::new(format!(
+                "rocm: Yo does not know the chip {id:?} with subgroups of {subgroup}"
+            )));
+        }
+
+        let compiler = Compiler::new(Chip { id, subgroup }, cache, level)?;
 
         let caps = Caps {
             name: hip.name(index)?,
@@ -72,9 +72,9 @@ impl Rocm {
             // Each thread has registers of one number.
             vector_bits: 32,
             max_threads: hip.attribute(index, attr::THREADS)?.min(THREADS),
-            subgroups: (chip.subgroup(), chip.subgroup()),
+            subgroups: (subgroup, subgroup),
             shared_bytes: hip.attribute(index, attr::SHARED)?,
-            f16: chip.has_f16(),
+            f16: true,
             f64: true,
             small_ints: true,
             i64: true,
@@ -130,10 +130,11 @@ impl Device for Rocm {
             return Ok(());
         }
 
-        let (blocks, block) = divide(grid, kernel.group, self.caps.subgroups.0)
+        let (blocks, block) = divide(kernel.func.threads, grid, self.caps.subgroups.0)
             .ok_or_else(|| Error::new(format!("rocm: the grid {grid:?} is too large")))?;
 
-        let count = args.len() + EXTRA;
+        let tail = tail(grid, block);
+        let count = args.len() + tail.len();
         let mut few = [0; WORDS];
         let mut many = Vec::new();
         let words = if count <= WORDS {
@@ -145,12 +146,9 @@ impl Device for Rocm {
 
         let (front, back) = words.split_at_mut(args.len());
         front.copy_from_slice(args);
-        back.copy_from_slice(&tail(grid, block));
+        back.copy_from_slice(&tail);
 
-        let number = (self.card).launch(&kernel.loaded, blocks, block, words, &kernel.pointers)?;
-        kernel.used.fetch_max(number, Ordering::Relaxed);
-
-        Ok(())
+        (self.card).launch(&kernel.loaded, blocks, block, words, &kernel.pointers)
     }
 
     fn sync(&self) -> Result<()> {

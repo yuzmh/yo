@@ -1,17 +1,10 @@
 //! From a kernel to code on a card.
 
-use std::{
-    ffi::CString,
-    mem,
-    sync::{Arc, atomic::AtomicU64},
-};
+use std::{ffi::CString, mem, sync::Arc};
 
-use llvr::{
-    Buffer, CodeGenLevel, Context, FileType, MachineOpts, PassOpts, Pipeline, RelocModel, Target,
-    TargetMachine, Verify, rt,
-};
+use llvr::{Buffer, CodeGenLevel, FileType, MachineOpts, RelocModel, Target, TargetMachine};
 use yo_device::{Code, Error, Level, Result};
-use yo_llvm::{Cache, ENTRY, Group, gpu, group, key};
+use yo_llvm::{Cache, ENTRY, emit, failed, gpu, key, pipeline, version};
 use yo_yl::{Func, ParamKind};
 
 use crate::{
@@ -23,16 +16,23 @@ use crate::{
 /// The system of LLVM for cards that ROCm drives.
 const TRIPLE: &str = "amdgcn-amd-amdhsa";
 
-/// Returns the passes of LLVM, and how hard it tries to choose instructions.
-fn pipeline(level: Level) -> (&'static str, CodeGenLevel) {
-    match level {
-        Level::None | Level::Balanced => ("default<O2>", CodeGenLevel::Default),
-        Level::Max => ("default<O3>", CodeGenLevel::Aggressive),
-    }
-}
+/// Returns whether code, as an object or as text, moves registers to memory. LLVM counts
+/// that for the loader.
+fn spills(code: &[u8]) -> bool {
+    [b".sgpr_spill_count", b".vgpr_spill_count"]
+        .iter()
+        .any(|name| {
+            let Some(at) = code.windows(name.len()).position(|w| w == *name) else {
+                return true;
+            };
+            let count = &code[at + name.len()..];
 
-fn failed(e: llvr::Error) -> Error {
-    Error::new(format!("LLVM: {e}"))
+            // Objects have a byte there, and text has digits behind a colon.
+            !match count.strip_prefix(b":") {
+                Some(text) => text.trim_ascii_start().starts_with(b"0"),
+                None => count.starts_with(&[0]),
+            }
+        })
 }
 
 /// Compiles kernels for one kind of chip.
@@ -50,12 +50,16 @@ impl Compiler {
     pub fn new(chip: Chip, cache: Option<Cache>, level: Level) -> Result<Self> {
         Target::init("AMDGPU").map_err(failed)?;
 
-        let (major, minor, patch) = rt::version();
+        let own: [&[u8]; 3] = [
+            include_bytes!("chip.rs"),
+            include_bytes!("code.rs"),
+            include_bytes!("link.rs"),
+        ];
         let tag = format!(
-            "{} {} LLVM {major}.{minor}.{patch} {:x} {}",
+            "{} {} {} {}",
             chip.id,
             chip.features(),
-            yo_llvm::VERSION,
+            version(&own),
             pipeline(level).0
         );
 
@@ -73,34 +77,44 @@ impl Compiler {
     }
 
     /// Runs LLVM.
-    pub fn generate(&self, f: &Func, kind: FileType) -> Result<Buffer> {
+    ///
+    /// Its allocator of registers splits groups of them, such as the arguments of the
+    /// kernel, and when it then moves a part to memory, it writes over the rest:
+    /// <https://github.com/llvm/llvm-project/issues/225054>. So code that moves registers to
+    /// memory is not used, but made again: first with fewer registers in use at once, and
+    /// then with the simple allocator, which splits nothing.
+    fn generate(&self, f: &Func, kind: FileType) -> Result<Buffer> {
         let (passes, level) = pipeline(self.level);
+
+        for fast in [true, false] {
+            let code = self.emit(f, kind, passes, level, fast);
+
+            if code.as_ref().is_ok_and(|code| !spills(code)) {
+                return code;
+            }
+        }
+
+        self.emit(f, kind, passes, CodeGenLevel::None, false)
+    }
+
+    fn emit(
+        &self,
+        f: &Func,
+        kind: FileType,
+        passes: &str,
+        level: CodeGenLevel,
+        fast: bool,
+    ) -> Result<Buffer> {
         let opts = MachineOpts {
             cpu: self.chip.cpu(),
-            features: &(self.chip.features()),
+            features: &self.chip.features(),
             level,
             reloc: RelocModel::Pic,
             ..MachineOpts::default()
         };
         let machine = TargetMachine::new(TRIPLE, &opts).map_err(failed)?;
 
-        let ctx = Context::new();
-        let mut module = gpu(&ctx, f, &machine)?;
-        if cfg!(debug_assertions) {
-            module.verify().map_err(failed)?;
-        }
-
-        Pipeline::from(passes)
-            .run(&mut module, Some(&machine), &PassOpts::new())
-            .and_then(|()| machine.emit(&mut module, kind))
-            .map_err(failed)
-    }
-
-    /// Returns a kernel as a shared object.
-    pub fn image(&self, f: &Func) -> Result<Vec<u8>> {
-        let object = self.generate(f, FileType::Object)?;
-
-        Linker::open()?.link(&object, &self.chip.id)
+        emit(|ctx| gpu(ctx, f, &machine, fast), &machine, passes, kind)
     }
 
     /// Compiles a kernel and loads it, or takes it from the disk.
@@ -114,7 +128,8 @@ impl Compiler {
             return Ok(kernel);
         }
 
-        let image = self.image(f)?;
+        let object = self.generate(f, FileType::Object)?;
+        let image = Linker::open()?.link(&object, &self.chip.id)?;
         if let Some((cache, key)) = &stored {
             cache.store(key, &image);
         }
@@ -129,10 +144,8 @@ impl Compiler {
         let is_ptr = |k: &u32| matches!(f.params[*k as usize].kind, ParamKind::Ptr { .. });
 
         Ok(Kernel {
-            group: group(f),
             pointers: (0..f.params.len() as u32).filter(is_ptr).collect(),
             func: f.clone(),
-            used: AtomicU64::new(0),
             loaded,
             card: card.clone(),
             compiler: self.clone(),
@@ -143,13 +156,9 @@ impl Compiler {
 /// A kernel on a card.
 pub(crate) struct Kernel {
     pub func: Func,
-    pub group: Group,
 
     /// The numbers of the parameters that are pointers.
     pub pointers: Vec<u32>,
-
-    /// The number of the last launch.
-    pub used: AtomicU64,
 
     pub loaded: Loaded,
     pub card: Arc<Card>,
@@ -171,8 +180,6 @@ impl Code for Kernel {
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        let used = *self.used.get_mut();
-
-        self.card.bury(mem::take(&mut self.loaded), used);
+        self.card.bury(mem::take(&mut self.loaded));
     }
 }

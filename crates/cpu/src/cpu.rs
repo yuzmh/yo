@@ -11,14 +11,14 @@ use std::{
     time::Instant,
 };
 
-use llvr::{Target, rt};
+use llvr::Target;
 use rustc_hash::FxHashMap;
 use yo_device::{Caps, Code, Device, Error, Kind, Level, Mem, Result};
-use yo_llvm::Cache;
+use yo_llvm::{Cache, failed, version};
 use yo_yl::{Func, ParamKind};
 
 use crate::{
-    jit::{Compiler, Kernel, failed},
+    jit::{Compiler, Kernel},
     pool::{Pool, lock},
 };
 
@@ -90,6 +90,7 @@ impl Cpu {
 
 /// Describes the processor.
 fn caps() -> Caps {
+    let own: [&[u8]; 2] = [include_bytes!("jit.rs"), include_bytes!("half.rs")];
     let cpu = Target::host_cpu();
     let features = Target::host_features();
     let has = |name: &str| {
@@ -97,7 +98,6 @@ fn caps() -> Caps {
             .split(',')
             .any(|f| f.strip_prefix('+') == Some(name))
     };
-    let (major, minor, patch) = rt::version();
 
     Caps {
         name: format!("CPU {cpu}"),
@@ -114,10 +114,7 @@ fn caps() -> Caps {
         i64: true,
         atomic_f32: true,
         native_math: false,
-        tag: format!(
-            "{cpu} {features} LLVM {major}.{minor}.{patch} {:x}",
-            yo_llvm::VERSION
-        ),
+        tag: format!("{cpu} {features} {}", version(&own)),
     }
 }
 

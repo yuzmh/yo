@@ -27,6 +27,8 @@ device is opened, so the same program or wheel runs on computers without ROCm.
   `amd_comgr`, which comes with HIP, links it, and HIP loads the result. The disk cache keeps the
   linked file. `amd_comgr` brings an LLVM of its own, whose symbols have another version than those
   of the LLVM that Yo uses.
+- **Registers.** LLVM 23 may write over registers when it moves some of them to memory. Code for a
+  GPU that does so is made again, in the end by a simpler allocator, which is slower but correct.
 - **Order.** All copies and launches go into one stream of HIP, which runs them in order. A launch
   returns before the kernel ends. An array that is freed can be given out again at once, since
   what uses it next comes later in the stream.

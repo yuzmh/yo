@@ -14,12 +14,13 @@ use llvr::{
 };
 use yo_ana::Facts;
 use yo_device::{Error, Result};
-use yo_yl::{Blk, Func, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
+use yo_yl::{Access, Blk, Func, Inst, Op, ParamKind, Scalar, Space, Ty, Val};
 
 use crate::{
     body::Body,
-    mem::Place,
-    unit::{ENTRY, accesses, failed, pointer, supported, with_groups},
+    emit::failed,
+    mem::{Place, cell},
+    unit::{ENTRY, accesses, pointer, supported, with_groups},
 };
 
 /// The number that LLVM gives to the calling convention of kernels.
@@ -44,24 +45,48 @@ const STACK: u64 = 64 << 10;
 const SHIFT: u32 = 0x110;
 const ROTATE: u32 = 0x120;
 
-/// How grid points become threads.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Group {
-    /// Each grid point is a group of this many threads.
-    Fixed(u32),
+/// Chooses the blocks of a launch of a kernel with `threads` threads in each group: how
+/// many there are, and the extents of each. `None` if the grid is too large.
+///
+/// A grid point of several threads is a block. Those of one thread share blocks, which are
+/// as large as they may be, but as equal as possible, so that few threads are past the
+/// grid. Rows that need several blocks fill whole subgroups of `wave` threads.
+pub fn divide(threads: u32, grid: [u32; 3], wave: u32) -> Option<([u32; 3], [u32; 3])> {
+    // Kernels count grid points in numbers with a sign.
+    if grid.iter().any(|&n| i32::try_from(n).is_err()) {
+        return None;
+    }
 
-    /// Each grid point is one thread. A group has at most this many, in three dimensions
-    /// that a launch chooses.
-    Free(u32),
+    if threads > 1 {
+        grid[0].checked_mul(threads)?;
+        return Some((grid, [threads, 1, 1]));
+    }
+
+    let mut room = POINTS;
+
+    let block = grid.map(|n| {
+        let count = n.div_ceil(room).max(1);
+        let mut size = n.div_ceil(count).max(1);
+
+        if count > 1 && room == POINTS {
+            size = size.next_multiple_of(wave).min(room);
+        }
+
+        room /= size;
+
+        size
+    });
+
+    Some(([0, 1, 2].map(|k| grid[k].div_ceil(block[k])), block))
 }
 
-/// Returns how the grid points of a kernel become threads.
-pub fn group(f: &Func) -> Group {
-    if f.threads == 1 {
-        Group::Free(POINTS)
-    } else {
-        Group::Fixed(f.threads)
-    }
+/// Returns what [`ENTRY`] of [`gpu`] takes after the words of the parameters: the grid, and
+/// the extents of a block.
+pub fn tail(grid: [u32; 3], block: [u32; 3]) -> [u64; 3] {
+    let half = |k: usize| if k < 3 { grid[k] } else { block[k - 3] };
+
+    // The lower half of a word comes first in memory.
+    [0, 2, 4].map(|k| u64::from(half(k)) | u64::from(half(k + 1)) << 32)
 }
 
 /// Returns the number of a space in LLVM.
@@ -76,10 +101,17 @@ pub(crate) fn number(space: Space) -> u32 {
 /// Translates a kernel without tiles for a graphics processor of AMD, which `machine`
 /// describes.
 ///
-/// The arguments of [`ENTRY`] are a word of 64 bits for each parameter of the kernel, the
-/// three extents of the grid, and those of a group, of 32 bits each. Groups are what
-/// [`group`] tells. The kernel leaves out points past the grid.
-pub fn gpu<'c>(ctx: &'c Context, f: &Func, machine: &TargetMachine) -> Result<Module<'c>> {
+/// The arguments of [`ENTRY`] are a word of 64 bits for each parameter of the kernel, and
+/// then those of [`tail`]. Blocks are what [`divide`] tells. The kernel leaves out points
+/// past the grid.
+///
+/// `fast` lets LLVM use more registers to wait less.
+pub fn gpu<'c>(
+    ctx: &'c Context,
+    f: &Func,
+    machine: &TargetMachine,
+    fast: bool,
+) -> Result<Module<'c>> {
     supported(f)?;
 
     if f.subgroup > 1 && (!f.subgroup.is_multiple_of(ROW) || !f.threads.is_multiple_of(f.subgroup))
@@ -87,6 +119,14 @@ pub fn gpu<'c>(ctx: &'c Context, f: &Func, machine: &TargetMachine) -> Result<Mo
         return Err(Error::new(format!(
             "groups of {} threads have no whole subgroups of {}",
             f.threads, f.subgroup
+        )));
+    }
+
+    let feature = format!("+wavefrontsize{}", f.subgroup);
+    if f.subgroup > 1 && !machine.features().split(',').any(|name| name == feature) {
+        return Err(Error::new(format!(
+            "this GPU does not run subgroups of {}",
+            f.subgroup
         )));
     }
 
@@ -112,24 +152,38 @@ pub fn gpu<'c>(ctx: &'c Context, f: &Func, machine: &TargetMachine) -> Result<Mo
     kernel.set_call_conv(KERNEL);
     kernel.set_flag("nounwind").map_err(failed)?;
 
-    let sizes = match group(f) {
-        Group::Fixed(n) => format!("{n},{n}"),
-        Group::Free(n) => format!("1,{n}"),
+    let sizes = if f.threads > 1 {
+        format!("{0},{0}", f.threads)
+    } else {
+        format!("1,{POINTS}")
     };
     kernel.set_attr("amdgpu-flat-work-group-size", &sizes);
     kernel.set_attr("uniform-work-group-size", "true");
     // Minima and maxima need no extra instruction for signaling NaNs.
     kernel.set_attr("amdgpu-ieee", "false");
-    // Else LLVM saves registers, and waits for each load before the next one: sums over two
-    // arrays took 3.4 times as long.
-    kernel.set_attr("amdgpu-sched-strategy", "max-ilp");
+    if fast {
+        // Else LLVM saves registers, and waits for each load before the next one: sums over
+        // two arrays took 3.4 times as long.
+        kernel.set_attr("amdgpu-sched-strategy", "max-ilp");
+    }
 
     let used = accesses(f);
+    let mut waits = false;
+    f.walk(Blk::ENTRY, &mut |v| waits |= f.inst(v).op == Op::Barrier);
 
     for (k, param) in f.params.iter().enumerate() {
         let mut attrs = vec![Attr::flag(ctx, "noundef")];
 
-        if let ParamKind::Ptr { noalias, align, .. } = param.kind {
+        if let ParamKind::Ptr {
+            noalias,
+            align,
+            access,
+        } = param.kind
+        {
+            // LLVM takes memory without aliases for that of one thread, and moves accesses
+            // to it across barriers.
+            let noalias = noalias && (!waits || access == Access::Read);
+
             attrs.extend(pointer(ctx, noalias, align, used[k]));
         }
 
@@ -175,7 +229,7 @@ impl<'m> Body<'m, '_> {
 
         let exit = self.kernel.append_block("");
 
-        if let Group::Free(_) = crate::group(self.f) {
+        if self.f.threads == 1 {
             self.find_point(&names)?;
 
             let body = self.kernel.append_block("");
@@ -208,9 +262,9 @@ impl<'m> Body<'m, '_> {
             let first = self.b.mul(self.point[k], self.extra(3 + k as u32), "");
             let point = self.b.add(first, own, "");
 
+            // Threads past a large grid may have numbers above those with a sign.
             for v in [first, point] {
                 if let Some(new) = v.as_inst() {
-                    new.set_nsw(true);
                     new.set_nuw(true);
                 }
             }
@@ -238,11 +292,7 @@ impl<'m> Body<'m, '_> {
                 return;
             }
 
-            let bits = Scalar::from_code(inst.sub)
-                .bits()
-                .next_power_of_two()
-                .max(8);
-            stack += u64::from(inst.imm()) * u64::from(bits / 8);
+            stack += u64::from(inst.imm()) * u64::from(cell(Scalar::from_code(inst.sub)));
             out.push((v, Place::Stack));
         });
 
@@ -281,8 +331,9 @@ impl<'m> Body<'m, '_> {
         }
     }
 
-    /// States that an atomic operation is on memory of this device, for which there are
-    /// instructions. Some of them take numbers below the normal range for zeros.
+    /// States that an atomic operation is on memory of this device, which has no fine grain.
+    /// LLVM then takes an instruction where the chip has one that is exact, and a loop
+    /// elsewhere.
     pub(crate) fn simple(&self, rmw: Instruction<'m>) {
         let empty = Metadata::node(self.ctx, &[]);
 

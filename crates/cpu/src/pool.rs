@@ -4,15 +4,13 @@
 //! so nothing waits for a worker that has not woken up: a launch closes once no chunk is
 //! left, and only the workers that entered it before have to leave.
 //!
-//! A chunk that panics ends the work of its thread on this launch, but no thread. The
-//! launch passes the panic on once it has closed.
+//! Chunks run kernels, which cannot panic. If one does all the same, the process ends, since
+//! others may still use what the caller would take away.
 
 use std::{
-    any::Any,
     cell::UnsafeCell,
     collections::BTreeSet,
-    fs, hint, mem,
-    panic::{self, AssertUnwindSafe},
+    fs, hint, mem, process,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -47,9 +45,6 @@ struct Shared {
     /// bit is set leave at once.
     inside: AtomicU32,
 
-    /// What the first chunk that panicked in this launch has thrown.
-    panic: Mutex<Option<Box<dyn Any + Send>>>,
-
     /// Changes with every launch.
     epoch: AtomicU32,
 
@@ -65,6 +60,15 @@ struct Shared {
 // and no worker that entered an open one is left, and only those read it. What it refers
 // to is `Sync`.
 unsafe impl Sync for Shared {}
+
+/// Ends the process if a panic drops it.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        process::abort();
+    }
+}
 
 /// A set of threads.
 pub(crate) struct Pool {
@@ -84,7 +88,6 @@ impl Pool {
             }),
             next: AtomicUsize::new(0),
             inside: AtomicU32::new(CLOSED),
-            panic: Mutex::default(),
             epoch: AtomicU32::new(0),
             asleep: AtomicU32::new(0),
             lock: Mutex::default(),
@@ -114,8 +117,7 @@ impl Pool {
     }
 
     /// Runs `run` for each number below `chunks`, on any thread and in any order. Returns
-    /// how many of them ran on this thread, and how long that took. If one panics, so does
-    /// this function, after all threads have left.
+    /// how many of them ran on this thread, and how long that took.
     ///
     /// `run` must not launch anything on this pool, as that would wait for itself.
     pub fn run(&self, chunks: usize, run: Run<'_>) -> (usize, Duration) {
@@ -123,7 +125,7 @@ impl Pool {
         let shared = &*self.shared;
 
         // SAFETY: only the lifetime changes. Nothing uses the reference after `close`, and
-        // nothing before it unwinds, since `take` catches the panics of chunks.
+        // nothing before it unwinds, since `take` ends the process instead.
         let run = unsafe { mem::transmute::<Run<'_>, Run<'static>>(run) };
         // SAFETY: the last launch has closed, so no worker reads the job, and the lock
         // keeps other launches away.
@@ -136,10 +138,6 @@ impl Pool {
         let time = start.elapsed();
 
         shared.close();
-
-        if let Some(thrown) = lock(&shared.panic).take() {
-            panic::resume_unwind(thrown);
-        }
 
         (count, time)
     }
@@ -188,26 +186,22 @@ impl Shared {
         }
     }
 
-    /// Runs chunks until none is left or one panics, and returns how many. It never
-    /// unwinds, but keeps the panic.
+    /// Runs chunks until none is left, and returns how many. It never unwinds.
     fn take(&self, run: Run<'_>, chunks: usize) -> usize {
+        let bomb = Bomb;
         let mut count = 0;
 
-        let end = panic::catch_unwind(AssertUnwindSafe(|| {
-            loop {
-                let k = self.next.fetch_add(1, Ordering::Relaxed);
-                if k >= chunks {
-                    return;
-                }
-
-                run(k);
-                count += 1;
+        loop {
+            let k = self.next.fetch_add(1, Ordering::Relaxed);
+            if k >= chunks {
+                break;
             }
-        }));
 
-        if let Err(thrown) = end {
-            lock(&self.panic).get_or_insert(thrown);
+            run(k);
+            count += 1;
         }
+
+        mem::forget(bomb);
 
         count
     }
