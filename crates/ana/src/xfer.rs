@@ -92,6 +92,7 @@ fn float(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
         Op::SToF | Op::UToF => {
             let signed = op == Op::SToF;
             let positive = if signed { a.smax > 0 } else { a.max > 0 };
+
             // Only half precision is too small for integers.
             let large = to == Scalar::F16 && a.elem.bits() > 15;
 
@@ -237,16 +238,7 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
                 _ => None,
             };
 
-            // The extremes of a product lie at the ends of the ranges.
-            let end = |x: i64, y: i64| i128::from(x) * i128::from(y);
-            let ends = [
-                end(a.smin, b.smin),
-                end(a.smin, b.smax),
-                end(a.smax, b.smin),
-                end(a.smax, b.smax),
-            ];
-            let min = ends.into_iter().min().expect("four values");
-            let max = ends.into_iter().max().expect("four values");
+            let (min, max) = products(a, b);
 
             let signed = if flags.has(Flags::NSW) {
                 let min = min.max(i128::from(any.smin)) as i64;
@@ -265,20 +257,41 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
 
         Op::UDiv if b.min > 0 => Fact::range(to, a.min / b.max, a.max / b.min),
         Op::UDiv => Fact::range(to, 0, a.max),
-        Op::SDiv if a.is_nonneg() && b.smin > 0 => Fact::range(to, a.min / b.max, a.max / b.min),
+
+        // The least divisor takes a number the farthest from zero.
+        Op::SDiv if b.smin > 0 => {
+            let min = a.smin / if a.smin < 0 { b.smin } else { b.smax };
+            let max = a.smax / if a.smax < 0 { b.smax } else { b.smin };
+
+            Fact::srange(to, min, max)
+        }
+
+        // A lesser number is its own rest.
+        Op::URem if a.max < b.min => *a,
 
         Op::URem if b.max > 0 => match b.known() {
             Some(n) if n.is_power_of_two() => Fact::bits(to, a.zero | !(n - 1), a.one & (n - 1)),
             _ => Fact::range(to, 0, a.max.min(b.max - 1)),
         },
 
-        Op::SRem if a.is_nonneg() && b.smin > 0 => Fact::range(to, 0, a.max.min(b.max - 1)),
-        Op::SRem if b.smin > 0 => Fact::srange(to, -(b.smax - 1), b.smax - 1),
+        // The rest has the sign of the dividend, and is no farther from zero.
+        Op::SRem if b.smin > 0 => {
+            let min = a.smin.min(0).max(1 - b.smax);
+            let max = a.smax.max(0).min(b.smax - 1);
+
+            Fact::srange(to, min, max)
+        }
 
         Op::MulHiU => {
             let high = |x: u64, y: u64| (u128::from(x) * u128::from(y) >> bits) as u64;
 
             Fact::range(to, high(a.min, b.min), high(a.max, b.max))
+        }
+
+        Op::MulHiS => {
+            let (min, max) = products(a, b);
+
+            Fact::srange(to, (min >> bits) as i64, (max >> bits) as i64)
         }
 
         Op::And => {
@@ -321,7 +334,7 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
                 let zeros = low((a.trailing() + least).min(bits));
 
                 // Without a change of the sign, numbers that are not negative stay so.
-                let signed = flags.has(Flags::NSW) && a.is_nonneg();
+                let signed = flags.has(Flags::NSW) && a.smin >= 0;
 
                 ranged(to, (zeros, 0), None, signed.then_some((0, any.smax)))
             }
@@ -343,10 +356,23 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
             None => Fact::srange(to, a.smin.min(0), a.smax.max(0)),
         },
 
-        Op::UMin => Fact::range(to, a.min.min(b.min), a.max.min(b.max)),
-        Op::UMax => Fact::range(to, a.min.max(b.min), a.max.max(b.max)),
-        Op::SMin => Fact::srange(to, a.smin.min(b.smin), a.smax.min(b.smax)),
-        Op::SMax => Fact::srange(to, a.smin.max(b.smin), a.smax.max(b.smax)),
+        // The result is one of the operands, so it has what they have in common.
+        Op::UMin => Fact {
+            max: a.max.min(b.max),
+            ..a.join(b)
+        },
+        Op::UMax => Fact {
+            min: a.min.max(b.min),
+            ..a.join(b)
+        },
+        Op::SMin => Fact {
+            smax: a.smax.min(b.smax),
+            ..a.join(b)
+        },
+        Op::SMax => Fact {
+            smin: a.smin.max(b.smin),
+            ..a.join(b)
+        },
 
         Op::UAddSat => {
             let min = a.min.saturating_add(b.min).min(mask);
@@ -360,6 +386,27 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
             let max = a.max.saturating_sub(b.min);
 
             Fact::range(to, min, max)
+        }
+
+        // The constructor cuts what lies beyond the limits.
+        Op::SAddSat => {
+            let min = a.smin.saturating_add(b.smin).min(any.smax);
+            let max = a.smax.saturating_add(b.smax).max(any.smin);
+
+            Fact::srange(to, min, max)
+        }
+
+        Op::SSubSat => {
+            let min = a.smin.saturating_sub(b.smax).min(any.smax);
+            let max = a.smax.saturating_sub(b.smin).max(any.smin);
+
+            Fact::srange(to, min, max)
+        }
+
+        Op::BitRev => {
+            let turned = |v: u64| v.reverse_bits() >> (64 - bits);
+
+            Fact::bits(to, turned(a.zero), turned(a.one))
         }
 
         Op::Popcnt => {
@@ -433,8 +480,26 @@ fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
 }
 
 /// Returns a mask of the lower `n` bits.
-fn low(n: u32) -> u64 {
+pub(crate) fn low(n: u32) -> u64 {
     if n >= 64 { u64::MAX } else { (1 << n) - 1 }
+}
+
+/// Returns the least and the greatest product of numbers with sign, which lie at the ends
+/// of the ranges.
+fn products(a: &Fact, b: &Fact) -> (i128, i128) {
+    let of = |x: i64, y: i64| i128::from(x) * i128::from(y);
+
+    let ends = [
+        of(a.smin, b.smin),
+        of(a.smin, b.smax),
+        of(a.smax, b.smin),
+        of(a.smax, b.smax),
+    ];
+
+    (
+        ends.into_iter().fold(i128::MAX, i128::min),
+        ends.into_iter().fold(i128::MIN, i128::max),
+    )
 }
 
 /// Combines bits that are zero and one with ranges without and with sign, but does

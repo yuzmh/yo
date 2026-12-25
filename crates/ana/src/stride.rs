@@ -66,8 +66,7 @@ fn visit(f: &Func, v: Val, fuel: &mut u32) -> Option<Strides> {
             };
 
             let factor = if inst.op == Op::Mul {
-                let shift = 64 - ty.elem().bits();
-                (by as i64) << shift >> shift
+                ty.elem().signed(by)
             } else {
                 1i64.checked_shl(by as u32)?
             };
@@ -94,8 +93,7 @@ fn visit(f: &Func, v: Val, fuel: &mut u32) -> Option<Strides> {
             let mut out = FLAT;
 
             for (k, slot) in out[..rank].iter_mut().enumerate() {
-                let from = inst.imm() >> (4 * k) & 15;
-                *slot = inner[from as usize];
+                *slot = inner[inst.source(k)];
             }
 
             out

@@ -6,7 +6,7 @@
 //! - [`uses`] counts users, [`live`] finds what a kernel needs.
 //! - [`strides`] describes tiles of indices that are affine in the position.
 //! - [`alias`] relates pointers.
-//! - [`trips`] counts the iterations of a loop.
+//! - [`counter`] bounds the counter of a loop, and [`trips`] counts its iterations.
 //!
 //! Facts are proven, never guessed: rewriting relies on them for correctness.
 //! Every analysis keeps one entry for each value in an array, since values are
@@ -22,7 +22,7 @@ mod xfer;
 
 pub use alias::{Alias, alias};
 pub use fact::Fact;
-pub use facts::{Facts, refine, trips};
+pub use facts::{Facts, counter, refine, trips};
 pub use live::{live, uses};
 pub use real::Real;
 pub use stride::{Strides, strides};

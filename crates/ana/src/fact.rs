@@ -65,7 +65,7 @@ impl Fact {
         // Every part is known, so there is nothing to tighten.
         (out.zero, out.one) = (!bits & elem.mask(), bits);
         (out.min, out.max) = (bits, bits);
-        out.smin = out.extend(bits);
+        out.smin = elem.signed(bits);
         out.smax = out.smin;
 
         out
@@ -122,7 +122,7 @@ impl Fact {
         bits & self.zero == 0
             && !bits & self.one == 0
             && (self.min..=self.max).contains(&bits)
-            && (self.smin..=self.smax).contains(&self.extend(bits))
+            && (self.smin..=self.smax).contains(&self.elem.signed(bits))
     }
 
     /// Returns what holds in either case.
@@ -157,21 +157,9 @@ impl Fact {
         if out.is_empty() { *self } else { out.tighten() }
     }
 
-    /// Returns whether an integer is certainly not negative.
-    pub(crate) fn is_nonneg(&self) -> bool {
-        self.smin >= 0
-    }
-
     /// Returns how many of the lowest bits are certainly zero.
     pub fn trailing(&self) -> u32 {
         self.zero.trailing_ones().min(self.elem.bits())
-    }
-
-    /// Returns the value with sign that has the given bits.
-    fn extend(&self, bits: u64) -> i64 {
-        let shift = 64 - self.elem.bits();
-
-        (bits as i64) << shift >> shift
     }
 
     /// Derives each part from the others.
@@ -190,8 +178,8 @@ impl Fact {
 
             // If the sign is known, both orders agree.
             if self.min & sign == self.max & sign {
-                self.smin = self.smin.max(self.extend(self.min));
-                self.smax = self.smax.min(self.extend(self.max));
+                self.smin = self.smin.max(self.elem.signed(self.min));
+                self.smax = self.smax.min(self.elem.signed(self.max));
             }
 
             if (self.smin < 0) == (self.smax < 0) {

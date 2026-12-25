@@ -1,6 +1,6 @@
 //! Classes of floating-point numbers.
 
-use yo_yl::{Op, Scalar, eval};
+use yo_yl::{Op, Scalar};
 
 /// A set of classes that a floating-point number may be in.
 ///
@@ -48,12 +48,7 @@ impl Real {
 
     /// Returns the classes of a constant.
     pub(crate) fn of(elem: Scalar, bits: u64) -> Self {
-        let wide = if elem == Scalar::F64 {
-            bits
-        } else {
-            eval(Op::FCast, elem, Scalar::F64, &[bits]).expect("conversions are total")
-        };
-        let v = f64::from_bits(wide);
+        let v = elem.real(bits);
 
         if v.is_nan() {
             return Self::NAN;

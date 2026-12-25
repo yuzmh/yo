@@ -1,6 +1,6 @@
 //! Facts against every execution of small integers.
 
-use yo_ana::{Fact, Facts, live, strides, trips, uses};
+use yo_ana::{Fact, Facts, counter, live, refine, strides, trips, uses};
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Inst, Machine, Op, Param, Scalar, Ty, Val, eval,
 };
@@ -74,10 +74,128 @@ fn transfer_is_sound_for_every_small_integer() {
 }
 
 #[test]
+fn common_operations_keep_what_is_known() {
+    let t = Scalar::I32;
+    let of = |op, a, b| Fact::transfer(op, Flags::NONE, t, &[a, b]);
+
+    let some = Fact::srange(t, -100, 50);
+    let few = Fact::srange(t, 3, 7);
+    let even = Fact::bits(t, 7, 0);
+
+    let div = of(Op::SDiv, some, few);
+    assert_eq!((div.smin, div.smax), (-33, 16));
+
+    let rem = of(Op::SRem, some, few);
+    assert_eq!((rem.smin, rem.smax), (-6, 6));
+
+    let high = of(Op::MulHiS, some, few);
+    assert_eq!((high.smin, high.smax), (-1, 0));
+
+    let sum = of(Op::SAddSat, some, few);
+    assert_eq!((sum.smin, sum.smax), (-97, 57));
+
+    // The lesser of two multiples of 8 is one too.
+    for op in [Op::UMin, Op::UMax, Op::SMin, Op::SMax] {
+        assert_eq!(of(op, even, Fact::exact(t, 64)).trailing(), 3, "{op:?}");
+    }
+
+    let small = Fact::bits(t, !0b1100, 0b1000);
+    assert_eq!(of(Op::URem, small, Fact::exact(t, 100)), small);
+
+    let turned = Fact::transfer(Op::BitRev, Flags::NONE, t, &[small]);
+    assert_eq!((turned.trailing(), turned.one), (28, 1 << 28));
+}
+
+/// Every pair of numbers that agrees with the facts and the outcome of the comparison has
+/// to agree with what the condition adds.
+#[test]
+fn conditions_refine_soundly() {
+    let t = Scalar::int(4);
+    let facts = samples(t);
+
+    for &op in Op::ALL {
+        if !op.has(Class::INT | Class::CMP) {
+            continue;
+        }
+
+        let mut b = Builder::new("f");
+        let args = ["x", "y"].map(|name| b.param(Param::scalar(name, t)));
+        let cond = b.binary(op, args[0], args[1]);
+        let yes = b.int(Ty::BOOL, 1);
+        let not = b.binary(Op::Xor, cond, yes);
+        let f = b.finish();
+
+        for fa in &facts {
+            for fb in &facts {
+                let get = |v: Val| match args.iter().position(|a| *a == v) {
+                    Some(0) => *fa,
+                    Some(_) => *fb,
+                    None => Fact::any(Scalar::BOOL),
+                };
+                let told = [false, true].map(|truth| refine(&f, cond, truth, get));
+                assert_eq!(told[1], refine(&f, not, false, get));
+
+                for x in (0..16).filter(|&v| fa.admits(v)) {
+                    for y in (0..16).filter(|&v| fb.admits(v)) {
+                        let truth = eval(op, t, Scalar::BOOL, &[x, y]).unwrap();
+
+                        for (v, fact) in &told[truth as usize] {
+                            let bits = if *v == args[0] { x } else { y };
+                            assert!(fact.admits(bits), "{op:?} {x} {y} = {truth}: {fact:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_that_is_not_zero_is_positive() {
+    let t = Scalar::I32;
+    let mut b = Builder::new("f");
+    let x = b.param(Param::ranged("x", t, 0, 9));
+    let zero = b.int(Ty::I32, 0);
+    let cond = b.binary(Op::Ne, x, zero);
+    let f = b.finish();
+
+    let facts = Facts::new(&f);
+    let told = refine(&f, cond, true, |v| *facts.get(v));
+
+    assert_eq!(told, [(x, Fact::range(t, 1, 9))]);
+}
+
+/// Runs every loop over small numbers, also those whose next counter would wrap.
+#[test]
+fn counters_are_sound() {
+    let t = Scalar::int(4);
+    let facts = samples(t);
+    let admitted = |f: &Fact| (0..16).filter(|&v| f.admits(v)).collect();
+    let values: Vec<Vec<u64>> = facts.iter().map(admitted).collect();
+
+    for (lo, starts) in facts.iter().zip(&values) {
+        for (hi, ends) in facts.iter().zip(&values) {
+            for step in 1..8 {
+                let i = counter(lo, hi, &Fact::exact(t, step));
+
+                for (&start, &end) in starts.iter().flat_map(|a| ends.iter().map(move |b| (a, b))) {
+                    for v in (t.signed(start)..t.signed(end)).step_by(step as usize) {
+                        assert!(
+                            i.admits(v as u64 & 15),
+                            "{v} by {step}\n{lo:?}\n{hi:?}\n{i:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn flags_narrow_ranges_soundly() {
     let t = Scalar::int(4);
     let facts = samples(t);
-    let signed = |v: u64| (v as i64) << 60 >> 60;
+    let signed = |v: u64| t.signed(v);
 
     for op in [Op::Add, Op::Sub, Op::Mul, Op::Shl] {
         let wide = |a: i64, b: i64| match op {
