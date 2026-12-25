@@ -28,9 +28,15 @@ The tests of Yo compare these functions with NumPy. The relative tolerance is 3e
 `f16`, 1e-6 for `f32` and 1e-14 for `f64`, for `exp`, `exp2`, `sin`, `cos`, `tanh`,
 `log` and `log2`.
 
-The sine is accurate to about two units in the last place up to 2^20. Beyond it, the
-result loses digits, and from about 2^24 on it means nothing. Use `sinpi` when the
-angle is a multiple of pi, since it is exact for angles of any size.
+For `f32` and `f64`, `exp`, `exp2`, `log`, `log2`, `sin`, `cos`, `tanh` and `pow` are
+accurate to two units in the last place, for angles of any size too. Great angles take
+longer: those above 2^18 for `f32`, and above 2^40 for `f64`.
+
+Where functions may be [approximated](#math-settings), sine and cosine keep these digits
+up to 2^20 for `f32` and 2^40 for `f64`. Beyond, the result loses digits, and from about
+2^24 and 2^51 on it means nothing. GPUs then use functions of their own for `f16` and
+`f32`, which have fewer digits. Use `sinpi` when the angle is a multiple of pi, since it is
+exact for angles of any size.
 
 ```python
 import yothon as yo

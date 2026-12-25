@@ -1,4 +1,5 @@
-//! The functions of `yo_yl::math`, compiled, against the C library.
+//! The functions of `yo_yl::math` and those that are operations, compiled, against the C
+//! library.
 //!
 //! Errors count units in the last place (ulp) of the result. Single precision is
 //! compared with double precision, so that its errors are exact. The results of the
@@ -22,6 +23,9 @@ type Yo = fn(&mut Builder, Val, Flags) -> Val;
 
 /// A function of two operands.
 type Yo2 = fn(&mut Builder, Val, Val, Flags) -> Val;
+
+/// The same function of the library.
+type Library = fn(f64) -> f64;
 
 /// The elements of a tile.
 const TILE: usize = 256;
@@ -202,7 +206,7 @@ fn check(
     }
 }
 
-fn check1(name: &str, f: Yo, exact: fn(f64) -> f64, most: [f64; 2], bounds: [f64; 2]) {
+fn check1(name: &str, f: Yo, exact: Library, most: [f64; 2], bounds: [f64; 2]) {
     let body = |b: &mut Builder, x, _| f(b, x, Flags::NONE);
 
     check(name, body, |x, _| exact(x), most, bounds);
@@ -212,6 +216,56 @@ fn check2(name: &str, f: Yo2, exact: fn(f64, f64) -> f64, most: [f64; 2], bounds
     let body = |b: &mut Builder, x, y| f(b, x, y, Flags::NONE);
 
     check(name, body, exact, most, bounds);
+}
+
+#[test]
+fn operations() {
+    let list: [(&str, Yo, Library, [f64; 2]); 7] = [
+        (
+            "exp",
+            |b, v, f| b.elem(Op::Exp, &[v], f),
+            f64::exp,
+            [100.0, 750.0],
+        ),
+        (
+            "exp2",
+            |b, v, f| b.elem(Op::Exp2, &[v], f),
+            f64::exp2,
+            [150.0, 1080.0],
+        ),
+        ("log", |b, v, f| b.elem(Op::Log, &[v], f), f64::ln, [3.0; 2]),
+        (
+            "log2",
+            |b, v, f| b.elem(Op::Log2, &[v], f),
+            f64::log2,
+            [3.0; 2],
+        ),
+        (
+            "sin",
+            |b, v, f| b.elem(Op::Sin, &[v], f),
+            f64::sin,
+            [10.0; 2],
+        ),
+        (
+            "cos",
+            |b, v, f| b.elem(Op::Cos, &[v], f),
+            f64::cos,
+            [10.0; 2],
+        ),
+        (
+            "tanh",
+            |b, v, f| b.elem(Op::Tanh, &[v], f),
+            f64::tanh,
+            [3.0; 2],
+        ),
+    ];
+
+    for (name, f, exact, most) in list {
+        check1(name, f, exact, most, [2.0, 3.0]);
+    }
+
+    let pow: Yo2 = |b, x, y, f| b.elem(Op::Pow, &[x, y], f);
+    check2("pow", pow, f64::powf, [10.0, 30.0], [2.0, 3.0]);
 }
 
 #[test]
