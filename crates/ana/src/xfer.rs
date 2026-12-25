@@ -184,6 +184,12 @@ fn dot(op: Op, to: Scalar, sum: &Fact) -> Fact {
 /// operands are small enough, or since a flag promises it.
 fn int(op: Op, flags: Flags, to: Scalar, a: &Fact, b: &Fact) -> Fact {
     let any = Fact::any(to);
+
+    // No execution gets here, and the limits below rely on their order.
+    if a.is_empty() || b.is_empty() {
+        return any;
+    }
+
     let mask = to.mask();
     let bits = to.bits();
 

@@ -357,6 +357,36 @@ fn partial_sums_and_products_may_overflow() {
 }
 
 #[test]
+fn numbers_that_cannot_exist_have_facts() {
+    let t = Scalar::I64;
+
+    // A range whose limits are in the wrong order, as after a product that has to wrap
+    // though it promised not to.
+    let none = [(u64::MAX, 0), (9, 5)].map(|(min, max)| Fact {
+        min,
+        max,
+        ..Fact::any(t)
+    });
+    let some = [0, 7, u64::MAX].map(|v| Fact::exact(t, v));
+
+    for op in [
+        Op::Add,
+        Op::Sub,
+        Op::Mul,
+        Op::Shl,
+        Op::LShr,
+        Op::UDiv,
+        Op::URem,
+    ] {
+        for a in none.iter().chain(&some) {
+            for b in none.iter().chain(&some) {
+                Fact::transfer(op, Flags::NONE, t, &[*a, *b]);
+            }
+        }
+    }
+}
+
+#[test]
 fn trips_cover_the_whole_range() {
     let mut b = Builder::new("f");
     let [min, max, one] = [i64::MIN, i64::MAX, 1].map(|v| b.int(Ty::I64, v));
