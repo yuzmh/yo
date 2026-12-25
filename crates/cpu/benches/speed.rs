@@ -29,7 +29,8 @@ fn main() {
         )
     };
     let words = |v: &[f32]| {
-        // SAFETY: both types have the same size, and every bit pattern is an integer.
+        // SAFETY: two numbers have the size of a word, buffers are aligned to 64 bytes, and
+        // every bit pattern is an integer.
         unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u64>(), v.len() / 2) }
     };
     let bytes = |v: &[f32]| {
