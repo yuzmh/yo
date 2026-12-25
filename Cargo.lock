@@ -376,6 +376,7 @@ dependencies = [
  "pyo3",
  "rustc-hash",
  "yo",
+ "yo-lang",
  "yo-yl",
 ]
 

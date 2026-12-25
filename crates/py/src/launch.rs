@@ -1,30 +1,23 @@
 //! Launches of kernels.
 //!
-//! [`Kernel::launch`] is the path that has to be fast. It reads the arguments once, builds
-//! a [`Key`] from them, and finds the variant by its hash.
+//! [`Kernel::launch`] is the path that has to be fast. It reads the arguments once, and
+//! [`yo::Spec`] finds the variant for them.
 
-use std::{
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use pyo3::{
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use rustc_hash::FxHasher;
-use yo::{Arg, overlaps};
+use yo::Arg;
+use yo_lang::{Kind, Param, Pick, Range};
 
 use crate::{
     array::Array,
     dev::{raise, run},
     dtype::{DType, Num},
-    elem::Elem,
-    generic::Pick,
-    kernel::{Asked, Kernel},
-    param::{ALIGN, Kind, Param, Range, list},
-    variant::Key,
+    kernel::Kernel,
 };
 
 /// What a launch gives, before it is checked.
@@ -67,28 +60,29 @@ impl Kernel {
         named: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Given<'py>> {
         let py = args.py();
-        let fail = |text: String| Err(PyTypeError::new_err(self.error(text)));
-        if args.len() > self.params.len() {
+        let params = &self.spec.params;
+        let fail = |text: String| Err(self.wrong(text));
+        if args.len() > params.len() {
             return fail(format!(
                 "takes {} arguments, not {}",
-                self.params.len(),
+                params.len(),
                 args.len()
             ));
         }
 
-        let mut slots: Vec<Option<Bound<'py, PyAny>>> = Vec::with_capacity(self.params.len());
-        slots.extend(args.iter().map(Some));
-        slots.resize(self.params.len(), None);
-        let mut types = self.generics.unknown();
+        let mut out: Vec<Option<Bound<'py, PyAny>>> = Vec::with_capacity(params.len());
+        out.extend(args.iter().map(Some));
+        out.resize(params.len(), None);
+        let mut types = self.spec.generics.unknown();
 
         for (name, value) in named.into_iter().flatten() {
             // Python makes equal keywords identical as a rule.
-            let known = (self.params.iter()).position(|p| name.is(&p.key));
+            let known = (self.slots.iter()).position(|slot| name.is(&slot.key));
             let known = match known {
                 Some(k) => Some(k),
                 None => {
                     let text: String = name.extract()?;
-                    self.params.iter().position(|p| p.name == text)
+                    params.iter().position(|p| p.name == text)
                 }
             };
 
@@ -96,21 +90,21 @@ impl Kernel {
                 self.name_type(&mut types, &name, &value)?;
                 continue;
             };
-            if slots[k].replace(value).is_some() {
+            if out[k].replace(value).is_some() {
                 return fail(format!("`{name}` is given twice"));
             }
         }
 
-        let mut out = Vec::with_capacity(slots.len());
-        for (slot, param) in slots.into_iter().zip(&self.params) {
-            let default = || param.default.as_ref().map(|v| v.bind(py).clone());
-            let Some(v) = slot.or_else(default) else {
+        let mut args = Vec::with_capacity(out.len());
+        for ((given, param), slot) in out.into_iter().zip(params).zip(&self.slots) {
+            let default = || slot.default.as_ref().map(|v| v.bind(py).clone());
+            let Some(v) = given.or_else(default) else {
                 return fail(format!("the argument `{}` is missing", param.name));
             };
-            out.push(v);
+            args.push(v);
         }
 
-        Ok(Given { args: out, types })
+        Ok(Given { args, types })
     }
 
     /// Reads a keyword that is no parameter, so it has to be a type parameter.
@@ -122,44 +116,12 @@ impl Kernel {
         v: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let text: String = name.extract()?;
-        let pick = match self.generics.find(&text) {
-            Some(k) => self.generics.read(k, v).map(|pick| types[k] = Some(pick)),
-            None => Err(format!("there is no parameter `{name}`")),
-        };
+        let k = (self.spec.generics.find(&text))
+            .ok_or_else(|| self.wrong(format_args!("there is no parameter `{name}`")))?;
 
-        pick.map_err(|text| PyTypeError::new_err(self.error(text)))
-    }
+        types[k] = Some(self.pick(k, v)?);
 
-    /// Returns what each type parameter stands for.
-    #[inline]
-    pub fn types(&self, known: &[Option<Pick>]) -> PyResult<Vec<Pick>> {
-        if self.generics.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        self.finish(known)
-    }
-
-    #[cold]
-    fn finish(&self, known: &[Option<Pick>]) -> PyResult<Vec<Pick>> {
-        let types = self.generics.finish(known);
-
-        types.map_err(|text| PyTypeError::new_err(self.error(text)))
-    }
-
-    /// Compares an argument with its annotation. Most have nothing to compare.
-    #[cold]
-    fn meet(
-        &self,
-        types: &mut [Option<Pick>],
-        param: &Param,
-        elem: &Elem<usize>,
-        dtype: Option<DType>,
-        lanes: Option<usize>,
-    ) -> PyResult<()> {
-        let done = elem.meet(&self.generics, types, &param.name, dtype, lanes);
-
-        done.map_err(|text| PyTypeError::new_err(self.error(text)))
+        Ok(())
     }
 
     /// Appends the bits of the number in each lane of a vector.
@@ -187,7 +149,7 @@ impl Kernel {
         range: Range,
         v: &Bound<'_, PyAny>,
     ) -> PyResult<u64> {
-        let wrong = |text: String| self.error(format_args!("`{}`: {text}", param.name));
+        let wrong = |text: String| self.spec.error(format_args!("`{}`: {text}", param.name));
 
         let Some(num) = Num::read(v)? else {
             return Err(PyTypeError::new_err(wrong(format!(
@@ -195,7 +157,7 @@ impl Kernel {
                 v.get_type()
             ))));
         };
-        if let Some(text) = range.refuse(dtype, num) {
+        if let Some(text) = range.refuse(dtype.core(), num.into()) {
             return Err(PyValueError::new_err(wrong(text)));
         }
 
@@ -213,7 +175,7 @@ impl Kernel {
         })?;
 
         match done {
-            Some(done) => done.map_err(|e| raise(yo::Error(self.error(e)))),
+            Some(done) => done.map_err(|e| raise(yo::Error(self.spec.error(e)))),
             None => self.launch_dense(py, grid, given),
         }
     }
@@ -227,100 +189,69 @@ impl Kernel {
         given: &Given<'_>,
         f: impl FnOnce(&Arc<yo::Kernel>, &[Arg<'_>]) -> R,
     ) -> PyResult<Option<R>> {
-        // Each array is held until the launch is over, even if another thread frees it.
-        let mut arrays: Vec<yo::Array> = Vec::with_capacity(given.args.len());
-        let mut dtypes = Vec::with_capacity(given.args.len());
-        let mut types = given.types.clone();
+        let mut reader = self.spec.read(given.types.clone());
         let mut constants = Vec::new();
-        let mut device: Option<yo::Device> = None;
-        let mut aligned = true;
-        let mut hasher = FxHasher::default();
 
-        for (param, v) in self.params.iter().zip(&given.args) {
+        for (param, v) in self.spec.params.iter().zip(&given.args) {
+            let name = &param.name;
+
             match &param.kind {
                 Kind::Ptr { elem, .. } => {
-                    let array = self.array(param, &elem.dtypes, v)?;
-                    if elem.is_open() {
-                        // The last axis has the lanes. Without axes there are none.
-                        let lanes = elem.lanes.as_ref().map(|_| array.last().unwrap_or(1));
-                        self.meet(&mut types, param, elem, Some(array.dtype), lanes)?;
-                    }
+                    let array = v.cast::<Array>().map_err(|_| {
+                        let kind = v.get_type();
+                        self.wrong(format_args!("`{name}` takes a yothon.Array, not {kind}"))
+                    })?;
+                    let array = array.get();
+
+                    // The last axis has the lanes. Without axes there are none.
+                    let last = || array.last().unwrap_or(1);
+                    reader
+                        .dtype(name, elem, array.dtype.core(), last)
+                        .map_err(|e| self.fail(e))?;
 
                     let data = array.data(py).map_err(|e| self.about(py, param, &e))?;
                     let Some(data) = data else {
                         return Ok(None);
                     };
-
-                    if !device
-                        .get_or_insert_with(|| array.device.clone())
-                        .is(&array.device)
-                    {
-                        return Err(PyValueError::new_err(
-                            self.error(format_args!("`{}` is on another device", param.name)),
-                        ));
-                    }
-
-                    aligned &= data.addr().is_multiple_of(ALIGN);
-                    dtypes.push(array.dtype);
-                    arrays.push(data);
+                    reader
+                        .memory(name, data, &array.device)
+                        .map_err(|e| self.fail(e))?;
                 }
 
                 Kind::Const => {
-                    hasher.write_isize(v.hash()?);
+                    reader.constant(v.hash()? as u64);
                     constants.push(v.clone());
                 }
 
                 Kind::Scalar { elem, .. } if elem.lanes.is_some() => {
                     let lanes = v.len().map_err(|_| {
-                        PyTypeError::new_err(self.error(format_args!(
-                            "`{}` takes a number for each lane, not {v}",
-                            param.name
-                        )))
+                        self.wrong(format_args!(
+                            "`{name}` takes a number for each lane, not {v}"
+                        ))
                     })?;
 
-                    self.meet(&mut types, param, elem, None, Some(lanes))?;
+                    reader.lanes(name, elem, lanes).map_err(|e| self.fail(e))?;
                 }
 
                 Kind::Scalar { .. } => {}
             }
         }
 
-        let device = device.ok_or_else(|| {
-            PyTypeError::new_err(self.error("a launch needs an array, which tells the device"))
-        })?;
-        let key = Key {
-            dtypes,
-            types: self.types(&types)?,
-            overlap: overlaps(arrays.iter()),
-            aligned,
-        };
-        key.hash(&mut hasher);
-
-        let asked = Asked {
-            key: &key,
-            constants: &constants,
-            device: &device,
-        };
-        let variant = self.variant(py, hasher.finish(), &asked)?;
-
-        for (n, span) in grid.into_iter().zip(variant.spans) {
-            if u64::from(n) * u64::from(span) > i32::MAX as u64 {
-                return Err(PyValueError::new_err(self.error(format_args!(
-                    "{n} groups with {span} indices each have more than 2^31 - 1"
-                ))));
-            }
-        }
+        let (asked, arrays) = reader.finish().map_err(|e| self.fail(e))?;
+        let variant = self.variant(py, &asked, &constants)?;
+        variant.check(grid).map_err(|e| self.fail(e))?;
 
         let mut rest = arrays.iter();
-        let mut words = Vec::with_capacity(given.args.len() + variant.extents.len());
+        let mut words = Vec::with_capacity(given.args.len() + 1);
 
-        for (param, v) in self.params.iter().zip(&given.args) {
+        for (param, v) in self.spec.params.iter().zip(&given.args) {
             match &param.kind {
                 Kind::Ptr { .. } => {
                     words.push(Arg::Array(rest.next().expect("one for each pointer")));
                 }
+
                 Kind::Scalar { elem, range } => {
-                    let dtype = elem.dtype(&key.types);
+                    let dtype = elem.dtype(&asked.key.types).into();
 
                     if elem.lanes.is_none() {
                         words.push(Arg::Bits(self.number(param, dtype, *range, v)?));
@@ -332,9 +263,7 @@ impl Kernel {
                 Kind::Const => {}
             }
         }
-        for &k in &variant.extents {
-            words.push(Arg::Bits(arrays[k].len() as u64));
-        }
+        words.extend(variant.sizes(&arrays));
 
         Ok(Some(f(&variant.kernel, &words)))
     }
@@ -346,7 +275,7 @@ impl Kernel {
                 .ok()
                 .filter(|&n| n <= i32::MAX as u32)
                 .ok_or_else(|| {
-                    PyValueError::new_err(self.error(format_args!(
+                    PyValueError::new_err(self.spec.error(format_args!(
                         "the grid has up to three numbers from 0 to 2^31 - 1, not {grid}"
                     )))
                 })
@@ -390,7 +319,7 @@ impl Kernel {
         })?;
 
         ready.ok_or_else(|| {
-            PyValueError::new_err(self.error("an array has gaps: tune with a copy()"))
+            PyValueError::new_err(self.spec.error("an array has gaps: tune with a copy()"))
         })
     }
 
@@ -425,7 +354,7 @@ impl Kernel {
             };
 
             if given.args.iter().filter(same).count() > 1 {
-                return Err(PyValueError::new_err(self.error(
+                return Err(PyValueError::new_err(self.spec.error(
                     "an array with gaps shares its memory with another argument: take a copy()",
                 )));
             }
@@ -443,36 +372,13 @@ impl Kernel {
         })
     }
 
-    fn array<'a>(
-        &self,
-        param: &Param,
-        known: &[DType],
-        v: &'a Bound<'_, PyAny>,
-    ) -> PyResult<&'a Array> {
-        let wrong = |text: String| PyTypeError::new_err(self.error(text));
-
-        let array = v.cast::<Array>().map_err(|_| {
-            let kind = v.get_type();
-            wrong(format!("`{}` takes a yothon.Array, not {kind}", param.name))
-        })?;
-        let array = array.get();
-
-        if !known.is_empty() && !known.contains(&array.dtype) {
-            return Err(wrong(format!(
-                "`{}` takes {}, not {}",
-                param.name,
-                list(known),
-                array.dtype.name()
-            )));
-        }
-
-        Ok(array)
-    }
-
     /// Adds the kernel and parameter to an error.
     #[cold]
     fn about(&self, py: Python<'_>, param: &Param, e: &PyErr) -> PyErr {
-        PyValueError::new_err(self.error(format_args!("`{}`: {}", param.name, e.value(py))))
+        PyValueError::new_err(
+            self.spec
+                .error(format_args!("`{}`: {}", param.name, e.value(py))),
+        )
     }
 }
 
@@ -502,7 +408,7 @@ impl Launcher {
 
         format!(
             "<yo kernel {} on a grid of {x} x {y} x {z}>",
-            self.kernel.get().name
+            self.kernel.get().spec.name
         )
     }
 }

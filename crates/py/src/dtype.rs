@@ -1,141 +1,62 @@
-//! Element types with a sign, and numbers of Python.
-//!
-//! Yolang has integers without a sign. The sign lives in [`DType`], and chooses the
-//! operations.
+//! Element types and numbers as Python has them.
+
+use std::ops::Deref;
 
 use pyo3::{
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
     types::{PyBool, PyFloat, PyInt, PyType},
 };
+use yo_lang::literal;
 use yo_yl::Scalar;
 
-use crate::{array::Array, trace, val::Value};
+use crate::{array::Array, lang::apply, val::Value};
 
 /// The type of an element, such as `yl.f32`.
 ///
 /// Calling it converts a value: `yl.f32(x)`.
 #[pyclass(frozen, eq, hash, module = "yothon.lang", from_py_object)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct DType {
-    pub elem: Scalar,
-    pub signed: bool,
-}
+pub struct DType(yo::DType);
 
 impl From<yo::DType> for DType {
     fn from(t: yo::DType) -> Self {
-        Self {
-            elem: t.elem,
-            signed: t.signed,
-        }
+        Self(t)
+    }
+}
+
+impl Deref for DType {
+    type Target = yo::DType;
+
+    fn deref(&self) -> &yo::DType {
+        &self.0
     }
 }
 
 impl DType {
+    pub const U1: Self = Self(yo::DType::U1);
+    pub const I32: Self = Self(yo::DType::I32);
+    pub const F32: Self = Self(yo::DType::F32);
+
     /// Returns the type as the crate `yo` has it.
     pub fn core(self) -> yo::DType {
-        yo::DType {
-            elem: self.elem,
-            signed: self.signed,
-        }
-    }
-
-    pub const U1: Self = Self::unsigned(Scalar::BOOL);
-    pub const I32: Self = Self::signed(Scalar::I32);
-    pub const I64: Self = Self::signed(Scalar::I64);
-    pub const F32: Self = Self::signed(Scalar::F32);
-
-    /// Every type with its name.
-    pub const ALL: [(&'static str, Self); 15] = [
-        ("u1", Self::U1),
-        ("u2", Self::unsigned(Scalar::int(2))),
-        ("u4", Self::unsigned(Scalar::int(4))),
-        ("u8", Self::unsigned(Scalar::I8)),
-        ("u16", Self::unsigned(Scalar::I16)),
-        ("u32", Self::unsigned(Scalar::I32)),
-        ("u64", Self::unsigned(Scalar::I64)),
-        ("i8", Self::signed(Scalar::I8)),
-        ("i16", Self::signed(Scalar::I16)),
-        ("i32", Self::I32),
-        ("i64", Self::I64),
-        ("f16", Self::signed(Scalar::F16)),
-        ("bf16", Self::signed(Scalar::BF16)),
-        ("f32", Self::F32),
-        ("f64", Self::signed(Scalar::F64)),
-    ];
-
-    /// Returns groups of types with their names. Booleans are in none of them.
-    pub fn groups() -> [(&'static str, Vec<Self>); 5] {
-        let pick = |test: fn(Self) -> bool| {
-            let all = Self::ALL.into_iter().map(|(_, d)| d);
-            all.filter(|&d| d != Self::U1 && test(d)).collect()
-        };
-
-        [
-            ("UInt", pick(|d| !d.signed)),
-            ("SInt", pick(|d| d.signed && !d.is_float())),
-            ("Int", pick(|d| !d.is_float())),
-            ("Float", pick(Self::is_float)),
-            ("Num", pick(|_| true)),
-        ]
-    }
-
-    const fn unsigned(elem: Scalar) -> Self {
-        Self {
-            elem,
-            signed: false,
-        }
-    }
-
-    const fn signed(elem: Scalar) -> Self {
-        Self { elem, signed: true }
-    }
-
-    pub fn name(self) -> &'static str {
-        self.core().name()
+        self.0
     }
 
     /// Returns the type with a name.
     pub fn named(name: &str) -> Option<Self> {
-        yo::DType::named(name).map(Self::from)
-    }
-
-    pub fn is_float(self) -> bool {
-        self.elem.is_float()
-    }
-
-    /// Returns the least and the greatest integer.
-    pub fn limits(self) -> (i128, i128) {
-        self.core().limits()
-    }
-
-    /// Returns whether this type has all values of another, so that a conversion
-    /// loses nothing.
-    pub fn holds(self, other: Self) -> bool {
-        self.core().holds(other.core())
-    }
-
-    /// Returns the type that both convert to without loss.
-    pub fn join(self, other: Self) -> Option<Self> {
-        if self.holds(other) {
-            Some(self)
-        } else {
-            other.holds(self).then_some(other)
-        }
+        yo::DType::named(name).map(Self)
     }
 
     /// Returns the bits of a number, or why the type has no such number. A float
     /// takes the nearest value.
     pub fn bits(self, num: Num) -> Result<u64, String> {
-        self.core().encode(num.into()).map_err(|text| match num {
-            Num::Real(_) => format!("{text}: convert it, or the other side with yl.f32(...)"),
-            _ => text,
-        })
+        literal(self.0, num.into())
     }
 
     /// Returns the number with the given bits.
     pub fn number(self, bits: u64) -> Num {
-        self.core().decode(bits).into()
+        self.0.decode(bits).into()
     }
 }
 
@@ -145,17 +66,14 @@ impl DType {
     #[new]
     fn py_new(name: &str) -> PyResult<Self> {
         Self::named(name).ok_or_else(|| {
-            let names = Self::ALL.map(|(name, _)| name).join(", ");
+            let names = yo::DType::ALL.map(|(name, _)| name).join(", ");
             PyValueError::new_err(format!("no type `{name}`: there are {names}"))
         })
     }
 
     /// Converts a value to this type, as `yl.cast` does.
     fn __call__(&self, py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Value> {
-        trace::with(py, |t| {
-            let x = t.operand(x)?;
-            t.cast(x, *self)
-        })
+        apply(py, [x], |t, [x]| t.cast(x, self.0)).map(Value)
     }
 
     /// The name.
@@ -286,11 +204,7 @@ impl Num {
 
     /// Returns the type that the number has if nothing else decides.
     pub fn dtype(self) -> DType {
-        match self {
-            Self::Bool(_) => DType::U1,
-            Self::Int(_) => DType::I32,
-            Self::Real(_) => DType::F32,
-        }
+        DType(yo::Num::from(self).dtype())
     }
 }
 

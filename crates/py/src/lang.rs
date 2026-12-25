@@ -1,76 +1,44 @@
-//! The functions of `yothon.lang` that a kernel calls.
+//! The functions of `yothon.lang` for the grid, memory and shapes.
 
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
-use yo_yl::{Class, Flags, Inst, Op, Scalar, Space, Ty};
+use pyo3::{prelude::*, types::PyTuple};
+use yo_lang::{Arith, Fault, Guard, Operand, Trace, check_step};
 
 use crate::{
-    dtype::{DType, Num},
-    elem::Elem,
+    dtype::DType,
+    elem::{known, read},
     flow::Loop,
-    mem::{Extent, Guard, Pointer},
-    trace::{self, Arith, Fault, Operand, Res, Trace, fits},
-    val::{Axes, Value, reduce as reduce_value},
+    mem::Pointer,
+    trace::{self, Res, operand, operands, raise},
+    val::{Axes, Value, list},
 };
 
 pub type Any<'a, 'py> = &'a Bound<'py, PyAny>;
 
-/// Appends an operation on some operands.
+/// Calls `f` with the kernel under construction and some operands.
 pub fn apply<const N: usize, T>(
     py: Python<'_>,
     args: [Any<'_, '_>; N],
-    f: impl FnOnce(&mut Trace, [Operand; N]) -> Res<T>,
+    f: impl FnOnce(&Trace, [Operand; N]) -> yo_lang::Res<T>,
 ) -> PyResult<T> {
     trace::with(py, |t| {
-        let mut out = [Operand::Num(Num::Int(0)); N];
+        let mut out = [Operand::Num(yo::Num::Int(0)); N];
         for (slot, x) in out.iter_mut().zip(args) {
-            *slot = t.operand(x)?;
+            *slot = operand(t, x)?;
         }
 
-        f(t, out)
+        Ok(f(t, out)?)
     })
+}
+
+/// Calls `f` with the kernel under construction, for a function without operands.
+fn index(
+    py: Python<'_>,
+    f: impl FnOnce(&Trace) -> yo_lang::Res<yo_lang::Value>,
+) -> PyResult<Value> {
+    trace::with(py, |t| Ok(Value(f(t)?)))
 }
 
 // Places in the grid.
-
-/// Appends an instruction without operands that gives an index.
-fn index(py: Python<'_>, axis: u8, op: Op) -> PyResult<Value> {
-    trace::with(py, |t| {
-        check_axis(axis)?;
-        let v = (t.b).push(Inst::new(op, Ty::I32, &[]).with_sub(axis));
-
-        Ok(t.wrap(v, DType::I32))
-    })
-}
-
-fn check_axis(axis: u8) -> Res<()> {
-    if axis > 2 {
-        return Fault::value(format!("the grid has the axes 0, 1 and 2, not {axis}"));
-    }
-
-    Ok(())
-}
-
-/// Returns `group_id * n + lane`, and has each launch check that it fits.
-fn owned(
-    t: &mut Trace,
-    axis: u8,
-    n: u32,
-    ty: Ty,
-    lane: impl FnOnce(&mut Trace) -> yo_yl::Val,
-) -> Value {
-    let span = &mut t.spans[usize::from(axis)];
-    *span = (*span).max(n);
-
-    let flags = Flags::NSW | Flags::NUW;
-    let group = t.b.group_id(axis);
-    let count = t.b.int(Ty::I32, i64::from(n));
-    let base = t.b.elem(Op::Mul, &[group, count], flags);
-    let base = t.b.splat(base, ty);
-    let lane = lane(t);
-    let v = t.b.elem(Op::Add, &[base, lane], flags);
-
-    t.wrap(v, DType::I32)
-}
 
 /// The tile of `n` indices that this group owns: `group_id(axis) * n` and following.
 ///
@@ -79,29 +47,21 @@ fn owned(
 #[pyfunction]
 #[pyo3(signature = (n, axis=0))]
 pub fn range(py: Python<'_>, n: u32, axis: u8) -> PyResult<Value> {
-    trace::with(py, |t| {
-        check_axis(axis)?;
-        if n > i32::MAX as u32 {
-            return Fault::value(format!("a group cannot own {n} indices"));
-        }
-        let ty = t.tile(Scalar::I32, &[n])?;
-
-        Ok(owned(t, axis, n, ty, |t| t.b.iota(ty)))
-    })
+    index(py, |t| t.range(n, axis))
 }
 
 /// The index of this group along an axis of the grid.
 #[pyfunction]
 #[pyo3(signature = (axis=0))]
 pub fn group_id(py: Python<'_>, axis: u8) -> PyResult<Value> {
-    index(py, axis, Op::GroupId)
+    index(py, |t| t.group_id(axis))
 }
 
 /// The extent of the grid along an axis.
 #[pyfunction]
 #[pyo3(signature = (axis=0))]
 pub fn grid(py: Python<'_>, axis: u8) -> PyResult<Value> {
-    index(py, axis, Op::Grid)
+    index(py, |t| t.grid(axis))
 }
 
 /// Gives the group `threads` threads, which run the rest of the kernel side by side.
@@ -112,40 +72,13 @@ pub fn grid(py: Python<'_>, axis: u8) -> PyResult<Value> {
 #[pyfunction]
 #[pyo3(signature = (threads, subgroup=None))]
 pub fn group(py: Python<'_>, threads: u32, subgroup: Option<u32>) -> PyResult<()> {
-    trace::with(py, |t| {
-        if !t.func().block(t.b.block()).insts.is_empty() || t.func().threads != 1 {
-            return Fault::value("yl.group comes first, and only once");
-        }
-        if threads == 0 {
-            return Fault::value("a group has at least one thread");
-        }
-        if subgroup.is_some_and(|s| s == 0 || !threads.is_multiple_of(s)) {
-            return Fault::value("the threads of a group make up whole subgroups");
-        }
-
-        let f = t.b.func_mut();
-        f.threads = threads;
-        f.subgroup = subgroup.unwrap_or(0);
-
-        Ok(())
-    })
+    trace::with(py, |t| Ok(t.group(threads, subgroup)?))
 }
 
 /// The number of this thread within its group.
 #[pyfunction]
 pub fn thread_id(py: Python<'_>) -> PyResult<Value> {
-    trace::with(py, |t| {
-        let v = thread(t);
-        Ok(t.wrap(v, DType::I32))
-    })
-}
-
-fn thread(t: &mut Trace) -> yo_yl::Val {
-    if t.func().threads == 1 {
-        return t.b.int(Ty::I32, 0);
-    }
-
-    t.b.push(Inst::new(Op::LocalId, Ty::I32, &[]))
+    index(py, |t| Ok(t.thread_id()))
 }
 
 /// The number of this thread among all of the grid:
@@ -153,65 +86,27 @@ fn thread(t: &mut Trace) -> yo_yl::Val {
 #[pyfunction]
 #[pyo3(signature = (axis=0))]
 pub fn thread_range(py: Python<'_>, axis: u8) -> PyResult<Value> {
-    trace::with(py, |t| {
-        check_axis(axis)?;
-        let n = t.func().threads;
-
-        Ok(owned(t, axis, n, Ty::I32, thread))
-    })
+    index(py, |t| t.thread_range(axis))
 }
 
 /// The number of this subgroup within its group.
 #[pyfunction]
 pub fn sub_id(py: Python<'_>) -> PyResult<Value> {
-    trace::with(py, |t| {
-        let v = if subgroup(t)? == 1 {
-            t.b.int(Ty::I32, 0)
-        } else {
-            t.b.push(Inst::new(Op::SubId, Ty::I32, &[]))
-        };
-
-        Ok(t.wrap(v, DType::I32))
-    })
-}
-
-fn subgroup(t: &Trace) -> Res<u32> {
-    match t.func().subgroup {
-        0 if t.func().threads == 1 => Ok(1),
-        0 => Fault::value("give the size of subgroups: yl.group(threads, subgroup=...)"),
-        n => Ok(n),
-    }
+    index(py, Trace::sub_id)
 }
 
 /// Combines a scalar over the threads of the subgroup. `op` is as in `yl.reduce`.
 #[pyfunction]
 #[pyo3(signature = (x, op="add"))]
 pub fn sub_reduce(py: Python<'_>, x: Any<'_, '_>, op: &str) -> PyResult<Value> {
-    combine(py, x, op, Op::SubReduce)
+    apply(py, [x], |t, [x]| t.sub_reduce(x, Arith::monoid(op)?)).map(Value)
 }
 
 /// Combines a scalar over the threads of the subgroup up to this one.
 #[pyfunction]
 #[pyo3(signature = (x, op="add"))]
 pub fn sub_scan(py: Python<'_>, x: Any<'_, '_>, op: &str) -> PyResult<Value> {
-    combine(py, x, op, Op::SubScan)
-}
-
-fn combine(py: Python<'_>, x: Any<'_, '_>, op: &str, how: Op) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let dtype = t.dtype(x);
-        let monoid = t.pick(Arith::monoid(op)?, dtype)?;
-        let v = t.convert(x, dtype)?;
-
-        if subgroup(t)? == 1 {
-            return Ok(t.wrap(v, dtype));
-        }
-
-        let ty = t.ty(v);
-        let v = (t.b).push(Inst::new(how, ty, &[v]).with_sub(monoid as u8));
-
-        Ok(t.wrap(v, dtype))
-    })
+    apply(py, [x], |t, [x]| t.sub_scan(x, Arith::monoid(op)?)).map(Value)
 }
 
 /// Waits until all threads of the group are here, and makes their writes visible to
@@ -219,10 +114,7 @@ fn combine(py: Python<'_>, x: Any<'_, '_>, op: &str, how: Op) -> PyResult<Value>
 #[pyfunction]
 pub fn barrier(py: Python<'_>) -> PyResult<()> {
     trace::with(py, |t| {
-        if t.func().threads > 1 {
-            t.b.push(Inst::new(Op::Barrier, Ty::VOID, &[]));
-        }
-
+        t.barrier();
         Ok(())
     })
 }
@@ -233,38 +125,23 @@ pub fn barrier(py: Python<'_>) -> PyResult<()> {
 /// undefined at first.
 #[pyfunction]
 pub fn shared(py: Python<'_>, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
-    local(py, Space::Shared, dtype, count)
+    let (dtype, lanes) = known(&read(&PyTuple::new(py, [dtype])?)?)?;
+
+    trace::with(py, |t| Ok(Pointer(t.shared(dtype, lanes, count)?)))
 }
 
 /// Memory of `count` elements for this thread. Its contents are undefined at first.
 #[pyfunction]
 pub fn private(py: Python<'_>, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
-    local(py, Space::Private, dtype, count)
-}
+    let (dtype, lanes) = known(&read(&PyTuple::new(py, [dtype])?)?)?;
 
-fn local(py: Python<'_>, space: Space, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
-    let (dtype, lanes) = Elem::read(&PyTuple::new(py, [dtype])?)?.known()?;
-    let count = count.saturating_mul(lanes.unwrap_or(1));
-
-    trace::with(py, |t| {
-        if count == 0 || count > i32::MAX as u32 {
-            return Fault::value(format!("{count} elements are none or too many"));
-        }
-
-        Ok(Pointer {
-            val: t.b.alloc(space, dtype.elem, count),
-            scope: t.scope(),
-            dtype,
-            lanes,
-            extent: Extent::Count(count),
-        })
-    })
+    trace::with(py, |t| Ok(Pointer(t.private(dtype, lanes, count)?)))
 }
 
 fn guard(t: &Trace, boundary: bool, mask: Option<Any<'_, '_>>) -> Res<Guard> {
     Ok(Guard {
         boundary,
-        mask: mask.map(|m| t.operand(m)).transpose()?,
+        mask: mask.map(|m| operand(t, m)).transpose()?,
     })
 }
 
@@ -285,11 +162,11 @@ pub fn load(
     lanes: Option<u32>,
 ) -> PyResult<Value> {
     trace::with(py, |t| {
-        let i = t.operand(i)?;
+        let i = operand(t, i)?;
         let guard = guard(t, boundary, r#where)?;
-        let other = other.map(|v| t.operand(v)).transpose()?;
+        let other = other.map(|v| operand(t, v)).transpose()?;
 
-        t.load(ptr, i, lanes, guard, other)
+        Ok(Value(t.load_with(ptr.0, i, lanes, guard, other)?))
     })
 }
 
@@ -308,11 +185,11 @@ pub fn store(
     r#where: Option<Any<'_, '_>>,
 ) -> PyResult<()> {
     trace::with(py, |t| {
-        let i = t.operand(i)?;
-        let value = t.operand(value)?;
+        let i = operand(t, i)?;
+        let value = operand(t, value)?;
         let guard = guard(t, boundary, r#where)?;
 
-        t.store(ptr, i, value, guard)
+        Ok(t.store_with(ptr.0, i, value, guard)?)
     })
 }
 
@@ -327,7 +204,7 @@ macro_rules! atomics {
                 i: Any<'_, '_>,
                 value: Any<'_, '_>,
             ) -> PyResult<Value> {
-                apply(py, [i, value], |t, [i, v]| t.atomic(ptr, i, v, $op))
+                apply(py, [i, value], |t, [i, v]| t.atomic(ptr.0, i, v, $op)).map(Value)
             }
         )*
     };
@@ -359,7 +236,10 @@ pub fn atomic_cas(
     expected: Any<'_, '_>,
     new: Any<'_, '_>,
 ) -> PyResult<Value> {
-    apply(py, [i, expected, new], |t, [i, e, n]| t.cas(ptr, i, e, n))
+    apply(py, [i, expected, new], |t, [i, e, n]| {
+        t.atomic_cas(ptr.0, i, e, n)
+    })
+    .map(Value)
 }
 
 // Shapes.
@@ -371,14 +251,12 @@ pub fn atomic_cas(
 pub fn iota(py: Python<'_>, shape: &Bound<'_, PyTuple>, lanes: Option<u32>) -> PyResult<Value> {
     trace::with(py, |t| {
         let dims = dims(shape)?;
-        let ty = match lanes {
-            Some(n) if dims.is_empty() => t.vector(Scalar::I32, n)?,
-            Some(_) => return Fault::value("give a shape or lanes, not both"),
-            None => t.tile(Scalar::I32, &dims)?,
-        };
-        let v = t.b.iota(ty);
 
-        Ok(t.wrap(v, DType::I32))
+        Ok(Value(match lanes {
+            Some(n) if dims.is_empty() => t.iota_lanes(n)?,
+            Some(_) => return Err(Fault::Value("give a shape or lanes, not both".into()).into()),
+            None => t.iota(&dims)?,
+        }))
     })
 }
 
@@ -394,22 +272,10 @@ fn dims(args: &Bound<'_, PyTuple>) -> PyResult<Vec<u32>> {
 #[pyfunction]
 #[pyo3(signature = (x, *shape))]
 pub fn broadcast_to(py: Python<'_>, x: Any<'_, '_>, shape: &Bound<'_, PyTuple>) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let dtype = t.dtype(x);
-        let v = t.convert(x, dtype)?;
-        let ty = t.tile(dtype.elem, &dims(shape)?)?;
+    trace::with(py, |t| {
+        let x = operand(t, x)?;
 
-        let common = t.common(ty, t.ty(v))?;
-        if !fits(common, ty) {
-            return Fault::value(format!(
-                "{} does not broadcast to {}",
-                t.shape_text(t.ty(v)),
-                t.shape_text(ty)
-            ));
-        }
-        let v = t.b.broadcast(v, ty);
-
-        Ok(t.wrap(v, dtype))
+        Ok(Value(t.broadcast_to(x, &dims(shape)?)?))
     })
 }
 
@@ -417,33 +283,13 @@ pub fn broadcast_to(py: Python<'_>, x: Any<'_, '_>, shape: &Bound<'_, PyTuple>) 
 #[pyfunction]
 #[pyo3(signature = (*lanes))]
 pub fn vec(py: Python<'_>, lanes: &Bound<'_, PyTuple>) -> PyResult<Value> {
-    trace::with(py, |t| {
-        let list: Res<Vec<Operand>> = lanes.iter().map(|x| t.operand(&x)).collect();
-        let list = list?;
-        let dtype = t.join(&list)?;
-        let mut vals = Vec::with_capacity(list.len());
-        for x in list {
-            vals.push(t.convert(x, dtype)?);
-        }
-
-        t.pack(&vals, dtype)
-    })
+    trace::with(py, |t| Ok(Value(t.vec(&operands(t, lanes)?)?)))
 }
 
 /// A vector with a scalar in every lane.
 #[pyfunction]
 pub fn splat(py: Python<'_>, x: Any<'_, '_>, lanes: u32) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let dtype = t.dtype(x);
-        let v = t.convert(x, dtype)?;
-        let ty = t.vector(dtype.elem, lanes)?;
-        if !t.ty(v).is_scalar() {
-            return Fault::ty(format!("{} is no scalar", t.shape_text(t.ty(v))));
-        }
-        let v = t.b.splat(v, ty);
-
-        Ok(t.wrap(v, dtype))
-    })
+    apply(py, [x], |t, [x]| t.splat(x, lanes)).map(Value)
 }
 
 /// Combines the elements of a tile along an axis, several, or all, or the lanes of a
@@ -461,11 +307,9 @@ pub fn reduce(
     keepdims: bool,
 ) -> PyResult<Value> {
     apply(py, [x], |t, [x]| {
-        let dtype = t.dtype(x);
-        let v = t.convert(x, dtype)?;
-
-        reduce_value(t, v, dtype, Arith::monoid(op)?, axis, keepdims)
+        t.reduce(x, Arith::monoid(op)?, list(&axis), keepdims)
     })
+    .map(Value)
 }
 
 /// Combines each element of a tile with all before it along an axis. `op` is as in
@@ -473,13 +317,7 @@ pub fn reduce(
 #[pyfunction]
 #[pyo3(signature = (x, op="add", axis=-1))]
 pub fn scan(py: Python<'_>, x: Any<'_, '_>, op: &str, axis: i64) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let dtype = t.dtype(x);
-        let v = t.convert(x, dtype)?;
-        let v = t.scan(v, dtype, Arith::monoid(op)?, axis)?;
-
-        Ok(t.wrap(v, dtype))
-    })
+    apply(py, [x], |t, [x]| t.scan(x, Arith::monoid(op)?, axis)).map(Value)
 }
 
 // Elements.
@@ -490,57 +328,13 @@ pub fn scan(py: Python<'_>, x: Any<'_, '_>, op: &str, axis: i64) -> PyResult<Val
 /// of the type; NaN becomes 0. As u1, everything but 0 is 1.
 #[pyfunction]
 pub fn cast(py: Python<'_>, x: Any<'_, '_>, dtype: DType) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| t.cast(x, dtype))
+    apply(py, [x], |t, [x]| t.cast(x, dtype.core())).map(Value)
 }
 
 /// Takes the bits of a value as another type of the same width.
 #[pyfunction]
 pub fn bitcast(py: Python<'_>, x: Any<'_, '_>, dtype: DType) -> PyResult<Value> {
-    apply(py, [x], |t, [x]| {
-        let from = t.dtype(x);
-        if from.elem.bits() != dtype.elem.bits() {
-            return Fault::ty(format!(
-                "{} and {} have different widths",
-                from.name(),
-                dtype.name()
-            ));
-        }
-
-        let v = t.convert(x, from)?;
-        let v = t.b.cast(Op::Bitcast, v, dtype.elem);
-
-        Ok(t.wrap(v, dtype))
-    })
-}
-
-/// `a` where `cond` is true, else `b`. Both are computed.
-#[pyfunction]
-pub fn select(
-    py: Python<'_>,
-    cond: Any<'_, '_>,
-    a: Any<'_, '_>,
-    b: Any<'_, '_>,
-) -> PyResult<Value> {
-    apply(py, [cond, a, b], |t, [c, a, b]| t.select(c, a, b))
-}
-
-/// `a` to the power of `b`, as `a ** b`.
-///
-/// `positive=True` states that `a` is greater than zero. This allows a faster way,
-/// which gives NaN for others, and which some devices need.
-#[pyfunction]
-#[pyo3(signature = (a, b, positive=false))]
-pub fn pow(py: Python<'_>, a: Any<'_, '_>, b: Any<'_, '_>, positive: bool) -> PyResult<Value> {
-    apply(py, [a, b], |t, [a, b]| {
-        if !positive {
-            return t.power(a, b);
-        }
-
-        let v = t.math(Op::Pow, [a, b])?;
-        t.b.func_mut().inst_mut(v.val).flags = Flags::AFN;
-
-        Ok(v)
-    })
+    apply(py, [x], |t, [x]| t.bitcast(x, dtype.core())).map(Value)
 }
 
 /// States that a condition holds, for all elements if it is a tile.
@@ -548,107 +342,7 @@ pub fn pow(py: Python<'_>, a: Any<'_, '_>, b: Any<'_, '_>, positive: bool) -> Py
 /// The compiler relies on it. If it does not hold, anything can happen.
 #[pyfunction]
 pub fn assume(py: Python<'_>, cond: Any<'_, '_>) -> PyResult<()> {
-    trace::with(py, |t| {
-        let cond = t.operand(cond)?;
-        let cond = t.boolean(cond)?;
-        let all = reduce_value(t, cond, DType::U1, Arith::And, None, false)?;
-        t.b.push(Inst::new(Op::Assume, Ty::VOID, &[all.val]));
-
-        Ok(())
-    })
-}
-
-/// Upper bits of `a:b`, as one number of twice the width, shifted to the left by `c`
-/// modulo the width.
-#[pyfunction]
-pub fn fshl(py: Python<'_>, a: Any<'_, '_>, b: Any<'_, '_>, c: Any<'_, '_>) -> PyResult<Value> {
-    apply(py, [a, b, c], |t, args| t.bitwise(Op::Fshl, args))
-}
-
-/// Rotates the bits to the left. The number is taken modulo the width.
-#[pyfunction]
-pub fn rotl(py: Python<'_>, x: Any<'_, '_>, by: Any<'_, '_>) -> PyResult<Value> {
-    apply(py, [x, by], |t, [x, by]| t.bitwise(Op::Fshl, [x, x, by]))
-}
-
-macro_rules! functions {
-    ($($(#[$doc:meta])* $name:ident($t:ident, $($arg:ident),*) $body:expr;)*) => {
-        $(
-            $(#[$doc])*
-            #[pyfunction]
-            pub fn $name(py: Python<'_>, $($arg: Any<'_, '_>),*) -> PyResult<Value> {
-                apply(py, [$($arg),*], |$t, [$($arg),*]| $body)
-            }
-        )*
-    };
-}
-
-/// Appends a function of floats or integers.
-fn call<const N: usize>(t: &mut Trace, op: Op, args: [Operand; N]) -> Res<Value> {
-    if op.has(Class::FLOAT) {
-        t.math(op, args)
-    } else {
-        t.bitwise(op, args)
-    }
-}
-
-functions! {
-    /// The lesser of two. Of a number and a NaN it is the number.
-    min(t, a, b) t.arith(Arith::Min, a, b);
-    /// The greater of two. Of a number and a NaN it is the number.
-    max(t, a, b) t.arith(Arith::Max, a, b);
-    /// The magnitude.
-    abs(t, x) t.abs(x);
-    /// The quotient of integers, rounded toward zero. It is as fast as the device
-    /// allows, where `//` rounds down as in Python. Division by zero is undefined.
-    quot(t, a, b) t.arith(Arith::Quot, a, b);
-    /// The remainder that belongs to `yl.quot`, with the sign of `a`.
-    rem(t, a, b) t.arith(Arith::Rem, a, b);
-    /// The upper half of the product of integers.
-    mulhi(t, a, b) t.arith(Arith::MulHi, a, b);
-    /// The sum of integers, which stops at the limits of the type.
-    add_sat(t, a, b) t.arith(Arith::AddSat, a, b);
-    /// The difference of integers, which stops at the limits of the type.
-    sub_sat(t, a, b) t.arith(Arith::SubSat, a, b);
-
-    /// The number of ones.
-    popcnt(t, x) call(t, Op::Popcnt, [x]);
-    /// The number of zeros above the highest one.
-    clz(t, x) call(t, Op::Clz, [x]);
-    /// The number of zeros below the lowest one.
-    ctz(t, x) call(t, Op::Ctz, [x]);
-    /// The bits in the opposite order.
-    bitrev(t, x) call(t, Op::BitRev, [x]);
-
-    /// `a * b + c`, rounded once.
-    fma(t, a, b, c) call(t, Op::Fma, [a, b, c]);
-    /// The magnitude of `a` with the sign of `b`.
-    copysign(t, a, b) call(t, Op::CopySign, [a, b]);
-    /// The square root.
-    sqrt(t, x) call(t, Op::Sqrt, [x]);
-    /// Rounds down.
-    floor(t, x) call(t, Op::Floor, [x]);
-    /// Rounds up.
-    ceil(t, x) call(t, Op::Ceil, [x]);
-    /// Rounds to the nearest integer, and to the even one of two.
-    round(t, x) call(t, Op::Round, [x]);
-    /// Rounds toward zero.
-    trunc(t, x) call(t, Op::FTrunc, [x]);
-    /// The exponential.
-    exp(t, x) call(t, Op::Exp, [x]);
-    /// The power of two.
-    exp2(t, x) call(t, Op::Exp2, [x]);
-    /// The natural logarithm.
-    log(t, x) call(t, Op::Log, [x]);
-    /// The binary logarithm.
-    log2(t, x) call(t, Op::Log2, [x]);
-    /// The sine. In f32 it is exact to about two units in the last place up to 2^20.
-    /// Beyond it loses digits, and from about 2^24 on the result means nothing.
-    sin(t, x) call(t, Op::Sin, [x]);
-    /// The cosine, with the limits of `yl.sin`.
-    cos(t, x) call(t, Op::Cos, [x]);
-    /// The hyperbolic tangent.
-    tanh(t, x) call(t, Op::Tanh, [x]);
+    apply(py, [cond], |t, [cond]| t.assume(cond))
 }
 
 /// The numbers from `start` up to `stop`, for a `for` that runs with the kernel.
@@ -665,9 +359,7 @@ pub fn loop_(
     step: i64,
     parallel: bool,
 ) -> PyResult<Loop> {
-    if step <= 0 {
-        return Err(PyValueError::new_err("a loop has a positive step"));
-    }
+    check_step(step).map_err(raise)?;
 
     let (start, stop) = match stop {
         Some(stop) => (start, stop),
