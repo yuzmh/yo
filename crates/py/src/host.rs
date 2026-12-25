@@ -5,7 +5,7 @@ use pyo3::{
     prelude::*,
     types::{PyBytes, PyList, PySequence, PyString},
 };
-use yo::unpack;
+use yo::{pack, unpack};
 
 use crate::{
     array::Array,
@@ -20,8 +20,9 @@ pub struct Host {
 }
 
 pub enum Data {
-    /// Elements as `dtype` has them, but Booleans take a byte each.
-    Bytes(Vec<u8>),
+    /// Elements as `dtype` has them, and the bits that each takes. Those of less than a
+    /// byte are packed, or take one each.
+    Bytes(Vec<u8>, u32),
     Numbers(Vec<Num>),
 }
 
@@ -42,16 +43,12 @@ impl Host {
         flatten(data, 0, &mut shape, &mut numbers)?;
 
         // The first type that has the others: Booleans, then integers, then floats.
-        let rank = |n: &Num| match n {
-            Num::Bool(_) => 0,
-            Num::Int(_) => 1,
-            Num::Real(_) => 2,
-        };
-        let widest = numbers.iter().max_by_key(|n| rank(n));
+        let first = numbers.first().map_or(yo::DType::F32, |_| yo::DType::U1);
+        let dtype = (numbers.iter()).fold(first, |dtype, &n| dtype.with(n.into()));
 
         Ok(Self {
             shape,
-            dtype: widest.map_or(DType::F32, |n| n.dtype()),
+            dtype: dtype.into(),
             data: Data::Numbers(numbers),
         })
     }
@@ -81,7 +78,7 @@ impl Host {
         Ok(Self {
             shape: view.getattr("shape")?.extract()?,
             dtype,
-            data: Data::Bytes(bytes.cast::<PyBytes>()?.as_bytes().to_vec()),
+            data: Data::Bytes(bytes.cast::<PyBytes>()?.as_bytes().to_vec(), 8 * size),
         })
     }
 
@@ -91,19 +88,19 @@ impl Host {
         let from = self.dtype;
 
         let out: Result<Vec<u8>, String> = py.detach(|| match &self.data {
-            Data::Bytes(bytes) if from == to && bits >= 8 => Ok(bytes.clone()),
+            Data::Bytes(bytes, width) if from == to && *width == bits => Ok(bytes.clone()),
 
-            Data::Bytes(bytes) => {
-                let items = unpack(bytes, from.elem.bits().max(8));
+            Data::Bytes(bytes, width) => {
+                let items = unpack(bytes, *width).take(self.shape.iter().product());
                 let items: Result<Vec<u64>, _> = items.map(|v| to.bits(from.number(v))).collect();
 
-                Ok(yo::pack(items?.into_iter(), bits))
+                Ok(pack(items?.into_iter(), bits))
             }
 
             Data::Numbers(numbers) => {
                 let items: Result<Vec<u64>, _> = numbers.iter().map(|&n| to.bits(n)).collect();
 
-                Ok(yo::pack(items?.into_iter(), bits))
+                Ok(pack(items?.into_iter(), bits))
             }
         });
 

@@ -1,6 +1,8 @@
 //! Tensors against plain loops: elements, views, laziness and writes.
 
-use yo::{Arg, At, DType, Device, Fun, Level, Num, Tensor, open};
+use std::{env, fs, process};
+
+use yo::{Arg, At, Axes, DType, Device, Fun, Level, Num, Tensor, open};
 use yo_yl::{Access, Builder, Param, Scalar, Ty};
 
 /// Returns the devices, each with and without the optimizer.
@@ -14,7 +16,7 @@ fn line(device: &Device, shape: &[usize]) -> Tensor {
     let len: usize = shape.iter().product();
     let data: Vec<f32> = (0..len).map(|k| k as f32).collect();
 
-    Tensor::new_from(device, &data, shape).unwrap()
+    Tensor::new(device, &data, shape).unwrap()
 }
 
 #[test]
@@ -30,7 +32,7 @@ fn expressions_become_one_result() {
             let want: Vec<f32> = (0..n).map(|k| k as f32 * 2.0 + 1.0).collect();
             assert_eq!(c.to_vec::<f32>().unwrap(), want);
 
-            let sum = (&a * &b + 1.0).sum(None, false).unwrap();
+            let sum = (&a * &b + 1.0).sum(..).unwrap();
             let total: f64 = want.iter().map(|&v| f64::from(v)).sum();
             assert_eq!(sum.item().unwrap(), Num::Real(f64::from(total as f32)));
         }
@@ -45,7 +47,7 @@ fn combinations_follow_the_axes() {
 
             for set in 1..8usize {
                 let axes: Vec<isize> = (0..3).filter(|k| set >> k & 1 == 1).collect();
-                let got = x.sum(Some(&axes), false).unwrap().to_vec::<f32>().unwrap();
+                let got = x.sum(axes.clone()).unwrap().to_vec::<f32>().unwrap();
 
                 let kept: Vec<usize> = (0..3).filter(|k| set >> k & 1 == 0).collect();
                 let len: usize = kept.iter().map(|&k| shape[k]).product();
@@ -82,7 +84,7 @@ fn views_share_memory_and_pending_tensors_do_not() {
             .index(&[
                 At::Range {
                     start: 3,
-                    count: 2,
+                    stop: isize::MIN,
                     step: -2,
                 },
                 At::One(-1),
@@ -179,4 +181,233 @@ fn running_sums() {
             }
         }
     }
+}
+
+/// Returns the text of an error.
+fn error<T>(result: yo::Result<T>) -> String {
+    result.err().expect("this is wrong").0
+}
+
+#[test]
+fn indices_follow_the_rules_of_numpy() {
+    for device in devices() {
+        let x = line(&device, &[4, 1, 6]);
+        let read = |at: &[At]| {
+            let part = x.index(at).unwrap();
+
+            (part.shape().to_vec(), part.to_vec::<f32>().unwrap())
+        };
+
+        assert_eq!(
+            read(&[At::One(1), At::Rest, At::from(-2..)]),
+            (vec![1, 2], vec![10.0, 11.0])
+        );
+        assert_eq!(
+            read(&[At::from(-1), At::New, At::from(..), At::from(..-4)]),
+            (vec![1, 1, 2], vec![18.0, 19.0])
+        );
+        assert_eq!(read(&[At::from(7..9)]).0, [0, 1, 6]);
+
+        let back = At::Range {
+            start: isize::MAX,
+            stop: isize::MIN,
+            step: -5,
+        };
+        assert_eq!(read(&[At::One(0), At::One(0), back]).1, [5.0, 0.0]);
+
+        let list = Tensor::new(&device, &[-1, 0], &[2]).unwrap();
+        assert_eq!(
+            read(&[At::from(1..3), At::One(0), At::from(&list)]),
+            (vec![2, 2], vec![11.0, 6.0, 17.0, 12.0])
+        );
+    }
+
+    let x = line(&open("ref", Level::Balanced).unwrap(), &[2, 3]);
+    let wrong = |at: &[At]| error(x.index(at));
+    assert!(wrong(&[At::All, At::All, At::One(0)]).contains("too many for 2 axes"));
+    assert!(wrong(&[At::One(-3)]).contains("-3 is not within 2 elements"));
+    assert!(wrong(&[At::Rest, At::Rest]).contains("one ... at most"));
+
+    let none = At::Range {
+        start: 0,
+        stop: 1,
+        step: 0,
+    };
+    assert!(wrong(&[none]).contains("the step is not zero"));
+}
+
+#[test]
+fn tensors_are_cut_and_joined() {
+    for device in devices() {
+        let x = line(&device, &[4, 6]);
+
+        for parts in [x.split(3, 1).unwrap(), x.split_at(&[2, -2], -1).unwrap()] {
+            assert!(parts.iter().all(|part| part.shape() == [4, 2]));
+            let whole = Tensor::concat(&parts, 1).unwrap();
+            assert_eq!(whole.to_vec::<f32>().unwrap(), x.to_vec::<f32>().unwrap());
+        }
+
+        let both = Tensor::stack(&[x.clone(), &x + 1.0], -1).unwrap();
+        assert_eq!(both.shape(), [4, 6, 2]);
+        assert_eq!(both.to_vec::<f32>().unwrap()[..4], [0.0, 1.0, 1.0, 2.0]);
+
+        let flat = x.transpose().unwrap().flatten().unwrap();
+        assert_eq!(flat.to_vec::<f32>().unwrap()[..3], [0.0, 6.0, 12.0]);
+    }
+
+    let x = line(&open("ref", Level::Balanced).unwrap(), &[4, 6]);
+    assert!(error(x.split(4, 1)).contains("6 elements have no 4 equal parts"));
+    assert!(error(x.split(0, 0)).contains("4 elements have no 0 equal parts"));
+    assert!(error(x.split_at(&[1], 2)).contains("no axis 2 among 2"));
+}
+
+#[test]
+fn masks_choose_what_a_write_replaces() {
+    for device in devices() {
+        let x = line(&device, &[3, 2]);
+        x.assign_where(&x.gt(3.0).unwrap(), -1.0).unwrap();
+        assert_eq!(x.to_vec::<f32>().unwrap(), [0.0, 1.0, 2.0, 3.0, -1.0, -1.0]);
+
+        let rows = Tensor::new(&device, &[true, false, false], &[3]).unwrap();
+        x.assign_where(&rows, &x * 10.0 + 5.0).unwrap();
+        assert_eq!(x.to_vec::<f32>().unwrap()[..3], [5.0, 15.0, 2.0]);
+
+        let short = Tensor::new(&device, &[true, false], &[2]).unwrap();
+        assert!(error(x.assign_where(&short, 0)).contains("a mask of shape [2]"));
+    }
+}
+
+#[test]
+fn positions_of_the_least_and_greatest() {
+    for device in devices() {
+        let data = [3, 9, 1, 9, 0, 5, 7, 0];
+        let x = Tensor::new(&device, &data, &[2, 2, 2]).unwrap();
+        let read = |t: yo::Result<Tensor>| t.unwrap().to_vec::<i32>().unwrap();
+
+        assert_eq!(read(x.argmax(..)), [1]);
+        assert_eq!(read(x.argmin(-1)), [0, 0, 0, 1]);
+        assert_eq!(read(x.argmax([0, 2])), [1, 1]);
+        assert_eq!(x.argmax(Axes::from(..).keep(true)).unwrap().shape(), [1; 3]);
+
+        assert_eq!(read(x.cumsum(None))[7], 34);
+        assert_eq!(read(x.cumprod(0))[..5], [3, 9, 1, 9, 0]);
+        assert_eq!(x.std(.., 0).unwrap().dtype(), DType::F32);
+    }
+}
+
+#[test]
+fn lines_and_random_numbers() {
+    for device in devices() {
+        let read = |t: Tensor| t.to_vec::<f32>().unwrap();
+        let down = Tensor::range(&device, 9, 2, -3).unwrap();
+        assert_eq!(down.to_vec::<i32>().unwrap(), [9, 6, 3]);
+        assert_eq!(
+            read(Tensor::range(&device, 0, 1.0, 0.25).unwrap()),
+            [0.0, 0.25, 0.5, 0.75]
+        );
+        assert_eq!(
+            read(Tensor::linspace(&device, 1.0, 2.0, 3).unwrap()),
+            [1.0, 1.5, 2.0]
+        );
+
+        let shape = [20_000];
+        let normal = |seed: Option<u64>| {
+            Tensor::normal(&device, &shape, [1.0, 2.0], seed, DType::F32).unwrap()
+        };
+        let x = normal(Some(3));
+        let (mean, std) = (x.mean(..).unwrap(), x.std(.., 0).unwrap());
+        assert!((mean.item().unwrap().real() - 1.0).abs() < 0.06);
+        assert!((std.item().unwrap().real() - 2.0).abs() < 0.06);
+        assert_eq!(read(x), read(normal(Some(3))));
+        assert_ne!(read(normal(None)), read(normal(None)));
+
+        let x = Tensor::uniform(&device, &shape, [2.0, 4.0], 1, DType::F32).unwrap();
+        assert!(read(x).iter().all(|v| (2.0..=4.0).contains(v)));
+
+        let x = Tensor::ints(&device, &shape, [1, 2], 1, DType::U1).unwrap();
+        assert!(x.to_vec::<bool>().unwrap().into_iter().all(|v| v));
+
+        let wrong = Tensor::uniform(&device, &shape, [0.0, 1.0], 1, DType::I32);
+        assert!(error(wrong).contains("i32 holds no fractions"));
+    }
+}
+
+#[test]
+fn operators_take_numbers_on_both_sides() {
+    for device in devices() {
+        let x = Tensor::new(&device, &[1, 2, 5], &[3]).unwrap();
+        let read = |t: Tensor| t.to_vec::<i32>().unwrap();
+
+        assert_eq!(read(10 - &x), [9, 8, 5]);
+        assert_eq!(read((&x << 2) | 1), [5, 9, 21]);
+        assert_eq!(read(-&x & 6), [6, 6, 2]);
+        assert_eq!(read(x.modulo(-3).unwrap()), [-2, -1, -1]);
+        assert_eq!(
+            x.ge(2).unwrap().to_vec::<bool>().unwrap(),
+            [false, true, true]
+        );
+        assert_eq!((1.0 / &x).to_vec::<f32>().unwrap(), [1.0, 0.5, 0.2]);
+    }
+}
+
+#[test]
+fn results_have_memory_of_their_own() {
+    for device in devices() {
+        let x = line(&device, &[4]);
+        let one = x.slice(0, 1, 1).unwrap();
+
+        for same in [
+            x.renew().unwrap(),
+            x.pow(1).unwrap(),
+            one.cumsum(0).unwrap(),
+        ] {
+            same.fill(9.0).unwrap();
+            assert_eq!(x.to_vec::<f32>().unwrap(), [0.0, 1.0, 2.0, 3.0]);
+        }
+    }
+}
+
+#[test]
+fn devices_do_not_mix() {
+    let [a, b] = ["ref", "cpu"].map(|name| open(name, Level::Balanced).unwrap());
+    let (x, y) = (line(&a, &[2, 2]), line(&b, &[2, 2]));
+
+    // A kernel of the wrong device must not stay for later expressions.
+    assert!(error(x.assign(&y * 3.0)).contains("`to`"));
+    assert!(error(x.matmul(&(&y * 3.0))).contains("`to`"));
+    assert_eq!((&x * 3.0).to_vec::<f32>().unwrap(), [0.0, 3.0, 6.0, 9.0]);
+
+    let far = y.to(&a).unwrap();
+    assert_eq!((far + &x).to_vec::<f32>().unwrap(), [0.0, 2.0, 4.0, 6.0]);
+}
+
+#[test]
+fn elements_move_between_types_of_the_host() {
+    let folder = env::temp_dir().join(format!("yo-tensor-{}", process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("x.npy");
+
+    for device in devices() {
+        for dtype in DType::ALL.map(|(_, dtype)| dtype) {
+            let x = Tensor::ints(&device, &[3, 11], [0, 2], 5, dtype).unwrap();
+            let want = x.numbers().unwrap();
+
+            let (name, bytes) = x.to_numpy().unwrap();
+            assert_eq!(bytes.len(), 33 * name[2..].parse::<usize>().unwrap());
+
+            x.save(&path).unwrap();
+            let back = Tensor::load(&device, &path).unwrap();
+            assert_eq!(back.shape(), x.shape());
+            assert_eq!(back.cast(dtype).unwrap().numbers().unwrap(), want);
+
+            // Elements with gaps take bytes, too.
+            let wide = Tensor::zeros(&device, &[11, 3], dtype).unwrap();
+            (wide.transpose().unwrap())
+                .write(&x.read().unwrap())
+                .unwrap();
+            assert_eq!(wide.transpose().unwrap().numbers().unwrap(), want);
+        }
+    }
+
+    fs::remove_dir_all(&folder).unwrap();
 }

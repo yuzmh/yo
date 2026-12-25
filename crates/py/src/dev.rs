@@ -1,9 +1,6 @@
 //! Devices, and new arrays on them.
 
-use std::{
-    hash::{BuildHasher, RandomState},
-    path::PathBuf,
-};
+use std::{hash::BuildHasher, path::PathBuf};
 
 use pyo3::{
     create_exception,
@@ -104,48 +101,26 @@ pub fn ask<T: Send>(py: Python<'_>, f: impl FnOnce() -> yo::Result<T> + Send) ->
 
 /// Fails if a shape has too many elements to be counted.
 fn check(shape: &[usize]) -> PyResult<()> {
-    let count = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
-
-    count
+    yo::count(shape)
         .map(drop)
-        .ok_or_else(|| PyValueError::new_err(format!("the shape {shape:?} is too large")))
+        .map_err(|e| PyValueError::new_err(e.0))
 }
 
-impl Device {
-    fn line(
-        &self,
-        py: Python<'_>,
-        start: Num,
-        step: Num,
-        count: usize,
-        dtype: Option<DType>,
-    ) -> PyResult<Array> {
-        ask(py, || {
-            let out = Tensor::range(&self.0, start, step, count)?;
-            match dtype {
-                Some(dtype) => out.cast(dtype.core()),
-                None => Ok(out),
-            }
-        })
-        .map(Array::new)
-    }
-}
+/// Like [`ask`], for random floats. A type without fractions is a `TypeError`.
+fn floats(
+    py: Python<'_>,
+    dtype: DType,
+    f: impl FnOnce() -> yo::Result<Tensor> + Send,
+) -> PyResult<Array> {
+    let out = py.detach(f).map_err(|e| {
+        if dtype.is_float() {
+            PyValueError::new_err(e.0)
+        } else {
+            PyTypeError::new_err(e.0)
+        }
+    });
 
-/// Fails for types without fractions.
-fn float(dtype: DType) -> PyResult<()> {
-    if dtype.is_float() {
-        return Ok(());
-    }
-
-    Err(PyTypeError::new_err(format!(
-        "{} holds no fractions",
-        dtype.name()
-    )))
-}
-
-/// Returns a seed, which is a new one each time unless the user gave it.
-fn seed(given: Option<u64>) -> u64 {
-    given.unwrap_or_else(|| RandomState::new().hash_one(0))
+    out.map(Array::new)
 }
 
 #[pymethods]
@@ -194,17 +169,10 @@ impl Device {
         let dtype = dtype.unwrap_or(host.dtype);
         let bytes = host.convert(py, dtype)?;
 
-        let shape = host.shape;
-        let out = run(py, || {
-            let out = Tensor::empty(&self.0, &shape, dtype.core())?;
-            if !out.is_empty() {
-                out.array()?.write(&bytes)?;
-            }
-
-            Ok(out)
-        })?;
-
-        Ok(Array::new(out))
+        run(py, || {
+            Tensor::from_bytes(&self.0, &bytes, &host.shape, dtype.core())
+        })
+        .map(Array::new)
     }
 
     /// A new array with undefined contents.
@@ -259,21 +227,14 @@ impl Device {
         };
         let step = step.map_or(Ok(Num::Int(1)), Num::expect)?;
 
-        let [a, b, by] = [first, last, step].map(|n| yo::Num::from(n).real());
-        if by == 0.0 || !(b - a).is_finite() {
-            return Err(PyValueError::new_err(
-                "the step is not zero, and the ends are finite",
-            ));
-        }
-
-        let count = match (first, last, step) {
-            (Num::Int(a), Num::Int(b), Num::Int(by)) => {
-                (b - a + by - by.signum()).div_euclid(by).max(0) as usize
+        ask(py, || {
+            let out = Tensor::range(&self.0, first, last, step)?;
+            match dtype {
+                Some(dtype) => out.cast(dtype.core()),
+                None => Ok(out),
             }
-            _ => ((b - a) / by).ceil().max(0.0) as usize,
-        };
-
-        self.line(py, first, step, count, dtype)
+        })
+        .map(Array::new)
     }
 
     /// `count` numbers from `start` to `stop`, with the same distance.
@@ -286,9 +247,10 @@ impl Device {
         count: usize,
         dtype: DType,
     ) -> PyResult<Array> {
-        let step = (stop - start) / (count.max(2) - 1) as f64;
-
-        self.line(py, Num::Real(start), Num::Real(step), count, Some(dtype))
+        ask(py, || {
+            Tensor::linspace(&self.0, start, stop, count)?.cast(dtype.core())
+        })
+        .map(Array::new)
     }
 
     /// A matrix with ones where the column is the row plus `k`.
@@ -298,7 +260,7 @@ impl Device {
         py: Python<'_>,
         rows: usize,
         columns: Option<usize>,
-        k: i64,
+        k: isize,
         dtype: DType,
     ) -> PyResult<Array> {
         let columns = columns.unwrap_or(rows);
@@ -318,14 +280,9 @@ impl Device {
         seed: Option<u64>,
         dtype: DType,
     ) -> PyResult<Array> {
-        float(dtype)?;
-        let seed = self::seed(seed);
-
-        ask(py, || {
-            let out = Tensor::uniform(&self.0, &shape.0, seed, dtype.core())?;
-            out.mul(high - low)?.add(low)
+        floats(py, dtype, || {
+            Tensor::uniform(&self.0, &shape.0, [low, high], seed, dtype.core())
         })
-        .map(Array::new)
     }
 
     /// Random floats with the normal distribution. See `uniform` for the seed.
@@ -339,14 +296,9 @@ impl Device {
         seed: Option<u64>,
         dtype: DType,
     ) -> PyResult<Array> {
-        float(dtype)?;
-        let seed = self::seed(seed);
-
-        ask(py, || {
-            let out = Tensor::normal(&self.0, &shape.0, seed)?.cast(dtype.core())?;
-            out.mul(std)?.add(mean)
+        floats(py, dtype, || {
+            Tensor::normal(&self.0, &shape.0, [mean, std], seed, dtype.core())
         })
-        .map(Array::new)
     }
 
     /// Random integers from `low` to `high`, without `high`. See `uniform` for the seed.
@@ -360,8 +312,6 @@ impl Device {
         seed: Option<u64>,
         dtype: DType,
     ) -> PyResult<Array> {
-        let seed = self::seed(seed);
-
         ask(py, || {
             Tensor::ints(&self.0, &shape.0, [low, high], seed, dtype.core())
         })

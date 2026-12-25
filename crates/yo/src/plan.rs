@@ -9,8 +9,8 @@ use yo_yl::Scalar;
 
 use crate::{
     Arg, Array, Device,
-    code::{Job, Key, Slot, Step, Tile},
-    fuse::{Cache, Graph, Leaf},
+    code::{Job, Key, Slot, Step, Tile, index},
+    fuse::{Cache, Graph, Leaf, cached},
 };
 
 /// The elements of a tile along an axis without gaps.
@@ -95,10 +95,10 @@ impl Plan {
 
         let reach = |leaf: &Leaf| {
             let far = leaf.strides.iter().zip(&extents);
-            leaf.offset.abs() + far.map(|(s, &n)| s.abs() * n as i64).sum::<i64>()
+            leaf.offset.abs() + far.map(|(s, &n)| s.abs() * n as isize).sum::<isize>()
         };
-        let room = i64::from(i32::MAX) - i64::from(LONG);
-        let most = extents.iter().product::<usize>() as i64;
+        let room = i32::MAX as isize - LONG as isize;
+        let most = extents.iter().product::<usize>() as isize;
         let wide = most > room || leaves.iter().chain([&out]).any(|leaf| reach(leaf) > room);
 
         let own = (leaves.iter())
@@ -156,36 +156,20 @@ impl Plan {
 
     /// Finds or compiles the kernel, and runs it.
     pub(crate) fn launch(&self, cache: &mut Cache, device: &Device, graph: &Graph) -> Result<()> {
-        let kernel = match cache.kernels.get(&self.key) {
-            Some(known) => known.clone(),
-            None => {
-                let new = device.compile(&self.key.kernel())?;
-                cache.kernels.insert(self.key.clone(), new.clone());
-                new
-            }
-        };
+        let write = || self.key.kernel();
+        let kernel = cached(&mut cache.kernels, &self.key, device, write)?;
 
         let mut args = Vec::with_capacity(32);
-        args.extend(
-            self.leaves
-                .iter()
-                .filter_map(|leaf| leaf.array.as_ref())
-                .map(Arg::Array),
-        );
+        let arrays = self.leaves.iter().filter_map(|leaf| leaf.array.as_ref());
+        args.extend(arrays.map(Arg::Array));
         if self.key.own.is_none() {
             args.extend(self.out.array.as_ref().map(Arg::Array));
         }
         args.extend(self.carry.as_ref().map(Arg::Array));
         args.extend(graph.nums.iter().map(|&bits| Arg::Bits(bits)));
 
-        let int = if self.key.wide {
-            u64::MAX
-        } else {
-            u64::from(u32::MAX)
-        };
         self.key.slots(|slot| {
-            let v = self.value(slot);
-            args.push(Arg::Bits(v as u64 & int));
+            args.push(index(self.value(slot), self.key.wide));
         });
 
         let groups = (0..self.extents.len())
@@ -196,21 +180,21 @@ impl Plan {
         kernel.run(groups * self.split.parts, &args)
     }
 
-    fn value(&self, slot: Slot) -> i64 {
+    fn value(&self, slot: Slot) -> isize {
         let leaf = |k: usize| self.leaves.get(k).unwrap_or(&self.out);
 
         match slot {
-            Slot::Cells(axis) => self.cells[axis] as i64,
-            Slot::Extent(axis) => self.extents[axis] as i64,
+            Slot::Cells(axis) => self.cells[axis] as isize,
+            Slot::Extent(axis) => self.extents[axis] as isize,
             Slot::Offset(k) => leaf(k).offset,
             Slot::Step(k, axis) => leaf(k).strides[axis],
-            Slot::Each => self.split.each as i64,
-            Slot::Total => self.total as i64,
-            Slot::Size(k) => leaf(k).array.as_ref().map_or(0, |a| a.len() as i64),
+            Slot::Each => self.split.each as isize,
+            Slot::Total => self.total as isize,
+            Slot::Size(k) => leaf(k).array.as_ref().map_or(0, |a| a.len() as isize),
 
             Slot::Steps => {
                 let axes = (0..self.extents.len()).filter(|&axis| self.key.is_folded(axis));
-                axes.map(|axis| self.cells[axis] as i64).product()
+                axes.map(|axis| self.cells[axis] as isize).product()
             }
         }
     }
@@ -223,11 +207,11 @@ impl Leaf {
         let Some(array) = &self.array else { return };
         let bits = array.elem().bits() as usize;
 
-        let back = |(&s, &n): (&i64, &usize)| s.min(0) * (n as i64 - 1);
-        let low = self.offset + self.strides.iter().zip(extents).map(back).sum::<i64>();
+        let back = |(&s, &n): (&isize, &usize)| s.min(0) * (n as isize - 1);
+        let low = self.offset + self.strides.iter().zip(extents).map(back).sum::<isize>();
 
         // Memory of narrow elements starts at a word.
-        let each = (WORD / bits).max(1) as i64;
+        let each = (WORD / bits).max(1) as isize;
         let start = if bits < 8 { low / each * each } else { low };
 
         if start > 0
@@ -266,7 +250,7 @@ fn join(shape: &[usize], folded: u32, leaves: &mut [Leaf], out: &mut Leaf) -> (V
         }
 
         if let Some((extent, same, inner)) = axes.last_mut() {
-            let follows = |leaf: &Leaf| leaf.strides[k] == leaf.strides[*inner] * *extent as i64;
+            let follows = |leaf: &Leaf| leaf.strides[k] == leaf.strides[*inner] * *extent as isize;
 
             if *same == on && leaves.iter().chain([&*out]).all(follows) {
                 *extent *= n;

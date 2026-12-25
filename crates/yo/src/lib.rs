@@ -29,13 +29,16 @@
 //! ```
 
 mod array;
+mod bits;
 mod code;
 mod dev;
 mod dot;
 mod dtype;
+mod fold;
 mod fun;
 mod fuse;
 mod kernel;
+mod new;
 mod npy;
 mod ops;
 mod plan;
@@ -43,15 +46,19 @@ mod show;
 mod sim;
 mod tensor;
 mod tune;
+mod view;
 
 pub use array::Array;
+pub use bits::{pack, unpack};
 pub use dev::{Device, open};
 pub use dtype::{DType, Element, Num};
+pub use fold::Axes;
 pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use ops::{Operand, max, min};
-pub use tensor::{At, Tensor, pack, unpack};
+pub use tensor::{Tensor, count};
 pub use tune::{Pick, Trial, Tuned, Tuner};
+pub use view::At;
 pub use yo_device::{Caps, Error, Kind, Result};
 pub use yo_opt::{Level, Report};
 

@@ -17,10 +17,11 @@
 //! there are few results but many elements, several groups share the elements of one
 //! result, and a second kernel combines what they found.
 
-use std::sync::Arc;
+use std::{hash::Hash, sync::Arc};
 
 use rustc_hash::FxHashMap;
 use yo_device::{Error, Result};
+use yo_yl::Func;
 
 use crate::{
     Array, DType, Device, Fun, Kernel, Num, Tensor,
@@ -44,6 +45,23 @@ impl Cache {
     }
 }
 
+/// Returns the kernel with a key, which `write` gives the code of if there is none yet.
+pub(crate) fn cached<K: Clone + Eq + Hash>(
+    kernels: &mut FxHashMap<K, Arc<Kernel>>,
+    key: &K,
+    device: &Device,
+    write: impl FnOnce() -> Func,
+) -> Result<Arc<Kernel>> {
+    if let Some(known) = kernels.get(key) {
+        return Ok(known.clone());
+    }
+
+    let new = device.compile(&write())?;
+    kernels.insert(key.clone(), new.clone());
+
+    Ok(new)
+}
+
 /// A tensor in memory, or the positions that a [`Expr::Line`] gives.
 #[derive(Clone)]
 pub(crate) struct Leaf {
@@ -51,13 +69,41 @@ pub(crate) struct Leaf {
     pub(crate) array: Option<Array>,
 
     /// The position of the first element.
-    pub(crate) offset: i64,
+    pub(crate) offset: isize,
 
     /// The distance of neighbors along each axis.
-    pub(crate) strides: Vec<i64>,
+    pub(crate) strides: Vec<isize>,
 
     /// Whether the memory can take the result, since nobody needs it later.
     pub(crate) free: bool,
+}
+
+impl Leaf {
+    fn new(place: &Place) -> Self {
+        Self {
+            array: Some(place.array.clone()),
+            offset: place.offset as isize,
+            strides: place.strides.clone(),
+            free: false,
+        }
+    }
+
+    /// Returns a leaf without memory.
+    fn line(offset: isize, strides: Vec<isize>) -> Self {
+        Self {
+            array: None,
+            offset,
+            strides,
+            free: false,
+        }
+    }
+
+    /// Returns whether the elements of a shape are at the given places.
+    fn is_at(&self, offset: isize, strides: &[isize], shape: &[usize]) -> bool {
+        let mut steps = self.strides.iter().zip(strides).zip(shape);
+
+        self.offset == offset && steps.all(|((a, b), &d)| d == 1 || a == b)
+    }
 }
 
 /// An expression as a list.
@@ -180,10 +226,24 @@ impl Graph {
     /// Returns the graph that reads elements in memory.
     fn load(place: &Place, shape: &[usize], dtype: DType) -> Self {
         let mut out = Self::new(shape);
-        out.leaf(place, shape, false);
-        out.push(Item::Load(dtype, 0));
+        let leaf = out.place(place, shape, false);
+        out.push(Item::Load(dtype, leaf));
 
         out
+    }
+
+    /// Returns the graph for the operand of an expression with a kernel of its own.
+    fn of_arg(cache: &mut Cache, expr: &Expr, x: &Tensor) -> Result<Self> {
+        let seen = prepare(cache, expr)?;
+        let mut out = Self::new(x.shape());
+        out.add(cache, x, &seen)?;
+
+        Ok(out)
+    }
+
+    /// Returns the type of the elements, which the last item gives.
+    fn dtype(&self) -> DType {
+        self.items.last().expect("a graph has an item").dtype()
     }
 
     fn push(&mut self, item: Item) -> u16 {
@@ -198,30 +258,31 @@ impl Graph {
         self.push(Item::Num(dtype))
     }
 
-    /// Returns the strides along the axes of the graph for a tensor of a smaller shape.
-    fn spread(&self, shape: &[usize], strides: impl Iterator<Item = i64>) -> Vec<i64> {
-        let mut out = vec![0; self.shape.len() - shape.len()];
-        out.extend(
-            shape
-                .iter()
-                .zip(strides)
-                .map(|(&d, s)| if d == 1 { 0 } else { s }),
-        );
-
-        out
-    }
-
-    fn leaf(&mut self, place: &Place, shape: &[usize], free: bool) -> u16 {
-        let strides = self.spread(shape, place.strides.iter().map(|&s| s as i64));
-
-        self.leaves.push(Leaf {
-            array: Some(place.array.clone()),
-            offset: place.offset as i64,
-            strides,
-            free,
-        });
+    fn leaf(&mut self, leaf: Leaf) -> u16 {
+        self.leaves.push(leaf);
 
         self.leaves.len() as u16 - 1
+    }
+
+    /// Adds a leaf for a tensor of a smaller shape in memory.
+    fn place(&mut self, place: &Place, shape: &[usize], free: bool) -> u16 {
+        let strides = self.spread(shape, &place.strides);
+
+        self.leaf(Leaf {
+            array: Some(place.array.clone()),
+            offset: place.offset as isize,
+            strides,
+            free,
+        })
+    }
+
+    /// Returns the strides along the axes of the graph for a tensor of a smaller shape.
+    fn spread(&self, shape: &[usize], strides: &[isize]) -> Vec<isize> {
+        let steps = shape.iter().zip(strides);
+        let mut out = vec![0; self.shape.len() - shape.len()];
+        out.extend(steps.map(|(&d, &s)| if d == 1 { 0 } else { s }));
+
+        out
     }
 
     /// Adds a tensor and all that it follows from. Returns its number.
@@ -237,9 +298,9 @@ impl Graph {
 
             None => {
                 let last =
-                    |s: &&Seen| s.node == node && !s.apart && Arc::strong_count(&t.0) == s.uses;
-                let free = seen.iter().any(|s| last(&s)) && !t.is_shared();
-                let leaf = self.leaf(&t.ready(cache)?, t.shape(), free);
+                    |s: &Seen| s.node == node && !s.apart && Arc::strong_count(&t.0) == s.uses;
+                let free = seen.iter().any(last) && !t.is_shared();
+                let leaf = self.place(&t.ready(cache)?, t.shape(), free);
 
                 self.push(Item::Load(dtype, leaf))
             }
@@ -258,15 +319,9 @@ impl Graph {
             Expr::Const(bits) => Item::Const(dtype, *bits),
 
             Expr::Line(first, steps) => {
-                let strides = self.spread(t.shape(), steps.iter().copied());
-                self.leaves.push(Leaf {
-                    array: None,
-                    offset: *first,
-                    strides,
-                    free: false,
-                });
+                let strides = self.spread(t.shape(), steps);
 
-                Item::Line(dtype, self.leaves.len() as u16 - 1)
+                Item::Line(dtype, self.leaf(Leaf::line(*first, strides)))
             }
 
             Expr::Fun(fun, inner, args) => {
@@ -290,15 +345,12 @@ impl Graph {
 
             Expr::Take([from, at]) => {
                 let id = self.add(cache, at, seen)?;
-                let array = flat(cache, from)?;
-                self.leaves.push(Leaf {
-                    array: Some(array),
-                    offset: 0,
-                    strides: vec![0; self.shape.len()],
-                    free: false,
-                });
+                let leaf = Leaf {
+                    array: Some(flat(cache, from)?),
+                    ..Leaf::line(0, vec![0; self.shape.len()])
+                };
 
-                Item::Take(dtype, self.leaves.len() as u16 - 1, at.dtype(), id)
+                Item::Take(dtype, self.leaf(leaf), at.dtype(), id)
             }
 
             Expr::Fold(..) | Expr::Scan(..) | Expr::Dot(..) => {
@@ -319,7 +371,7 @@ pub(crate) fn flat(cache: &mut Cache, t: &Tensor) -> Result<Array> {
 
     let graph = Graph::load(&place, t.shape(), t.dtype());
 
-    Ok(map(cache, t.device(), graph, t.dtype(), None)?.array)
+    Ok(map(cache, t.device(), graph, None)?.array)
 }
 
 /// Computes the elements of a pending tensor.
@@ -331,13 +383,13 @@ pub(crate) fn compute(cache: &mut Cache, t: &Tensor, expr: &Expr) -> Result<Plac
             let graph = Graph::of_arg(cache, expr, x)?;
             let mean = mean.then(|| x.len() / t.len());
 
-            fold(cache, device, graph, axes, (*fun, t.dtype()), mean, None)?
+            fold(cache, device, graph, axes, *fun, mean, None)?
         }
 
         Expr::Scan(fun, axis, x) => {
             let graph = Graph::of_arg(cache, expr, x)?;
 
-            scan(cache, device, graph, *axis, (*fun, t.dtype()))?
+            scan(cache, device, graph, *axis, *fun)?
         }
 
         Expr::Dot([a, b]) => dot::compute(cache, a, b)?,
@@ -347,22 +399,11 @@ pub(crate) fn compute(cache: &mut Cache, t: &Tensor, expr: &Expr) -> Result<Plac
             let mut graph = Graph::new(t.shape());
             graph.follow(cache, t, expr, &seen)?;
 
-            return map(cache, device, graph, t.dtype(), None);
+            return map(cache, device, graph, None);
         }
     };
 
     Ok(Place::new(array, t.shape()))
-}
-
-impl Graph {
-    /// Returns the graph for the operand of an expression with a kernel of its own.
-    fn of_arg(cache: &mut Cache, expr: &Expr, x: &Tensor) -> Result<Self> {
-        let seen = prepare(cache, expr)?;
-        let mut out = Self::new(x.shape());
-        out.add(cache, x, &seen)?;
-
-        Ok(out)
-    }
 }
 
 /// Writes the elements of `value` to memory. If it is `ours`, nobody reads it later.
@@ -377,17 +418,12 @@ pub(crate) fn assign(
 
     // The new elements may depend on the old ones. That is no problem if each depends
     // only on its own.
-    let (low, high) = to.span(shape);
-    let strides: Vec<i64> = to.strides.iter().map(|&s| s as i64).collect();
-    let own = |leaf: &Leaf| {
-        let steps = leaf.strides.iter().zip(&strides).zip(shape);
-        leaf.offset == to.offset as i64 && steps.into_iter().all(|((a, b), &d)| d == 1 || a == b)
-    };
-    let reads = |leaf: &Leaf| {
+    let own = |leaf: &Leaf| leaf.is_at(to.offset as isize, &to.strides, shape);
+    let reads = |leaf: &&Leaf| {
         let array = leaf.array.as_ref();
-        array.is_some_and(|array| array.is_with(&to.array)) && high >= low
+        array.is_some_and(|array| array.is_with(&to.array))
     };
-    let mut inside = graph.leaves.iter().filter(|leaf| reads(leaf));
+    let mut inside = graph.leaves.iter().filter(reads);
 
     let is_safe = if ours || !value.is_pending() {
         inside.all(own)
@@ -397,15 +433,16 @@ pub(crate) fn assign(
 
     if !is_safe {
         let old = value.ready(cache)?;
-        let mut place = old.clone();
-        if old.array.is_with(&to.array) {
+        let place = if old.array.is_with(&to.array) {
             let copy = Graph::load(&old, value.shape(), value.dtype());
-            place = map(cache, value.device(), copy, value.dtype(), None)?;
-        }
+            map(cache, value.device(), copy, None)?
+        } else {
+            old
+        };
 
         graph = Graph::new(shape);
-        graph.leaf(&place, value.shape(), false);
-        graph.push(Item::Load(value.dtype(), 0));
+        let leaf = graph.place(&place, value.shape(), false);
+        graph.push(Item::Load(value.dtype(), leaf));
     }
 
     // All others that read the memory need the old elements.
@@ -417,92 +454,85 @@ pub(crate) fn assign(
         }
     }
 
-    map(cache, value.device(), graph, value.dtype(), Some(to)).map(drop)
+    map(cache, value.device(), graph, Some(to)).map(drop)
 }
 
 /// Computes each element of a graph, in new memory or in that of `to`.
-fn map(
-    cache: &mut Cache,
-    device: &Device,
-    mut graph: Graph,
-    dtype: DType,
-    to: Option<&Place>,
-) -> Result<Place> {
-    let shape = graph.shape.clone();
-    let steps = dense(&shape);
-
+fn map(cache: &mut Cache, device: &Device, graph: Graph, to: Option<&Place>) -> Result<Place> {
     let place = match to {
         Some(to) => to.clone(),
-
-        None => {
-            let len = count(&shape)?;
-            let fits = |leaf: &Leaf| {
-                let array = leaf.array.as_ref();
-                let same = array.is_some_and(|a| a.elem() == dtype.elem && a.len() == len);
-                let pairs = leaf.strides.iter().zip(&steps).zip(&shape);
-
-                leaf.free
-                    && same
-                    && pairs
-                        .into_iter()
-                        .all(|((&a, &b), &d)| d == 1 || a == b as i64)
-            };
-            let old = graph.leaves.iter().find(|leaf| fits(leaf));
-
-            let array = match old.and_then(|leaf| leaf.array.clone()) {
-                Some(array) => array,
-                None => device.array(dtype.elem, len)?,
-            };
-
-            Place::new(array, &shape)
-        }
+        None => graph.room(device)?,
     };
-
-    let out = Leaf {
-        array: Some(place.array.clone()),
-        offset: place.offset as i64,
-        strides: place.strides.iter().map(|&s| s as i64).collect(),
-        free: false,
-    };
-    let plan = Plan::new(&graph, out, 0, Job::Map, None);
+    let plan = Plan::new(&graph, Leaf::new(&place), 0, Job::Map, None);
 
     // Groups must not share a word that they write.
-    let bits = dtype.bits() as usize;
+    let bits = graph.dtype().bits() as usize;
     if bits < 8 && !plan.is_packed(place.offset * bits) {
-        let id = graph.items.len() as u16 - 1;
-        let byte = DType::U8;
-        graph.push(Item::Cast(dtype, byte, id));
-        let bytes = map(cache, device, graph, byte, None)?;
-
-        if !place.is_dense(&shape) || !(place.offset * bits).is_multiple_of(WORD) {
-            poke(&place, &shape, bits, &bytes.array)?;
-            return Ok(place);
-        }
-
-        let len = [count(&shape)?];
-        let mut graph = Graph::load(&Place::new(bytes.array, &len), &len, byte);
-        graph.push(Item::Cast(byte, dtype, 0));
-        let to = Place {
-            array: place.array.clone(),
-            offset: place.offset,
-            strides: vec![1],
-        };
-        map(cache, device, graph, dtype, Some(&to))?;
-
-        return Ok(place);
+        pack(cache, device, graph, &place)?;
+    } else {
+        plan.launch(cache, device, &graph)?;
     }
-
-    plan.launch(cache, device, &graph)?;
 
     Ok(place)
 }
 
-/// Writes elements of less than a byte that share words with others. The host does it,
-/// one after another.
+impl Graph {
+    /// Returns memory for the elements: that of a leaf which nobody needs later, or new
+    /// one.
+    fn room(&self, device: &Device) -> Result<Place> {
+        let elem = self.dtype().elem;
+        let shape = &self.shape;
+        let len = count(shape)?;
+        let steps = dense(shape);
+
+        let fits = |leaf: &&Leaf| {
+            let array = leaf.array.as_ref();
+            let same = array.is_some_and(|a| a.elem() == elem && a.len() == len);
+
+            leaf.free && same && leaf.is_at(0, &steps, shape)
+        };
+        let old = self.leaves.iter().find(fits);
+
+        let array = match old.and_then(|leaf| leaf.array.clone()) {
+            Some(array) => array,
+            None => device.array(elem, len)?,
+        };
+
+        Ok(Place::new(array, shape))
+    }
+}
+
+/// Computes elements of less than a byte as bytes, and then packs them into `to`.
+fn pack(cache: &mut Cache, device: &Device, mut graph: Graph, to: &Place) -> Result<()> {
+    let shape = graph.shape.clone();
+    let dtype = graph.dtype();
+    let bits = dtype.bits() as usize;
+    let byte = DType::U8;
+
+    let last = graph.items.len() as u16 - 1;
+    graph.push(Item::Cast(dtype, byte, last));
+    let bytes = map(cache, device, graph, None)?;
+
+    if !to.is_dense(&shape) || !(to.offset * bits).is_multiple_of(WORD) {
+        return poke(to, &shape, bits, &bytes.array);
+    }
+
+    let len = [count(&shape)?];
+    let mut graph = Graph::load(&Place::new(bytes.array, &len), &len, byte);
+    graph.push(Item::Cast(byte, dtype, 0));
+    let to = Place {
+        strides: vec![1],
+        ..to.clone()
+    };
+
+    map(cache, device, graph, Some(&to)).map(drop)
+}
+
+/// Writes elements of less than a byte, which `from` has as bytes, where they share words
+/// with others. The host does it, one after another.
 fn poke(to: &Place, shape: &[usize], bits: usize, from: &Array) -> Result<()> {
     let mut bytes = vec![0; from.bytes()];
     from.read(&mut bytes)?;
-    let size = from.elem().bits() as usize / 8;
 
     let (low, high) = to.span(shape);
     let each = WORD / bits;
@@ -513,7 +543,7 @@ fn poke(to: &Place, shape: &[usize], bits: usize, from: &Array) -> Result<()> {
     part.read(&mut words)?;
 
     let mut index = vec![0; shape.len()];
-    for &v in bytes.iter().step_by(size) {
+    for &v in &bytes {
         let steps = index.iter().zip(&to.strides);
         let at = steps.map(|(&i, &s)| i as isize * s).sum::<isize>();
         let bit = ((to.offset as isize + at) as usize - first) * bits;
@@ -527,6 +557,7 @@ fn poke(to: &Place, shape: &[usize], bits: usize, from: &Array) -> Result<()> {
             if *i < d {
                 break;
             }
+
             *i = 0;
         }
     }
@@ -541,28 +572,22 @@ fn fold(
     device: &Device,
     mut graph: Graph,
     axes: &[bool],
-    (fun, dtype): (Fun, DType),
+    fun: Fun,
     mean: Option<usize>,
     split: Option<Split>,
 ) -> Result<Array> {
+    let dtype = graph.dtype();
     let kept: Vec<usize> = (graph.shape.iter().zip(axes))
         .map(|(&d, &folded)| if folded { 1 } else { d })
         .collect();
     let strides = (dense(&kept).iter().zip(axes))
-        .map(|(&s, &folded)| if folded { 0 } else { s as i64 })
+        .map(|(&s, &folded)| if folded { 0 } else { s })
         .collect();
 
     let total = count(&kept)?;
     let set = (axes.iter().enumerate()).fold(0, |set, (k, &on)| set | u32::from(on) << k);
-    let out = Leaf {
-        array: None,
-        offset: 0,
-        strides,
-        free: false,
-    };
-
     let job = Job::Fold(fun, dtype, false);
-    let mut plan = Plan::new(&graph, out, set, job, split);
+    let mut plan = Plan::new(&graph, Leaf::line(0, strides), set, job, split);
     let parts = plan.split.parts;
     let last = parts == 1;
 
@@ -584,39 +609,20 @@ fn fold(
     let shape = [parts, total];
     let graph = Graph::load(&Place::new(array, &shape), &shape, dtype);
 
-    fold(
-        cache,
-        device,
-        graph,
-        &[true, false],
-        (fun, dtype),
-        mean,
-        None,
-    )
+    fold(cache, device, graph, &[true, false], fun, mean, None)
 }
 
 /// Combines each element of a graph with all before it along an axis.
 ///
 /// If groups share an axis, they first combine their parts, then those results are
 /// combined in the same way, and tell each group what is before its part.
-fn scan(
-    cache: &mut Cache,
-    device: &Device,
-    graph: Graph,
-    axis: usize,
-    (fun, dtype): (Fun, DType),
-) -> Result<Array> {
+fn scan(cache: &mut Cache, device: &Device, graph: Graph, axis: usize, fun: Fun) -> Result<Array> {
     let shape = graph.shape.clone();
-    let array = device.array(dtype.elem, count(&shape)?)?;
-    let out = Leaf {
-        array: Some(array.clone()),
-        offset: 0,
-        strides: dense(&shape).iter().map(|&s| s as i64).collect(),
-        free: false,
-    };
+    let dtype = graph.dtype();
+    let out = Place::new(device.array(dtype.elem, count(&shape)?)?, &shape);
 
     let job = Job::Scan(fun, dtype);
-    let mut plan = Plan::new(&graph, out, 1 << axis, job, None);
+    let mut plan = Plan::new(&graph, Leaf::new(&out), 1 << axis, job, None);
     let tile = plan.key.tiles[0];
     if plan.key.is_folded(tile.axis as usize) {
         plan.split.tile = tile.len;
@@ -625,24 +631,16 @@ fn scan(
     if plan.split.parts > 1 {
         let axes: Vec<bool> = (0..shape.len()).map(|k| k == axis).collect();
         let split = Some(plan.split);
-        let sums = fold(
-            cache,
-            device,
-            graph.clone(),
-            &axes,
-            (fun, dtype),
-            None,
-            split,
-        )?;
+        let sums = fold(cache, device, graph.clone(), &axes, fun, None, split)?;
 
         let total = count(&shape)? / shape[axis];
         let whole = [plan.split.parts, total];
         let sums = Graph::load(&Place::new(sums, &whole), &whole, dtype);
-        plan.carry = Some(scan(cache, device, sums, 0, (fun, dtype))?);
+        plan.carry = Some(scan(cache, device, sums, 0, fun)?);
         plan.total = total;
     }
 
     plan.launch(cache, device, &graph)?;
 
-    Ok(array)
+    Ok(out.array)
 }
