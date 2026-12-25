@@ -13,7 +13,9 @@ Python kernel
 
 ## 1. Trace
 
-Python runs the body of the kernel once for each variant. Each operation on a `Value` appends
+Python runs the body of the kernel once for each variant. Kernels for
+[certain sizes](../python/kernels.md#sizes) come from the same trace, where lengths and extents of
+the grid become constants. Each operation on a `Value` appends
 an instruction to a `Func` of Yolang. Control flow that depends on values of the kernel was
 rewritten before, so that loops and conditions are instructions and not Python code; see
 [Loops and conditions](../python/flow.md). The trace gives the `yl` text of a variant.
@@ -58,6 +60,7 @@ cache on disk. [Backends](backends.md) says how it is loaded and launched.
 | compiled GPU code           | `$XDG_CACHE_HOME/yo/rocm/`            | a hash of the kernel, chip and compiler        |
 | results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/`            | the kernel name, device, level, choices, sizes |
 | variants of a Python kernel | memory, until `clear()` of the kernel | types, constants, device and layout            |
+| kernels for certain sizes   | memory, 8 for each variant            | the lengths and extents that count             |
 | compiled kernels of Rust    | memory of the device                  | the text of the `Func`                         |
 
 If `XDG_CACHE_HOME` is not an absolute path, `$HOME/.cache` takes its place, and without `HOME`

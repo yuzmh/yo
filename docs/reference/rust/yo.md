@@ -13,7 +13,8 @@ and builds tensors and tuning on top of them.
 - `Program` is a kernel whose body is a closure in the [typed language](../../rust/lang.md), compiled for
   each combination of types and constants. The closure gets its parameters as `Args`, and a launch gives a
   `Given` for each. `Spec` is the part of it that the Python bindings share: the
-  `Key` and cache of `Variant`s with its `Stats`, and the checks that lead to a `Launch`.
+  `Key` and cache of `Variant`s with its `Stats`, and the checks that lead to a `Launch`. A `Fit` is a kernel
+  for certain [sizes](../../python/kernels.md#sizes).
 - `Tensor` is a lazy array. Its methods and operators build expressions, which run when the elements
   are needed: `read`, `to_vec`, `numbers`, `item` or `eval`. `min` and `max` take two tensors, or one and a number.
   `At` is an index along one axis, such as
