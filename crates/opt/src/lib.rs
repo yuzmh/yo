@@ -12,6 +12,7 @@ mod hoist;
 mod int;
 mod jam;
 pub mod lang;
+mod late;
 mod lazy;
 mod logic;
 mod low;

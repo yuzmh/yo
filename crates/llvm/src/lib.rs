@@ -21,9 +21,13 @@
 //! ```
 
 mod body;
+mod cache;
+mod gpu;
 mod mem;
 mod unit;
 mod word;
 
+pub use cache::{Cache, Key, key};
+pub use gpu::{Group, gpu, group};
 pub use mem::scratch;
 pub use unit::{ENTRY, Entry, VERSION, translate};

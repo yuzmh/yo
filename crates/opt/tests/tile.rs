@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use rand::Rng;
 use yo_device::{Caps, Kind};
-use yo_opt::{distribute, simp, version};
+use yo_opt::{Level, distribute, optimize, simp, version};
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
     Space, Ty, Val, eval, verify,
@@ -619,6 +619,17 @@ fn threads_compute_the_same_without_races() {
                     .unwrap_or_else(|_| panic!("seed {seed}\n{from}\n{g}"));
                 assert_eq!(got, want, "seed {seed}\n{from}\n{g}");
             }
+
+            // All passes together.
+            if let Ok((g, _)) = optimize(&f, &caps, Level::Balanced)
+                && g.threads > 1
+            {
+                verify(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\n{g}"));
+
+                let got = std::panic::catch_unwind(|| run_group(&g, n))
+                    .unwrap_or_else(|_| panic!("seed {seed}\n{f}\n{g}"));
+                assert_eq!(got, want, "seed {seed}\n{f}\n{g}");
+            }
         }
     });
 }
@@ -909,4 +920,54 @@ fn reductions_have_several_running_sums() {
             "{dims:?}\n{f}"
         );
     }
+}
+
+/// Each iteration adds the sum of a tile, which subgroups need to combine only once,
+/// whether the loop remains or not.
+#[test]
+fn sums_of_subgroups_wait_for_the_end_of_a_loop() {
+    for steps in [2, 100] {
+        check_total(steps);
+    }
+}
+
+fn check_total(steps: i64) {
+    let mut b = Builder::new("total");
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::Write));
+
+    let t = b.tile(Scalar::I32, &[64]);
+    let i = b.group_id(0);
+    let lane = b.iota(t);
+
+    let bounds = [0, 64 * steps, 64].map(|k| b.int(Ty::I32, k));
+    let first = b.int(Ty::I32, 7);
+
+    let sums = b.for_loop(bounds, &[first], Flags::NONE, |b, k, sums| {
+        let base = b.splat(k, t);
+        let at = b.binary(Op::Add, base, lane);
+        let v = b.load(t, x, at);
+        let sum = b.reduce(Op::Add, v, 1);
+
+        vec![b.binary(Op::Add, sums[0], sum)]
+    });
+    b.store(y, i, sums[0]);
+
+    let f = b.finish();
+    let (g, _) = optimize(&f, &gpu(32, 256), Level::Balanced).unwrap();
+
+    let (mut inside, mut outside) = (0, 0);
+    g.walk(Blk::ENTRY, &mut |v| {
+        outside += u32::from(g.inst(v).op == Op::SubReduce);
+
+        if g.inst(v).op == Op::Loop {
+            g.walk(g.inst(v).body(), &mut |v| {
+                inside += u32::from(g.inst(v).op == Op::SubReduce);
+            });
+        }
+    });
+
+    let size = 64 * steps as u32;
+    assert_eq!((inside, outside), (0, 1), "{g}");
+    assert_eq!(run_group(&g, size), run(&f, size), "{g}");
 }

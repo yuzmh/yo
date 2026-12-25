@@ -13,14 +13,10 @@ use llvr::{
     Target, TargetMachine, Verify, orc::Generator,
 };
 use yo_device::{Code, Error, Level, Result};
-use yo_llvm::{ENTRY, Entry, scratch, translate};
+use yo_llvm::{Cache, ENTRY, Entry, key, scratch, translate};
 use yo_yl::Func;
 
-use crate::{
-    cache::{Cache, key},
-    half,
-    pool::lock,
-};
+use crate::{half, pool::lock};
 
 /// Returns the passes of LLVM, and how hard it tries to choose instructions.
 ///

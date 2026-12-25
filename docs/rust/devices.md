@@ -1,7 +1,8 @@
 # Devices and arrays
 
-A device is opened by name. The names are `ref`, the interpreter, and `cpu`. The level says
-how much work goes into the code; see [Devices and levels](../python/devices.md).
+A device is opened by name. The names are `ref`, the interpreter, `cpu`, and `rocm` or `rocm:1`
+for a GPU of AMD. The level says how much work goes into the code; see
+[Devices and levels](../python/devices.md).
 
 ```rust
 use yo::{Level, open};

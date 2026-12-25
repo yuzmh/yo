@@ -91,6 +91,23 @@ fn names_lead_to_one_device() {
     assert!(open("tpu", Level::Balanced).is_err_and(|e| e.0.contains("`tpu`")));
 }
 
+/// These names are refused before anything looks for a card.
+#[test]
+fn wrong_names_are_refused() {
+    for name in [
+        "tpu",
+        "rocm:",
+        "rocm:x",
+        "rocm:01",
+        "rocm:-1",
+        "rocm1",
+        "rocm:4294967296",
+    ] {
+        let e = open(name, Level::Balanced).err().unwrap();
+        assert!(e.0.starts_with("no device"), "{name}: {e}");
+    }
+}
+
 #[test]
 fn kernels_are_compiled_once() {
     let device = device();

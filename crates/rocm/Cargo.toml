@@ -1,0 +1,24 @@
+[package]
+name = "yo-rocm"
+description = "The backend of Yo for GPUs of AMD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+libc.workspace = true
+llvr.workspace = true
+yo-device.workspace = true
+yo-llvm.workspace = true
+yo-yl.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "launch"
+harness = false

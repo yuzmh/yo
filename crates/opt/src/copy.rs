@@ -101,7 +101,8 @@ impl<'f> Copier<'f> {
 
             if op.has(Class::FLOW) && op != Op::Yield {
                 if replace(self, v).is_none() {
-                    self.flow(v, replace);
+                    let args = self.args(v);
+                    self.flow(v, &args, replace);
                 }
 
                 continue;
@@ -127,12 +128,11 @@ impl<'f> Copier<'f> {
         }
     }
 
-    /// Copies a loop or condition with its blocks.
-    fn flow(&mut self, v: Val, replace: Replace<'_>) {
+    /// Copies a loop or condition with its blocks, and gives it other operands.
+    pub fn flow(&mut self, v: Val, args: &[Val], replace: Replace<'_>) {
         let src = self.src;
         let inst = src.inst(v);
 
-        let args = self.args(v);
         let mut blocks = Vec::new();
 
         for from in inst.blocks() {
@@ -156,7 +156,7 @@ impl<'f> Copier<'f> {
         let types: Vec<Ty> = src.results(v).map(|r| src.ty(r)).collect();
         let at = self.b.block();
         let f = self.b.func_mut();
-        let new = f.push_flow(at, inst.op, &args, &blocks, &types);
+        let new = f.push_flow(at, inst.op, args, &blocks, &types);
         f.inst_mut(new).flags = inst.flags;
 
         for (old, new) in src.results(v).zip(f.results(new)) {

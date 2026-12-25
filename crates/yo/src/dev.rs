@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use yo_cpu::Cpu;
 use yo_device::{Caps, Error, Result};
 use yo_opt::Level;
+use yo_rocm::Rocm;
 use yo_yl::{Func, Scalar};
 
 use crate::{Array, Kernel, fuse::Cache, sim::Sim};
@@ -18,10 +19,29 @@ fn connect(name: &str, level: Level) -> Result<Arc<dyn yo_device::Device>> {
         "ref" => Ok(Arc::new(Sim::new())),
         "cpu" => Ok(Arc::new(Cpu::new(level)?)),
 
-        _ => Err(Error::new(format!(
-            "no device `{name}`: the names are `ref` and `cpu`"
-        ))),
+        _ => match card(name) {
+            Some(index) => Ok(Arc::new(Rocm::open(index, level)?)),
+
+            None => Err(Error::new(format!(
+                "no device `{name}`: the names are `ref`, `cpu`, and `rocm` or `rocm:1` for \
+                 a GPU"
+            ))),
+        },
     }
+}
+
+/// Reads the number of a card from a name such as `rocm:1`. `rocm` is the first card.
+fn card(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("rocm")?;
+    if rest.is_empty() {
+        return Some(0);
+    }
+
+    let digits = rest.strip_prefix(':')?;
+    // Another way to write a number would open the card a second time.
+    let index: u32 = digits.parse().ok()?;
+
+    (index.to_string() == digits).then_some(index)
 }
 
 /// Devices that are open, so that a name leads to the same one everywhere.
@@ -29,10 +49,14 @@ type Opened = Mutex<Vec<(String, Level, Weak<Inner>)>>;
 
 /// Opens a device, or returns it if it is open already.
 ///
-/// The names are `ref`, which interprets kernels to test and debug them, and `cpu`.
+/// The names are `ref`, which interprets kernels to test and debug them, `cpu`, and `rocm`
+/// for a GPU of AMD. `rocm:1` is the second one, and `rocm:0` the same as `rocm`.
+///
 /// `level` says how much kernels are optimized for this device.
 pub fn open(name: &str, level: Level) -> Result<Device> {
     static OPENED: Opened = Mutex::new(Vec::new());
+
+    let name = if name == "rocm:0" { "rocm" } else { name };
 
     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
     opened.retain(|(.., device)| device.strong_count() > 0);

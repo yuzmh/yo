@@ -11,7 +11,7 @@ use yo_ana::Facts;
 use yo_device::{Error, Result};
 use yo_yl::{Blk, Class, Flags, Func, Op, ParamKind, Scalar, Ty, Val};
 
-use crate::body::Body;
+use crate::{body::Body, gpu::number};
 
 /// The name of the public function of every module.
 pub const ENTRY: &str = "yo_entry";
@@ -32,6 +32,7 @@ pub const VERSION: u64 = {
     let all = hash(env!("CARGO_PKG_VERSION").as_bytes(), 0);
     let all = hash(include_bytes!("unit.rs"), all);
     let all = hash(include_bytes!("body.rs"), all);
+    let all = hash(include_bytes!("gpu.rs"), all);
     let all = hash(include_bytes!("mem.rs"), all);
 
     hash(include_bytes!("word.rs"), all)
@@ -61,6 +62,9 @@ pub(crate) fn failed(e: llvr::Error) -> Error {
 /// The module has neither a triple nor a data layout. The result is only correct for
 /// targets that put the lowest byte first.
 pub fn translate<'c>(ctx: &'c Context, f: &Func, features: &str) -> Result<Module<'c>> {
+    if f.threads != 1 || f.subgroup > 1 {
+        return Err(Error::new("code for a CPU needs groups of one thread"));
+    }
     supported(f)?;
 
     let facts = Facts::new(f);
@@ -73,12 +77,8 @@ pub fn translate<'c>(ctx: &'c Context, f: &Func, features: &str) -> Result<Modul
     Ok(module)
 }
 
-/// Checks what the types and the head of a kernel ask for.
-fn supported(f: &Func) -> Result<()> {
-    if f.threads != 1 || f.subgroup > 1 {
-        return Err(Error::new("LLVM code needs groups of one thread"));
-    }
-
+/// Checks the types of a kernel.
+pub(crate) fn supported(f: &Func) -> Result<()> {
     let mut wrong = None;
     f.walk(Blk::ENTRY, &mut |v| {
         let mut types = (f.args(v).iter().map(|&a| f.ty(a))).chain([f.ty(v)]);
@@ -100,7 +100,7 @@ fn supported(f: &Func) -> Result<()> {
 /// in the metadata `yo.groups`.
 ///
 /// Groups have to be distinct nodes, which only the textual form can create.
-fn with_groups<'c>(ctx: &'c Context, f: &Func) -> Result<Module<'c>> {
+pub(crate) fn with_groups<'c>(ctx: &'c Context, f: &Func) -> Result<Module<'c>> {
     let mut count = 1;
     f.walk(Blk::ENTRY, &mut |v| {
         let inst = f.inst(v);
@@ -117,8 +117,8 @@ fn with_groups<'c>(ctx: &'c Context, f: &Func) -> Result<Module<'c>> {
 }
 
 /// Returns the LLVM type of a value. The arithmetic of bfloat16 is lowered, and what
-/// remains is 16 bits that move.
-pub(crate) fn type_of<'c>(ctx: &'c Context, ty: Ty) -> Type<'c> {
+/// remains is 16 bits that move. Only on a `gpu` have pointers a space.
+pub(crate) fn type_of<'c>(ctx: &'c Context, ty: Ty, gpu: bool) -> Type<'c> {
     let elem = match ty.elem() {
         Scalar::VOID => return ctx.void(),
         Scalar::F16 => ctx.f16(),
@@ -126,7 +126,7 @@ pub(crate) fn type_of<'c>(ctx: &'c Context, ty: Ty) -> Type<'c> {
         Scalar::F32 => ctx.f32(),
         Scalar::F64 => ctx.f64(),
         e if e.is_int() => ctx.int(e.bits()),
-        _ => ctx.ptr(0),
+        e => ctx.ptr(e.space().filter(|_| gpu).map_or(0, number)),
     };
 
     if ty.is_vector() {
@@ -146,7 +146,7 @@ fn declare<'m>(
 ) -> Result<Function<'m>> {
     let i32 = ctx.i32();
     let mut types: Vec<Type> = (0..f.params.len() as u32)
-        .map(|k| type_of(ctx, f.ty(Val(k))))
+        .map(|k| type_of(ctx, f.ty(Val(k)), false))
         .collect();
     types.extend([i32; 7]);
     types.push(ctx.ptr(0));
@@ -168,17 +168,7 @@ fn declare<'m>(
 
         match param.kind {
             ParamKind::Ptr { noalias, align, .. } => {
-                attrs.push(Attr::flag(ctx, "nonnull"));
-                attrs.push(Attr::int(ctx, "align", align.into()));
-                if noalias {
-                    attrs.push(Attr::flag(ctx, "noalias"));
-                }
-                match used[k] {
-                    (false, false) => attrs.push(Attr::flag(ctx, "readnone")),
-                    (true, false) => attrs.push(Attr::flag(ctx, "readonly")),
-                    (false, true) => attrs.push(Attr::flag(ctx, "writeonly")),
-                    (true, true) => {}
-                }
+                attrs.extend(pointer(ctx, noalias, align, used[k]));
             }
 
             ParamKind::Scalar { .. } if param.elem.is_int() => {
@@ -216,8 +206,35 @@ fn declare<'m>(
     Ok(out)
 }
 
+/// Returns what LLVM may know about a pointer. `used` tells whether the kernel reads and
+/// writes its memory.
+pub(crate) fn pointer<'c>(
+    ctx: &'c Context,
+    noalias: bool,
+    align: u32,
+    used: (bool, bool),
+) -> Vec<llvr::Result<Attr<'c>>> {
+    let mut out = vec![
+        Attr::flag(ctx, "nonnull"),
+        Attr::int(ctx, "align", align.into()),
+    ];
+
+    if noalias {
+        out.push(Attr::flag(ctx, "noalias"));
+    }
+
+    match used {
+        (false, false) => out.push(Attr::flag(ctx, "readnone")),
+        (true, false) => out.push(Attr::flag(ctx, "readonly")),
+        (false, true) => out.push(Attr::flag(ctx, "writeonly")),
+        (true, true) => {}
+    }
+
+    out
+}
+
 /// Returns for each parameter whether the kernel reads and writes the memory behind it.
-fn accesses(f: &Func) -> Vec<(bool, bool)> {
+pub(crate) fn accesses(f: &Func) -> Vec<(bool, bool)> {
     let mut out = vec![(false, false); f.params.len()];
     f.walk(Blk::ENTRY, &mut |v| {
         let op = f.inst(v).op;
@@ -272,7 +289,7 @@ fn entry<'m>(
         let word = b.load(i64, slot, "");
         word.as_inst().expect("a load").set_align(8);
         let bits = b.int_cast(word, ctx.int(param.elem.bits()), false, "");
-        args.push(b.bitcast(bits, type_of(ctx, Ty::scalar(param.elem)), ""));
+        args.push(b.bitcast(bits, type_of(ctx, Ty::scalar(param.elem), false), ""));
     }
 
     args.extend(&given[2..6]);

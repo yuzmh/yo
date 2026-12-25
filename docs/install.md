@@ -8,6 +8,7 @@ There is no release yet, so Yo is built from its source.
 | ------------------ | ----------------------------------------------------------- |
 | building           | Rust 1.95 or newer, with Cargo                              |
 | CPU kernels        | LLVM 23 with its headers and `llvm-config`                  |
+| kernels on GPUs    | an AMD card and ROCm 6.4 or newer, on Linux; optional       |
 | the Python package | Python 3.11 or newer, and `maturin` 1.9 or newer            |
 | arrays and NumPy   | `numpy`, optional: arrays can be made from lists without it |
 
@@ -63,6 +64,20 @@ assert (dev.ones(4) + 1).tolist() == [2.0, 2.0, 2.0, 2.0]
 ```
 
 The [quick start](start.md) goes on from here.
+
+## GPUs
+
+The device `rocm` needs a card of AMD on Linux and the runtime of ROCm, which is the library
+`libamdhip64` and those that come with it. Yo looks for it in `$ROCM_PATH`, in `/opt/rocm`, and
+where the system has its libraries. The user needs access to `/dev/kfd`, often through the group
+`render`. LLVM needs the target `AMDGPU`, which the packages of Linux distributions have.
+
+```sh
+python -c 'import yothon as yo; print(yo.device("rocm").description)'
+```
+
+Nothing of ROCm is needed to build Yo. Without it, `yo.device("rocm")` raises an error that says
+what is missing, and all else works.
 
 ## Platforms
 

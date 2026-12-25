@@ -32,8 +32,12 @@ pub(crate) struct Body<'m, 'f> {
     pub(crate) kernel: Function<'m>,
     pub(crate) b: Builder<'m>,
     pub(crate) vals: Vec<Option<Value<'m>>>,
+    /// Whether this is code for a graphics processor, whose memory has several spaces.
+    pub(crate) gpu: bool,
     /// The index of the grid point.
-    point: [Value<'m>; 3],
+    pub(crate) point: [Value<'m>; 3],
+    /// The extents of the grid.
+    pub(crate) grid: [Value<'m>; 3],
     pub(crate) places: Vec<(Val, Place)>,
     /// Memory for operations on lanes that need some.
     pub(crate) room: Option<Value<'m>>,
@@ -68,7 +72,9 @@ impl<'m, 'f> Body<'m, 'f> {
             kernel,
             b: Builder::new(module),
             vals,
+            gpu: false,
             point: [ctx.i32().val(0); 3],
+            grid: [ctx.i32().val(0); 3],
             places: Vec::new(),
             room: None,
             groups: groups.unwrap_or_default().into_iter(),
@@ -80,6 +86,8 @@ impl<'m, 'f> Body<'m, 'f> {
     pub fn run(mut self) -> Result<()> {
         let i32 = self.ctx.i32();
         let [first, last, y, z] = [0, 1, 2, 3].map(|k| self.extra(k));
+        self.grid = [4, 5, 6].map(|k| self.extra(k));
+
         let entry = self.kernel.append_block("");
         let body = self.kernel.append_block("");
         let exit = self.kernel.append_block("");
@@ -124,7 +132,7 @@ impl<'m, 'f> Body<'m, 'f> {
         self.kernel.param(at).expect("the function has it")
     }
 
-    fn next_group(&mut self) -> Metadata<'m> {
+    pub(crate) fn next_group(&mut self) -> Metadata<'m> {
         self.groups.next().expect("each parallel loop has a group")
     }
 
@@ -133,7 +141,7 @@ impl<'m, 'f> Body<'m, 'f> {
     }
 
     pub(crate) fn ty(&self, ty: Ty) -> Type<'m> {
-        type_of(self.ctx, ty)
+        type_of(self.ctx, ty, self.gpu)
     }
 
     /// Returns the LLVM value of a value.
@@ -184,7 +192,7 @@ impl<'m, 'f> Body<'m, 'f> {
         }
     }
 
-    fn block(&mut self, b: Blk) -> Result<()> {
+    pub(crate) fn block(&mut self, b: Blk) -> Result<()> {
         let f = self.f;
         for &v in &f.block(b).insts {
             let op = f.inst(v).op;
@@ -420,7 +428,10 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::Reduce => self.reduce(inst, self.get(args[0]))?,
 
             Op::GroupId => self.point[inst.sub as usize],
-            Op::Grid => self.extra(4 + u32::from(inst.sub)),
+            Op::Grid => self.grid[inst.sub as usize],
+            Op::LocalId | Op::SubId | Op::SubReduce | Op::SubScan | Op::Barrier if self.gpu => {
+                return self.group_op(inst, args);
+            }
             // A group is one thread, which is also a subgroup.
             Op::LocalId | Op::SubId => ty.val(0),
             Op::SubReduce | Op::SubScan => self.get(args[0]),
@@ -714,6 +725,9 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::Trunc => b.trunc(v, ty, ""),
             Op::SToF => b.si_to_fp(v, ty, ""),
             Op::UToF => b.ui_to_fp(v, ty, ""),
+            Op::FToS | Op::FToU if ty.is_vector() && self.has("+sse2") => {
+                self.saturate(v, ty, inst.op == Op::FToS)
+            }
             Op::FToS => self.call(intr::FPTOSI_SAT, &[ty, v.ty()], &[v])?,
             Op::FToU => self.call(intr::FPTOUI_SAT, &[ty, v.ty()], &[v])?,
             Op::FCast if from.bits() < to.bits() => b.fp_ext(v, ty, ""),
@@ -737,6 +751,45 @@ impl<'m, 'f> Body<'m, 'f> {
         }
 
         Ok(out)
+    }
+
+    /// Converts numbers to integers, with the nearest one for those that are too large. LLVM
+    /// does this lane by lane on x86, whose instructions convert only what fits.
+    fn saturate(&self, v: Value<'m>, to: Type<'m>, signed: bool) -> Value<'m> {
+        let b = &self.b;
+        let bits = to.scalar().bits();
+        let real = |x: f64| same(v.ty(), v.ty().scalar().real(x));
+
+        // What does not fit is replaced below.
+        let out = if signed {
+            b.fp_to_si(v, to, "")
+        } else {
+            b.fp_to_ui(v, to, "")
+        };
+        let out = b.freeze(out, "");
+
+        let (end, start) = if signed {
+            (2f64.powi(bits as i32 - 1), -2f64.powi(bits as i32 - 1))
+        } else {
+            (2f64.powi(bits as i32), 0.0)
+        };
+        let least = if signed { 1 << (bits - 1) } else { 0 };
+        let most = Scalar::int(bits).mask() >> u32::from(signed);
+
+        let high = b.fcmp(FloatPred::Oge, v, real(end), "");
+        let out = b.select(high, repeat(to, most), out, "");
+
+        if !signed {
+            // A NaN gives zero too.
+            let some = b.fcmp(FloatPred::Ogt, v, real(start), "");
+            return b.select(some, out, repeat(to, 0), "");
+        }
+
+        let low = b.fcmp(FloatPred::Ole, v, real(start), "");
+        let out = b.select(low, repeat(to, least), out, "");
+        let none = b.fcmp(FloatPred::Uno, v, v, "");
+
+        b.select(none, repeat(to, 0), out, "")
     }
 
     /// Combines all lanes.

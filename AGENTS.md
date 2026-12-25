@@ -8,7 +8,7 @@ nothing of Yo.
 ## Architecture
 
 - `yl` knows nothing of the rest. `rule` knows no representation. `ana` and `opt`
-  build on both, `llvm` and `cpu` on those, `yo` and `py` on everything.
+  build on both, `llvm`, `cpu` and `rocm` on those, `yo` and `py` on everything.
 - `lang` is the typed language of kernels, and builds on `yl` alone. `py` only converts
   objects and errors: what a kernel in Rust can use as well belongs in `lang` or `yo`.
 - A layout or algorithm that matters for speed is chosen by a benchmark in the
@@ -101,7 +101,10 @@ But like this:
 - Hot paths do not allocate for each instruction, do not clone what they can borrow,
   and do not look up twice. Claims about speed need a measurement.
 - Each `unsafe` block has a `SAFETY` comment.
-- Tests live in `tests/`, benchmarks in `benches/`. They follow the same rules.
+- Tests live in `tests/`, never in `src/`, and benchmarks in `benches/`. They follow the same
+  rules. Nothing is public only for a test.
+- Nothing is stable yet: rename and rewrite freely, and change the callers. No alias, no
+  wrapper that only forwards, no layer for compatibility.
 
 Before committing:
 

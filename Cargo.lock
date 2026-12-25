@@ -306,6 +306,7 @@ dependencies = [
  "yo-device",
  "yo-lang",
  "yo-opt",
+ "yo-rocm",
  "yo-yl",
 ]
 
@@ -377,6 +378,17 @@ dependencies = [
  "rustc-hash",
  "yo",
  "yo-lang",
+ "yo-yl",
+]
+
+[[package]]
+name = "yo-rocm"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "llvr",
+ "yo-device",
+ "yo-llvm",
  "yo-yl",
 ]
 
