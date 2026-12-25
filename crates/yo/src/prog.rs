@@ -138,13 +138,9 @@ impl Program {
         let spec = Spec::new(name, title, params, Generics(generics), Flags::NONE);
 
         for p in &spec.params {
-            let elem = p.kind.elem();
-            let vars = elem.map(|e| e.map(|&k| spec.generics.0.get(k).ok_or(k)));
-            if let Some(Err(k)) = vars {
-                return Err(Error(spec.error(format_args!(
-                    "`{}` has the type parameter {k}, which does not exist",
-                    p.name
-                ))));
+            if let Some(elem) = p.kind.elem() {
+                let done = spec.generics.check(&p.name, elem);
+                done.map_err(|text| Error(spec.error(text)))?;
             }
 
             let done = p.kind.check();
