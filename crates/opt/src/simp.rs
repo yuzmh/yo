@@ -17,6 +17,7 @@ use yo_rule::{Found, Match, Matcher, Src, Type};
 use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Ty, Val, eval};
 
 use crate::{
+    copy::remake,
     lang::{View, elem, granted, literal},
     logic,
     mem::Memory,
@@ -438,14 +439,7 @@ impl Rewriter<'_> {
             *slot = self.get(a);
         }
 
-        let out = self.dst.make(inst.op, inst.ty, &args[..old.len()]);
-        let out = out.with_flags(inst.flags).with_sub(inst.sub);
-
-        if old.len() <= 2 {
-            out.with_imm(inst.imm())
-        } else {
-            out
-        }
+        remake(&mut self.dst, inst, &args[..old.len()])
     }
 
     /// Returns a value equal to the result of an instruction without effects.

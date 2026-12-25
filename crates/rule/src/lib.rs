@@ -94,8 +94,9 @@
 //! # Matching
 //!
 //! A [`Matcher`] compiles any choice of rules, so a phase or target selects its rules
-//! by filtering them once. `tests/toy.rs` has a small language with its host. A result is taken only if it costs no more than what it
-//! replaces, where parts with other users are not replaced.
+//! by filtering them once. A result is taken only if it costs no more than what it
+//! replaces, where parts with other users are not replaced. `tests/toy.rs` has a small
+//! language with its host.
 
 mod find;
 mod host;
