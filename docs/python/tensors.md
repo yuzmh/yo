@@ -104,13 +104,13 @@ Most NumPy functions exist as methods: `sqrt`, `exp`, `exp2`, `log`, `log2`, `si
 array of the same shape.
 
 Comparisons give a Boolean array. `yo.where(condition, a, b)` chooses between two arrays
-element by element, and `minimum` and `maximum` pick the lesser or greater:
+element by element, and `yo.min` and `yo.max` pick the lesser or greater:
 
 ```python
 dev = yo.device("ref")
 x = dev.array([-1.0, 0.5, 2.0])
 assert yo.where(x > 0, x, 0.0).tolist() == [0.0, 0.5, 2.0]
-assert x.maximum(0.0).tolist() == [0.0, 0.5, 2.0]
+assert yo.max(x, 0.0).tolist() == [0.0, 0.5, 2.0]
 ```
 
 ## Reductions
@@ -225,7 +225,7 @@ The device makes arrays of numbers that it computes by itself:
 | `dev.eye(rows, columns, k)`                     | ones on the `k`-th diagonal, zeros elsewhere              |
 | `dev.uniform(shape, low, high, seed=...)`       | numbers from `low` up to `high`, exclusive                |
 | `dev.normal(shape, mean, std, seed=...)`        | normal numbers with the given mean and standard deviation |
-| `dev.integers(shape, low, high, seed=...)`      | integers from `low` up to `high`, exclusive               |
+| `dev.ints(shape, low, high, seed=...)`          | integers from `low` up to `high`, exclusive               |
 
 A seed makes the numbers repeat: the same seed gives the same numbers on every device.
 Without a seed, each call gives new numbers.

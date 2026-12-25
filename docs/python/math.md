@@ -94,5 +94,5 @@ of the integer type. NaN becomes 0. See [Types and conversions](types.md).
 
 ## Comparisons with NaN
 
-Comparisons with NaN are false, except `!=`. `yl.minimum` and `yl.maximum` ignore a NaN
-when the other operand is a number: `yl.minimum(nan, 1.0)` is `1.0`.
+Comparisons with NaN are false, except `!=`. `yl.min` and `yl.max` ignore a NaN
+when the other operand is a number: `yl.min(nan, 1.0)` is `1.0`.

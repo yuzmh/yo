@@ -205,7 +205,7 @@ def test_lanes():
     @yl.kernel
     def table(x: yl.ptr(yl.u32), y: yl.ptr(yl.f32), B: yl.const = N):
         i = yl.range(B)
-        y[i] = yl.lookup(yl.vector(1.5, 2.5, -1.0, 0.25), x[i] % 4)
+        y[i] = yl.lookup(yl.vec(1.5, 2.5, -1.0, 0.25), x[i] % 4)
 
     x = np.random.default_rng(3).integers(-9, 9, 32, np.int32)
     rows = x.reshape(4, 8)

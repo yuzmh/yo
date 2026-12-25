@@ -4,7 +4,7 @@ A kernel that works on tiles lets Yo choose the layout. A kernel can also work o
 _vectors_: a fixed number of lanes of one type, which a processor computes side by
 side. A _scalar_ is one value. Vectors appear in three places:
 
-- `yl.vector(*xs)` builds one from scalars;
+- `yl.vec(*xs)` builds one from scalars;
 - `yl.splat(x, lanes)` gives a vector with `x` in every lane;
 - `yl.load(ptr, i, lanes=k)` reads `k` consecutive elements.
 
@@ -15,7 +15,7 @@ import yothon.lang as yl
 
 @yl.kernel
 def lanes(y: yl.ptr(yl.i64)):
-    v = yl.vector(1, 2, 3, 4)
+    v = yl.vec(1, 2, 3, 4)
     y[0] = yl.i64(v[2])            # one lane, which is a scalar: 3
     w = yl.splat(7, 4)
     y[1] = yl.i64(w[3])            # 7

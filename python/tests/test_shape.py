@@ -103,7 +103,7 @@ def test_vectors():
         y[0] = yl.reduce(total)
         y[1] = total[0] + total[-1]
 
-        v = yl.vector(1, 2, 3, 4) * yl.iota(lanes=4)
+        v = yl.vec(1, 2, 3, 4) * yl.iota(lanes=4)
         yl.store(z, 0, v)
         z[yl.iota(lanes=4) * 2 + 4] = v
 

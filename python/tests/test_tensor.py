@@ -370,12 +370,12 @@ def test_new_arrays():
         assert 2 <= float(a.min()) and float(a.max()) <= 4 and abs(float(a.mean()) - 3) < 0.03
         b = dev.normal(20_000, 1, 2, seed=1)
         assert abs(float(b.mean()) - 1) < 0.06 and abs(float(b.std()) - 2) < 0.06
-        c = dev.integers(10_000, -3, 4, seed=1).numpy()
+        c = dev.ints(10_000, -3, 4, seed=1).numpy()
         assert set(c) == set(range(-3, 4)) and np.bincount(c + 3).min() > 1200
 
         # The same seed gives the same numbers everywhere.
         ref = yo.device("ref")
-        same(dev.integers(99, 0, 2**20, seed=7), ref.integers(99, 0, 2**20, seed=7).numpy())
+        same(dev.ints(99, 0, 2**20, seed=7), ref.ints(99, 0, 2**20, seed=7).numpy())
         assert (dev.uniform(9) != dev.uniform(9)).any()
 
 

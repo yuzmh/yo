@@ -194,16 +194,6 @@ impl Array {
 /// Functions of two arrays.
 #[pymethods]
 impl Array {
-    /// The smaller elements of both.
-    fn minimum(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> Out {
-        self.call(py, Fun::Min, other)
-    }
-
-    /// The larger elements of both.
-    fn maximum(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> Out {
-        self.call(py, Fun::Max, other)
-    }
-
     /// The elements of `a` where this array is true or not zero, else those of `b`.
     #[pyo3(name = "where")]
     fn choose(&self, py: Python<'_>, a: Bound<'_, PyAny>, b: Bound<'_, PyAny>) -> PyResult<Self> {
@@ -288,6 +278,12 @@ pub fn _concatenate(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) 
     let list = tensors(&arrays)?;
 
     ask(py, || Tensor::concat(&list, axis)).map(Array::new)
+}
+
+/// The lesser or the greater of the elements of two arrays, or of an array and a number.
+#[pyfunction]
+pub fn _pick(py: Python<'_>, x: &Array, y: Bound<'_, PyAny>, least: bool) -> Out {
+    x.call(py, if least { Fun::Min } else { Fun::Max }, y)
 }
 
 /// Puts arrays of one shape together along a new axis.

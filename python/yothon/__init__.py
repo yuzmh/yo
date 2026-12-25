@@ -10,7 +10,7 @@ documentation for how that becomes kernels.
 
 from yothon import lang
 from yothon._yo import Array, Device, Error, Tuned, device, tune
-from yothon.func import concatenate, split, stack, where
+from yothon.func import concatenate, max, min, split, stack, where
 
 __all__ = [
     "Array",
@@ -20,6 +20,8 @@ __all__ = [
     "concatenate",
     "device",
     "lang",
+    "max",
+    "min",
     "split",
     "stack",
     "tune",

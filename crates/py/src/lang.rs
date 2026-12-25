@@ -416,7 +416,7 @@ pub fn broadcast_to(py: Python<'_>, x: Any<'_, '_>, shape: &Bound<'_, PyTuple>) 
 /// A vector of the given scalars.
 #[pyfunction]
 #[pyo3(signature = (*lanes))]
-pub fn vector(py: Python<'_>, lanes: &Bound<'_, PyTuple>) -> PyResult<Value> {
+pub fn vec(py: Python<'_>, lanes: &Bound<'_, PyTuple>) -> PyResult<Value> {
     trace::with(py, |t| {
         let list: Res<Vec<Operand>> = lanes.iter().map(|x| t.operand(&x)).collect();
         let list = list?;
@@ -594,9 +594,9 @@ fn call<const N: usize>(t: &mut Trace, op: Op, args: [Operand; N]) -> Res<Value>
 
 functions! {
     /// The lesser of two. Of a number and a NaN it is the number.
-    minimum(t, a, b) t.arith(Arith::Min, a, b);
+    min(t, a, b) t.arith(Arith::Min, a, b);
     /// The greater of two. Of a number and a NaN it is the number.
-    maximum(t, a, b) t.arith(Arith::Max, a, b);
+    max(t, a, b) t.arith(Arith::Max, a, b);
     /// The magnitude.
     abs(t, x) t.abs(x);
     /// The quotient of integers, rounded toward zero. It is as fast as the device
@@ -612,13 +612,13 @@ functions! {
     sub_sat(t, a, b) t.arith(Arith::SubSat, a, b);
 
     /// The number of ones.
-    popcount(t, x) call(t, Op::Popcnt, [x]);
+    popcnt(t, x) call(t, Op::Popcnt, [x]);
     /// The number of zeros above the highest one.
     clz(t, x) call(t, Op::Clz, [x]);
     /// The number of zeros below the lowest one.
     ctz(t, x) call(t, Op::Ctz, [x]);
     /// The bits in the opposite order.
-    bitreverse(t, x) call(t, Op::BitRev, [x]);
+    bitrev(t, x) call(t, Op::BitRev, [x]);
 
     /// `a * b + c`, rounded once.
     fma(t, a, b, c) call(t, Op::Fma, [a, b, c]);

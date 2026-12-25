@@ -45,7 +45,7 @@ or a sequence of numbers.
 | `eye`      | `eye(rows, columns=None, k=0, dtype=f32)`                    | Ones on the `k`-th diagonal, zeros elsewhere.                                                                                                          |
 | `uniform`  | `uniform(shape, low=0.0, high=1.0, *, seed=None, dtype=f32)` | Random numbers from `low` up to `high`, exclusive.                                                                                                     |
 | `normal`   | `normal(shape, mean=0.0, std=1.0, *, seed=None, dtype=f32)`  | Random numbers with the given mean and standard deviation.                                                                                             |
-| `integers` | `integers(shape, low, high, *, seed=None, dtype=...)`        | Random integers from `low` up to `high`, exclusive. Default `i32`.                                                                                     |
+| `ints`     | `ints(shape, low, high, *, seed=None, dtype=...)`            | Random integers from `low` up to `high`, exclusive. Default `i32`.                                                                                     |
 | `load`     | `load(path)`                                                 | Reads a `.npy` file, as written by `Array.save`.                                                                                                       |
 
 Other methods:
@@ -119,13 +119,12 @@ Shapes and views (views share the memory):
 
 Element functions, as methods. Each one gives a new array of the same shape:
 
-| Method                                                     | Signature                          | Meaning                                                        |
-| ---------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------- |
-| `sqrt`, `exp`, `exp2`, `log`, `log2`, `sin`, `cos`, `tanh` | `f()`                              | The functions of [Math](../../python/math.md), per element.    |
-| `floor`, `ceil`, `round`, `trunc`                          | `f()`                              | Rounding per element.                                          |
-| `__abs__`, `__neg__`, `__invert__`                         | `abs(a)`, `-a`, `~a`               | Magnitude, negation and bitwise not.                           |
-| `where`                                                    | `where(a, b)`                      | Elements of `a` where this Boolean array is true, else of `b`. |
-| `minimum`, `maximum`                                       | `minimum(other)`, `maximum(other)` | The lesser and the greater, per element.                       |
+| Method                                                     | Signature            | Meaning                                                        |
+| ---------------------------------------------------------- | -------------------- | -------------------------------------------------------------- |
+| `sqrt`, `exp`, `exp2`, `log`, `log2`, `sin`, `cos`, `tanh` | `f()`                | The functions of [Math](../../python/math.md), per element.    |
+| `floor`, `ceil`, `round`, `trunc`                          | `f()`                | Rounding per element.                                          |
+| `__abs__`, `__neg__`, `__invert__`                         | `abs(a)`, `-a`, `~a` | Magnitude, negation and bitwise not.                           |
+| `where`                                                    | `where(a, b)`        | Elements of `a` where this Boolean array is true, else of `b`. |
 
 Operators: `+`, `-`, `*`, `/` (true division, which gives floats), `//`, `%`, `**`, `&`,
 `|`, `^`, `<<`, `>>`, `@` (matrix product), `==`, `!=`, `<`, `<=`, `>`, `>=`, each in both
@@ -149,6 +148,7 @@ Reductions. Each takes `axis` (one axis, several, or `None` for all) and `keepdi
 | Name          | Signature                     | Meaning                                                                                                                                |
 | ------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `where`       | `where(condition, a, b)`      | Elements of `a` where `condition` is true, else of `b`.                                                                                |
+| `min`, `max`  | `min(x, y)`, `max(x, y)`      | The lesser and the greater of the elements of two arrays, or of an array and a number.                                                 |
 | `concatenate` | `concatenate(arrays, axis=0)` | The arrays one after another along an axis.                                                                                            |
 | `stack`       | `stack(arrays, axis=0)`       | The arrays of one shape, along a new axis.                                                                                             |
 | `split`       | `split(array, parts, axis=0)` | Cuts an array into equal parts, if `parts` is a number, or before the given positions if it is a sequence. The parts share the memory. |

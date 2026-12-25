@@ -232,16 +232,22 @@ methods! {
     mul Mul;
     /// Returns the quotients of elements as floats.
     div Div;
-    /// Returns the smaller elements.
-    minimum Min;
-    /// Returns the larger elements.
-    maximum Max;
     /// Returns the powers of elements.
     pow Pow;
     /// Returns where elements are equal.
     equal Eq;
     /// Returns where elements are less than others.
     less Lt;
+}
+
+/// Returns the smaller of the elements of two tensors, or of a tensor and a number.
+pub fn min(x: &Tensor, y: impl Into<Operand>) -> Result<Tensor> {
+    Tensor::call(Fun::Min, x, y)
+}
+
+/// Returns the larger of the elements of two tensors, or of a tensor and a number.
+pub fn max(x: &Tensor, y: impl Into<Operand>) -> Result<Tensor> {
+    Tensor::call(Fun::Max, x, y)
 }
 
 /// Implements operators, which panic if the operands do not fit.
@@ -667,7 +673,7 @@ impl Tensor {
 
     /// Returns random integers from `low` to `high`, without `high`. Some are more likely
     /// than others by a part of at most `(high - low) / 2^32`.
-    pub fn integers(
+    pub fn ints(
         device: &Device,
         shape: &[usize],
         [low, high]: [i64; 2],

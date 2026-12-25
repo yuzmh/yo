@@ -60,7 +60,7 @@ Other ways to build tiles:
 | `yl.iota(*shape)`            | the number of each element in row-major order               |
 | `yl.broadcast_to(x, *shape)` | `x` repeated to the shape                                   |
 | `yl.splat(x, lanes)`         | a vector with `x` in every lane (see [Vectors](vectors.md)) |
-| `yl.vector(*xs)`             | a vector of the given scalars                               |
+| `yl.vec(*xs)`                | a vector of the given scalars                               |
 
 ## Reshape and permute
 

@@ -32,13 +32,13 @@ each array may have another one.
 
 `T` alone takes every type, and `T: yl.Float` those of a group:
 
-| Group       | Types                                     |
-| ----------- | ----------------------------------------- |
-| `yl.UInt`   | `u2`, `u4`, `u8`, `u16`, `u32`, `u64`     |
-| `yl.SInt`   | `i8`, `i16`, `i32`, `i64`                 |
-| `yl.Int`    | `yl.UInt` and `yl.SInt`                   |
-| `yl.Float`  | `f16`, `bf16`, `f32`, `f64`               |
-| `yl.Number` | `yl.Int` and `yl.Float`, all but the `u1` |
+| Group      | Types                                     |
+| ---------- | ----------------------------------------- |
+| `yl.UInt`  | `u2`, `u4`, `u8`, `u16`, `u32`, `u64`     |
+| `yl.SInt`  | `i8`, `i16`, `i32`, `i64`                 |
+| `yl.Int`   | `yl.UInt` and `yl.SInt`                   |
+| `yl.Float` | `f16`, `bf16`, `f32`, `f64`               |
+| `yl.Num`   | `yl.Int` and `yl.Float`, all but the `u1` |
 
 Groups are tuples of types. So `T: (yl.f32, yl.f64)` is a group of its own,
 `T: (yl.UInt, yl.f32)` joins some, and `T in yl.Int` works in the body. `yl.ptr(yl.Float)`
@@ -137,8 +137,8 @@ of each call, and `T=yl.f32` gives one by name:
 
 ```python
 @yl.func
-def clamp[T: yl.Number](x: T, low, high):
-    return yl.maximum(yl.minimum(x, T(high)), T(low))
+def clamp[T: yl.Num](x: T, low, high):
+    return yl.max(yl.min(x, T(high)), T(low))
 
 
 @yl.kernel

@@ -316,7 +316,7 @@ fn lanes(t: &mut Trace, x: Operand) -> Res<(DType, Val)> {
     if !t.ty(v).is_vector() {
         let text = t.shape_text(t.ty(v));
         return Fault::ty(format!(
-            "this needs a vector, as yl.vector(..) gives, not {text}"
+            "this needs a vector, as yl.vec(..) gives, not {text}"
         ));
     }
 

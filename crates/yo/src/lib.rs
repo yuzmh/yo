@@ -49,7 +49,7 @@ pub use dev::{Device, open};
 pub use dtype::{DType, Element, Num};
 pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
-pub use ops::Operand;
+pub use ops::{Operand, max, min};
 pub use tensor::{At, Tensor, pack, unpack};
 pub use tune::{Pick, Trial, Tuned, Tuner};
 pub use yo_device::{Caps, Error, Kind, Result};

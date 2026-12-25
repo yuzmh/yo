@@ -5,12 +5,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from yothon._yo import Array, _concatenate, _stack
+from yothon._yo import Array, _concatenate, _pick, _stack
 
 
 def where(condition: Array, a: Any, b: Any) -> Array:
     """Returns the elements of ``a`` where the condition is true, else those of ``b``."""
     return condition.where(a, b)
+
+
+def min(x: Array, y: Any) -> Array:
+    """Returns the lesser of the elements of two arrays, or of an array and a number."""
+    return _pick(x, y, True)
+
+
+def max(x: Array, y: Any) -> Array:
+    """Returns the greater of the elements of two arrays, or of an array and a number."""
+    return _pick(x, y, False)
 
 
 def concatenate(arrays: Sequence[Array], axis: int = 0) -> Array:

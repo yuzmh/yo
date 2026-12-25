@@ -76,7 +76,7 @@ impl DType {
             ("SInt", pick(|d| d.signed && !d.is_float())),
             ("Int", pick(|d| !d.is_float())),
             ("Float", pick(Self::is_float)),
-            ("Number", pick(|_| true)),
+            ("Num", pick(|_| true)),
         ]
     }
 

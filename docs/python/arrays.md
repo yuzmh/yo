@@ -137,7 +137,7 @@ dev = yo.device("cpu")
 
 # Three clouds of points.
 centers = dev.array([[0.0, 0.0], [8.0, 0.0], [0.0, 8.0]])
-kind = dev.integers(3000, 0, 3, seed=1)
+kind = dev.ints(3000, 0, 3, seed=1)
 points = centers[kind] + dev.normal((3000, 2), seed=2)
 
 guess = dev.array([[1.0, 1.0], [5.0, 1.0], [1.0, 5.0]])
@@ -148,7 +148,7 @@ for _ in range(10):
     nearest = distance.argmin(axis=1)
 
     member = (nearest[:, None] == dev.arange(3)).astype(yl.f32)
-    guess = (member.T @ points) / member.sum(axis=0)[:, None].maximum(1)
+    guess = (member.T @ points) / yo.max(member.sum(axis=0)[:, None], 1)
 
 print(sorted(tuple(round(v) for v in row) for row in guess.tolist()))
 ```

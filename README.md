@@ -57,7 +57,7 @@ The [installation guide](https://yuzmh.github.io/yo/install/) covers other setup
 | `x[i]`, `yl.load`, `yl.store`                     | memory access, optionally masked or bounded  |
 | `.sum()`, `.max()`, `yl.scan`                     | reductions and scans                         |
 | `for`, `while`, `if`                              | control flow on values known only at runtime |
-| `yl.exp`, `yl.sin`, `yl.popcount`, ...            | math and bit manipulation                    |
+| `yl.exp`, `yl.sin`, `yl.popcnt`, ...              | math and bit manipulation                    |
 | `yl.u1` to `yl.i64`, `yl.f16`, `yl.f32`, `yl.f64` | integer and floating-point types             |
 
 Kernels run on one of two devices:

@@ -101,7 +101,7 @@ def test_a_python_while_becomes_one_of_the_kernel():
         i = yl.group_id()
         k = 1
         while k < 100:
-            k = k + yl.maximum(x[i], 1)
+            k = k + yl.max(x[i], 1)
         y[i] = k
 
     def expect(v):
@@ -161,7 +161,7 @@ def test_closures_defaults_and_helpers():
     offset = 5
 
     def clamp(v):
-        return yl.minimum(v, 7)
+        return yl.min(v, 7)
 
     @yl.func
     def half(v):

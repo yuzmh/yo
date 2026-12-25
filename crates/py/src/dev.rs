@@ -351,7 +351,7 @@ impl Device {
 
     /// Random integers from `low` to `high`, without `high`. See `uniform` for the seed.
     #[pyo3(signature = (shape, low, high, *, seed=None, dtype=DType::I32))]
-    fn integers(
+    fn ints(
         &self,
         py: Python<'_>,
         shape: Dims,
@@ -363,7 +363,7 @@ impl Device {
         let seed = self::seed(seed);
 
         ask(py, || {
-            Tensor::integers(&self.0, &shape.0, [low, high], seed, dtype.core())
+            Tensor::ints(&self.0, &shape.0, [low, high], seed, dtype.core())
         })
         .map(Array::new)
     }

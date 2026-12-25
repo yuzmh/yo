@@ -12,12 +12,12 @@ import yothon.lang as yl
 
 @yl.kernel
 def bits(y: yl.ptr(yl.i64)):
-    y[0] = yl.i64(yl.popcount(yl.i32(255)))     # ones: 8
+    y[0] = yl.i64(yl.popcnt(yl.i32(255)))     # ones: 8
     y[1] = yl.i64(yl.clz(yl.u32(1)))            # zeros above the top one: 31
     y[2] = yl.i64(yl.ctz(yl.i32(8)))            # zeros below the lowest one: 3
     y[3] = yl.i64(yl.rotl(yl.u8(129), 1))       # rotated left in 8 bits: 3
     y[4] = yl.i64(yl.fshl(yl.u32(1), yl.u32(0), yl.u32(4)))  # 16
-    y[5] = yl.i64(yl.bitreverse(yl.u8(1)))      # 128
+    y[5] = yl.i64(yl.bitrev(yl.u8(1)))      # 128
 
 
 dev = yo.device("ref")
@@ -28,10 +28,10 @@ assert y.tolist() == [8, 31, 3, 3, 16, 128]
 
 | Function        | Meaning                                                              |
 | --------------- | -------------------------------------------------------------------- |
-| `popcount(x)`   | the number of ones                                                   |
+| `popcnt(x)`     | the number of ones                                                   |
 | `clz(x)`        | the number of zeros above the highest one; the width for zero        |
 | `ctz(x)`        | the number of zeros below the lowest one; the width for zero         |
-| `bitreverse(x)` | the bits in the opposite order                                       |
+| `bitrev(x)`     | the bits in the opposite order                                       |
 | `bswap(x)`      | the bytes in the opposite order                                      |
 | `rotl(x, by)`   | the bits rotated to the left; `by` is taken modulo the width         |
 | `fshl(a, b, c)` | the upper bits of `a:b`, shifted to the left by `c` modulo the width |

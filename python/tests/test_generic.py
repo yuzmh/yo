@@ -32,8 +32,8 @@ def power[T: REAL](x: yl.ptr(T), y: yl.ptr(T), n: yl.i32, B: yl.const):
     y[i] = out
 
 @yl.func
-def clamp[T: yl.Number](x: T, low: T, high: T) -> T:
-    return yl.maximum(yl.minimum(x, T(high)), T(low))
+def clamp[T: yl.Num](x: T, low: T, high: T) -> T:
+    return yl.max(yl.min(x, T(high)), T(low))
 
 @yl.kernel
 def load[T: yl.Int, N: (2, 4)](x: yl.ptr(T), y: yl.ptr(T)):
@@ -191,7 +191,7 @@ def test_groups():
     assert yl.UInt == (yl.u2, yl.u4, yl.u8, yl.u16, yl.u32, yl.u64)
     assert yl.SInt == (yl.i8, yl.i16, yl.i32, yl.i64)
     assert yl.Float == (yl.f16, yl.bf16, yl.f32, yl.f64)
-    assert set(yl.Int) == {*yl.UInt, *yl.SInt} and set(yl.Number) == {*yl.Int, *yl.Float}
+    assert set(yl.Int) == {*yl.UInt, *yl.SInt} and set(yl.Num) == {*yl.Int, *yl.Float}
 
     F = TypeVar("F", *yl.Float)
 

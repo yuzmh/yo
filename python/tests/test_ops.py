@@ -25,8 +25,8 @@ def test_integer_arithmetic_wraps():
         check(lambda a, b: a & b, np.bitwise_and, a, b, **kind)
         check(lambda a, b: a | b, np.bitwise_or, a, b, **kind)
         check(lambda a, b: a ^ b, np.bitwise_xor, a, b, **kind)
-        check(lambda a, b: yl.minimum(a, b), np.minimum, a, b, **kind)
-        check(lambda a, b: yl.maximum(a, b), np.maximum, a, b, **kind)
+        check(lambda a, b: yl.min(a, b), np.minimum, a, b, **kind)
+        check(lambda a, b: yl.max(a, b), np.maximum, a, b, **kind)
         check(lambda a, b: -a, lambda a, b: np.negative(a), a, b, **kind)
         check(lambda a, b: ~a, lambda a, b: np.invert(a), a, b, **kind)
         check(lambda a, b: abs(a), lambda a, b: np.abs(a), a, b, **kind)
@@ -92,7 +92,7 @@ def test_bits():
         def given(values, dtype=np.uint8):
             return lambda *_: np.array(values, dtype)
 
-        check(lambda x: yl.u8(yl.popcount(x)), given([v.bit_count() for v in wide]), x, **kind)
+        check(lambda x: yl.u8(yl.popcnt(x)), given([v.bit_count() for v in wide]), x, **kind)
         check(lambda x: yl.u8(yl.clz(x)), given([w - v.bit_length() for v in wide]), x, **kind)
         low = [w if v == 0 else (v & -v).bit_length() - 1 for v in wide]
         check(lambda x: yl.u8(yl.ctz(x)), given(low), x, **kind)
@@ -106,7 +106,7 @@ def test_bits():
         def bits(v):
             return yl.u64(yl.bitcast(v, unsigned))
 
-        check(lambda a, b: bits(yl.bitreverse(a)), given(back, np.uint64), x, y, **plain)
+        check(lambda a, b: bits(yl.bitrev(a)), given(back, np.uint64), x, y, **plain)
         check(lambda a, b: bits(yl.rotl(a, 5)), given(turned, np.uint64), x, y, **plain)
         check(lambda a, b: bits(yl.fshl(a, b, 3)), given(funnel, np.uint64), x, y, **plain)
 
@@ -155,8 +155,8 @@ def test_float_arithmetic():
         check(lambda a, b: -a, lambda a, b: -a, a, b, **kind)
         check(lambda a, b: abs(a), lambda a, b: np.abs(a), a, b, **kind)
         check(lambda a, b: a**2, lambda a, b: a * a, a, b, **kind)
-        check(lambda a, b: yl.minimum(a, b), np.fmin, a, b, **kind)
-        check(lambda a, b: yl.maximum(a, b), np.fmax, a, b, **kind)
+        check(lambda a, b: yl.min(a, b), np.fmin, a, b, **kind)
+        check(lambda a, b: yl.max(a, b), np.fmax, a, b, **kind)
         check(lambda a, b: yl.copysign(a, b), np.copysign, a, b, **kind)
 
 
@@ -304,7 +304,7 @@ def test_types_never_narrow_on_their_own():
     with raises(TypeError, "exp works on floats"):
         run(lambda a, b: yl.exp(a), yl.i32, yl.i32, yl.i32)
     with raises(TypeError, "popcnt works on integers"):
-        run(lambda a, b: yl.popcount(a), yl.f32, yl.f32, yl.f32)
+        run(lambda a, b: yl.popcnt(a), yl.f32, yl.f32, yl.f32)
     with raises(ValueError, "no bit 32"):
         run(lambda a, b: a << 32, yl.i32, yl.i32, yl.i32)
     with raises(ValueError, "division by zero"):
