@@ -9,7 +9,8 @@
 //!    the general kernel, and [`Sizes::learn`] adds up the time.
 //! 3. Once the launches have taken longer than a compilation, a thread in the background
 //!    makes the sizes constants of the traced Yolang, and compiles it.
-//! 4. The new kernel has to be faster in its first launches, or it goes again.
+//! 4. The new kernel and the general one take turns for some launches, and the faster one
+//!    stays.
 //!
 //! In `benches/size.rs`, on a CPU, a length that divides makes a kernel 1.4 to 3.5 times as
 //! fast, a loop over a length of 3 to 16 elements 1.1 to 1.5 times, and a grid that is a
@@ -46,7 +47,7 @@ const IDLE: u64 = 1 << 12;
 /// takes 4 to 7 ms for most kernels.
 const LEAST: Duration = Duration::from_millis(10);
 
-/// How many launches decide whether a kernel is faster.
+/// How many launches of each kernel decide which one is faster.
 const TRIES: u32 = 16;
 
 /// How long a launch takes at least for each one to be measured, as clocks take 50 ns. Of
@@ -126,8 +127,10 @@ enum State {
     /// The background compiles.
     Waiting,
 
-    /// The kernel has to show that it is faster. Its least time, and the launches so far.
-    Trial(Arc<Kernel>, Duration, u32),
+    /// The kernel has to show that it is faster. It takes turns with the general one, so that
+    /// both run under the same conditions: the least time of each, that of the general one
+    /// first, and the launches so far.
+    Trial(Arc<Kernel>, [Duration; 2], u32),
 
     /// The kernel stays.
     Ready(Arc<Kernel>),
@@ -214,7 +217,8 @@ impl Sizes {
         let entry = seen.entry(nums);
 
         let kernel = match &entry.state {
-            State::Ready(kernel) | State::Trial(kernel, ..) => Some(kernel.clone()),
+            State::Ready(kernel) => Some(kernel.clone()),
+            State::Trial(kernel, ..) if entry.runs.is_multiple_of(2) => Some(kernel.clone()),
             _ => None,
         };
         let timed = match entry.state {
@@ -234,8 +238,11 @@ impl Sizes {
     }
 
     /// Adds a launch that [`pick`](Self::pick) wanted to be measured, and has a kernel
-    /// compiled for its sizes if that is worth it now.
-    pub fn learn(self: &Arc<Self>, grid: [u32; 3], words: &[u64], start: Instant, time: Duration) {
+    /// compiled for its sizes if that is worth it now. `own` tells whether it ran the kernel
+    /// for them.
+    pub fn learn(self: &Arc<Self>, grid: [u32; 3], words: &[u64], own: bool, start: Instant) {
+        let time = start.elapsed();
+
         let Some(nums) = self.nums(grid, words) else {
             return;
         };
@@ -267,11 +274,12 @@ impl Sizes {
             }
 
             State::Trial(kernel, best, runs) => {
-                *best = time.min(*best);
+                let least = &mut best[usize::from(own)];
+                *least = time.min(*least);
                 *runs += 1;
 
-                if *runs == TRIES {
-                    entry.state = if *best < entry.best {
+                if *runs == 2 * TRIES {
+                    entry.state = if best[1] < best[0] {
                         State::Ready(kernel.clone())
                     } else {
                         State::General
@@ -310,7 +318,7 @@ impl Sizes {
         };
         entry.state = match new {
             Err(_) => State::General,
-            Ok(kernel) if self.waits() => State::Trial(kernel, Duration::MAX, 0),
+            Ok(kernel) if self.waits() => State::Trial(kernel, [Duration::MAX; 2], 0),
             Ok(kernel) => State::Ready(kernel),
         };
     }

@@ -268,9 +268,9 @@ fn repeat(program: &Program, time: Duration, len: impl Fn(usize) -> usize) -> us
         let args = [(&part).into(), (&y).into(), (&x).into()];
         program.launch([512, 1, 1], &args, &[]).unwrap();
 
-        if k % 64 == 0 {
-            most = most.max(program.spec().stats().sized);
-        }
+        // Slow computers may drop the kernel after few launches, so each one looks.
+        most = most.max(program.spec().stats().sized);
+
         if start.elapsed() > time || most > 0 && k > 1000 {
             break;
         }

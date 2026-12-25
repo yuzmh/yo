@@ -119,9 +119,9 @@ Others gain nothing, and most kernels have none that count. The numbers and vect
 gives always stay arguments. Make them constants if the compiler should know them.
 
 A kernel for sizes comes once their launches have taken 10 ms together, or twice as long as it
-takes to compile one. On `cpu` it has to be faster in its first 16 launches, or it is dropped. A
-variant keeps up to 8 of them, and those that are not used make room. `compile` on a grid takes
-the arguments of a launch, and compiles for them at once:
+takes to compile one. On `cpu` it then takes turns with the general one for 32 launches, and is
+dropped if it is not faster. A variant keeps up to 8 of them, and those that are not used make
+room. `compile` on a grid takes the arguments of a launch, and compiles for them at once:
 
 ```python
 @yl.kernel

@@ -182,7 +182,7 @@ impl<C> Launch<C> {
         self.start(choice.kernel.as_ref().unwrap_or(general))?;
 
         if let Some(now) = now {
-            sizes.learn(self.grid, &self.words, now, now.elapsed());
+            sizes.learn(self.grid, &self.words, choice.kernel.is_some(), now);
         }
 
         Ok(())
