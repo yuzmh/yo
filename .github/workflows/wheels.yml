@@ -103,7 +103,7 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  native:
+  windows:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
@@ -111,11 +111,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, target: aarch64-apple-darwin }
           - { os: windows-2025, target: x86_64-pc-windows-msvc, vc: amd64 }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc, vc: arm64 }
     env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
       LLVM_SYS_231_PREFIX: ${{ github.workspace }}/target/llvm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,10 +130,7 @@ jobs:
           path: target/llvm
           key: llvm-${{ matrix.target }}-${{ hashFiles('ci/llvm.py') }}
       - name: Build LLVM
-        if: steps.llvm.outputs.cache-hit != 'true' && runner.os == 'macOS'
-        run: python ci/llvm.py target/llvm
-      - name: Build LLVM
-        if: steps.llvm.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        if: steps.llvm.outputs.cache-hit != 'true'
         shell: cmd
         env:
           VC: ${{ matrix.vc }}
@@ -179,7 +174,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [linux, native, source]
+    needs: [linux, windows, source]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

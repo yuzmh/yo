@@ -73,8 +73,6 @@ def record(target: str, raw: pathlib.Path) -> list[str]:
         # The linker of Microsoft leaves the names of functions empty on ARM.
         flags += ["-Clinker=rust-lld"]
         keep = "/INCLUDE:__llvm_profile_runtime"
-    elif target.endswith("-darwin"):
-        keep = "-Wl,-u,___llvm_profile_runtime"
     else:
         keep = "-Wl,-u,__llvm_profile_runtime"
 
