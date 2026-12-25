@@ -2,10 +2,11 @@
 //!
 //! An access with `boundary=True` compares every element with the extent. Only the
 //! last groups of a grid ever reach past it. This pass tests once for each group
-//! whether all elements are inside, and runs a copy without masks if they are.
+//! whether all elements are inside, and runs a copy without masks if they are. If none is,
+//! and the kernel only writes what the masks allow, it does nothing at all.
 
 use yo_ana::strides;
-use yo_yl::{Blk, Class, Func, MAX_RANK, Op, Val};
+use yo_yl::{Blk, Class, Func, MAX_RANK, Op, Ty, Val};
 
 use crate::copy::Copier;
 
@@ -96,19 +97,78 @@ pub(crate) fn version(f: &Func) -> Option<Func> {
     let arms = [func.add_block(&[]), func.add_block(&[])];
     let outer = c.b.block();
 
-    for (arm, fast) in arms.into_iter().zip([true, false]) {
-        c.b.enter(arm);
+    // The other one comes first, as its test needs what stands before both.
+    c.b.enter(arms[1]);
 
-        c.block(Blk::ENTRY, &mut |c, v| {
-            (fast && masks.contains(&v)).then(|| c.b.bits(c.src.ty(v), 1))
-        });
+    if let Some(idle) = idle(&mut c, &masks) {
+        let func = c.b.func_mut();
+        let inner = [func.add_block(&[]), func.add_block(&[])];
+
+        c.b.func_mut()
+            .push_flow(arms[1], Op::If, &[idle], &inner, &[]);
         c.b.ret(&[]);
+
+        c.b.enter(inner[0]);
+        c.b.ret(&[]);
+        c.b.enter(inner[1]);
     }
+
+    c.block(Blk::ENTRY, &mut |_, _| None);
+    c.b.ret(&[]);
+
+    c.b.enter(arms[0]);
+    c.block(Blk::ENTRY, &mut |c, v| {
+        masks.contains(&v).then(|| c.b.bits(c.src.ty(v), 1))
+    });
+    c.b.ret(&[]);
 
     c.b.enter(outer);
     c.b.func_mut().push_flow(outer, Op::If, &[cond], &arms, &[]);
 
     Some(c.b.finish())
+}
+
+/// Returns a test whether the group writes nothing, as each of its stores checks a bound that
+/// all elements are beyond. There is none if the kernel has other effects.
+fn idle(c: &mut Copier<'_>, masks: &[Val]) -> Option<Val> {
+    let src = c.src;
+    let mut wrote = Vec::new();
+    let mut others = false;
+
+    src.walk(Blk::ENTRY, &mut |v| {
+        let inst = src.inst(v);
+        let mask = *src.args(v).last().unwrap_or(&Val::NONE);
+
+        if inst.op == Op::StoreMask && masks.contains(&mask) {
+            if !wrote.contains(&mask) {
+                wrote.push(mask);
+            }
+        } else {
+            others |= inst.op.has(Class::WRITE) || inst.op == Op::Barrier;
+        }
+    });
+
+    if others || wrote.is_empty() {
+        return None;
+    }
+
+    let mut out = c.b.bits(Ty::BOOL, 1);
+
+    for mask in wrote {
+        let mut checks = Vec::new();
+        bounds(src, mask, &mut checks);
+
+        let mut any = c.b.bits(Ty::BOOL, 0);
+
+        for check in checks {
+            let beyond = beyond(c, check);
+            any = c.b.binary(Op::Or, any, beyond);
+        }
+
+        out = c.b.binary(Op::And, out, any);
+    }
+
+    Some(out)
 }
 
 /// Adds the checks that a mask consists of, or returns false if it is more than
@@ -177,4 +237,22 @@ fn inside(c: &mut Copier<'_>, check: Check) -> Val {
     let sane = c.b.binary(Op::Sle, zero, n);
 
     c.b.binary(Op::And, ok, sane)
+}
+
+/// Returns whether all elements of an index are certainly beyond the extent. Both are positive
+/// then, and no element wraps, so it does not matter whether a comparison has signs.
+fn beyond(c: &mut Copier<'_>, check: Check) -> Val {
+    let first = c.first(check.index);
+    let n = c.first(check.extent);
+    let ty = c.b.ty(first);
+
+    let most = (ty.elem().mask() >> 1) as i64 - check.reach;
+    let [zero, most] = [0, most].map(|v| c.b.int(ty, v));
+
+    let sane = c.b.binary(Op::Sle, zero, n);
+    let after = c.b.binary(Op::Sle, n, first);
+    let whole = c.b.binary(Op::Sle, first, most);
+    let both = c.b.binary(Op::And, sane, after);
+
+    c.b.binary(Op::And, both, whole)
 }
