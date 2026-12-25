@@ -62,7 +62,7 @@ def run(name, program):
         )
 
     if done.returncode:
-        return f"{name}:\n{done.stderr}"
+        return f"{name} ended with {done.returncode}:\n{done.stderr}"
 
     return None
 

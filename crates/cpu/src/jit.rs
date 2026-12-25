@@ -16,7 +16,10 @@ use yo_device::{Code, Error, Level, Result};
 use yo_llvm::{ENTRY, Entry, scratch, translate};
 use yo_yl::Func;
 
-use crate::cache::{Cache, key};
+use crate::{
+    cache::{Cache, key},
+    half,
+};
 
 /// Returns the passes of LLVM, and how hard it tries to choose instructions.
 ///
@@ -150,7 +153,8 @@ impl Compiler {
         let lib = (self.jit.dylib(&name)).ok_or_else(|| Error::new("a library is lost"))?;
 
         let found = lib
-            .add_object(Buffer::new(object, "kernel"))
+            .define(half::unit(&self.jit))
+            .and_then(|()| lib.add_object(Buffer::new(object, "kernel")))
             .and_then(|()| lib.lookup(ENTRY));
         let addr = match found {
             Ok(addr) if addr != 0 => addr,

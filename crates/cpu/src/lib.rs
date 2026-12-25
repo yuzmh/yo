@@ -30,6 +30,7 @@
 
 mod cache;
 mod cpu;
+mod half;
 mod jit;
 mod pool;
 

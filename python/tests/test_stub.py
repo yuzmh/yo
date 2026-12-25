@@ -3,6 +3,7 @@
 import ast
 import inspect
 import pathlib
+import sys
 
 import yothon as yo
 import yothon.lang as yl
@@ -77,6 +78,10 @@ def test_classes_have_the_members_of_the_stub():
         for member, inner in stub.items():
             if name == "Kernel" and member in ("__name__", "__wrapped__"):
                 continue
+            # Python shows it since version 3.12.
+            if member == "__buffer__" and sys.version_info < (3, 12):
+                continue
+
             assert hasattr(cls, member), f"{name}.{member}"
 
             plain = isinstance(inner, ast.FunctionDef) and not inner.decorator_list
