@@ -6,7 +6,7 @@ mod rand;
 use std::collections::HashMap;
 
 use rand::Rng;
-use yo_device::{Caps, Kind};
+use yo_device::{Caps, Kind, Result};
 use yo_opt::{Level, distribute, optimize, simp, version};
 use yo_yl::{
     Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
@@ -39,6 +39,13 @@ fn gpu(subgroup: u32, threads: u32) -> Caps {
         shared_bytes: 1 << 16,
         ..cpu(32)
     }
+}
+
+/// Returns devices whose groups are smaller than a tile, as large, or larger. The group of
+/// 32 threads is one subgroup, and the others have several or none.
+fn groups() -> [Caps; 6] {
+    [(1, 8), (4, 256), (32, 1), (32, 32), (32, 64), (32, 256)]
+        .map(|(subgroup, threads)| gpu(subgroup, threads))
 }
 
 fn permute(b: &mut Builder, v: Val, order: &[u32]) -> Val {
@@ -95,7 +102,7 @@ fn random(seed: u64) -> (Func, u32) {
         let v = rng.pick(&vals);
         let w = rng.pick(&vals);
 
-        let new = match rng.below(16) {
+        let new = match rng.below(17) {
             0 => {
                 let s = b.reduce(rng.pick(&[Op::Add, Op::Xor, Op::SMax]), v, 3);
                 b.splat(s, t)
@@ -221,7 +228,28 @@ fn random(seed: u64) -> (Func, u32) {
                 b.reduce(Op::Add, p, if inner { 4 } else { 1 })
             }
 
-            k => b.binary([Op::Add, Op::Mul][k - 14], v, w),
+            14 => {
+                // Elements along memory, whose iterations a thread may join. Some of them
+                // are left over, and some elements serve a whole row or column.
+                let bounds = [0, rng.pick(&[8, 11, 12]), 1].map(|k| b.int(Ty::I32, k));
+                let dims = rng.pick(&[[rows, cols], [rows, 1], [1, cols]]);
+                let side = b.tile(Scalar::I32, &dims);
+                let base = b.splat(start, side);
+                let lane = b.iota(side);
+
+                b.for_loop(bounds, &[v], Flags::NONE, |b, k, c| {
+                    let k = b.splat(k, side);
+                    let at = b.binary(Op::Add, base, lane);
+                    let at = b.binary(Op::Add, at, k);
+                    let u = b.load(side, x, at);
+                    let u = b.broadcast(u, t);
+                    let p = b.binary(Op::Mul, u, w);
+
+                    vec![b.binary(Op::Add, c[0], p)]
+                })[0]
+            }
+
+            k => b.binary([Op::Add, Op::Mul][k - 15], v, w),
         };
         vals.push(new);
     }
@@ -232,9 +260,10 @@ fn random(seed: u64) -> (Func, u32) {
     (b.finish(), n)
 }
 
-/// Returns what the memory behind `x` and `y` holds at first.
+/// Returns what the memory behind `x` and `y` holds at first: the elements of three
+/// points, and some that loops reach behind them.
 fn buffers(n: u32) -> Vec<Vec<u8>> {
-    let bytes = (n * 3 * 4) as usize;
+    let bytes = ((n * 3 + 16) * 4) as usize;
     let mut rng = Rng(5);
 
     let x = (0..bytes).map(|_| rng.below(256) as u8).collect();
@@ -604,31 +633,26 @@ fn threads_compute_the_same_without_races() {
         let want = run(&f, n);
         let (s, _) = simp(&f);
 
-        for caps in [gpu(4, 256), gpu(32, 256), gpu(1, 8)] {
-            for from in [&f, &s] {
-                let g = match distribute(from, &caps) {
-                    Ok(g) if g.threads > 1 => g,
-                    Ok(_) => continue,
-                    Err(e) if e.0.contains("carries") || e.0.contains("too large") => continue,
-                    Err(e) => panic!("seed {seed}: {e}\n{from}"),
-                };
+        let check = |from: &Func, to: Result<Func>| {
+            let g = match to {
+                Ok(g) => g,
+                Err(e) if e.0.contains("carries") || e.0.contains("too large") => return,
+                Err(e) => panic!("seed {seed}: {e}\n{from}"),
+            };
 
-                verify(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{from}\n{g}"));
+            verify(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{from}\n{g}"));
 
-                let got = std::panic::catch_unwind(|| run_group(&g, n))
-                    .unwrap_or_else(|_| panic!("seed {seed}\n{from}\n{g}"));
-                assert_eq!(got, want, "seed {seed}\n{from}\n{g}");
-            }
+            let got = std::panic::catch_unwind(|| run_group(&g, n))
+                .unwrap_or_else(|_| panic!("seed {seed}\n{from}\n{g}"));
+            assert_eq!(got, want, "seed {seed}\n{from}\n{g}");
+        };
 
-            // All passes together.
-            if let Ok((g, _)) = optimize(&f, &caps, Level::Balanced)
-                && g.threads > 1
-            {
-                verify(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\n{g}"));
+        for caps in groups() {
+            check(&f, distribute(&f, &caps));
+            check(&s, distribute(&s, &caps));
 
-                let got = std::panic::catch_unwind(|| run_group(&g, n))
-                    .unwrap_or_else(|_| panic!("seed {seed}\n{f}\n{g}"));
-                assert_eq!(got, want, "seed {seed}\n{f}\n{g}");
+            for level in [Level::None, Level::Balanced] {
+                check(&f, optimize(&f, &caps, level).map(|(g, _)| g));
             }
         }
     });
@@ -677,6 +701,34 @@ fn random_tiles_reach_the_special_cases() {
     }
 
     assert!(found.iter().all(|&n| n > 20), "{found:?}");
+}
+
+/// The same for tiles that threads do not divide evenly, threads that have neighbors, and
+/// loops whose iterations are joined.
+#[test]
+fn random_threads_reach_the_special_cases() {
+    let mut found = [0; 3];
+
+    for seed in 0..400 {
+        let (f, n) = random(seed);
+        let Ok((g, _)) = optimize(&f, &gpu(32, 256), Level::Balanced) else {
+            continue;
+        };
+
+        let mut joined = false;
+        g.walk(Blk::ENTRY, &mut |v| {
+            joined |= g.inst(v).op == Op::Loop && g.bits(g.args(v)[2]) == Some(4);
+        });
+
+        let is_partial = !n.is_multiple_of(g.threads);
+        let is_near = n.is_power_of_two() && n > g.threads;
+
+        for (n, here) in found.iter_mut().zip([is_partial, is_near, joined]) {
+            *n += u32::from(here);
+        }
+    }
+
+    assert!(found.iter().all(|&n| n > 10), "{found:?}");
 }
 
 #[test]
