@@ -67,10 +67,6 @@ fn is_along_memory(f: &Func, v: Val) -> bool {
     flat && body.insts.iter().any(near)
 }
 
-fn is_end(f: &Func, v: Val) -> bool {
-    f.inst(v).op == Op::Yield
-}
-
 /// Copies a loop, so that each iteration does what [`JOINED`] did before.
 fn join(c: &mut Copier<'_>, v: Val) {
     let src = c.src;
@@ -131,7 +127,9 @@ fn iteration(c: &mut Copier<'_>, v: Val, at: Val, carried: &[Val]) -> Vec<Val> {
         c.set(old, new);
     }
 
-    c.block(body, &mut |c, v| is_end(c.src, v).then_some(Val::NONE));
+    c.block(body, &mut |c, v| {
+        (c.src.inst(v).op == Op::Yield).then_some(Val::NONE)
+    });
 
     c.args(end)
 }
