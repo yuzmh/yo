@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     let name = env::args().nth(1).unwrap_or("cpu".into());
     let device = open(&name, Level::Balanced)?;
 
-    let x = Tensor::range(&device, 0, 1, N as usize)?.cast(DType::F32)?;
+    let x = Tensor::range(&device, 0, N, 1)?.cast(DType::F32)?;
     let y = Tensor::full(&device, &[N as usize], 1.0, DType::F32)?;
     x.eval()?;
     let (from, to) = (x.array()?, y.array()?);

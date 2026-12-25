@@ -10,9 +10,101 @@
 //! final store leaves them out. So the inner loops need no masks.
 
 use yo_device::{Error, Result};
-use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, Scalar, Space, Ty, Val};
+use yo_yl::{Access, Builder, Flags, Func, Op, Param, Scalar, Space, Ty, Val};
 
-use crate::{Arg, Array, DType, Fun, Tensor, code::pointer, fuse::Cache, tensor::Place};
+use crate::{
+    Arg, Array, DType, Fun, Tensor,
+    code::{greatest, index, numbers, pointer},
+    fuse::{Cache, cached},
+    ops::broadcast,
+    tensor::{Expr, Place},
+};
+
+impl Tensor {
+    /// Returns the product of matrices, by the rules of NumPy: the last two axes are rows
+    /// and columns, those before broadcast, and a tensor with one axis is a row on the
+    /// left and a column on the right.
+    pub fn matmul(&self, other: &Self) -> Result<Self> {
+        self.meets(other)?;
+
+        let (rank_a, rank_b) = (self.shape().len(), other.shape().len());
+        if rank_a == 0 || rank_b == 0 {
+            return Err(Error::new("a number is no matrix: use *"));
+        }
+
+        let row = if rank_a == 1 {
+            self.expand(0)?
+        } else {
+            self.clone()
+        };
+        let column = if rank_b == 1 {
+            other.expand(1)?
+        } else {
+            other.clone()
+        };
+
+        let (outer_a, [m, k]) = matrix(row.shape());
+        let (outer_b, [inner, n]) = matrix(column.shape());
+        if k != inner {
+            return Err(Error::new(format!(
+                "matrices of shape {:?} and {:?} have no product: {k} is not {inner}",
+                self.shape(),
+                other.shape()
+            )));
+        }
+
+        let mut dtype = self.dtype().promote(other.dtype());
+        if dtype == DType::U1 {
+            dtype = DType::I32;
+        }
+        if dtype.bits() < 8 {
+            return Err(Error::new(format!(
+                "there are no products of {dtype} matrices"
+            )));
+        }
+
+        let outer = broadcast(outer_a, outer_b)?;
+        let mut shape = outer.clone();
+        shape.extend((rank_a > 1).then_some(m));
+        shape.extend((rank_b > 1).then_some(n));
+
+        if k == 0 {
+            return Self::zeros(self.device(), &shape, dtype);
+        }
+
+        // Without two sides, a combination of products is faster.
+        if m == 1 || n == 1 {
+            let left = row.cast(dtype)?.expand(-1)?;
+            let right = column.cast(dtype)?.expand(-3)?;
+            let sums = left.mul(&right)?;
+
+            // A tensor with one axis has no side in the result.
+            let axes = match (rank_a, rank_b) {
+                (1, 1) => vec![-3, -2, -1],
+                (1, _) => vec![-3, -2],
+                (_, 1) => vec![-2, -1],
+                _ => vec![-2],
+            };
+
+            return sums.fold(Fun::Add, &axes.into(), false);
+        }
+
+        let whole = |t: &Self, inner: [usize; 2]| {
+            t.cast(dtype)?
+                .broadcast_to(&[&outer[..], &inner[..]].concat())
+        };
+        let pair = [whole(&row, [m, k])?, whole(&column, [k, n])?];
+
+        Self::lazy(self.device(), dtype, shape, Expr::Dot(pair))
+    }
+}
+
+/// Splits a shape of at least two axes before the last two.
+fn matrix(shape: &[usize]) -> (&[usize], [usize; 2]) {
+    let (outer, inner) = shape.split_at(shape.len() - 2);
+
+    (outer, [inner[0], inner[1]])
+}
 
 /// Rows that a group computes at once, in registers.
 const ROWS: u32 = 4;
@@ -96,19 +188,11 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
         unit: y.strides[rank - 1] == 1,
         wide,
     };
-    let kernel = match cache.dots.get(&key) {
-        Some(known) => known.clone(),
-        None => {
-            let func = Gen::new(key).kernel();
-            let new = device.compile(&func)?;
-            cache.dots.insert(key, new.clone());
-            new
-        }
-    };
+    let kernel = cached(&mut cache.dots, &key, device, || Gen::new(key).kernel())?;
 
     for t in 0..times {
         let [from_a, from_b] = [&x, &y].map(|place| place.offset as isize + at(t, outer, place));
-        let numbers: [isize; SLOTS] = [
+        let slots: [isize; SLOTS] = [
             m as isize,
             n as isize,
             k as isize,
@@ -125,20 +209,19 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
         ];
         let part = out.slice(t * m * n, count * m * n)?;
 
-        let mask = if wide { u64::MAX } else { u64::from(u32::MAX) };
         let mut args = vec![
             Arg::Array(&x.array),
             Arg::Array(&y.array),
             Arg::Array(&part),
         ];
-        args.extend(numbers.iter().map(|&v| Arg::Bits(v as u64 & mask)));
+        args.extend(slots.map(|v| index(v, wide)));
         kernel.run(count * cells[0] * cells[1], &args)?;
     }
 
     Ok(out)
 }
 
-/// Returns the columns of a tile on a CPU, which fill two vectors.
+/// Returns the columns of a tile, which fill two vectors.
 fn columns(dtype: DType) -> u32 {
     if dtype.bits() == 64 { 8 } else { 16 }
 }
@@ -173,17 +256,6 @@ fn at(mut t: usize, shape: &[usize], place: &Place) -> isize {
     out
 }
 
-/// Fails if elements of a type have no products and sums.
-pub(crate) fn check(dtype: DType) -> Result<()> {
-    if dtype.bits() < 8 {
-        return Err(Error::new(format!(
-            "there are no products of {dtype} matrices"
-        )));
-    }
-
-    Ok(())
-}
-
 /// Writes the kernel.
 struct Gen {
     b: Builder,
@@ -207,11 +279,7 @@ impl Gen {
         let names = [
             "m", "n", "k", "rows", "columns", "a0", "ab", "am", "ak", "b0", "bb", "bk", "bn",
         ];
-        let most = if key.wide {
-            i64::MAX
-        } else {
-            i64::from(i32::MAX)
-        };
+        let most = greatest(key.wide);
         let slots = std::array::from_fn(|k| {
             b.param(if k < 5 {
                 Param::ranged(names[k], int, 1, most)
@@ -268,26 +336,24 @@ impl Gen {
     /// Returns the numbers of the rows or columns of a tile as a tile of `[rows, 1]` or
     /// `[columns]`, from `first` on.
     fn lanes(&mut self, first: Val, count: u32, is_row: bool) -> Val {
-        let line = self.b.tile(self.int, &[count]);
-        let mut v = self.b.iota(line);
-        let mut ty = line;
+        let lane = numbers(&mut self.b, self.int, count, is_row);
 
-        if is_row {
-            ty = self.b.tile(self.int, &[count, 1]);
-            v = self.b.push(Inst::new(Op::Reshape, ty, &[v]));
-        }
-        let first = self.b.splat(first, ty);
+        self.shift(first, lane)
+    }
 
-        self.add(first, v)
+    /// Returns `first + lane` for each number of a tile.
+    fn shift(&mut self, first: Val, lane: Val) -> Val {
+        let first = self.b.splat(first, self.b.ty(lane));
+
+        self.add(first, lane)
     }
 
     /// Returns `lane * stride + first` for each number of a tile.
     fn place(&mut self, lane: Val, stride: Val, first: Val) -> Val {
-        let ty = self.b.ty(lane);
-        let stride = self.b.splat(stride, ty);
-        let first = self.b.splat(first, ty);
+        let stride = self.b.splat(stride, self.b.ty(lane));
+        let lane = self.mul(lane, stride);
 
-        self.mul_add(lane, stride, first)
+        self.shift(first, lane)
     }
 
     /// Returns the smaller of an index and the last one of an extent.
@@ -341,12 +407,6 @@ impl Gen {
     }
 
     fn kernel(mut self) -> Func {
-        self.blocks();
-
-        self.b.finish()
-    }
-
-    fn blocks(&mut self) {
         let elem = self.key.dtype.elem;
         let columns = columns(self.key.dtype);
         let width = self.int(columns);
@@ -383,15 +443,13 @@ impl Gen {
         let depth_at = self.add(start, k);
         let from = self.mul_add(depth_at, self.slot(Slot::Bk), from_b);
         let at = if self.key.unit {
-            let from = self.b.splat(from, self.b.ty(column));
-            self.add(from, column)
+            self.shift(from, column)
         } else {
             self.place(column, self.slot(Slot::Bn), from)
         };
         let v = self.b.load_mask(line, self.ptrs[1], at, exists);
         let to = self.mul(k, width);
-        let to = self.b.splat(to, self.b.ty(own));
-        let to = self.add(to, own);
+        let to = self.shift(to, own);
         self.b.store(near, to, v);
         self.b.close(copy, &[]);
 
@@ -411,16 +469,13 @@ impl Gen {
         let (sums, k, sum) = self.b.open([zero, count, one], &[old]);
         let depth_at = self.add(start, k);
         let near_a = self.mul(depth_at, self.slot(Slot::Ak));
-        let near_a = self.b.splat(near_a, self.b.ty(from));
-        let near_a = self.add(from, near_a);
-        let x = self
-            .b
-            .load(self.b.ty(near_a).with(elem), self.ptrs[0], near_a);
+        let near_a = self.shift(near_a, from);
+        let x = self.b.ty(near_a).with(elem);
+        let x = self.b.load(x, self.ptrs[0], near_a);
         let x = self.b.broadcast(x, whole);
 
         let to = self.mul(k, width);
-        let to = self.b.splat(to, self.b.ty(own));
-        let to = self.add(to, own);
+        let to = self.shift(to, own);
         let y = self.b.load(line, near, to);
         let y = self.b.broadcast(y, whole);
 
@@ -430,5 +485,7 @@ impl Gen {
 
         self.b.close(bands, &[]);
         self.b.close(blocks, &[]);
+
+        self.b.finish()
     }
 }

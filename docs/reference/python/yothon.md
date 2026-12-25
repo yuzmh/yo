@@ -97,7 +97,7 @@ Writing and copying:
 | `write`       | `write(data)`    | Replaces the contents by data of the same shape: an array, NumPy array or nested lists.       |
 | `__setitem__` | `a[key] = value` | Writes into the elements that `key` selects, in place. `key` may be an array of Booleans too. |
 | `copy`        | `copy()`         | A new array with the same elements.                                                           |
-| `astype`      | `astype(dtype)`  | The elements converted to `dtype`. It shares the memory if the array has this type.           |
+| `astype`      | `astype(dtype)`  | A new array with the elements converted to `dtype`, even if the array has this type.          |
 | `to`          | `to(device)`     | A copy on another device.                                                                     |
 | `free`        | `free()`         | Gives the memory back now. Nothing may use the array after that.                              |
 | `save`        | `save(path)`     | Writes the array as a `.npy` file.                                                            |

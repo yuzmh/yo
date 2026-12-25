@@ -20,10 +20,7 @@ use std::ops;
 
 use yo_device::{Error, Result};
 
-use crate::{
-    DType, Device, Fun, Num, Tensor, dot,
-    tensor::{At, Expr, count, dense},
-};
+use crate::{DType, Device, Fun, Num, Tensor, tensor::Expr};
 
 /// A tensor, or a number that every element meets.
 #[derive(Clone)]
@@ -79,23 +76,17 @@ impl Tensor {
         let mut shape = Vec::new();
 
         for t in tensors() {
-            if !t.device().is(device) {
-                return Err(Error::new(format!(
-                    "the operands are on {} and {}: move one with `to`",
-                    device.name(),
-                    t.device().name()
-                )));
-            }
+            first.meets(t)?;
             shape = broadcast(&shape, t.shape())?;
         }
 
         // The condition of a choice has a type of its own.
-        let first = usize::from(fun == Fun::Where);
-        let dtype = common(fun, &args[first..])?;
+        let own = usize::from(fun == Fun::Where);
+        let dtype = common(fun, &args[own..])?;
         let mut nodes = Vec::with_capacity(args.len());
 
         for (k, x) in args.iter().enumerate() {
-            let to = if k < first { DType::U1 } else { dtype };
+            let to = if k < own { DType::U1 } else { dtype };
 
             nodes.push(match x {
                 Operand::Tensor(t) => t.cast(to)?,
@@ -136,7 +127,7 @@ impl Tensor {
         };
 
         match whole {
-            1 if self.dtype() != DType::U1 => Ok(Some(self.clone())),
+            1 if self.dtype() != DType::U1 => self.renew().map(Some),
             2 => self.mul(self).map(Some),
             3 => self.mul(self)?.mul(self).map(Some),
 
@@ -153,7 +144,8 @@ impl Tensor {
     }
 
     /// Converts the elements to another type. Floats become integers with saturation,
-    /// and every number but zero a true Boolean.
+    /// and every number but zero a true Boolean. Returns the same tensor if it has the
+    /// type already.
     pub fn cast(&self, dtype: DType) -> Result<Self> {
         if dtype == self.dtype() {
             return Ok(self.clone());
@@ -166,11 +158,18 @@ impl Tensor {
 
     /// Returns a new tensor with the same elements, in memory without gaps.
     pub fn copy(&self) -> Result<Self> {
-        let expr = Expr::Cast(self.clone());
-        let out = Self::lazy(self.device(), self.dtype(), self.shape().to_vec(), expr)?;
+        let out = self.renew()?;
         out.eval()?;
 
         Ok(out)
+    }
+
+    /// Returns a tensor of its own with the same elements, which are only copied once
+    /// somebody needs them. A write to one of both does not reach the other.
+    pub fn renew(&self) -> Result<Self> {
+        let expr = Expr::Cast(self.clone());
+
+        Self::lazy(self.device(), self.dtype(), self.shape().to_vec(), expr)
     }
 
     /// Returns the elements on a device. Does nothing if they are there already.
@@ -179,10 +178,7 @@ impl Tensor {
             return Ok(self.clone());
         }
 
-        let out = Self::empty(device, self.shape(), self.dtype())?;
-        out.flat()?.write(&self.read()?)?;
-
-        Ok(out)
+        Self::from_bytes(device, &self.read()?, self.shape(), self.dtype())
     }
 
     /// Returns the elements of the first tensor where this one is true, else those of
@@ -209,10 +205,14 @@ macro_rules! methods {
 methods! {
     /// Returns the square root of each element.
     sqrt Sqrt;
-    /// Returns the exponential of each element.
+    /// Returns the natural exponential of each element.
     exp Exp;
+    /// Returns two to the power of each element.
+    exp2 Exp2;
     /// Returns the natural logarithm of each element.
     log Log;
+    /// Returns the binary logarithm of each element.
+    log2 Log2;
     /// Returns the sine of each element.
     sin Sin;
     /// Returns the cosine of each element.
@@ -221,8 +221,18 @@ methods! {
     tanh Tanh;
     /// Returns the magnitude of each element.
     abs Abs;
+    /// Changes the sign of each element.
+    neg Neg;
+    /// Flips each bit of integers, and Booleans.
+    not Not;
     /// Rounds each element down.
     floor Floor;
+    /// Rounds each element up.
+    ceil Ceil;
+    /// Rounds each element to the nearest integer, and halves to the even one.
+    round Round;
+    /// Rounds each element toward zero.
+    trunc Trunc;
     |
     /// Returns the sums of elements.
     add Add;
@@ -232,12 +242,44 @@ methods! {
     mul Mul;
     /// Returns the quotients of elements as floats.
     div Div;
+    /// Returns the quotients of elements, rounded down. Those of integers by zero are zero.
+    floor_div FloorDiv;
+    /// Returns what [`floor_div`](Self::floor_div) leaves, with the sign of the divisor.
+    modulo Mod;
     /// Returns the powers of elements.
     pow Pow;
+    /// Returns the upper halves of the products of integers.
+    mul_hi MulHi;
+    /// Returns the bits that both elements have.
+    and And;
+    /// Returns the bits that one of both elements has.
+    or Or;
+    /// Returns the bits that differ.
+    xor Xor;
+    /// Shifts elements to the left.
+    shl Shl;
+    /// Shifts elements to the right, and keeps the sign.
+    shr Shr;
     /// Returns where elements are equal.
-    equal Eq;
+    eq Eq;
+    /// Returns where elements differ.
+    ne Ne;
     /// Returns where elements are less than others.
-    less Lt;
+    lt Lt;
+    /// Returns where elements are less than others or equal.
+    le Le;
+}
+
+impl Tensor {
+    /// Returns where elements are greater than others.
+    pub fn gt(&self, other: impl Into<Operand>) -> Result<Self> {
+        Self::map(Fun::Lt, &[other.into(), self.into()])
+    }
+
+    /// Returns where elements are greater than others or equal.
+    pub fn ge(&self, other: impl Into<Operand>) -> Result<Self> {
+        Self::map(Fun::Le, &[other.into(), self.into()])
+    }
 }
 
 /// Returns the smaller of the elements of two tensors, or of a tensor and a number.
@@ -252,13 +294,13 @@ pub fn max(x: &Tensor, y: impl Into<Operand>) -> Result<Tensor> {
 
 /// Implements operators, which panic if the operands do not fit.
 macro_rules! operators {
-    ($($name:ident $method:ident;)*) => { $(
+    ($($name:ident $method:ident $fun:ident;)*) => { $(
         impl<T: Into<Operand>> ops::$name<T> for &Tensor {
             type Output = Tensor;
 
             #[track_caller]
             fn $method(self, other: T) -> Tensor {
-                Tensor::$method(self, other).expect("the operands fit")
+                Tensor::call(Fun::$fun, self, other).expect("the operands fit")
             }
         }
 
@@ -267,25 +309,79 @@ macro_rules! operators {
 
             #[track_caller]
             fn $method(self, other: T) -> Tensor {
-                Tensor::$method(&self, other).expect("the operands fit")
+                ops::$name::$method(&self, other)
             }
         }
     )* };
 }
 
 operators! {
-    Add add;
-    Sub sub;
-    Mul mul;
-    Div div;
+    Add add Add;
+    Sub sub Sub;
+    Mul mul Mul;
+    Div div Div;
+    BitAnd bitand And;
+    BitOr bitor Or;
+    BitXor bitxor Xor;
+    Shl shl Shl;
+    Shr shr Shr;
 }
 
-impl ops::Neg for &Tensor {
-    type Output = Tensor;
+/// Implements operators with a number on the left. One type each for floats and integers
+/// lets the compiler infer that of `1.0 - &x`.
+macro_rules! numbers {
+    ($($num:ident: $($name:ident $method:ident $fun:ident),*;)*) => { $($(
+        impl ops::$name<&Tensor> for $num {
+            type Output = Tensor;
 
-    fn neg(self) -> Tensor {
-        Tensor::map(Fun::Neg, &[self.into()]).expect("every type has it")
-    }
+            #[track_caller]
+            fn $method(self, other: &Tensor) -> Tensor {
+                Tensor::map(Fun::$fun, &[self.into(), other.into()]).expect("the number fits")
+            }
+        }
+
+        impl ops::$name<Tensor> for $num {
+            type Output = Tensor;
+
+            #[track_caller]
+            fn $method(self, other: Tensor) -> Tensor {
+                ops::$name::$method(self, &other)
+            }
+        }
+    )*)* };
+}
+
+numbers! {
+    f64: Add add Add, Sub sub Sub, Mul mul Mul, Div div Div;
+    i32: Add add Add, Sub sub Sub, Mul mul Mul, Div div Div;
+}
+
+/// Implements operators with one operand.
+macro_rules! signs {
+    ($($name:ident $method:ident $fun:ident;)*) => { $(
+        impl ops::$name for &Tensor {
+            type Output = Tensor;
+
+            #[track_caller]
+            fn $method(self) -> Tensor {
+                Tensor::map(Fun::$fun, &[self.into()]).expect("the type has it")
+            }
+        }
+
+        impl ops::$name for Tensor {
+            type Output = Tensor;
+
+            #[track_caller]
+            fn $method(self) -> Tensor {
+                ops::$name::$method(&self)
+            }
+        }
+    )* };
+}
+
+signs! {
+    Neg neg Neg;
+    Not not Not;
 }
 
 impl Operand {
@@ -366,554 +462,4 @@ pub(crate) fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
             ))),
         })
         .collect()
-}
-
-/// Returns the number of an axis, which counts from the end if it is negative.
-pub(crate) fn axis(k: isize, rank: usize) -> Result<usize> {
-    let at = if k < 0 { k + rank as isize } else { k };
-    if at < 0 || at >= rank as isize {
-        return Err(Error::new(format!("there is no axis {k} among {rank}")));
-    }
-
-    Ok(at as usize)
-}
-
-/// Combinations of elements. `axes` names those that go away, and `None` all of them.
-/// With `keep`, they stay with extent 1. The order of floating-point sums is
-/// unspecified, but the same each time.
-impl Tensor {
-    /// Combines elements by addition, multiplication, minimum, maximum, or a bitwise
-    /// operation.
-    fn fold(&self, fun: Fun, axes: Option<&[isize]>, keep: bool, mean: bool) -> Result<Self> {
-        let rank = self.shape().len();
-        let mut set = vec![axes.is_none(); rank];
-        for &k in axes.unwrap_or_default() {
-            set[axis(k, rank)?] = true;
-        }
-
-        let whole = |keep: bool| -> Vec<usize> {
-            let pairs = self.shape().iter().zip(&set);
-            pairs
-                .filter(|&(_, &on)| keep || !on)
-                .map(|(&d, &on)| if on { 1 } else { d })
-                .collect()
-        };
-        let shape = whole(keep);
-        let dtype = self.dtype();
-
-        if self.is_empty() && count(&shape)? > 0 {
-            let none = match fun {
-                Fun::Add if mean => Num::Real(f64::NAN),
-                Fun::Add | Fun::Or => Num::Int(0),
-                Fun::Mul => Num::Int(1),
-                Fun::And => Num::Int(1),
-                _ => {
-                    return Err(Error::new(
-                        "nothing is the least or greatest of no elements",
-                    ));
-                }
-            };
-
-            return Self::full(self.device(), &shape, none, dtype);
-        }
-
-        // Groups cannot write elements that share a byte.
-        if dtype.bits() < 8 {
-            let wide = self.cast(DType::U8)?;
-            return wide.fold(fun, axes, keep, mean)?.cast(dtype);
-        }
-
-        let expr = Expr::Fold(fun, set, mean, self.clone());
-
-        Self::lazy(self.device(), dtype, shape, expr)
-    }
-
-    /// Returns integers with at least 32 bits, so that sums have room, and others as they
-    /// are.
-    fn roomy(&self) -> Result<Self> {
-        let dtype = self.dtype();
-
-        match (dtype.is_float() || dtype.bits() >= 32, dtype) {
-            (true, _) => Ok(self.clone()),
-            (_, DType::U1) => self.cast(DType::I32),
-            (_, dtype) if dtype.signed => self.cast(DType::I32),
-            _ => self.cast(DType::U32),
-        }
-    }
-
-    /// Returns sums. Integers of less than 32 bits are added as i32 or u32.
-    pub fn sum(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        self.roomy()?.fold(Fun::Add, axes, keep, false)
-    }
-
-    /// Returns products, in the types of [`sum`](Self::sum).
-    pub fn prod(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        self.roomy()?.fold(Fun::Mul, axes, keep, false)
-    }
-
-    /// Returns the least elements. A NaN counts only if there is nothing else.
-    pub fn min(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        self.fold(Fun::Min, axes, keep, false)
-    }
-
-    /// Returns the greatest elements. A NaN counts only if there is nothing else.
-    pub fn max(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        self.fold(Fun::Max, axes, keep, false)
-    }
-
-    /// Returns whether any element is not zero.
-    pub fn any(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        (self.cast(DType::U1)?).fold(Fun::Or, axes, keep, false)
-    }
-
-    /// Returns whether no element is zero.
-    pub fn all(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        (self.cast(DType::U1)?).fold(Fun::And, axes, keep, false)
-    }
-
-    /// Returns averages, as f32 for integers.
-    pub fn mean(&self, axes: Option<&[isize]>, keep: bool) -> Result<Self> {
-        let dtype = self.dtype();
-
-        // Half precision has no room for sums.
-        if dtype.is_float() && dtype.bits() < 32 {
-            let wide = self.cast(DType::F32)?;
-            return wide.fold(Fun::Add, axes, keep, true)?.cast(dtype);
-        }
-
-        let x = if dtype.is_float() {
-            self.clone()
-        } else {
-            self.cast(DType::F32)?
-        };
-
-        x.fold(Fun::Add, axes, keep, true)
-    }
-
-    /// Returns the average square of the distance to the average. The sum is divided by
-    /// the number of elements minus `less`.
-    pub fn var(&self, axes: Option<&[isize]>, keep: bool, less: usize) -> Result<Self> {
-        let distance = self.sub(&self.mean(axes, true)?)?;
-        let squares = distance.mul(&distance)?;
-        drop(distance);
-
-        let out = squares.mean(axes, keep)?;
-        if less == 0 {
-            return Ok(out);
-        }
-
-        let n = squares.len() as f64 / out.len().max(1) as f64;
-
-        out.mul(n / (n - less as f64).max(0.0))
-    }
-
-    /// Returns the position of the first least element along an axis, or in row-major
-    /// order.
-    pub fn argmin(&self, axis: Option<isize>, keep: bool) -> Result<Self> {
-        self.arg(Fun::Min, axis, keep)
-    }
-
-    /// Returns the position of the first greatest element along an axis, or in row-major
-    /// order.
-    pub fn argmax(&self, axis: Option<isize>, keep: bool) -> Result<Self> {
-        self.arg(Fun::Max, axis, keep)
-    }
-
-    fn arg(&self, fun: Fun, at: Option<isize>, keep: bool) -> Result<Self> {
-        let rank = self.shape().len();
-        let axes = at.map(|k| [k]);
-        let axes = axes.as_ref().map(|k| &k[..]);
-
-        let strides = match at {
-            None => dense(self.shape()).iter().map(|&s| s as i64).collect(),
-            Some(k) => {
-                let k = axis(k, rank)?;
-                (0..rank).map(|i| i64::from(i == k)).collect()
-            }
-        };
-
-        let best = self.fold(fun, axes, true, false)?;
-        let dtype = position(self.shape())?;
-        let expr = Expr::Line(0, strides);
-        let index = Self::lazy(self.device(), dtype, self.shape().to_vec(), expr)?;
-
-        // The first position wins. If all are NaN, that is the very first.
-        let is_best = self.equal(&best)?;
-        let most = Num::Int(dtype.limits().1);
-        let first = is_best
-            .choose(&index, most)?
-            .fold(Fun::Min, axes, keep, false)?;
-
-        first.equal(most)?.choose(0, &first)
-    }
-
-    /// Combines each element with all before it along an axis.
-    fn scan(&self, fun: Fun, k: isize) -> Result<Self> {
-        let k = axis(k, self.shape().len())?;
-        if self.shape()[k] < 2 {
-            return Ok(self.clone());
-        }
-
-        let expr = Expr::Scan(fun, k, self.clone());
-
-        Self::lazy(self.device(), self.dtype(), self.shape().to_vec(), expr)
-    }
-
-    /// Returns running sums along an axis, in the types of [`sum`](Self::sum).
-    pub fn cumsum(&self, axis: isize) -> Result<Self> {
-        self.roomy()?.scan(Fun::Add, axis)
-    }
-
-    /// Returns running products along an axis.
-    pub fn cumprod(&self, axis: isize) -> Result<Self> {
-        self.roomy()?.scan(Fun::Mul, axis)
-    }
-}
-
-/// Returns the type of a position in a shape.
-fn position(shape: &[usize]) -> Result<DType> {
-    let is_short = count(shape)? < i32::MAX as usize;
-
-    Ok(if is_short { DType::I32 } else { DType::I64 })
-}
-
-/// New tensors.
-impl Tensor {
-    /// Returns `count` numbers from `start` on in steps of `step`. They are integers if
-    /// both are, else f32.
-    pub fn range(
-        device: &Device,
-        start: impl Into<Num>,
-        step: impl Into<Num>,
-        count: usize,
-    ) -> Result<Self> {
-        let (start, step) = (start.into(), step.into());
-
-        if let (Num::Int(start), Num::Int(step)) = (start, step) {
-            let last = start + step * count as i128;
-            let is_short = DType::I32.limits().1 > start.abs().max(last.abs());
-            let dtype = if is_short { DType::I32 } else { DType::I64 };
-            let wrong = |_| Error::new("the numbers do not fit into i64");
-            let first = i64::try_from(start).map_err(wrong)?;
-            i64::try_from(last).map_err(wrong)?;
-
-            let expr = Expr::Line(first, vec![step as i64]);
-            return Self::lazy(device, dtype, vec![count], expr);
-        }
-
-        let line = Self::range(device, 0, 1, count)?;
-
-        line.mul(step.real())?.add(start.real())
-    }
-
-    /// Returns a matrix with ones where the column is the row plus `shift`.
-    pub fn eye(
-        device: &Device,
-        rows: usize,
-        columns: usize,
-        shift: i64,
-        dtype: DType,
-    ) -> Result<Self> {
-        let expr = Expr::Line(shift, vec![1, -1]);
-        let line = Self::lazy(device, DType::I32, vec![rows, columns], expr)?;
-
-        line.equal(0)?.cast(dtype)
-    }
-
-    /// Returns a random u32 for each element. The same seed always gives the same
-    /// numbers, on every device.
-    pub fn noise(device: &Device, shape: &[usize], seed: u64) -> Result<Self> {
-        Self::word(device, shape, seed, 0)
-    }
-
-    fn word(device: &Device, shape: &[usize], seed: u64, word: u8) -> Result<Self> {
-        Self::random(device, shape, seed, Some(word))
-    }
-
-    /// Returns the word with this number of the noise for each element, or without one
-    /// an f32 with the normal distribution.
-    fn random(device: &Device, shape: &[usize], seed: u64, word: Option<u8>) -> Result<Self> {
-        let strides = dense(shape).iter().map(|&s| s as i64).collect();
-        let expr = Expr::Line(0, strides);
-        let index = Self::lazy(device, position(shape)?, shape.to_vec(), expr)?;
-        let expr = Expr::Noise(word, seed, index);
-        let dtype = word.map_or(DType::F32, |_| DType::U32);
-
-        Self::lazy(device, dtype, shape.to_vec(), expr)
-    }
-
-    /// Returns random floats from 0 to 1, without 1. They have 24 random bits, and 53 for
-    /// f64.
-    pub fn uniform(device: &Device, shape: &[usize], seed: u64, dtype: DType) -> Result<Self> {
-        let high = Self::word(device, shape, seed, 0)?;
-
-        if dtype != DType::F64 {
-            // Half precision would round up to 1.
-            let lost = match dtype {
-                DType::F16 => 21,
-                DType::BF16 => 24,
-                _ => 8,
-            };
-            let part = Self::call(Fun::Shr, &high, lost)?.cast(DType::F32)?;
-
-            return part.mul(0.5f64.powi(32 - lost))?.cast(dtype);
-        }
-
-        let low = Self::word(device, shape, seed, 1)?;
-        let high = Self::call(Fun::Shr, &high, 5)?.cast(dtype)?;
-        let low = Self::call(Fun::Shr, &low, 6)?.cast(dtype)?;
-
-        high.mul(0.5f64.powi(27))?.add(&low.mul(0.5f64.powi(53))?)
-    }
-
-    /// Returns random f32 with the normal distribution of average 0 and deviation 1.
-    pub fn normal(device: &Device, shape: &[usize], seed: u64) -> Result<Self> {
-        Self::random(device, shape, seed, None)
-    }
-
-    /// Returns random integers from `low` to `high`, without `high`. Some are more likely
-    /// than others by a part of at most `(high - low) / 2^32`.
-    pub fn ints(
-        device: &Device,
-        shape: &[usize],
-        [low, high]: [i64; 2],
-        seed: u64,
-        dtype: DType,
-    ) -> Result<Self> {
-        let span = i128::from(high) - i128::from(low);
-        if span <= 0 || span > 1 << 32 {
-            return Err(Error::new(format!(
-                "{low} to {high} are not 1 to 2^32 numbers"
-            )));
-        }
-
-        for v in [i128::from(low), i128::from(high) - 1] {
-            dtype.encode(Num::Int(v)).map_err(Error)?;
-        }
-
-        let noise = Self::word(device, shape, seed, 0)?;
-        let part = if span == 1 << 32 {
-            noise
-        } else {
-            Self::call(Fun::MulHi, &noise, Num::Int(span))?
-        };
-
-        // Integers wrap, so the sum is right in every type that has the result.
-        let first = dtype.encode(Num::Int(i128::from(low))).map_err(Error)?;
-
-        part.cast(dtype)?.add_bits(first)
-    }
-
-    /// Adds a number with the given bits, in the type of the elements.
-    fn add_bits(&self, bits: u64) -> Result<Self> {
-        let dtype = self.dtype();
-        let num = Self::lazy(self.device(), dtype, Vec::new(), Expr::Num(bits))?;
-        let expr = Expr::Fun(Fun::Add, dtype, vec![self.clone(), num]);
-
-        Self::lazy(self.device(), dtype, self.shape().to_vec(), expr)
-    }
-}
-
-/// Several tensors, and elements at computed positions.
-impl Tensor {
-    /// Puts tensors one after another along an axis. Their other extents are the same.
-    pub fn concat(list: &[Self], k: isize) -> Result<Self> {
-        let Some(first) = list.first() else {
-            return Err(Error::new("nothing gives no tensor"));
-        };
-        let at = axis(k, first.shape().len())?;
-        let mut shape = first.shape().to_vec();
-        let mut dtype = first.dtype();
-
-        for t in &list[1..] {
-            let same = |(i, (a, b))| i == at || a == b;
-            let pairs = shape.iter().zip(t.shape()).enumerate();
-            if t.shape().len() != shape.len() || !pairs.into_iter().all(same) {
-                return Err(Error::new(format!(
-                    "the shapes {:?} and {:?} differ along other axes than {at}",
-                    first.shape(),
-                    t.shape()
-                )));
-            }
-
-            shape[at] += t.shape()[at];
-            dtype = dtype.promote(t.dtype());
-        }
-
-        let out = Self::empty(first.device(), &shape, dtype)?;
-        let mut start = 0;
-
-        for t in list {
-            if !t.device().is(first.device()) {
-                return Err(Error::new("the tensors are on different devices"));
-            }
-
-            let n = t.shape()[at];
-            out.slice(at, start, n)?.assign(t)?;
-            start += n;
-        }
-
-        Ok(out)
-    }
-
-    /// Returns the parts along `k` whose numbers `at` has. The axes of `at` replace that
-    /// axis. Negative numbers count from the end. Parts that do not exist are zero.
-    pub fn take(&self, at: &Self, k: isize) -> Result<Self> {
-        let k = axis(k, self.shape().len())?;
-        if at.dtype().is_float() || at.dtype() == DType::U1 {
-            return Err(Error::new(format!(
-                "a position is an integer, not {}",
-                at.dtype()
-            )));
-        }
-        if !at.device().is(self.device()) {
-            return Err(Error::new("the positions are on another device"));
-        }
-
-        let extent = self.shape()[k];
-        let (before, after) = (&self.shape()[..k], &self.shape()[k + 1..]);
-        let shape = [before, at.shape(), after].concat();
-        let all = dense(self.shape());
-
-        let mut strides: Vec<i64> = all[..k].iter().map(|&s| s as i64).collect();
-        strides.resize(k + at.shape().len(), 0);
-        strides.extend(all[k + 1..].iter().map(|&s| s as i64));
-
-        let dtype = match position(self.shape())? {
-            _ if at.dtype().bits() == 64 => DType::I64,
-            _ if at.dtype() == DType::U32 => DType::I64,
-            dtype => dtype,
-        };
-        if count(&shape)? == 0 || extent == 0 {
-            return Self::full(self.device(), &shape, 0, self.dtype());
-        }
-
-        // The numbers get an axis for each one behind them.
-        let mut wide = at.shape().to_vec();
-        wide.extend(after.iter().map(|_| 1));
-        let wide: Vec<isize> = wide.into_iter().map(|d| d as isize).collect();
-        let at = if after.is_empty() {
-            at.clone()
-        } else {
-            at.reshape(&wide)?
-        };
-
-        let at = at.cast(dtype)?;
-        let n = Num::Int(extent as i128);
-        let from_end = at.less(0)?.choose(&at.add(n)?, &at)?;
-        let line = Self::lazy(self.device(), dtype, shape.clone(), Expr::Line(0, strides))?;
-        let flat = from_end.mul(Num::Int(all[k] as i128))?.add(&line)?;
-
-        // Outside of the axis are elements of other parts, so those have to go.
-        let low = Self::call(Fun::Le, &from_end, -1)?;
-        let high = from_end.less(n)?;
-        let flat = low.choose(-1, &high.choose(&flat, -1)?)?;
-        let source = if self.is_pending() {
-            self.clone()
-        } else {
-            self.whole()?
-        };
-        let expr = Expr::Take([source, flat]);
-
-        Self::lazy(self.device(), self.dtype(), shape, expr)
-    }
-
-    /// Returns the same elements without gaps in memory.
-    fn whole(&self) -> Result<Self> {
-        match self.array() {
-            Ok(_) => Ok(self.clone()),
-            Err(_) => self.copy(),
-        }
-    }
-}
-
-/// Products of matrices.
-impl Tensor {
-    /// Returns the product of matrices, by the rules of NumPy: the last two axes are rows
-    /// and columns, those before broadcast, and a tensor with one axis is a row on the
-    /// left and a column on the right.
-    pub fn matmul(&self, other: &Self) -> Result<Self> {
-        let (rank_a, rank_b) = (self.shape().len(), other.shape().len());
-        if rank_a == 0 || rank_b == 0 {
-            return Err(Error::new("a number is no matrix: use *"));
-        }
-
-        let row = if rank_a == 1 {
-            self.index(&[At::New, At::All])?
-        } else {
-            self.clone()
-        };
-        let column = if rank_b == 1 {
-            other.index(&[At::All, At::New])?
-        } else {
-            other.clone()
-        };
-
-        let (a, b) = (row.shape(), column.shape());
-        let (outer_a, [m, k]) = matrix(a);
-        let (outer_b, [inner, n]) = matrix(b);
-        if k != inner {
-            return Err(Error::new(format!(
-                "matrices of shape {:?} and {:?} have no product: {k} is not {inner}",
-                self.shape(),
-                other.shape()
-            )));
-        }
-
-        let mut dtype = self.dtype().promote(other.dtype());
-        if dtype == DType::U1 {
-            dtype = DType::I32;
-        }
-        dot::check(dtype)?;
-
-        let outer = broadcast(outer_a, outer_b)?;
-        let mut shape = outer.clone();
-        shape.extend((rank_a > 1).then_some(m));
-        shape.extend((rank_b > 1).then_some(n));
-
-        if k == 0 {
-            return Self::full(self.device(), &shape, 0, dtype);
-        }
-
-        // Without two sides, a combination of products is faster.
-        if m == 1 || n == 1 {
-            let [left, right] = [row.cast(dtype)?, column.cast(dtype)?];
-            let mut at = vec![At::All; outer_a.len() + 2];
-            at.push(At::New);
-            let left = left.index(&at)?;
-            let mut at = vec![At::All; outer_b.len()];
-            at.push(At::New);
-            let right = right.index(&at)?;
-
-            let sums = left.mul(&right)?;
-            let axes = [-2];
-            if shape.len() == outer.len() + 2 {
-                return sums.fold(Fun::Add, Some(&axes), false, false);
-            }
-
-            // One of both has only the axis of its elements.
-            let axes = match (rank_a, rank_b) {
-                (1, 1) => vec![-3, -2, -1],
-                (1, _) => vec![-3, -2],
-                _ => vec![-2, -1],
-            };
-            return sums.fold(Fun::Add, Some(&axes), false, false);
-        }
-
-        let whole = |t: &Self, last: [usize; 2]| {
-            let mut to = outer.clone();
-            to.extend(last);
-            t.cast(dtype)?.broadcast_to(&to)
-        };
-        let pair = [whole(&row, [m, k])?, whole(&column, [k, n])?];
-
-        Self::lazy(self.device(), dtype, shape, Expr::Dot(pair))
-    }
-}
-
-/// Splits a shape of at least two axes before the last two.
-fn matrix(shape: &[usize]) -> (&[usize], [usize; 2]) {
-    let (outer, inner) = shape.split_at(shape.len() - 2);
-
-    (outer, [inner[0], inner[1]])
 }

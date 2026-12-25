@@ -17,10 +17,9 @@ use pyo3::{
     types::{PyByteArray, PyEllipsis, PyInt, PyList, PySequence, PySlice, PyString, PyTuple},
 };
 use yo::{At, Fun, Operand, Tensor, unpack};
-use yo_yl::Scalar;
 
 use crate::{
-    dev::{Device, Dims, ask, run},
+    dev::{Device, Dims, ask, raise, run},
     dtype::{DType, Num},
     host::{Data, Host, nest},
     val::{Axes, Value},
@@ -92,30 +91,28 @@ impl Array {
 
     /// Returns the memory for a kernel, or `None` if the elements have gaps.
     pub fn data(&self, py: Python<'_>) -> PyResult<Option<yo::Array>> {
-        let tensor = self.tensor()?;
+        Ok(self.ready(py)?.array().ok())
+    }
 
+    /// Returns the tensor after its elements were computed.
+    pub fn ready(&self, py: Python<'_>) -> PyResult<Tensor> {
+        let tensor = self.tensor()?;
         if tensor.is_pending() {
             run(py, || tensor.eval())?;
         }
 
-        Ok(tensor.array().ok())
+        Ok(tensor)
     }
 
-    /// Returns the elements for the host, with a byte for each of less than a byte.
+    /// Returns the elements for the host.
     pub fn host(&self, py: Python<'_>) -> PyResult<Host> {
         let tensor = self.tensor()?;
-        let mut bytes = run(py, || tensor.read())?;
-
-        let bits = self.dtype.elem.bits();
-        if bits < 8 {
-            let items = unpack(&bytes, bits).take(tensor.len());
-            bytes = items.map(|v| v as u8).collect();
-        }
+        let bytes = run(py, || tensor.read())?;
 
         Ok(Host {
             shape: self.shape.clone(),
             dtype: self.dtype,
-            data: Data::Bytes(bytes),
+            data: Data::Bytes(bytes, self.dtype.elem.bits()),
         })
     }
 
@@ -145,6 +142,16 @@ impl Array {
         Ok(Some(array.tensor()?.into()))
     }
 
+    /// Like [`operand`](Self::operand), for a function that takes nothing else.
+    pub fn expect(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Operand> {
+        let known = self.operand(py, other.extract()?)?;
+
+        known.ok_or_else(|| {
+            let kind = other.get_type();
+            PyTypeError::new_err(format!("{kind} is no array and no number"))
+        })
+    }
+
     /// Applies a function to this array and another operand, in the other order if they
     /// are `swapped`.
     pub fn with(&self, py: Python<'_>, fun: Fun, other: Other<'_>, swapped: bool) -> Out {
@@ -161,20 +168,6 @@ impl Array {
         let out = ask(py, || Tensor::map(fun, &args))?;
 
         Ok(Py::new(py, Self::new(out))?.into_any())
-    }
-
-    /// Like [`with`](Self::with), for a method, which takes nothing else.
-    pub fn call(&self, py: Python<'_>, fun: Fun, other: Bound<'_, PyAny>) -> Out {
-        let kind = other.get_type();
-        let out = self.with(py, fun, other.extract()?, false)?;
-
-        if out.is(py.NotImplemented()) {
-            return Err(PyTypeError::new_err(format!(
-                "{kind} is no array and no number"
-            )));
-        }
-
-        Ok(out)
     }
 
     pub fn alone(&self, py: Python<'_>, fun: Fun) -> PyResult<Self> {
@@ -197,136 +190,72 @@ impl Array {
     /// If nobody shares the memory, this only writes down what to compute, which can be a
     /// part of what comes next. Else all that share it have to see the result.
     pub fn update(&self, py: Python<'_>, fun: Fun, other: Bound<'_, PyAny>) -> PyResult<()> {
-        let kind = other.get_type();
+        let other = self.expect(py, &other)?;
         let tensor = self.tensor()?;
-        let Some(other) = self.operand(py, other.extract()?)? else {
-            return Err(PyTypeError::new_err(format!(
-                "{kind} is no array and no number"
-            )));
-        };
 
         if tensor.is_shared() {
             return ask(py, || tensor.apply(fun, other));
         }
 
-        let dtype = tensor.dtype();
-        let new = ask(py, || {
-            let new = Tensor::call(fun, &tensor, other)?;
-            if new.dtype().is_float() && !dtype.is_float() {
-                return Err(yo::Error::new(format!(
-                    "{dtype} cannot hold the result, which is {}",
-                    new.dtype()
-                )));
-            }
-
-            new.cast(dtype)
-        })?;
-        if new.shape() != self.shape {
-            return Err(PyValueError::new_err(format!(
-                "the shape {:?} does not broadcast to {:?}",
-                new.shape(),
-                self.shape
-            )));
-        }
-
+        let new = ask(py, || tensor.applied(fun, other))?;
         *self.slot() = Some(new);
 
         Ok(())
     }
 
+    /// Combines elements along some axes, or along all without any.
     pub fn fold(
         &self,
         py: Python<'_>,
         axis: Option<Axes>,
-        f: impl FnOnce(&Tensor, Option<&[isize]>) -> yo::Result<Tensor> + Send,
+        keep: bool,
+        f: impl FnOnce(&Tensor, yo::Axes) -> yo::Result<Tensor> + Send,
     ) -> PyResult<Self> {
-        let axes = axis.map(|axes| match axes {
-            Axes::One(k) => vec![k as isize],
-            Axes::Many(list) => list.into_iter().map(|k| k as isize).collect(),
-        });
+        let axes = match axis {
+            None => yo::Axes::from(..),
+            Some(Axes::One(k)) => (k as isize).into(),
+            Some(Axes::Many(list)) => {
+                let list: Vec<isize> = list.into_iter().map(|k| k as isize).collect();
+                list.into()
+            }
+        };
 
-        self.make(py, |t| f(t, axes.as_deref()))
+        self.make(py, |t| f(t, axes.keep(keep)))
     }
 
     /// Returns a view for a key, and the positions in it along an axis if the key has any.
-    fn find<'py>(&self, key: &Bound<'py, PyAny>) -> PyResult<(Tensor, Option<(usize, Tensor)>)> {
-        let py = key.py();
-        let keys: Vec<Bound<'py, PyAny>> = match key.cast::<PyTuple>() {
-            Ok(list) => list.iter().collect(),
-            Err(_) => vec![key.clone()],
+    fn find(&self, key: &Bound<'_, PyAny>) -> PyResult<(Tensor, Option<(Tensor, isize)>)> {
+        let at: Vec<At> = match key.cast::<PyTuple>() {
+            Ok(list) => list.iter().map(|k| self.at(&k)).collect::<PyResult<_>>()?,
+            Err(_) => vec![self.at(key)?],
         };
 
-        let is_axis = |k: &&Bound<'_, PyAny>| !k.is_none() && !k.is_instance_of::<PyEllipsis>();
-        let used = keys.iter().filter(is_axis).count();
-        let rank = self.shape.len();
-        if used > rank {
-            return Err(PyIndexError::new_err(format!(
-                "{used} indices are too many for {rank} axes"
-            )));
+        let tensor = self.ready(key.py())?;
+
+        tensor.view(&at).map_err(|e| PyIndexError::new_err(e.0))
+    }
+
+    /// Reads the index of one axis.
+    fn at(&self, key: &Bound<'_, PyAny>) -> PyResult<At> {
+        if key.is_none() {
+            return Ok(At::New);
+        }
+        if key.is_instance_of::<PyEllipsis>() {
+            return Ok(At::Rest);
+        }
+        if let Ok(slice) = key.cast::<PySlice>() {
+            return range(slice);
+        }
+        if !key.is_instance_of::<PyInt>() && is_list(key)? {
+            return self.positions(key).map(At::List);
         }
 
-        let mut at = Vec::with_capacity(rank);
-        let mut positions = None;
-        let mut axis = 0;
-        let mut has_rest = false;
-
-        for key in &keys {
-            if key.is_none() {
-                at.push(At::New);
-                continue;
-            }
-
-            if key.is_instance_of::<PyEllipsis>() {
-                if std::mem::replace(&mut has_rest, true) {
-                    return Err(PyIndexError::new_err("an index has one ... at most"));
-                }
-                at.extend(vec![At::All; rank - used]);
-                axis += rank - used;
-                continue;
-            }
-
-            let extent = self.shape[axis] as isize;
-            axis += 1;
-
-            if let Ok(slice) = key.cast::<PySlice>() {
-                let s = slice.indices(extent)?;
-                at.push(At::Range {
-                    start: s.start.max(0) as usize,
-                    count: s.slicelength,
-                    step: s.step,
-                });
-                continue;
-            }
-
-            if key.is_instance_of::<PyInt>() || !is_list(key)? {
-                let k: isize = key.extract().map_err(|_| {
-                    PyTypeError::new_err(format!(
-                        "an index is an integer, a slice, None, ... or an array of integers, \
-                         not {}",
-                        key.get_type()
-                    ))
-                })?;
-                if k < -extent || k >= extent {
-                    return Err(PyIndexError::new_err(format!(
-                        "{k} is not within {extent} elements"
-                    )));
-                }
-                at.push(At::One(k));
-                continue;
-            }
-
-            if positions.is_some() {
-                return Err(PyIndexError::new_err("an index has one array at most"));
-            }
-            let place = at.iter().filter(|k| !matches!(k, At::One(_))).count();
-            positions = Some((place, self.positions(key)?));
-            at.push(At::All);
-        }
-
-        let tensor = self.tensor()?;
-        let view = run(py, || tensor.index(&at))?;
-
-        Ok((view, positions))
+        key.extract().map(At::One).map_err(|_| {
+            PyTypeError::new_err(format!(
+                "an index is an integer, a slice, None, ... or an array of integers, not {}",
+                key.get_type()
+            ))
+        })
     }
 
     /// Reads an array of integers.
@@ -353,9 +282,7 @@ impl Array {
     /// Returns the view and address for the host to share the memory, if the device is the
     /// CPU. It may write only if `writes` is set.
     fn share(&self, py: Python<'_>, writes: bool) -> PyResult<(yo::Array, *mut u8, Vec<isize>)> {
-        let tensor = self.tensor()?;
-        let whole = run(py, || tensor.memory())?;
-        let (array, offset, strides) = whole;
+        let (array, offset, strides) = self.ready(py)?.memory().map_err(raise)?;
 
         if self.dtype.elem.bits() < 8 {
             return Err(PyBufferError::new_err(format!(
@@ -366,7 +293,7 @@ impl Array {
 
         let first = if writes {
             py.detach(|| array.expose().map(|p| p.map(|p| p as usize)))
-                .map_err(crate::dev::raise)?
+                .map_err(raise)?
                 .map(|p| p as *mut u8)
         } else {
             array.host()
@@ -390,6 +317,19 @@ fn is_list(key: &Bound<'_, PyAny>) -> PyResult<bool> {
         Some(rank) => Ok(rank.extract::<usize>()? > 0),
         None => Ok(key.is_instance_of::<PyList>() || key.is_instance_of::<Array>()),
     }
+}
+
+/// Reads a slice, whose ends clip as in Python.
+fn range(slice: &Bound<'_, PySlice>) -> PyResult<At> {
+    let (mut start, mut stop, mut step) = (0, 0, 0);
+
+    // SAFETY: the object is a slice, and the pointers lead to three numbers.
+    let state = unsafe { ffi::PySlice_Unpack(slice.as_ptr(), &mut start, &mut stop, &mut step) };
+    if state < 0 {
+        return Err(PyErr::fetch(slice.py()));
+    }
+
+    Ok(At::Range { start, stop, step })
 }
 
 /// Reads a shape or an order, given as several numbers or as one tuple or list.
@@ -470,25 +410,8 @@ impl Array {
             return numpy.call_method1("asarray", (slf,));
         }
 
-        let name = match this.dtype.name() {
-            "u1" => "bool",
-            "u2" | "u4" => "uint8",
-            "bf16" => "float32",
-            "f16" => "float16",
-            "f32" => "float32",
-            "f64" => "float64",
-            name if this.dtype.signed => &format!("int{}", &name[1..]),
-            name => &format!("uint{}", &name[1..]),
-        };
-
-        let host = this.host(py)?;
-        let Data::Bytes(mut bytes) = host.data else {
-            unreachable!("memory has bytes");
-        };
-        if this.dtype.elem == Scalar::BF16 {
-            let (half, _) = bytes.as_chunks();
-            bytes = half.iter().flat_map(|&[a, b]| [0, 0, a, b]).collect();
-        }
+        let tensor = this.tensor()?;
+        let (name, bytes) = run(py, || tensor.to_numpy())?;
 
         let shape = PyTuple::new(py, &this.shape)?;
         let flat = numpy.call_method1("frombuffer", (PyByteArray::new(py, &bytes), name))?;
@@ -605,6 +528,8 @@ impl Array {
     fn tolist<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let tensor = self.tensor()?;
         let bytes = run(py, || tensor.read())?;
+
+        // One after another, as a list of all numbers takes much more memory and time.
         let mut items = unpack(&bytes, self.dtype.elem.bits()).map(|v| self.dtype.number(v));
 
         nest(py, &self.shape, &mut items)
@@ -663,9 +588,15 @@ impl Array {
 /// Copies, writes and views.
 #[pymethods]
 impl Array {
-    /// The elements in another type. Floats become integers with saturation.
+    /// The elements in another type, as a new array. Floats become integers with saturation.
     fn astype(&self, py: Python<'_>, dtype: DType) -> PyResult<Self> {
-        self.make(py, |t| t.cast(dtype.core()))
+        self.make(py, |t| {
+            if t.dtype() == dtype.core() {
+                t.renew()
+            } else {
+                t.cast(dtype.core())
+            }
+        })
     }
 
     /// A new array with the same elements, one behind the other.
@@ -700,14 +631,7 @@ impl Array {
         let bytes = host.convert(py, self.dtype)?;
         let tensor = self.tensor()?;
 
-        run(py, || match tensor.array() {
-            Ok(array) => array.write(&bytes),
-            Err(_) => {
-                let new = Tensor::empty(tensor.device(), tensor.shape(), tensor.dtype())?;
-                new.array()?.write(&bytes)?;
-                tensor.assign(&new)
-            }
-        })
+        run(py, || tensor.write(&bytes))
     }
 
     /// The same elements in another shape. One extent may be -1. The result shares the
@@ -721,19 +645,16 @@ impl Array {
 
     /// The elements along one axis.
     fn flatten(&self, py: Python<'_>) -> PyResult<Self> {
-        self.make(py, |t| t.reshape(&[-1]))
+        self.make(py, Tensor::flatten)
     }
 
     /// The array with its axes in another order, or in the opposite one without any.
     #[pyo3(signature = (*axes))]
     fn transpose(&self, py: Python<'_>, axes: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let rank = self.shape.len();
         if axes.is_empty() {
-            return self.make(py, |t| t.permute(&(0..rank).rev().collect::<Vec<_>>()));
+            return self.make(py, Tensor::transpose);
         }
-
-        let from_end = |k: isize| if k < 0 { k + rank as isize } else { k } as usize;
-        let order: Vec<usize> = numbers(axes)?.into_iter().map(from_end).collect();
+        let order = numbers(axes)?;
 
         self.make(py, |t| t.permute(&order))
     }
@@ -742,7 +663,7 @@ impl Array {
     #[getter]
     #[pyo3(name = "T")]
     fn flipped(&self, py: Python<'_>) -> PyResult<Self> {
-        self.transpose(py, &PyTuple::empty(py))
+        self.make(py, Tensor::transpose)
     }
 
     /// The array with axes of extent 1 repeated and new outer axes, without a copy.
@@ -771,11 +692,11 @@ impl Array {
     /// shares the memory. An array of integers takes parts along its axis, as `take` does.
     fn __getitem__(&self, py: Python<'_>, at: &Bound<'_, PyAny>) -> PyResult<Self> {
         let (view, positions) = self.find(at)?;
-        let Some((axis, positions)) = positions else {
+        let Some((positions, axis)) = positions else {
             return Ok(Self::new(view));
         };
 
-        ask(py, || view.take(&positions, axis as isize)).map(Self::new)
+        ask(py, || view.take(&positions, axis)).map(Self::new)
     }
 
     /// Replaces a part, or the elements where a Boolean array is true.
@@ -785,19 +706,23 @@ impl Array {
         at: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let kind = value.get_type();
-        let Some(value) = self.operand(py, value.extract()?)? else {
-            return Err(PyTypeError::new_err(format!(
-                "{kind} is no array and no number"
-            )));
-        };
+        let value = self.expect(py, value)?;
         if let Operand::Num(n) = value {
             self.dtype.bits(n.into()).map_err(PyValueError::new_err)?;
         }
 
         if let Some(mask) = self.mask(at)? {
             let tensor = self.tensor()?;
-            return ask(py, || tensor.assign(&mask.choose(value, &tensor)?));
+            let fits = tensor.shape().starts_with(mask.shape());
+            let done = py.detach(|| tensor.assign_where(&mask, value));
+
+            return done.map_err(|e| {
+                if fits {
+                    PyValueError::new_err(e.0)
+                } else {
+                    PyIndexError::new_err(e.0)
+                }
+            });
         }
 
         let (view, positions) = self.find(at)?;
@@ -807,10 +732,7 @@ impl Array {
             ));
         }
 
-        ask(py, || match value {
-            Operand::Tensor(value) => view.assign(&value),
-            Operand::Num(n) => view.fill(n),
-        })
+        ask(py, || view.assign(value))
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -830,32 +752,15 @@ impl Array {
 }
 
 impl Array {
-    /// Returns a key that is a Boolean array, with an axis of extent 1 for each one that it
-    /// does not have.
+    /// Returns a key that is a Boolean array.
     fn mask(&self, key: &Bound<'_, PyAny>) -> PyResult<Option<Tensor>> {
         if key.is_instance_of::<PyTuple>() || !is_list(key)? {
             return Ok(None);
         }
 
-        let Some(Operand::Tensor(mask)) = self.operand(key.py(), key.extract()?)? else {
-            return Ok(None);
-        };
-        if mask.dtype() != yo::DType::U1 {
-            return Ok(None);
-        }
-
-        let rank = mask.shape().len();
-        if self.shape.get(..rank) != Some(mask.shape()) {
-            return Err(PyIndexError::new_err(format!(
-                "a mask of shape {:?} is not for an array of shape {:?}",
-                mask.shape(),
-                self.shape
-            )));
-        }
-
-        let mut dims: Vec<isize> = mask.shape().iter().map(|&d| d as isize).collect();
-        dims.resize(self.shape.len(), 1);
-
-        ask(key.py(), || mask.reshape(&dims)).map(Some)
+        Ok(match self.operand(key.py(), key.extract()?)? {
+            Some(Operand::Tensor(mask)) if mask.dtype() == yo::DType::U1 => Some(mask),
+            _ => None,
+        })
     }
 }

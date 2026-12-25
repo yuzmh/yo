@@ -77,9 +77,9 @@ back at once, and nothing may use the array after that.
 
 ## Copying
 
-`copy()` gives an array of its own. `astype(dtype)` converts the elements to another type; if
-the array has that type already, the result shares its memory. `to(device)` copies to another
-device.
+`copy()` gives an array of its own. `astype(dtype)` converts the elements to another type, and
+also gives an array of its own if the array has that type already. `to(device)` copies to
+another device.
 
 ## NumPy
 

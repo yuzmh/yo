@@ -268,8 +268,15 @@ def test_shapes():
             same(got, want)
         for got, want in zip(yo.split(a, [1, 3]), np.split(x, [1, 3]), strict=True):
             same(got, want)
+        for got, want in zip(yo.split(a, np.array([-3, 99]), -1), np.split(x, [-3, 99], -1), strict=True):
+            same(got, want)
         for got, want in zip(a, x, strict=True):
             same(got, want)
+
+    with raises(ValueError, "4 elements have no 3 equal parts"):
+        yo.split(a, 3)
+    with raises(ValueError, "no axis 3 among 3"):
+        yo.split(a, 1, axis=3)
 
 
 def test_positions():
@@ -297,6 +304,14 @@ def test_positions():
 
     with raises(IndexError, "yothon.where"):
         a[a > 0]
+    with raises(IndexError, "one ... at most"):
+        a[..., ...]
+    with raises(IndexError, "one array at most"):
+        a[[0], [0]]
+    with raises(IndexError, "a mask of shape"):
+        a[dev.array([True])] = 1
+    with raises(ValueError, "slice step"):
+        a[::0]
 
 
 def test_results_do_not_see_later_writes():
@@ -373,6 +388,11 @@ def test_new_arrays():
         c = dev.ints(10_000, -3, 4, seed=1).numpy()
         assert set(c) == set(range(-3, 4)) and np.bincount(c + 3).min() > 1200
 
+        with raises(TypeError, "i32 holds no fractions"):
+            dev.uniform(3, dtype=yl.i32)
+        with raises(ValueError, "the step is not zero"):
+            dev.arange(1, 2, 0)
+
         # The same seed gives the same numbers everywhere.
         ref = yo.device("ref")
         same(dev.ints(99, 0, 2**20, seed=7), ref.ints(99, 0, 2**20, seed=7).numpy())
@@ -433,6 +453,10 @@ def test_devices():
     assert b.device.name == "ref" and b.tolist() == [0, 2, 4, 6, 8]
     with raises(ValueError, "`to`"):
         a + DEVICES[1].arange(5)
+    with raises(ValueError, "`to`"):
+        a[:] = DEVICES[1].arange(5) * 2
+    with raises(ValueError, "`to`"):
+        DEVICES[0].ones((2, 2)) @ DEVICES[1].ones((2, 2))
 
 
 def test_long_expressions():

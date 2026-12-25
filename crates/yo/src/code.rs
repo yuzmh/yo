@@ -11,7 +11,7 @@
 
 use yo_yl::{Access, Builder, Flags, Func, Inst, Op, Param, ParamKind, Scalar, Ty, Val, word};
 
-use crate::{DType, Fun, fun};
+use crate::{Arg, DType, Fun, fun};
 
 /// A value of a kernel. Operands are the numbers of values before it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,6 +39,19 @@ pub(crate) enum Item {
 
     /// The element of a leaf at a position that has a type.
     Take(DType, u16, DType, u16),
+}
+
+impl Item {
+    /// Returns the type of the value.
+    pub(crate) fn dtype(self) -> DType {
+        match self {
+            Self::Load(d, _) | Self::Line(d, _) | Self::Num(d) | Self::Const(d, _) => d,
+            Self::Fun(fun, d, _) => fun.result(d),
+            Self::Cast(_, d, _) | Self::Take(d, ..) => d,
+            Self::Noise(None, ..) => DType::F32,
+            Self::Noise(..) => DType::U32,
+        }
+    }
 }
 
 /// What a kernel does with the elements.
@@ -263,16 +276,10 @@ impl<'k> Gen<'k> {
         }
 
         let mut slots = Vec::new();
-        let most = if key.wide {
-            i64::MAX
-        } else {
-            i64::from(i32::MAX)
-        };
+        let most = greatest(key.wide);
         key.slots(|slot| {
-            let name = format!("{slot:?}")
-                .to_lowercase()
-                .replace(['(', ')', ','], "");
-            let name = name.replace(' ', "_");
+            let name = format!("{slot:?}").to_lowercase();
+            let name = name.replace(['(', ')', ','], "").replace(' ', "_");
 
             // Only the lines of positions may go down.
             let param = match slot {
@@ -339,12 +346,7 @@ impl<'k> Gen<'k> {
         let len = self.key.tiles[k].len;
         let is_outer = k == 0 && self.b.func().shape(ty).dims().len() == 2;
 
-        let row = self.b.tile(elem, &[len]);
-        let mut v = self.b.iota(row);
-        if is_outer {
-            let column = self.b.tile(elem, &[len, 1]);
-            v = self.b.push(Inst::new(Op::Reshape, column, &[v]));
-        }
+        let v = numbers(&mut self.b, elem, len, is_outer);
 
         self.b.broadcast(v, ty)
     }
@@ -714,9 +716,8 @@ impl<'k> Gen<'k> {
                 v = self.b.select(mask, v, none);
             }
 
-            let sums = self
-                .b
-                .push(Inst::new(Op::Scan, whole, &[v]).with_sub(op as u8));
+            let scan = Inst::new(Op::Scan, whole, &[v]).with_sub(op as u8);
+            let sums = self.b.push(scan);
             let sum = self.b.reduce(op, v, 1);
             next = self.b.binary(op, carried[0], sum);
             let before = self.b.splat(carried[0], whole);
@@ -795,16 +796,8 @@ impl Key {
 
     /// Returns the type of the results.
     fn result(&self) -> DType {
-        let of = |item: &Item| match *item {
-            Item::Load(d, _) | Item::Line(d, _) | Item::Num(d) | Item::Const(d, _) => d,
-            Item::Fun(fun, d, _) => fun.result(d),
-            Item::Cast(_, d, _) | Item::Take(d, ..) => d,
-            Item::Noise(None, ..) => DType::F32,
-            Item::Noise(..) => DType::U32,
-        };
-
         match self.job {
-            Job::Map => of(self.items.last().expect("a graph has an item")),
+            Job::Map => self.items.last().expect("a graph has an item").dtype(),
             Job::Fold(_, dtype, _) | Job::Scan(_, dtype) => dtype,
         }
     }
@@ -824,4 +817,27 @@ pub(crate) fn pointer(name: &str, elem: Scalar, access: Access) -> Param {
     };
 
     out
+}
+
+/// Returns a tile with the numbers of its elements, as a row or as a column.
+pub(crate) fn numbers(b: &mut Builder, int: Scalar, len: u32, is_column: bool) -> Val {
+    let row = b.tile(int, &[len]);
+    let v = b.iota(row);
+    if !is_column {
+        return v;
+    }
+
+    let column = b.tile(int, &[len, 1]);
+
+    b.push(Inst::new(Op::Reshape, column, &[v]))
+}
+
+/// Returns the greatest index of a kernel, whose indices are `wide` if they need 64 bits.
+pub(crate) fn greatest(wide: bool) -> i64 {
+    if wide { i64::MAX } else { i64::from(i32::MAX) }
+}
+
+/// Returns the bits of an index that a kernel takes.
+pub(crate) fn index(v: isize, wide: bool) -> Arg<'static> {
+    Arg::Bits(if wide { v as u64 } else { u64::from(v as u32) })
 }

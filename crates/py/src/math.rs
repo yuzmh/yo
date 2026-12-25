@@ -4,7 +4,7 @@
 //! without a block, which only this file can permit.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use pyo3::{exceptions::PyTypeError, prelude::*, pyclass::CompareOp};
+use pyo3::{prelude::*, pyclass::CompareOp};
 use yo::{Fun, Operand, Tensor};
 
 use crate::{
@@ -96,43 +96,43 @@ impl Array {
     /// The sums. Integers of less than 32 bits are added as i32 or u32.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn sum(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.sum(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::sum)
     }
 
     /// The products, in the types of `sum`.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn prod(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.prod(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::prod)
     }
 
     /// The least elements. A NaN counts only if there is nothing else.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn min(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.min(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::min)
     }
 
     /// The greatest elements. A NaN counts only if there is nothing else.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn max(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.max(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::max)
     }
 
     /// Whether any element is not zero.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn any(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.any(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::any)
     }
 
     /// Whether no element is zero.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn all(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.all(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::all)
     }
 
     /// The averages, as f32 for integers.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn mean(&self, py: Python<'_>, axis: Option<Axes>, keepdims: bool) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.mean(axes, keepdims))
+        self.fold(py, axis, keepdims, Tensor::mean)
     }
 
     /// The average squares of the distances to the average. The sums are divided by the
@@ -145,7 +145,7 @@ impl Array {
         keepdims: bool,
         ddof: usize,
     ) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.var(axes, keepdims, ddof))
+        self.fold(py, axis, keepdims, |t, axes| t.var(axes, ddof))
     }
 
     /// The square roots of `var`.
@@ -157,37 +157,35 @@ impl Array {
         keepdims: bool,
         ddof: usize,
     ) -> PyResult<Self> {
-        self.fold(py, axis, |t, axes| t.var(axes, keepdims, ddof)?.sqrt())
+        self.fold(py, axis, keepdims, |t, axes| t.std(axes, ddof))
     }
 
     /// The position of the first least element along an axis, or in row-major order.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn argmin(&self, py: Python<'_>, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
-        self.make(py, |t| t.argmin(axis, keepdims))
+        let axis = axis.map(|k| Axes::One(k as i64));
+
+        self.fold(py, axis, keepdims, Tensor::argmin)
     }
 
     /// The position of the first greatest element along an axis, or in row-major order.
     #[pyo3(signature = (axis=None, keepdims=false))]
     fn argmax(&self, py: Python<'_>, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
-        self.make(py, |t| t.argmax(axis, keepdims))
+        let axis = axis.map(|k| Axes::One(k as i64));
+
+        self.fold(py, axis, keepdims, Tensor::argmax)
     }
 
     /// The running sums along an axis, or over all elements in row-major order.
     #[pyo3(signature = (axis=None))]
     fn cumsum(&self, py: Python<'_>, axis: Option<isize>) -> PyResult<Self> {
-        self.make(py, |t| match axis {
-            Some(axis) => t.cumsum(axis),
-            None => t.reshape(&[-1])?.cumsum(0),
-        })
+        self.make(py, |t| t.cumsum(axis))
     }
 
     /// The running products along an axis, or over all elements in row-major order.
     #[pyo3(signature = (axis=None))]
     fn cumprod(&self, py: Python<'_>, axis: Option<isize>) -> PyResult<Self> {
-        self.make(py, |t| match axis {
-            Some(axis) => t.cumprod(axis),
-            None => t.reshape(&[-1])?.cumprod(0),
-        })
+        self.make(py, |t| t.cumprod(axis))
     }
 }
 
@@ -197,12 +195,11 @@ impl Array {
     /// The elements of `a` where this array is true or not zero, else those of `b`.
     #[pyo3(name = "where")]
     fn choose(&self, py: Python<'_>, a: Bound<'_, PyAny>, b: Bound<'_, PyAny>) -> PyResult<Self> {
-        let read = |x: &Bound<'_, PyAny>| {
-            let kind = x.get_type();
-            let known = self.operand(py, x.extract()?)?;
-            known.ok_or_else(|| PyTypeError::new_err(format!("{kind} is no array and no number")))
-        };
-        let args = [self.tensor()?.into(), read(&a)?, read(&b)?];
+        let args = [
+            self.tensor()?.into(),
+            self.expect(py, &a)?,
+            self.expect(py, &b)?,
+        ];
 
         ask(py, || Tensor::map(Fun::Where, &args)).map(Array::new)
     }
@@ -282,8 +279,11 @@ pub fn _concatenate(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) 
 
 /// The lesser or the greater of the elements of two arrays, or of an array and a number.
 #[pyfunction]
-pub fn _pick(py: Python<'_>, x: &Array, y: Bound<'_, PyAny>, least: bool) -> Out {
-    x.call(py, if least { Fun::Min } else { Fun::Max }, y)
+pub fn _pick(py: Python<'_>, x: &Array, y: Bound<'_, PyAny>, least: bool) -> PyResult<Array> {
+    let y = x.expect(py, &y)?;
+    let fun = if least { Fun::Min } else { Fun::Max };
+
+    x.make(py, |x| Tensor::call(fun, x, y))
 }
 
 /// Puts arrays of one shape together along a new axis.
@@ -292,11 +292,27 @@ pub fn _pick(py: Python<'_>, x: &Array, y: Bound<'_, PyAny>, least: bool) -> Out
 pub fn _stack(py: Python<'_>, arrays: Vec<Bound<'_, Array>>, axis: isize) -> PyResult<Array> {
     let list = tensors(&arrays)?;
 
-    ask(py, || {
-        let wide: yo::Result<Vec<Tensor>> = list.iter().map(|t| t.expand(axis)).collect();
-        Tensor::concat(&wide?, axis)
-    })
-    .map(Array::new)
+    ask(py, || Tensor::stack(&list, axis)).map(Array::new)
+}
+
+/// How `split` cuts an array.
+#[derive(FromPyObject)]
+pub enum Parts {
+    Equal(isize),
+    Before(Vec<isize>),
+}
+
+/// Cuts an array along an axis into equal parts, or before the given positions.
+#[pyfunction]
+#[pyo3(signature = (array, parts, axis=0))]
+pub fn _split(py: Python<'_>, array: &Array, parts: Parts, axis: isize) -> PyResult<Vec<Array>> {
+    let tensor = array.ready(py)?;
+    let list = ask(py, || match parts {
+        Parts::Equal(count) => tensor.split(count, axis),
+        Parts::Before(ends) => tensor.split_at(&ends, axis),
+    })?;
+
+    Ok(list.into_iter().map(Array::new).collect())
 }
 
 fn tensors(arrays: &[Bound<'_, Array>]) -> PyResult<Vec<Tensor>> {

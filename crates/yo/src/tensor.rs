@@ -28,7 +28,7 @@ use yo_device::{Error, Result};
 use crate::{
     Array, DType, Device, Element, Fun, Num, Operand,
     fuse::{self, Cache},
-    ops::axis,
+    unpack,
 };
 
 /// The most operations of a pending tensor. Its operands are computed if it would have
@@ -42,6 +42,9 @@ const RANK: usize = 16;
 ///
 /// Clones are the same tensor. Views, such as [`Tensor::index`] gives, share the
 /// memory. Operations return new tensors, which are computed when they are needed.
+///
+/// Shapes broadcast, and types follow from those of the operands, as in NumPy. A `None`
+/// or `..` in place of an axis means all of them.
 #[derive(Clone)]
 pub struct Tensor(pub(crate) Arc<Node>);
 
@@ -89,7 +92,7 @@ pub(crate) enum Expr {
     Const(u64),
 
     /// A sum of the index along each axis times a factor, and a first value.
-    Line(i64, Vec<i64>),
+    Line(isize, Vec<isize>),
 
     /// A function of elements, and the type of its operands.
     Fun(Fun, DType, Vec<Tensor>),
@@ -132,29 +135,6 @@ impl Expr {
     }
 }
 
-/// An index along one axis, for [`Tensor::index`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum At {
-    /// One element. The axis goes away. Negative numbers count from the end.
-    One(isize),
-
-    /// `count` elements from `start` on, with a distance of `step`.
-    Range {
-        /// The first element.
-        start: usize,
-        /// The number of elements.
-        count: usize,
-        /// The distance between them, which may be negative.
-        step: isize,
-    },
-
-    /// All elements.
-    All,
-
-    /// A new axis with one element.
-    New,
-}
-
 /// Returns the strides of elements that follow each other in row-major order.
 pub(crate) fn dense(shape: &[usize]) -> Vec<isize> {
     let mut out = vec![0; shape.len()];
@@ -186,6 +166,7 @@ impl Place {
             if d != 1 && stride != n {
                 return false;
             }
+
             n *= d as isize;
         }
 
@@ -213,6 +194,7 @@ impl Place {
 
         for (&d, &stride) in shape.iter().zip(&self.strides) {
             let far = stride * (d as isize - 1);
+
             low += far.min(0);
             high += far.max(0);
         }
@@ -223,7 +205,7 @@ impl Place {
 
 /// How tensors come to be.
 impl Tensor {
-    fn new(device: Device, dtype: DType, shape: Vec<usize>, size: u32, state: State) -> Self {
+    fn make(device: Device, dtype: DType, shape: Vec<usize>, size: u32, state: State) -> Self {
         Self(Arc::new(Node {
             device,
             dtype,
@@ -251,7 +233,7 @@ impl Tensor {
 
         let state = State::Ready(Place::new(array, shape));
 
-        Ok(Self::new(device.clone(), dtype, shape.to_vec(), 1, state))
+        Ok(Self::make(device.clone(), dtype, shape.to_vec(), 1, state))
     }
 
     /// Returns a new tensor with undefined elements.
@@ -261,36 +243,6 @@ impl Tensor {
         Self::from_array(device, array, dtype, shape)
     }
 
-    /// Copies elements of the host to a new tensor.
-    pub fn new_from<T: Element>(device: &Device, data: &[T], shape: &[usize]) -> Result<Self> {
-        if count(shape)? != data.len() {
-            return Err(Error::new(format!(
-                "{} elements do not have the shape {shape:?}",
-                data.len()
-            )));
-        }
-
-        let out = Self::empty(device, shape, T::DTYPE)?;
-        let bytes = pack(data.iter().map(|v| v.bits()), T::DTYPE.bits());
-        out.flat()?.write(&bytes)?;
-
-        Ok(out)
-    }
-
-    /// Returns a tensor with a number in every element.
-    pub fn full(
-        device: &Device,
-        shape: &[usize],
-        num: impl Into<Num>,
-        dtype: DType,
-    ) -> Result<Self> {
-        let bits = dtype.encode(num.into()).map_err(Error)?;
-        let out = Self::empty(device, shape, dtype)?;
-        out.flat()?.fill(bits)?;
-
-        Ok(out)
-    }
-
     /// Returns a tensor that `expr` gives the elements of.
     pub(crate) fn lazy(
         device: &Device,
@@ -298,9 +250,7 @@ impl Tensor {
         shape: Vec<usize>,
         expr: Expr,
     ) -> Result<Self> {
-        if shape.len() > RANK {
-            return Err(Error::new(format!("a tensor has at most {RANK} axes")));
-        }
+        limit(&shape)?;
         if count(&shape)? == 0 {
             return Self::empty(device, &shape, dtype);
         }
@@ -317,7 +267,7 @@ impl Tensor {
 
         let expr = Arc::new(expr);
         let state = State::Pending(expr.clone(), Vec::new());
-        let out = Self::new(device.clone(), dtype, shape, size, state);
+        let out = Self::make(device.clone(), dtype, shape, size, state);
 
         // Memory that the host may write at any time cannot be read later.
         let exposed = expr.args().iter().filter(|t| t.watch(&out)).count();
@@ -326,6 +276,20 @@ impl Tensor {
         }
 
         Ok(out)
+    }
+
+    /// Returns a tensor of the same type with other places in the same memory.
+    pub(crate) fn part(&self, place: Place, shape: Vec<usize>) -> Result<Self> {
+        limit(&shape)?;
+        let state = State::Ready(place);
+
+        Ok(Self::make(
+            self.device().clone(),
+            self.dtype(),
+            shape,
+            1,
+            state,
+        ))
     }
 
     /// Has this tensor remember a pending one that reads it. Returns whether the host
@@ -441,6 +405,7 @@ impl Tensor {
         // From now on, those who read this tensor read memory.
         let mut state = self.state();
         let old = std::mem::replace(&mut *state, ready);
+
         if let State::Pending(_, readers) = &old {
             place.array.watch(readers.iter().cloned());
         }
@@ -485,6 +450,18 @@ impl Tensor {
         Ok(out)
     }
 
+    /// Replaces the elements by those of the host, in the layout of [`read`](Self::read).
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        let array = self.place()?.array(self.shape());
+        if let Some(array) = array {
+            return array.write(bytes);
+        }
+
+        let new = Self::from_bytes(self.device(), bytes, self.shape(), self.dtype())?;
+
+        self.assign(new)
+    }
+
     /// Copies the elements to the host. `T` has to be their type.
     pub fn to_vec<T: Element>(&self) -> Result<Vec<T>> {
         if T::DTYPE != self.dtype() {
@@ -496,10 +473,17 @@ impl Tensor {
         }
 
         let bytes = self.read()?;
+        let items = unpack(&bytes, T::DTYPE.bits()).take(self.len());
 
-        Ok((unpack(&bytes, T::DTYPE.bits()).take(self.len()))
-            .map(T::of)
-            .collect())
+        Ok(items.map(T::of).collect())
+    }
+
+    /// Copies the elements to the host as numbers, whatever their type.
+    pub fn numbers(&self) -> Result<Vec<Num>> {
+        let bytes = self.read()?;
+        let items = unpack(&bytes, self.dtype().bits()).take(self.len());
+
+        Ok(items.map(|bits| self.dtype().decode(bits)).collect())
     }
 
     /// Returns the only element.
@@ -511,21 +495,27 @@ impl Tensor {
             )));
         }
 
-        let bytes = self.read()?;
-        let bits = unpack(&bytes, self.dtype().bits()).next().unwrap_or(0);
+        Ok(self.numbers()?[0])
+    }
+}
 
-        Ok(self.dtype().decode(bits))
+/// Writes. All tensors that share the memory see them, but not expressions from before.
+impl Tensor {
+    /// Replaces the elements by those of an operand, which are converted and broadcast.
+    pub fn assign(&self, value: impl Into<Operand>) -> Result<()> {
+        match value.into() {
+            Operand::Tensor(value) => self.put(value.cast(self.dtype())?, false),
+            Operand::Num(num) => self.fill(num),
+        }
     }
 
-    /// Replaces the elements by those of another tensor, which are converted and
-    /// broadcast. All that share the memory see it.
-    pub fn assign(&self, value: &Self) -> Result<()> {
-        self.put(value.cast(self.dtype())?, false)
-    }
-
-    /// Replaces each element by a function of it and an operand, in place. All that
-    /// share the memory see it.
+    /// Replaces each element by a function of it and an operand, in place.
     pub fn apply(&self, fun: Fun, other: impl Into<Operand>) -> Result<()> {
+        self.put(self.applied(fun, other)?, true)
+    }
+
+    /// Returns what [`apply`](Self::apply) would write, without a write.
+    pub fn applied(&self, fun: Fun, other: impl Into<Operand>) -> Result<Self> {
         let value = Self::call(fun, self, other)?;
         if value.dtype().is_float() && !self.dtype().is_float() {
             return Err(Error::new(format!(
@@ -534,12 +524,14 @@ impl Tensor {
                 value.dtype()
             )));
         }
+        fits(value.shape(), self.shape())?;
 
-        self.put(value.cast(self.dtype())?, true)
+        value.cast(self.dtype())
     }
 
     /// Writes the elements of `value`. If it is `ours`, nobody else has a handle of it.
     fn put(&self, value: Self, ours: bool) -> Result<()> {
+        self.meets(&value)?;
         fits(value.shape(), self.shape())?;
         if self.is_empty() {
             return Ok(());
@@ -553,13 +545,9 @@ impl Tensor {
             ));
         }
 
-        fuse::assign(
-            &mut self.device().graph(),
-            &place,
-            self.shape(),
-            &value,
-            ours,
-        )
+        let mut cache = self.device().graph();
+
+        fuse::assign(&mut cache, &place, self.shape(), &value, ours)
     }
 
     /// Gives every element the same number.
@@ -572,268 +560,36 @@ impl Tensor {
         }
 
         let num = Self::lazy(self.device(), self.dtype(), Vec::new(), Expr::Num(bits))?;
-        self.assign(&num)
+
+        self.put(num, true)
+    }
+
+    /// Fails if another tensor is on another device.
+    pub(crate) fn meets(&self, other: &Self) -> Result<()> {
+        if other.device().is(self.device()) {
+            return Ok(());
+        }
+
+        Err(Error::new(format!(
+            "the operands are on {} and {}: move one with `to`",
+            self.device().name(),
+            other.device().name()
+        )))
     }
 }
 
-/// Views, which share the memory. A pending tensor is computed first.
-impl Tensor {
-    fn view(&self, place: Place, shape: Vec<usize>) -> Result<Self> {
-        if shape.len() > RANK {
-            return Err(Error::new(format!("a tensor has at most {RANK} axes")));
-        }
-
-        let state = State::Ready(place);
-
-        Ok(Self::new(
-            self.device().clone(),
-            self.dtype(),
-            shape,
-            1,
-            state,
-        ))
+/// Fails if a shape has too many axes.
+fn limit(shape: &[usize]) -> Result<()> {
+    if shape.len() > RANK {
+        return Err(Error::new(format!("a tensor has at most {RANK} axes")));
     }
 
-    /// Returns a part, with an index for each axis from the first on. The others are
-    /// kept as a whole.
-    pub fn index(&self, at: &[At]) -> Result<Self> {
-        let old = self.place()?;
-        let mut offset = old.offset as isize;
-        let (mut shape, mut strides) = (Vec::new(), Vec::new());
-        let mut axes = self.shape().iter().copied().zip(old.strides);
-
-        for &at in at {
-            if at == At::New {
-                shape.push(1);
-                strides.push(0);
-                continue;
-            }
-
-            let Some((extent, stride)) = axes.next() else {
-                return Err(Error::new(format!(
-                    "a tensor of shape {:?} takes no more than {} indices",
-                    self.shape(),
-                    self.shape().len()
-                )));
-            };
-
-            match at {
-                At::One(k) => {
-                    let from = if k < 0 { k + extent as isize } else { k };
-                    if from < 0 || from >= extent as isize {
-                        return Err(Error::new(format!("{k} is not within {extent} elements")));
-                    }
-                    offset += from * stride;
-                }
-
-                At::Range { start, count, step } => {
-                    let last = start as isize + step * (count.max(1) as isize - 1);
-                    if count > 0 && (start >= extent || last < 0 || last >= extent as isize) {
-                        return Err(Error::new(format!(
-                            "{count} elements from {start} on in steps of {step} are not \
-                             within {extent}"
-                        )));
-                    }
-
-                    if count > 0 {
-                        offset += start as isize * stride;
-                    }
-                    shape.push(count);
-                    strides.push(stride * step);
-                }
-
-                At::All | At::New => {
-                    shape.push(extent);
-                    strides.push(stride);
-                }
-            }
-        }
-
-        for (extent, stride) in axes {
-            shape.push(extent);
-            strides.push(stride);
-        }
-
-        let place = Place {
-            array: old.array,
-            offset: offset as usize,
-            strides,
-        };
-
-        self.view(place, shape)
-    }
-
-    /// Returns `count` neighbors along an axis, from `start` on.
-    pub fn slice(&self, axis: usize, start: usize, count: usize) -> Result<Self> {
-        let mut at = vec![At::All; axis];
-        at.push(At::Range {
-            start,
-            count,
-            step: 1,
-        });
-
-        self.index(&at)
-    }
-
-    /// Returns the axes in another order. `order` names the source of each.
-    pub fn permute(&self, order: &[usize]) -> Result<Self> {
-        let mut sorted = order.to_vec();
-        sorted.sort_unstable();
-
-        if !sorted.into_iter().eq(0..self.shape().len()) {
-            return Err(Error::new(format!(
-                "{order:?} does not name each of {} axes once",
-                self.shape().len()
-            )));
-        }
-
-        let old = self.place()?;
-        let place = Place {
-            strides: order.iter().map(|&k| old.strides[k]).collect(),
-            ..old
-        };
-
-        self.view(place, order.iter().map(|&k| self.shape()[k]).collect())
-    }
-
-    /// Adds an axis of extent 1, whose number `k` counts from the end if it is negative.
-    pub fn expand(&self, k: isize) -> Result<Self> {
-        let k = axis(k, self.shape().len() + 1)?;
-        let mut at = vec![At::All; k];
-        at.push(At::New);
-
-        self.index(&at)
-    }
-
-    /// Removes an axis of extent 1, or all of them.
-    pub fn squeeze(&self, k: Option<isize>) -> Result<Self> {
-        let k = k.map(|k| axis(k, self.shape().len())).transpose()?;
-        if let Some(k) = k
-            && self.shape()[k] != 1
-        {
-            return Err(Error::new(format!(
-                "the axis {k} of {:?} has more than one element",
-                self.shape()
-            )));
-        }
-
-        let goes = |(i, &d): (usize, &usize)| d == 1 && k.is_none_or(|k| k == i);
-        let at: Vec<At> = (self.shape().iter().enumerate())
-            .map(|x| if goes(x) { At::One(0) } else { At::All })
-            .collect();
-
-        self.index(&at)
-    }
-
-    /// Repeats axes of extent 1, and adds outer ones, without a copy.
-    pub fn broadcast_to(&self, shape: &[usize]) -> Result<Self> {
-        if shape == self.shape() {
-            return Ok(self.clone());
-        }
-
-        let skip = fits(self.shape(), shape)?;
-        count(shape)?;
-
-        // Numbers need no memory to be repeated.
-        if let Some(expr) = self.expr()
-            && let Expr::Num(bits) | Expr::Const(bits) = *expr
-        {
-            let expr = Expr::Num(bits);
-            return Self::lazy(self.device(), self.dtype(), shape.to_vec(), expr);
-        }
-
-        let old = self.place()?;
-        let mut strides = vec![0; skip];
-        for (&d, &stride) in self.shape().iter().zip(&old.strides) {
-            strides.push(if d == 1 { 0 } else { stride });
-        }
-
-        self.view(Place { strides, ..old }, shape.to_vec())
-    }
-
-    /// Returns the elements in another shape. One extent may be -1. The result shares
-    /// the memory unless the elements have gaps that do not fit the shape.
-    pub fn reshape(&self, dims: &[isize]) -> Result<Self> {
-        let wrong = || {
-            Error::new(format!(
-                "{} elements do not have the shape {dims:?}",
-                self.len()
-            ))
-        };
-
-        let known = (dims.iter().filter(|&&d| d != -1))
-            .try_fold(1usize, |n, &d| n.checked_mul(usize::try_from(d).ok()?))
-            .ok_or_else(wrong)?;
-        let open = dims.iter().filter(|&&d| d == -1).count();
-
-        let rest = match open {
-            0 if known == self.len() => 1,
-            1 if known > 0 && self.len().is_multiple_of(known) => self.len() / known,
-            _ => return Err(wrong()),
-        };
-        let shape: Vec<usize> = (dims.iter())
-            .map(|&d| if d == -1 { rest } else { d as usize })
-            .collect();
-
-        let place = self.place()?;
-        if let Some(strides) = restride(self.shape(), &place.strides, &shape) {
-            return self.view(Place { strides, ..place }, shape);
-        }
-
-        self.copy()?.reshape(dims)
-    }
-}
-
-/// Returns the strides of another shape for the same elements, if there are any.
-///
-/// Axes of both shapes fall into the smallest groups with as many elements. Within a
-/// group, the old ones have to be dense.
-fn restride(from: &[usize], strides: &[isize], to: &[usize]) -> Option<Vec<isize>> {
-    let old: Vec<(usize, isize)> = (from.iter().copied().zip(strides.iter().copied()))
-        .filter(|&(d, _)| d != 1)
-        .collect();
-
-    if from.contains(&0) {
-        return Some(dense(to));
-    }
-
-    let mut out = vec![0; to.len()];
-    let (mut i, mut j) = (0, 0);
-
-    while i < old.len() {
-        let (first_old, first_new) = (i, j);
-        let (mut a, mut b) = (old[i].0, 1);
-        i += 1;
-
-        while j < to.len() && b < a || b != a {
-            if b < a {
-                b *= *to.get(j)?;
-                j += 1;
-            } else {
-                a *= old.get(i)?.0;
-                i += 1;
-            }
-        }
-
-        let group = &old[first_old..i];
-        let dense = group.windows(2).all(|w| w[0].1 == w[1].1 * w[1].0 as isize);
-        if !dense {
-            return None;
-        }
-
-        let mut n = group.last()?.1;
-        for k in (first_new..j).rev() {
-            out[k] = n;
-            n *= to[k] as isize;
-        }
-    }
-
-    Some(out)
+    Ok(())
 }
 
 /// Returns how many outer axes a shape lacks to broadcast to another, or fails if it
 /// does not.
-fn fits(from: &[usize], to: &[usize]) -> Result<usize> {
+pub(crate) fn fits(from: &[usize], to: &[usize]) -> Result<usize> {
     let skip = to.len().checked_sub(from.len());
     let known = skip.filter(|&skip| {
         let mut pairs = from.iter().zip(&to[skip..]);
@@ -843,8 +599,8 @@ fn fits(from: &[usize], to: &[usize]) -> Result<usize> {
     known.ok_or_else(|| Error::new(format!("the shape {from:?} does not broadcast to {to:?}")))
 }
 
-/// Returns the number of elements of a shape.
-pub(crate) fn count(shape: &[usize]) -> Result<usize> {
+/// Returns the number of elements of a shape, or fails if there are too many.
+pub fn count(shape: &[usize]) -> Result<usize> {
     if shape.contains(&0) {
         return Ok(0);
     }
@@ -853,47 +609,4 @@ pub(crate) fn count(shape: &[usize]) -> Result<usize> {
         .try_fold(1usize, |n, &d| n.checked_mul(d))
         .filter(|&n| n <= isize::MAX as usize)
         .ok_or_else(|| Error::new(format!("the shape {shape:?} is too large")))
-}
-
-/// Writes elements of 1 to 64 bits one after another, from the least bit on.
-pub fn pack(items: impl Iterator<Item = u64>, bits: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(items.size_hint().0 * bits as usize / 8 + 1);
-
-    if bits >= 8 {
-        for v in items {
-            out.extend_from_slice(&v.to_le_bytes()[..bits as usize / 8]);
-        }
-
-        return out;
-    }
-
-    let mut used = 8;
-    for v in items {
-        if used == 8 {
-            out.push(0);
-            used = 0;
-        }
-
-        if let Some(last) = out.last_mut() {
-            *last |= (v as u8) << used;
-        }
-        used += bits;
-    }
-
-    out
-}
-
-/// Returns elements that [`pack`] wrote. The rest of the last byte gives more.
-pub fn unpack(bytes: &[u8], bits: u32) -> impl Iterator<Item = u64> + '_ {
-    let size = (bits as usize / 8).max(1);
-    let each = 8 / bits.min(8);
-
-    bytes.chunks_exact(size).flat_map(move |chunk| {
-        let mut word = [0; 8];
-        word[..size].copy_from_slice(chunk);
-        let word = u64::from_le_bytes(word);
-        let mask = u64::MAX >> (64 - bits);
-
-        (0..each).map(move |k| word >> (k * bits) & mask)
-    })
 }

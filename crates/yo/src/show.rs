@@ -4,7 +4,7 @@ use std::fmt;
 
 use yo_device::Result;
 
-use crate::{Num, Tensor, unpack};
+use crate::{Num, Tensor};
 
 /// The most elements that are all shown.
 const ALL: usize = 1000;
@@ -33,19 +33,14 @@ impl Text {
             cut.push(has_gap);
 
             if has_gap {
+                let k = k as isize;
                 let ends = [part.slice(k, 0, ENDS)?, part.slice(k, n - ENDS, ENDS)?];
-                part = Tensor::concat(&ends, k as isize)?;
+                part = Tensor::concat(&ends, k)?;
             }
         }
 
-        let bytes = part.read()?;
-        let dtype = part.dtype();
-        let items: Vec<String> = (unpack(&bytes, dtype.bits()).take(part.len()))
-            .map(|bits| short(dtype.decode(bits)))
-            .collect();
-
         Ok(Self {
-            items,
+            items: part.numbers()?.into_iter().map(short).collect(),
             shape: part.shape().to_vec(),
             cut,
         })
