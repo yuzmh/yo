@@ -383,11 +383,11 @@ fn types_have_a_range() {
 
     for dtype in [DType::F16, DType::BF16, DType::F32, DType::F64] {
         let (least, most) = dtype.range();
-        assert_eq!(dtype.decode(dtype.encode(most)), most);
+        let bits = dtype.encode(most).unwrap();
+        assert_eq!(dtype.decode(bits), most);
         assert_eq!(least.real(), -most.real());
 
         // The next greater bits are infinity.
-        let next = dtype.decode(dtype.encode(most) + 1);
-        assert_eq!(next, Num::Real(f64::INFINITY));
+        assert_eq!(dtype.decode(bits + 1), Num::Real(f64::INFINITY));
     }
 }
