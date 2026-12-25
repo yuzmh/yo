@@ -94,12 +94,8 @@ impl Compiler {
             module.verify().map_err(failed)?;
         }
 
-        // A thread is one lane already. Vectors would only be taken apart again, after LLVM
-        // unrolled the loops for them.
-        let opts = PassOpts::new().vectorize(false).interleave(false);
-
         Pipeline::from(passes)
-            .run(&mut module, Some(&machine), &opts)
+            .run(&mut module, Some(&machine), &PassOpts::new())
             .and_then(|()| machine.emit(&mut module, kind))
             .map_err(failed)
     }

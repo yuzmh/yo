@@ -369,6 +369,9 @@ impl<'m, 'f> Body<'m, 'f> {
     }
 
     /// Tells LLVM that a loop ends, and whether its iterations are independent.
+    ///
+    /// A thread of a GPU is one lane already. LLVM would still make vectors there, and take
+    /// them apart again after it repeated the body for them.
     fn describe_loop(&self, jump: Instruction<'m>, group: Option<Metadata<'m>>) {
         let ctx = self.ctx;
         let ends = Metadata::node(ctx, &[Some(Metadata::str(ctx, "llvm.loop.mustprogress"))]);
@@ -381,6 +384,13 @@ impl<'m, 'f> Body<'m, 'f> {
         let own = TempMetadata::new(ctx, &[]);
         let mut ops = vec![Some(own.md()), Some(ends)];
         ops.extend(parallel.map(Some));
+
+        if self.gpu {
+            let name = Metadata::str(ctx, "llvm.loop.vectorize.enable");
+            let no = ctx.int(1).val(0).md();
+            ops.push(Some(Metadata::node(ctx, &[Some(name), Some(no)])));
+        }
+
         let node = Metadata::node(ctx, &ops);
         own.replace(node);
 
