@@ -412,3 +412,16 @@ fn elements_move_between_types_of_the_host() {
 
     fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn shapes_and_diagonals_have_no_limit() {
+    for device in devices() {
+        let empty = Tensor::empty(&device, &[1 << 40, 1 << 40, 0], DType::F32).unwrap();
+        assert!(empty.is_empty());
+
+        for shift in [1 << 32, isize::MAX, isize::MIN] {
+            let eye = Tensor::eye(&device, 3, 3, shift, DType::F32).unwrap();
+            assert_eq!(eye.numbers().unwrap(), [Num::Real(0.0); 9]);
+        }
+    }
+}

@@ -2,8 +2,8 @@
 //! has to be computed in the tests of `yo`.
 
 use yo_lang::{
-    Arith, DType, Elem, Fault, Generic, Generics, Guard, Lanes, Loop, Operand, Param, Pick, Range,
-    Res, Trace,
+    Arith, DType, Elem, Fault, Generic, Generics, Guard, Lanes, Loop, Num, Operand, Param, Pick,
+    Range, Res, Trace,
 };
 use yo_yl::{Flags, verify};
 
@@ -374,4 +374,20 @@ fn arguments_agree_on_type_parameters() {
         none,
         "no argument tells the type `T`: give it by name, as in T=yl.f32"
     );
+}
+
+#[test]
+fn types_have_a_range() {
+    assert_eq!(DType::I8.range(), (Num::Int(-128), Num::Int(127)));
+    assert_eq!(DType::U1.range(), (Num::Int(0), Num::Int(1)));
+
+    for dtype in [DType::F16, DType::BF16, DType::F32, DType::F64] {
+        let (least, most) = dtype.range();
+        assert_eq!(dtype.decode(dtype.encode(most)), most);
+        assert_eq!(least.real(), -most.real());
+
+        // The next greater bits are infinity.
+        let next = dtype.decode(dtype.encode(most) + 1);
+        assert_eq!(next, Num::Real(f64::INFINITY));
+    }
 }
