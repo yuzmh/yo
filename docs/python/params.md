@@ -38,8 +38,8 @@ assert y.tolist() == [5.0] * 5 + [0.0] * 3
 ```
 
 A parameter with a default value, such as `a: yl.f32 = 2.0` and `K: yl.const = 3`,
-can be left out of a launch. Positional and keyword arguments both work, and a
-keyword may not be given twice.
+can be left out of a launch. Arguments are given by position or by the name of the parameter,
+as in `axpy[1](x, y, 5, a=1.5)`. All of them are checked before the kernel runs.
 
 ## Arrays: `yl.ptr`
 
@@ -92,9 +92,11 @@ argument of 16 for `yl.u4` gives `ValueError`, and a fraction for an integer typ
 gives `TypeError`.
 
 `yl.scalar(dtype, min=None, max=None)` is the same, and it also checks the range at
-each launch. The compiler relies on these bounds. Only integer types can have them. The
-type may be a [type parameter](generics.md), as in `yl.scalar(T, min=0)`, and
-`yl.Vec(yl.f32, 3)` takes a tuple with three numbers.
+each launch. The compiler relies on these bounds, so use them for loop counts and sizes that
+are known to be small. Only integer types can have them. The type may be a
+[type parameter](generics.md), as in `yl.scalar(T, min=0)`.
+
+A parameter with the type `yl.Vec(yl.f32, 3)` takes a list or tuple of three numbers.
 
 ## Constants: `yl.const`
 
@@ -130,29 +132,3 @@ y = dev.empty(4)
 apply[1](x, y, yl.sqrt, B=4)
 assert y.tolist() == [1.0, 2.0, 3.0, 4.0]
 ```
-
-## Ranges for numbers
-
-The compiler may rely on the range of a `yl.scalar`. Use it for loop counts and sizes that
-are known to be small:
-
-```python
-@yl.kernel
-def count(x: yl.ptr(yl.i32), n: yl.scalar(yl.i32, min=0, max=64)):
-    total = yl.i32(0)
-    for k in yl.loop(n):
-        total = total + x[k]
-    x[0] = total
-
-
-dev = yo.device("ref")
-x = dev.array(list(range(64)), yl.i32)
-count[1](x, 4)
-assert x[0].item() == 0 + 1 + 2 + 3
-```
-
-## Names
-
-A kernel has the parameter names of its function. Keyword arguments at a launch use
-those names: `axpy[1](x, y, 5, a=1.5)`. Each parameter is checked before anything
-reaches the device, so an error never leaves a kernel half-run.

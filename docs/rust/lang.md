@@ -161,6 +161,6 @@ several groups change.
 
 ## Without `Program`
 
-`Trace::finish` returns the `Func` of Yolang, which `Device::compile` takes like one from the
-[`Builder`](builder.md). `yo::Spec` is the part of `Program` that knows neither closures nor
+`Trace::finish` returns a `Traced`. Its `func` is the kernel in Yolang, which `Device::compile` takes
+like one from the [`Builder`](builder.md). `yo::Spec` is the part of `Program` that knows neither closures nor
 numbers. It is for hosts that have constants of their own, as the Python package has.

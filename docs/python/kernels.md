@@ -54,7 +54,8 @@ assert y.tolist() == want
 - `place[0]` is allowed, and runs nothing.
 
 A grid is a whole number, or a tuple of one to three of them. Other
-values raise `ValueError`, for example `place[-1]`, `place[1.5]` or `place[1, 2, 3, 4]`.
+values raise `ValueError`, for example `place[-1]`, `place[1.5]` or `place[1, 2, 3, 4]`. Each
+number is less than 2^31, and so is its product with the size of a tile of `yl.range`.
 
 The groups run in any order, possibly at the same time. Two groups must not write the
 same element unless they use atomic operations (see [Memory access](memory.md)).
@@ -95,9 +96,8 @@ assert add.stats.variants == 2
 `hits` counts launches that found their variant, `misses` those that had to compile,
 and `variants` the number that exist. `stats.seconds` is the time spent compiling.
 
-A constant is a value that each variant is specialized for. Any other value is a
-run-time argument. Use a constant for sizes that decide the shape of the code, such
-as the tile size `B`. Use an argument for numbers that change between launches.
+Use a constant for sizes that decide the shape of the code, such as the tile size `B`. Use an
+argument for numbers that change between launches.
 
 `add.clear()` forgets all variants and resets the statistics.
 
@@ -122,12 +122,15 @@ fill[1](dev.ones(64, yl.i8), dev.empty(64), K=5)
 assert (fill.stats.hits, fill.stats.misses) == (1, 1)
 ```
 
+The variant is the one for arrays that do not overlap and that are aligned to 64 bytes, as whole
+arrays are.
+
 The result is a `Compiled` object. Its `yl`, `opt` and `asm` properties give the
 kernel at each stage; see [Debugging](debug.md). Others tell about the variant: whether its
 arrays `overlap` or are `aligned`, whether it has a version without bounds checks
 (`versioned`), and whether it computes narrow elements in whole words (`packed`).
 
-## Launch from a kernel
+## Kernels in kernels
 
 A call without a grid, from the body of another kernel, puts the body of the called
 kernel into the one that is compiled:

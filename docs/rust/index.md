@@ -18,6 +18,7 @@ The crates, from the bottom up:
 | `yo-device`         | `crates/device`             | the contract between Yo and devices: `Device`, `Caps`, `Level`                   |
 | `yo-llvm`           | `crates/llvm`               | Yolang to LLVM IR                                                                |
 | `yo-cpu`            | `crates/cpu`                | the CPU device: JIT, the cache on disk, the thread pool                          |
+| `yo-rocm`           | `crates/rocm`               | the device for GPUs of AMD: HIP, memory, copies                                  |
 | `yo`                | `crates/yo`                 | devices by name, arrays, kernels and launches, tensors and tuning                |
 | `yo-py`             | `crates/py`                 | the Python bindings, the module `yothon._yo`                                     |
 
