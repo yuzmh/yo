@@ -27,8 +27,8 @@ assert yl.DType("f16") == yl.f16
 
 ## Convert with the type
 
-Calling a type converts a value: `yl.f32(x)` turns `x` into a 32-bit float. It works
-on Python numbers, on arrays of a kernel and on values of a kernel:
+In the body of a kernel, calling a type converts a value: `yl.f32(x)` turns `x` into a
+32-bit float. Outside of a kernel, arrays have [`astype`](arrays.md#copying).
 
 ```python
 import yothon as yo
@@ -51,12 +51,12 @@ assert y.tolist() == [7, 200, -3, -2147483648]
 
 The rules for conversion are these:
 
-- An integer converts to an integer of the same or greater width, and to a float that
-  holds all of its values. `i16` converts to `i32` and to `f32`.
-- Converting from a float to an integer drops the fraction. The result stops at the
-  limits of the integer type, and NaN becomes 0.
-- As `u1`, every non-zero number is `1`.
-- Converting to a narrower integer keeps the lower bits.
+- From an integer to a narrower one, the lower bits stay: `yl.u8(yl.i32(300))` is 44.
+- From a float to an integer, the fraction is dropped. The result stops at the limits of the
+  integer type, and NaN becomes 0.
+- From an integer to a float, or to a float of fewer digits, the number is rounded.
+- As `u1`, every number but 0 is 1.
+- A Python number has to fit: `yl.u8(300)` and `yl.i32(7.9)` are errors.
 
 Converting by the type is the same as `yl.cast(x, yl.u8)`, and `x.astype(yl.u8)` is
 the method form for values of a kernel.
@@ -64,7 +64,8 @@ the method form for values of a kernel.
 ## Binary operations need a common type
 
 Two values combine on their own only if one type has all the values of the other.
-That is why `i16 + i32` is fine, while `i32 + u32` and `i32 + f32` are not:
+That is why `i16 + i32` is fine, while `i32 + u32` and `i32 + f32` are not. The same holds
+for a value that is written into an array:
 
 ```python
 @yl.kernel
@@ -79,8 +80,8 @@ Mixing `i32` with `u32` raises:
 TypeError: i32 and u32 do not mix, since neither has all values of the other: convert one, as in yl.i32(x)
 ```
 
-Yo never narrows a type on its own. To combine values of two types that are not
-compatible, convert one of them.
+[Tensors](tensors.md#types) are less strict: there, an integer next to a float becomes a
+float.
 
 ## Python numbers
 
@@ -97,10 +98,6 @@ def too_big(y: yl.ptr(yl.u8)):
 ```text
 ValueError: kernel `too_big`, ...: 300 does not fit into u8, which has 0 to 255
 ```
-
-A number on its own, with no value of a kernel, has no type to take. Python numbers
-in the arguments of an array creation take the types described in
-[Arrays and NumPy](arrays.md).
 
 ## Comparisons and Booleans
 
@@ -125,9 +122,3 @@ It does not change any number:
 def bits(y: yl.ptr(yl.u32)):
     y[0] = yl.bitcast(yl.f32(1.0), yl.u32)   # 0x3F800000 = 1065353216
 ```
-
-## Types of arrays
-
-An array has one element type. [Arrays and NumPy](arrays.md) shows how the type of an
-array is chosen when it is created. Passing an array of the wrong type to a kernel is
-a `TypeError` that names the parameter, such as ``"`b` takes f32, not i32"``.

@@ -45,13 +45,15 @@ memory, and stores the machine code in the cache on disk.
 A launch of a device runs the code on the groups of the grid. On the CPU the groups are spread over
 a thread pool.
 
-## What is cached where
+## Caches
 
-| What                        | Where                      | Key                                            |
-| --------------------------- | -------------------------- | ---------------------------------------------- |
-| compiled CPU code           | `$XDG_CACHE_HOME/yo/cpu/`  | a hash of the kernel                           |
-| results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/` | the kernel name, device, level, choices, sizes |
-| variants of a Python kernel | memory, per kernel         | types, constants, device and layout            |
-| compiled kernels of Rust    | memory, per device         | the `Func` itself                              |
+| What                        | Where                                 | Key                                            |
+| --------------------------- | ------------------------------------- | ---------------------------------------------- |
+| compiled CPU code           | `$XDG_CACHE_HOME/yo/cpu/`             | a hash of the kernel, processor and compiler   |
+| results of `yo.tune`        | `$XDG_CACHE_HOME/yo/tune/`            | the kernel name, device, level, choices, sizes |
+| variants of a Python kernel | memory, until `clear()` of the kernel | types, constants, device and layout            |
+| compiled kernels of Rust    | memory of the device                  | the `Func` itself                              |
 
-If `XDG_CACHE_HOME` is not set to an absolute path, `$HOME/.cache` is used.
+If `XDG_CACHE_HOME` is not an absolute path, `$HOME/.cache` takes its place, and without `HOME`
+`%LOCALAPPDATA%`. When the folder of compiled code grows above 256 MiB, the oldest files go. A
+result of tuning is used again only if it leads to the same kernel as before.

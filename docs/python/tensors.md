@@ -15,9 +15,6 @@ c = a * b + 1
 assert c.tolist() == [[2.0, 3.0, 4.0], [5.0, 6.0, 7.0]]
 ```
 
-Read on for the rules of types, broadcasting, reductions and views, and for when
-the values are computed.
-
 ## Lazy expressions
 
 An operation does not run when you write it. `a * b + 1` makes a new array that
@@ -45,8 +42,8 @@ b = (a * a).eval()     # computed now, and kept
 assert b.tolist() == [0.0, 1.0, 4.0, 9.0]
 ```
 
-An expression holds on to its inputs. A variable that another expression still uses is
-computed first, so nothing is computed twice.
+Intermediate results that a variable still holds are kept when the work runs, so they are not
+computed again.
 
 ## Results do not see later writes
 
@@ -68,19 +65,19 @@ The same holds for a view of an array, and for a kernel that writes the array la
 
 The type of a result follows these rules:
 
-| Operands                            | Result                                                                     |
-| ----------------------------------- | -------------------------------------------------------------------------- |
-| two arrays of different integers    | the smallest type that holds both: `i16 + i8` is `i16`, `u8 + i8` is `i16` |
-| an integer and a float              | the float: `i32 + f32` is `f32`                                            |
-| an array and a Python integer       | the type of the array: `i32 + 1` is `i32`                                  |
-| an integer array and a Python float | `f32`: `i32 + 1.5` is `f32`                                                |
-| division `/`                        | a float: `i32 / 2` is `f32`                                                |
+| Operands                            | Result                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| two arrays of different integers    | the smallest type that holds both: `u8 + i8` is `i16`. `u64` and a signed type give `i64` |
+| an integer and a float              | the float: `i32 + f32` is `f32`                                                           |
+| an array and a Python integer       | the type of the array: `i32 + 1` is `i32`                                                 |
+| an integer array and a Python float | `f32`: `i32 + 1.5` is `f32`                                                               |
+| division `/`                        | a float: `i32 / 2` is `f32`                                                               |
 
 A Python number that the type cannot hold is an error: `u8 + 300` gives
 `ValueError: 300 does not fit into u8`. Operands that cannot be combined, such as a
 string and an array, give `TypeError: unsupported operand`.
 
-Booleans behave as `i32` in arithmetic, and `&`, `|`, `^` and `~` work on them.
+Sums of integers have at least 32 bits. Booleans behave as `i32` in arithmetic, and `&`, `|`, `^` and `~` work on them.
 
 ## Broadcasting
 
@@ -145,20 +142,18 @@ assert (a @ a.T).tolist() == [[5.0, 11.0], [11.0, 25.0]]
 
 ## Selecting elements
 
-Indexing an array gives a view, which shares its memory. The index can be:
+These indices give a view, which shares the memory of the array:
 
 - an integer, which drops the axis;
 - a slice, such as `1:4` or `::-1`;
-- `None`, which adds an axis of length 1, and `...`, which stands for the rest;
-- an array of positions, which picks elements by position, along the axis where it
-  stands;
-- an array of Booleans, of the same shape as the axis, to choose a subset along it.
+- `None`, which adds an axis of length 1, and `...`, which stands for the rest.
 
-`take(indices, axis)` is the same as indexing with positions along one axis. Positions
-outside of the array read nothing, and the result has zeros there. Indexing with a
-Boolean array that has the shape of the array, as in `a[a > 0]`, is not supported:
-use `yo.where` to select, since the result would have a size that depends on the
-values.
+One index may be an array of positions, which picks elements along the axis where it stands.
+The result is an array of its own. `take(indices, axis)` does the same. Positions outside of
+the array give zeros.
+
+`a[a > 0]` raises `IndexError`, since the size of the result would depend on the values: use
+`yo.where`. Writing with a mask works, as in `a[a > 0] = 0`.
 
 ## Writes
 
@@ -173,9 +168,7 @@ In-place operators keep the type of the array. `f += 0.5` on an `i32` array rais
 
 ## Kernels with expressions
 
-An expression can be passed to a kernel directly, and the kernel reads its result. The
-kernel writes its results into an array, which must not share memory with its inputs
-unless the kernel allows it. See [Parameters](params.md).
+An expression can be passed to a kernel directly, and the kernel reads its result:
 
 ```python
 @yl.kernel
@@ -191,8 +184,9 @@ double[1](a + 1, y, B=4)
 assert y.tolist() == [4.0, 6.0, 8.0, 10.0]
 ```
 
-An array with gaps, such as `a[:, ::2]`, cannot be given to a kernel directly. Call
-`copy()` on it first, which gives an array of its own.
+A kernel sees the elements in row-major order without gaps. An array that lies in memory in
+another way, such as `a.T` or `a[:, ::2]`, is copied for the launch, and copied back if the
+kernel writes it.
 
 ## Devices
 
@@ -238,15 +232,31 @@ assert dev.eye(2).tolist() == [[1.0, 0.0], [0.0, 1.0]]
 assert dev.uniform(9, seed=7).tolist() == dev.uniform(9, seed=7).tolist()
 ```
 
-## A complete example
+## Example: k-means
 
-This centers each row of a matrix on its mean, as one expression:
+This example finds three clusters with arrays alone. Each step computes the distance
+from every point to every guess, picks the nearest one, and moves each guess to the
+mean of its points. Yo fuses each step into kernels, and no kernel is written by hand.
 
 ```python
-dev = yo.device("ref")
-x = dev.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-centered = x - x.mean(axis=1, keepdims=True)
-assert centered.tolist() == [[-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]]
+dev = yo.device("cpu")
+
+# Three clouds of points.
+centers = dev.array([[0.0, 0.0], [8.0, 0.0], [0.0, 8.0]])
+kind = dev.ints(3000, 0, 3, seed=1)
+points = centers[kind] + dev.normal((3000, 2), seed=2)
+
+guess = dev.array([[1.0, 1.0], [5.0, 1.0], [1.0, 5.0]])
+
+for _ in range(10):
+    # Each row is a point, and each column a cluster.
+    distance = ((points[:, None] - guess) ** 2).sum(axis=2)
+    nearest = distance.argmin(axis=1)
+
+    member = (nearest[:, None] == dev.arange(3)).astype(yl.f32)
+    guess = (member.T @ points) / yo.max(member.sum(axis=0)[:, None], 1)
+
+print(sorted(tuple(round(v) for v in row) for row in guess.tolist()))
 ```
 
-For a larger program, see the k-means example in [Arrays and NumPy](arrays.md).
+The output is the three centers, close to `(0, 0)`, `(0, 8)` and `(8, 0)`, in some order.

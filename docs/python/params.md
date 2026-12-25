@@ -1,14 +1,14 @@
 # Parameters
 
 Every parameter of a kernel has an annotation. The annotation says what kind of
-argument the launch gives, and the kernel is compiled for it. There are three kinds:
+argument the launch gives, and the kernel is compiled for it. There are arrays, numbers and constants:
 
 | Annotation                    | Argument of a launch              | In the body                      |
 | ----------------------------- | --------------------------------- | -------------------------------- |
 | `yl.ptr(...)`                 | an array of the device            | indexed like a `Pointer`         |
 | a type, such as `yl.i32`      | a number                          | a `Value`, a scalar of this type |
 | `yl.scalar(yl.i32, min, max)` | a number, checked against a range | a `Value`, as above              |
-| `yl.const`                    | a constant, given by keyword      | a Python object                  |
+| `yl.const`                    | a constant, mostly by keyword     | a Python object                  |
 
 A type can also be left open, as in `def add[T](x: yl.ptr(T), a: T)`: see
 [Type parameters](generics.md).
@@ -98,8 +98,8 @@ type may be a [type parameter](generics.md), as in `yl.scalar(T, min=0)`, and
 
 ## Constants: `yl.const`
 
-A constant is a value that the kernel is specialized for. It is passed by keyword,
-and every different value makes a variant:
+A constant is a value that the kernel is specialized for. Every different value makes a
+variant. By convention it has a name in capitals and is given by keyword:
 
 ```python
 @yl.kernel
@@ -113,10 +113,9 @@ ramp[1](y, B=8)
 assert y.tolist() == list(range(8))
 ```
 
-The value must be hashable, so that Yo can find the variant. Numbers, booleans and
-tuples work. A list does not, and it raises `TypeError` with "unhashable". A constant can be any object in the body of the
-kernel, including a Python function, which is how a kernel takes an operation as an
-argument:
+The value must be hashable, so that Yo can find the variant. Numbers, Booleans and
+tuples work, and a list raises `TypeError`. A function works too, which is how a kernel
+takes an operation as an argument:
 
 ```python
 @yl.kernel
@@ -134,8 +133,8 @@ assert y.tolist() == [1.0, 2.0, 3.0, 4.0]
 
 ## Ranges for numbers
 
-`yl.scalar` with `min` and `max` lets the compiler assume the range. Use it for
-loop counts and sizes that are known to be small:
+The compiler may rely on the range of a `yl.scalar`. Use it for loop counts and sizes that
+are known to be small:
 
 ```python
 @yl.kernel
@@ -149,9 +148,8 @@ def count(x: yl.ptr(yl.i32), n: yl.scalar(yl.i32, min=0, max=64)):
 dev = yo.device("ref")
 x = dev.array(list(range(64)), yl.i32)
 count[1](x, 4)
+assert x[0].item() == 0 + 1 + 2 + 3
 ```
-
-Launches check `min` and `max`, and a number outside of them is an error.
 
 ## Names
 

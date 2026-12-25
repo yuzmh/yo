@@ -18,19 +18,7 @@ The level of a device is passed to the backend when it opens, so a device of `le
 O3 and one of `level="none"` runs O2 on code that Yo did not optimize; see
 [Devices and levels](../python/devices.md).
 
-## Caches
-
-The CPU backend keeps compiled code. The cache of a user is in `$XDG_CACHE_HOME/yo/cpu`, or in
-`$HOME/.cache/yo/cpu`. Each kernel is a file named by its key in hexadecimal, with the suffix `.o`.
-The file appears with the first kernel that is stored; a kernel that is found there is not
-compiled again.
-
-The tuning results of `yo.tune`, and the `tune` of Rust, are kept in `yo/tune`, one file for each
-kernel name, device, level, choices and sizes. A result is used again only for the same kernel
-and device, so a change of the kernel makes a new search.
-
-In memory, a device keeps the compiled kernels by their `Func`, so that the same kernel is compiled
-once for each device. `Device::clear` and `Kernel.clear` forget them.
+Compiled code is kept on disk; see [Caches](pipeline.md#caches).
 
 ## Writing a new backend
 

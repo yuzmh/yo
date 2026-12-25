@@ -51,9 +51,9 @@ assert y.tolist() == want
 
 - `yl.group_id(axis)` is the index of this group along one axis.
 - `yl.grid(axis)` is the number of groups along that axis.
-- `place[0]` launches nothing. It is allowed, and does nothing.
+- `place[0]` is allowed, and runs nothing.
 
-The grid must be a positive whole number, or a tuple of one to three of them. Other
+A grid is a whole number, or a tuple of one to three of them. Other
 values raise `ValueError`, for example `place[-1]`, `place[1.5]` or `place[1, 2, 3, 4]`.
 
 The groups run in any order, possibly at the same time. Two groups must not write the
@@ -123,8 +123,9 @@ assert (fill.stats.hits, fill.stats.misses) == (1, 1)
 ```
 
 The result is a `Compiled` object. Its `yl`, `opt` and `asm` properties give the
-kernel at each stage; see [Debugging](debug.md). A `Compiled` object tells whether
-the variant `overlap`s, is `aligned`, is `versioned` and is `packed`.
+kernel at each stage; see [Debugging](debug.md). Others tell about the variant: whether its
+arrays `overlap` or are `aligned`, whether it has a version without bounds checks
+(`versioned`), and whether it computes narrow elements in whole words (`packed`).
 
 ## Launch from a kernel
 

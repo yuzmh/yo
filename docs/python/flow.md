@@ -60,8 +60,9 @@ total[1](x, y, 4)
 assert y.tolist() == [10.0]
 ```
 
-`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by 2. Pass `parallel=True` to state that no iteration needs the result of another, which
-lets the compiler reorder them. Yo does not check that statement.
+`yl.loop(start, stop, step)` takes a start too: `yl.loop(2, n, 2)` counts from 2 by 2. Pass
+`parallel=True` to state that no iteration needs the result of another, which lets the
+compiler reorder them. Yo does not check that statement.
 
 A variable that a loop changes must keep its type. `s = yl.f32(0)` and then
 `s = s * yl.f32(0.5)` is fine, but a `s` that starts as `i32` and becomes `f32` raises
@@ -103,7 +104,7 @@ def relu(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
 when both results are cheap.
 
 A variable that only one side of an `if` assigns has no value after it when the
-condition is false. Using it then raises `ValueError: v has no value ... only one side`.
+condition is false. Using it then raises `ValueError`.
 Give the variable a value before the `if`.
 
 ## `while`
@@ -158,15 +159,10 @@ if it is needed, which the `while` above relies on.
 
 ## Limits
 
-These statements cannot appear in a traced `if`, `while` or `yl.loop`. Each one gives
-an error that names the statement:
+`return`, `break` and `continue` cannot stand in an `if`, `while` or `yl.loop` that runs with
+the kernel. Yo leaves such a statement to Python, which raises `TypeError`, since a value of
+the kernel has no truth value there. Write the result into a variable instead, as in `clamp`
+above, and put the reason to stop into the condition of a `while`.
 
-| Statement                                       | Error                                                      |
-| ----------------------------------------------- | ---------------------------------------------------------- |
-| `return` in a condition on values of the kernel | `TypeError: ... no truth value ... \`return\``             |
-| `break` in `yl.loop`                            | `TypeError: yl.loop works in a \`for\` ..., \`break\``     |
-| `seen.append(...)` in a loop                    | `ValueError: ... from inside of a loop`                    |
-| a condition on a tile                           | `TypeError: a condition is one Boolean ...; use yl.select` |
-
-A `return` in a condition of the kernel cannot be expressed in the compiled code. Write
-the result into a variable instead, as in `clamp` above.
+Only variables keep their values after a loop or condition. A list to which the body appends
+does not: using its elements afterwards raises `ValueError`.

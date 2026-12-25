@@ -61,7 +61,7 @@ The floating-point flags, which Python sets with `math="fast"`, are:
 | `reassoc`  | operations may be regrouped             |
 | `afn`      | functions may be approximated           |
 
-So a kernel with `math="fast"` shows `contract.reassoc.afn` in its text.
+So a kernel with `math="fast"` shows operations such as `fmul.nsz.arcp.contract.reassoc.afn`.
 
 ## Parameters
 

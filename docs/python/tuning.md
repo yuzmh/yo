@@ -1,7 +1,7 @@
 # Tuning
 
-Some constants of a kernel, such as the tile size `B`, change its speed a great deal, and
-the best value depends on the device and on the sizes of the arrays. `yo.tune` launches
+Some constants of a kernel, such as the tile size `B`, change its speed, and the best value
+depends on the device and on the sizes of the arrays. `yo.tune` launches
 a kernel with each combination of constants that you list, measures them, and returns the
 fastest:
 
@@ -60,9 +60,9 @@ hold for large ones.
 
 With `remember=True`, the default, the best choice is stored in the cache of Yo, in
 `$XDG_CACHE_HOME/yo/tune` (or `$HOME/.cache/yo/tune`). The file is keyed by the name of
-the kernel, the device and its level, the choices, and the sizes of the arrays on a
-logarithmic scale. A later call with the same key returns the stored result, and
+the kernel, the device and its level, the choices, and the sizes of the arrays, rounded to
+powers of two. A later call returns the stored result if the kernel is still the same, and
 `best.remembered` is true. Use `remember=False` to measure again.
 
-Tuning changes only which constants you launch with. The kernel writes its results as
-it always does, so tune with arrays whose results you can check.
+The launches write into the arrays as always, so do not tune with arrays whose contents you
+still need.

@@ -83,9 +83,9 @@ assert y.tolist() == [1, 3, 6, 10]
 
 ## Order
 
-The order in which a reduction combines the elements is not specified. For integers
-the result does not depend on that order, but for floats it may. Use `math="fast"`
-only if a small difference is acceptable, as explained in [Math and precision](math.md).
+The order in which a reduction or a scan combines the elements is not specified, whatever
+the [math setting](math.md#math-settings). For integers the result does not depend on it, but
+the last digits of a sum of floats may.
 
 ## Across threads
 

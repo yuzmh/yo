@@ -1,15 +1,15 @@
 # Math and precision
 
 Floating-point numbers in a kernel follow IEEE 754, with rounding to nearest. By
-default Yo keeps that exactly: a sum is computed in the order that the code says, and
-each operation rounds once. This is the setting `math="strict"`, which is the default.
+default, `math="strict"`, operators are computed in the order that the code says, and each
+one rounds once. Only the order within a [reduction](reductions.md#order) is open.
 
 ## Functions
 
 The usual functions exist on every float type: `sqrt`, `exp`, `exp2`, `log`, `log2`,
 `sin`, `cos`, `tan`, `tanh`, `pow`, `floor`, `ceil`, `round`, `trunc`, `fma`, `copysign`
 and the inverse and hyperbolic functions. Some are built from others, such as `erf`,
-`sigmoid`, `softplus` and `gelu`, which are functions of floats made of operations.
+`sigmoid`, `softplus` and `gelu`.
 
 | Function                    | Meaning                                                             |
 | --------------------------- | ------------------------------------------------------------------- |
@@ -64,8 +64,7 @@ setting is the set of permissions below, and each one can change a result a litt
 | afn        | approximate functions, other than powers                  |
 
 NaN and infinity keep their meaning in both settings. `fast` is a choice of speed for
-accuracy: it is not a choice of a different answer. The result of a sum depends on the
-order in which it is computed, which can differ between devices.
+accuracy, and the last digits can differ between devices.
 
 ```python
 @yl.kernel(math="fast")
@@ -74,8 +73,8 @@ def total(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32)):
     y[yl.group_id()] = (x[i] * x[i] + 1.0).sum() ** 0.5
 ```
 
-The compiled code of this kernel shows the permissions in its text, as `contract.reassoc.afn`
-in the Yolang of `total.compile(dev).yl`. A power is never approximated with `afn`.
+The Yolang of the kernel, `total.compile(dev).yl`, shows the permissions of each operation, as
+in `fmul.nsz.arcp.contract.reassoc.afn`.
 
 Use `math="fast"` only after you have measured that it is faster, and checked that the
 results are close enough for your use.
@@ -88,9 +87,6 @@ results are close enough for your use.
 | `bf16` | about 2 decimal digits  | as `f32`            |
 | `f32`  | about 7 decimal digits  | up to about 3.4e38  |
 | `f64`  | about 15 decimal digits | up to about 1.8e308 |
-
-Floats convert to integers by dropping the fraction, and the result stops at the limits
-of the integer type. NaN becomes 0. See [Types and conversions](types.md).
 
 ## Comparisons with NaN
 

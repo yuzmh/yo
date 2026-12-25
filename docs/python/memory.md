@@ -18,14 +18,13 @@ def copy(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32), B: yl.const):
 are the same write. The forms with `yl.load` and `yl.store` take the options below.
 An index can be a scalar, a vector or a tile, and the access has the shape of the index.
 
-Indices are integers. Yo accepts indices of 32 and 64 bits.
+Indices are integers of any type.
 
 ## Out of bounds
 
-An index outside of the array is an error of the kernel, unless the access asks for a
-boundary check. Without `boundary=True`, Yo does not check it, because checking costs
-time in every access. An access out of bounds then reads or writes other memory, and
-on a device it can stop the process. The reference device `ref` reports most of these.
+Yo does not check indices on its own, because that costs time in every access. On `cpu`, an
+access out of bounds reads or writes other memory, and it can stop the process. The device
+`ref` checks each access, and stops with an error.
 
 With `boundary=True`, a load gives `other` for indices outside of the array, and a
 store writes nothing for them:
@@ -45,17 +44,14 @@ shift[1](x, y, B=4)
 assert y.tolist() == [-1.0, 1.0, 2.0, 3.0]
 ```
 
-`other` is the value of the elements outside of the array. It is a value of the array's type or a number of it.
+`other` is a number or a value of the kernel, and 0 if it is not given.
 
 When `boundary=True` is set, Yo also compiles a version of the kernel without the
 checks. A group that lies inside of all bounds runs that version, and the groups at the
 edges run the checked one. The `versioned` property of a variant tells whether the
 version exists.
 
-A negative index is allowed where the array starts inside of a bigger one. For
-example, `x[10:]` is an array whose first element is `x[10]` of the original, so its
-index `-10` reaches the start of the original. The reference device accepts only the
-indices of the array itself.
+Negative indices do not count from the end, as they do in Python. They are out of bounds.
 
 ## Masks: `where`
 

@@ -6,8 +6,9 @@ its results. The tools for each are below.
 ## Run on `ref`
 
 The device `ref` runs a kernel as the language defines it, one group at a time, and it
-stops with an error at the first access out of bounds, an undefined result, or a
-division by zero. Write the first version on `ref`, with small arrays:
+stops with an error at the first access out of bounds, or at an undefined operation such as a
+division by zero. It does not find races between groups, or reads of memory that nothing has
+written. Write the first version on `ref`, with small arrays:
 
 ```python
 import yothon as yo
@@ -29,9 +30,9 @@ except yo.Error as error:
     print(error)
 ```
 
-The launch stops with `yo.Error`, which names the kernel and the line of the mistake, here
-the division by zero. The same kernel on `cpu` would give an undefined result instead, since
-division by zero is undefined in Yolang.
+The launch raises `yo.Error`. Its message names the kernel, where it is defined, and the
+operation that failed by its number in `opt`, the [text of the kernel](#look-at-the-kernel). On
+`cpu`, the same launch is undefined: it can give any result, or stop the process.
 
 ## Turn the optimizer off
 
@@ -48,12 +49,12 @@ full = yo.device("cpu")
 
 A kernel keeps its variants, and each `Compiled` object shows the code at each stage:
 
-| Property | What it is                                                 |
-| -------- | ---------------------------------------------------------- |
-| `yl`     | the kernel as Python traced it, in the text form of Yolang |
-| `opt`    | the kernel after Yo's optimizer, for the device            |
-| `asm`    | the machine code, as assembly text, for `cpu`              |
-| `size`   | the size of the code in bytes                              |
+| Property | What it is                                                     |
+| -------- | -------------------------------------------------------------- |
+| `yl`     | the kernel as Python traced it, in the text form of Yolang     |
+| `opt`    | the kernel after Yo's optimizer, for the device                |
+| `asm`    | the machine code as assembly text; on `ref`, the same as `opt` |
+| `size`   | the size of the code in bytes                                  |
 
 ```python
 @yl.kernel
@@ -86,20 +87,19 @@ print(stats.hits, stats.misses, stats.variants, stats.seconds)
 ## Errors and what they say
 
 Yo checks the arguments of a launch before it runs anything, so a wrong argument leaves
-the arrays as they were. The messages below come from the tests of the repository. The
-name in each message is the parameter that is wrong.
+the arrays as they were. The name in each message is the
+parameter that is wrong.
 
 | Message (part of it)                 | Cause and fix                                             |
 | ------------------------------------ | --------------------------------------------------------- |
-| `` `y` is missing ``                 | a parameter has no argument; pass it                      |
-| `` `B` is missing ``                 | a constant has no value; pass it by keyword               |
-| `no parameter `C``                   | a keyword names no parameter                              |
+| ``the argument `y` is missing ``     | a parameter or constant has no value; pass it             |
+| ``there is no parameter `C` ``       | a keyword names no parameter                              |
 | `` `a` is given twice ``             | a parameter is given positionally and by keyword          |
 | `takes 4 arguments, not 5`           | too many positional arguments                             |
 | `` `b` takes a yothon.Array ``       | a NumPy array was given where an array of the device goes |
 | `` `b` takes f32, not i32 ``         | the array has the wrong type; convert it                  |
 | `` `b` is on another device ``       | the array belongs to another device                       |
-| `` `b` was freed ``                  | the array was freed with `free()`                         |
+| `` `b`: the array was freed ``       | the array was freed with `free()`                         |
 | `say how many groups run`            | the kernel was called without a grid, outside of a kernel |
 | `` `n`: 9 is not from 0 to 8 ``      | a number is outside the range of its `yl.scalar`          |
 | `` `x` and `y` overlap ``            | two arrays share memory, and one parameter is `noalias`   |
@@ -108,6 +108,3 @@ name in each message is the parameter that is wrong.
 | `returns nothing`                    | a kernel returned a value; kernels write to arrays        |
 | `a condition is one Boolean`         | an `if` on a tile; use `yl.select`                        |
 | `` `v` has no value ``               | a variable is set on only one side of an `if`             |
-
-A message from the device itself, such as an out-of-bounds access on `ref`, names the kernel
-and the line where it happened.

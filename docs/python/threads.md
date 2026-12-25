@@ -1,8 +1,14 @@
 # Threads, shared memory and barriers
 
 The kernels so far work on tiles: the group computes all of its elements together,
-and Yo decides how the work is split. For code that needs to control the work itself, a kernel can use _threads_ instead. Such a kernel is written for one
-thread, and the group runs many of them side by side.
+and Yo decides how the work is split. A kernel can also be written for one _thread_, many of
+which run side by side in a group and exchange values.
+
+This needs a device whose groups have threads. The two devices of today, `ref` and `cpu`, run
+one thread per group, as `dev.max_threads` tells. A launch with more raises `yo.Error`. So on
+these devices, use tiles. The groups themselves do run in parallel on `cpu`.
+
+## A kernel with threads
 
 This kernel moves the value of each thread to the thread before it, within its group.
 The steps are:
@@ -20,22 +26,7 @@ The steps are:
 `group_id(axis) * threads + thread_id()`. The launch below runs two groups of `T` threads,
 so `x` has `2 * T` elements.
 
-## Which devices have threads
-
-The number of threads that a device allows is `dev.max_threads`. The reference device
-and the CPU both have 1, so a kernel with more threads fails there:
-
-```python
-import yothon as yo
-
-dev = yo.device("cpu")
-assert dev.max_threads == 1
-```
-
-Launching a kernel with a `T` above `max_threads` raises `yo.Error`, which says how many
-threads the device runs, as in "at most 1 threads, not 8".
-
-The examples here use `T=1`, which every device has, so that they run anywhere.
+The launch has `T=1`, so that it runs on every device:
 
 ```python
 import yothon as yo
@@ -69,8 +60,8 @@ kernel that has `yl.group(threads=...)` cannot use tiles at all. Index the array
 
 `yl.barrier()` waits until all threads of the group have arrived. It also makes the
 writes that the threads did before it visible to each other. Put a barrier between a
-write to shared memory and any read of it by another thread. Each thread must reach
-the same barrier. A barrier that only some threads reach is undefined, and it can hang the device.
+write to shared memory and any read of it by another thread. A barrier that only some
+threads reach is undefined, and it can hang the device.
 
 ## Shared and private memory
 
@@ -79,8 +70,7 @@ the same barrier. A barrier that only some threads reach is undefined, and it ca
 - `yl.private(dtype, count)` is memory for one thread. Each thread has its own elements.
 
 Both are indexed like an array, and both start with undefined contents. Shared memory is
-limited, and the limit is a property of the device, which the Python device does not
-report. Keep the count small.
+limited, so keep the count small.
 
 ## Subgroups
 
@@ -107,16 +97,3 @@ def sums(y: yl.ptr(yl.i32)):
     y[t] = yl.sub_reduce(1)
     y[64 + t] = yl.sub_scan(1) + yl.sub_id() * 32
 ```
-
-## When to use threads
-
-Use tiles unless you need one of these:
-
-- explicit shared memory with a known layout, for example for a tile of a matrix that
-  several threads read more than once;
-- barriers and atomic operations between the threads of a group;
-- subgroup operations, which the hardware does in one step.
-
-A wrong barrier or a wrong index in shared memory is hard to find on the reference
-device, because it runs one thread at a time. Check such kernels on a device that
-runs more threads.

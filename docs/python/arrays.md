@@ -12,9 +12,9 @@ device:
 | `dev.full(shape, value, dtype)` | an array with `value` everywhere                         |
 
 `dtype` defaults to `f32` for `zeros`, `ones` and `empty`. `full` takes the type of its
-value, so `full(3, 1)` is `i32`. `dev.array` takes the type of the data. Lists have `f32` for floats, `i32` for integers and `u1` for
-Booleans. A number that the type cannot hold is an error, and floats are rounded to
-the type.
+value, so `full(3, 1)` is `i32`, and `dev.array` that of the data. Python numbers give `f32`
+for floats, `i32` for integers and `u1` for Booleans. A number that the type cannot hold is
+an error, and floats are rounded to the type.
 
 ```python
 import numpy as np
@@ -47,7 +47,8 @@ assert x.dtype == yl.i16
 [Narrow types](narrow.md).
 
 `reshape(...)` gives the same elements in another shape, sharing memory. One extent
-may be `-1`. `flatten()` gives a one-dimensional array, and `expand_dims` and `squeeze`
+may be `-1`. The elements of a transposed array or a slice with gaps are copied for it.
+`flatten()` gives a one-dimensional array, and `expand_dims` and `squeeze`
 add and remove axes of length 1.
 
 ```python
@@ -76,15 +77,15 @@ back at once, and nothing may use the array after that.
 
 ## Copying
 
-`copy()` gives an array of its own. `astype(dtype)` converts the elements to another
-type, which is a new array. `to(device)` copies to another device.
+`copy()` gives an array of its own. `astype(dtype)` converts the elements to another type; if
+the array has that type already, the result shares its memory. `to(device)` copies to another
+device.
 
 ## NumPy
 
 `numpy()` copies the elements to a NumPy array, after all work that the device has
 started. `np.asarray(x)` and `numpy(copy=False)` give a NumPy array that shares the
-memory of a CPU array. Use the shared form only on a CPU device, and wait for the work
-on the array to finish before you read it.
+memory of an array on `cpu`. Call `dev.sync()` before you read it after another launch.
 
 ```python
 x = yo.device("ref").array([[1.0, 2.0], [3.0, 4.0]])
@@ -122,35 +123,3 @@ with tempfile.TemporaryDirectory() as folder:
 
 `repr` shows the first and last elements of each axis, with the type and the device.
 Large arrays are abbreviated with `...`.
-
-## Example: k-means without a kernel
-
-This example finds three clusters with arrays alone. Each step computes the distance
-from every point to every guess, picks the nearest one, and moves each guess to the
-mean of its points. Yo fuses each step into kernels, and no kernel is written by hand.
-
-```python
-import yothon as yo
-import yothon.lang as yl
-
-dev = yo.device("cpu")
-
-# Three clouds of points.
-centers = dev.array([[0.0, 0.0], [8.0, 0.0], [0.0, 8.0]])
-kind = dev.ints(3000, 0, 3, seed=1)
-points = centers[kind] + dev.normal((3000, 2), seed=2)
-
-guess = dev.array([[1.0, 1.0], [5.0, 1.0], [1.0, 5.0]])
-
-for _ in range(10):
-    # Each row is a point, and each column a cluster.
-    distance = ((points[:, None] - guess) ** 2).sum(axis=2)
-    nearest = distance.argmin(axis=1)
-
-    member = (nearest[:, None] == dev.arange(3)).astype(yl.f32)
-    guess = (member.T @ points) / yo.max(member.sum(axis=0)[:, None], 1)
-
-print(sorted(tuple(round(v) for v in row) for row in guess.tolist()))
-```
-
-The output is the three centers, close to `(0, 0)`, `(0, 8)` and `(8, 0)`, in some order.

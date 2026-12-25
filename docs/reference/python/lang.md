@@ -6,23 +6,22 @@ The language of kernels. By convention it is imported as `yl`:
 import yothon.lang as yl
 ```
 
-Every name below is in `yothon.lang`, except `yothon.lang` itself. Names that are not listed
-here are not public. Operators on values (`+`, `<`, `&`, `[i]` and so on) are described in
+Operators on values (`+`, `<`, `&`, `[i]` and so on) are described in
 [Types and conversions](../../python/types.md) and [Memory access](../../python/memory.md).
 
 ## Kernels and parameters
 
-| Name       | Signature                              | Meaning                                                                                                                                                     |
-| ---------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kernel`   | `kernel(func=None, *, math="strict")`  | Makes a kernel from a function. `math="fast"` lets floats be computed with the permissions in [Math](../../python/math.md).                                 |
-| `Kernel`   | class                                  | The kernel of `@yl.kernel`. Launched as `k[grid](...)`, see [yo reference](yothon.md).                                                                      |
-| `ptr`      | `ptr(*dtypes, noalias=False, align=1)` | An array parameter. With no types it takes any type, and `ptr(T)` that of a [type parameter](../../python/generics.md). `align` is a power of two up to 64. |
-| `scalar`   | `scalar(dtype, min=None, max=None)`    | A number parameter, checked at each launch against `min` and `max`. Only integers have bounds.                                                              |
-| `const`    | `const`                                | Annotation of a constant parameter, passed by keyword. Each value is a variant.                                                                             |
-| `Contract` | class                                  | The type of what `ptr`, `scalar` and `const` return.                                                                                                        |
-| `Compiled` | class                                  | A variant, with `yl`, `opt`, `asm`, `size`, `device`, `constants`, `dtypes`, `types`, `overlap`, `aligned`, `versioned` and `packed`.                       |
-| `Stats`    | class                                  | The counts of a kernel: `hits`, `misses`, `variants` and `seconds`.                                                                                         |
-| `Launcher` | class                                  | What `k[grid]` returns. Calling it launches the kernel.                                                                                                     |
+| Name       | Signature                              | Meaning                                                                                                                                                                                |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kernel`   | `kernel(func=None, *, math="strict")`  | Makes a kernel from a function. `math="fast"` lets floats be computed with the permissions in [Math](../../python/math.md).                                                            |
+| `Kernel`   | class                                  | What `@yl.kernel` makes. `k[grid](...)` launches it, `k.compile(device, **named)` compiles a variant, `k.variants` lists the variants, `k.stats` counts, and `k.clear()` forgets them. |
+| `ptr`      | `ptr(*dtypes, noalias=False, align=1)` | An array parameter. With no types it takes any type, and `ptr(T)` that of a [type parameter](../../python/generics.md). `align` is a power of two up to 64.                            |
+| `scalar`   | `scalar(dtype, min=None, max=None)`    | A number parameter, checked at each launch against `min` and `max`. Only integers have bounds.                                                                                         |
+| `const`    | `const`                                | Annotation of a constant parameter. Each value is a variant.                                                                                                                           |
+| `Contract` | class                                  | The type of what `ptr`, `scalar` and `const` return.                                                                                                                                   |
+| `Compiled` | class                                  | A variant, with `yl`, `opt`, `asm`, `size`, `device`, `constants`, `dtypes`, `types`, `overlap`, `aligned`, `versioned` and `packed`.                                                  |
+| `Stats`    | class                                  | The counts of a kernel: `hits`, `misses`, `variants` and `seconds`.                                                                                                                    |
+| `Launcher` | class                                  | What `k[grid]` returns. Calling it launches the kernel.                                                                                                                                |
 
 ```python
 @yl.kernel(math="fast")
@@ -33,15 +32,15 @@ def total(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32)):
 
 ## Types
 
-| Name                                        | Meaning                                                                                                                                 |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `u1`, `u2`, `u4`, `u8`, `u16`, `u32`, `u64` | unsigned integers; `u1` is a Boolean. `u2` and `u4` are packed in memory.                                                               |
-| `i8`, `i16`, `i32`, `i64`                   | signed integers                                                                                                                         |
-| `f16`, `bf16`, `f32`, `f64`                 | floats; `bf16` has the range of `f32` and fewer digits                                                                                  |
-| `Value`                                     | class                                                                                                                                   | A value of a kernel: a scalar, a vector or a tile. It has `dtype`, `shape`, `lanes`, `T`, and the methods `astype`, `reshape`, `permute`, `sum`, `prod`, `min`, `max`, `any` and `all`, with `axis` and `keepdims`. Its operators compute on each element. |
-| `UInt`, `SInt`, `Int`, `Float`, `Num`       | groups of types, as tuples, for `yl.ptr` and [type parameters](../../python/generics.md)                                                |
-| `Vec`                                       | `Vec(dtype, lanes)`, the type of vectors, for parameters and memory. Calling it makes a vector.                                         |
-| `DType`                                     | the class of the types, with `name`, `bits`, `signed`, `min`, `max`. `DType("f32")` finds one by name. Calling a type converts a value. |
+| Name                                        | Meaning                                                                                                                                                                                                                                                                    |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `u1`, `u2`, `u4`, `u8`, `u16`, `u32`, `u64` | unsigned integers; `u1` is a Boolean. `u2` and `u4` are packed in memory.                                                                                                                                                                                                  |
+| `i8`, `i16`, `i32`, `i64`                   | signed integers                                                                                                                                                                                                                                                            |
+| `f16`, `bf16`, `f32`, `f64`                 | floats; `bf16` has the range of `f32` and fewer digits                                                                                                                                                                                                                     |
+| `Value`                                     | the class of the values of a kernel: a scalar, a vector or a tile. It has `dtype`, `shape`, `lanes`, `T`, and the methods `astype`, `reshape`, `permute`, `sum`, `prod`, `min`, `max`, `any` and `all`, with `axis` and `keepdims`. Its operators compute on each element. |
+| `UInt`, `SInt`, `Int`, `Float`, `Num`       | groups of types, as tuples, for `yl.ptr` and [type parameters](../../python/generics.md)                                                                                                                                                                                   |
+| `Vec`                                       | `Vec(dtype, lanes)`, the type of vectors, for parameters and memory. Calling it makes a vector.                                                                                                                                                                            |
+| `DType`                                     | the class of the types, with `name`, `bits`, `signed`, `min`, `max`. `DType("f32")` finds one by name. Calling a type converts a value.                                                                                                                                    |
 
 Converting by calling a type: `yl.f32(x)` converts `x` to `f32`. The rules are in
 [Types and conversions](../../python/types.md).
@@ -155,12 +154,11 @@ Tiles have methods for the usual reductions: `x.sum()`, `x.prod()`, `x.min()`,
 
 ## Control flow
 
-These are for the rewritten kernels. You write ordinary `for`, `while` and `if`, and
-Yo rewrites them; see [Loops and conditions](../../python/flow.md).
+Kernels have ordinary `for`, `while` and `if`; see
+[Loops and conditions](../../python/flow.md).
 
-| Name        | Signature                                           | Meaning                                                                                                                                                                         |
-| ----------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loop`      | `loop(start, stop=None, step=1, *, parallel=False)` | The numbers from `start` up to `stop`, exclusive, for a `for` that runs with the kernel. `step` is a positive constant. `parallel=True` states that no iteration needs another. |
-| `func`      | `func(function)`                                    | Lets the control flow of a helper work on values of the kernel.                                                                                                                 |
-| `Loop`      | class                                               | What `loop` returns.                                                                                                                                                            |
-| `Undefined` | class                                               | A variable without a value yet, in the rewritten control flow. It is in the native module `yothon._yo` and is not exported by `yothon.lang`.                                    |
+| Name   | Signature                                           | Meaning                                                                                                                                                                         |
+| ------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loop` | `loop(start, stop=None, step=1, *, parallel=False)` | The numbers from `start` up to `stop`, exclusive, for a `for` that runs with the kernel. `step` is a positive constant. `parallel=True` states that no iteration needs another. |
+| `func` | `func(function)`                                    | Lets the control flow of a helper work on values of the kernel.                                                                                                                 |
+| `Loop` | class                                               | What `loop` returns.                                                                                                                                                            |

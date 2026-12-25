@@ -54,19 +54,14 @@ compiles a variant for each case. So a kernel is fast for separate arrays withou
 annotation, and still correct when they overlap. `noalias=True` and `align=` turn a slow
 case into an error instead of a slower variant. See [Parameters](params.md).
 
-## Use the right level
-
-`level="max"` lets LLVM use O3. It takes longer to compile, and the repository's benchmark
-found no kernel that ran faster with it. Measure it on your kernel before you use it; see
-[Devices and levels](devices.md).
-
 ## Fewer launches
 
 Each launch has a fixed cost on the Python side. Several small kernels can often become one
 kernel with a larger grid, or one kernel with a loop. An expression of arrays that is used
 several times can be made once with `eval()`, see [Tensors](tensors.md).
 
-## Math
+## Settings to measure
 
-`math="fast"` lets the compiler regroup floating-point operations. Measure before you use it,
-and check the results, as described in [Math and precision](math.md).
+`math="fast"` lets the compiler regroup floating-point operations, which changes results a
+little; see [Math and precision](math.md). `level="max"` lets LLVM work harder; see
+[Devices and levels](devices.md#levels). Neither helps every kernel, so measure them.

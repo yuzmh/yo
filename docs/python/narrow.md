@@ -24,8 +24,8 @@ narrow types on whole words. You do not need to do anything for this.
 
 Two rules follow from the packing:
 
-- An array whose elements are narrow must start at a multiple of 32 bits when it is a
-  slice of another one. A slice that starts elsewhere is an error.
+- A kernel gets the memory of a slice only if it starts at a multiple of 32 bits. Another
+  slice is copied for the launch, and copied back if the kernel writes it.
 - Elements that share a word are written together. Two groups that write neighboring
   narrow elements at the same time race, which is undefined, as for any other element.
 

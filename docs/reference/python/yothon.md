@@ -9,11 +9,11 @@ import yothon.lang as yl
 
 ## Opening a device
 
-| Name     | Signature                                 | Meaning                                                                                                                                                                                                                    |
-| -------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device` | `device(name="ref", *, level="balanced")` | Opens a device. `name` is `"ref"`, `"cpu"`. `level` is `"none"`, `"balanced"` or `"max"`; see [Devices and levels](../../python/devices.md). The same name and level give the same device. An unknown name raises `Error`. |
-| `Device` | class                                     | A device. It holds arrays and runs kernels. It stays open while it, one of its arrays or a kernel for it exists.                                                                                                           |
-| `Error`  | `class Error(RuntimeError)`               | The error of a device and of a launch, for example an out-of-bounds access on `ref`, or an error of a kernel.                                                                                                              |
+| Name     | Signature                                 | Meaning                                                                                                                                                                                                                      |
+| -------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device` | `device(name="ref", *, level="balanced")` | Opens a device. `name` is `"ref"` or `"cpu"`. `level` is `"none"`, `"balanced"` or `"max"`; see [Devices and levels](../../python/devices.md). The same name and level give the same device. An unknown name raises `Error`. |
+| `Device` | class                                     | A device. It holds arrays and runs kernels. It stays open while it, one of its arrays or a kernel for it exists.                                                                                                             |
+| `Error`  | `class Error(RuntimeError)`               | The error of a device and of a launch, for example an out-of-bounds access on `ref`, or an error of a kernel.                                                                                                                |
 
 ```python
 dev = yo.device("cpu", level="max")
@@ -26,7 +26,7 @@ Properties:
 | Property      | Type               | Meaning                                                                   |
 | ------------- | ------------------ | ------------------------------------------------------------------------- |
 | `name`        | `str`              | The name that opened the device                                           |
-| `description` | `str`              | What the device is, as its maker names it                                 |
+| `description` | `str`              | What the device is, such as its processor                                 |
 | `kind`        | `"cpu"` or `"gpu"` | The kind of the device. `"gpu"` is for devices whose groups have threads. |
 | `max_threads` | `int`              | The most threads that a group of a kernel may have                        |
 
@@ -91,31 +91,31 @@ Reading the elements:
 
 Writing and copying:
 
-| Method        | Signature        | Meaning                                                                                 |
-| ------------- | ---------------- | --------------------------------------------------------------------------------------- |
-| `fill`        | `fill(value)`    | Gives every element the same number.                                                    |
-| `write`       | `write(data)`    | Replaces the contents by data of the same shape: an array, NumPy array or nested lists. |
-| `__setitem__` | `a[key] = value` | Writes into the elements that `key` selects, in place.                                  |
-| `copy`        | `copy()`         | A new array with the same elements.                                                     |
-| `astype`      | `astype(dtype)`  | A new array with the elements converted to `dtype`.                                     |
-| `to`          | `to(device)`     | A copy on another device.                                                               |
-| `free`        | `free()`         | Gives the memory back now. Nothing may use the array after that.                        |
-| `save`        | `save(path)`     | Writes the array as a `.npy` file.                                                      |
+| Method        | Signature        | Meaning                                                                                       |
+| ------------- | ---------------- | --------------------------------------------------------------------------------------------- |
+| `fill`        | `fill(value)`    | Gives every element the same number.                                                          |
+| `write`       | `write(data)`    | Replaces the contents by data of the same shape: an array, NumPy array or nested lists.       |
+| `__setitem__` | `a[key] = value` | Writes into the elements that `key` selects, in place. `key` may be an array of Booleans too. |
+| `copy`        | `copy()`         | A new array with the same elements.                                                           |
+| `astype`      | `astype(dtype)`  | The elements converted to `dtype`. It shares the memory if the array has this type.           |
+| `to`          | `to(device)`     | A copy on another device.                                                                     |
+| `free`        | `free()`         | Gives the memory back now. Nothing may use the array after that.                              |
+| `save`        | `save(path)`     | Writes the array as a `.npy` file.                                                            |
 
 Shapes and views (views share the memory):
 
-| Method         | Signature               | Meaning                                                                                                                               |
-| -------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `__getitem__`  | `a[key]`                | A view of the elements that `key` selects: integers, slices, `None`, `...`, arrays of positions, or arrays of Booleans along an axis. |
-| `reshape`      | `reshape(*shape)`       | The same elements in another shape. One extent may be `-1`.                                                                           |
-| `flatten`      | `flatten()`             | The elements in one axis, in row-major order.                                                                                         |
-| `transpose`    | `transpose(*axes)`      | The axes in the given order.                                                                                                          |
-| `broadcast_to` | `broadcast_to(*shape)`  | A view that repeats axes of length 1 to the shape.                                                                                    |
-| `expand_dims`  | `expand_dims(axis)`     | Adds an axis of length 1.                                                                                                             |
-| `squeeze`      | `squeeze(axis=None)`    | Removes axes of length 1.                                                                                                             |
-| `take`         | `take(indices, axis=0)` | The elements at the given positions along an axis. Positions outside of the array read zeros.                                         |
-| `__iter__`     |                         | Iterates over the first axis, as views.                                                                                               |
-| `__len__`      |                         | The length of the first axis.                                                                                                         |
+| Method         | Signature               | Meaning                                                                                                               |
+| -------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `__getitem__`  | `a[key]`                | The elements that `key` selects: a view for integers, slices, `None` and `...`, and a copy for an array of positions. |
+| `reshape`      | `reshape(*shape)`       | The same elements in another shape. One extent may be `-1`. It copies the elements of an array with gaps.             |
+| `flatten`      | `flatten()`             | The elements in one axis, in row-major order.                                                                         |
+| `transpose`    | `transpose(*axes)`      | The axes in the given order.                                                                                          |
+| `broadcast_to` | `broadcast_to(*shape)`  | A view that repeats axes of length 1 to the shape.                                                                    |
+| `expand_dims`  | `expand_dims(axis)`     | Adds an axis of length 1.                                                                                             |
+| `squeeze`      | `squeeze(axis=None)`    | Removes axes of length 1.                                                                                             |
+| `take`         | `take(indices, axis=0)` | The elements at the given positions along an axis. Positions outside of the array read zeros.                         |
+| `__iter__`     |                         | Iterates over the first axis, as views.                                                                               |
+| `__len__`      |                         | The length of the first axis.                                                                                         |
 
 Element functions, as methods. Each one gives a new array of the same shape:
 
@@ -179,6 +179,3 @@ assert y.tolist() == [2.0] * n
 ## Names of the module
 
 `lang` is the module `yothon.lang`. `__version__` is the version of the package.
-
-`Untraceable` is an exception of the native module `yothon._yo`, which a kernel raises
-internally when a control flow cannot be traced. It is not exported by `yothon`.
