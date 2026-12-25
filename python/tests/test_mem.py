@@ -288,3 +288,50 @@ def test_errors_of_memory():
         store[1](y, f=lambda y: yl.load(y, yl.iota(4), lanes=4))
     with raises(RuntimeError, "only while a kernel is compiled"):
         yl.range(4)
+
+
+def test_threads_read_what_others_wrote():
+    """Compiles for a group of threads, and runs it where the device has them."""
+
+    @yl.kernel
+    def swap(x: yl.ptr(yl.i32), y: yl.ptr(yl.i32), T: yl.const):
+        yl.group(threads=T)
+        t, first = yl.thread_id(), yl.group_id(0) * T
+        x[first + t] = 100 + t
+        yl.barrier()
+        y[first + t] = x[first + (t + 1) % T]
+
+    for dev in DEVICES:
+        T = min(dev.max_threads, 64)
+        x, y = dev.zeros(3 * T, yl.i32), dev.empty(3 * T, yl.i32)
+        swap[3](x, y, T=T)
+        assert y.tolist() == [100 + (t + 1) % T for t in range(T)] * 3
+
+
+def test_more_values_than_registers():
+    """All values are in use at once, so that a device has to move some to memory."""
+    count, points = 400, 40
+
+    @yl.kernel
+    def mix(x: yl.ptr(yl.u32), y: yl.ptr(yl.u32)):
+        i = yl.group_id(0)
+        v = [x[i * count + k] for k in range(count)]
+        a, b = yl.u32(1), yl.u32(1)
+        for k in range(count):
+            a = a * 31 + v[k]
+            b = b * 31 + v[count - 1 - k]
+        y[i] = a ^ b
+
+    x = data(yl.u32, 3, count * points)
+    rows = [[int(n) for n in row] for row in x.reshape(points, count)]
+    want = []
+    for row in rows:
+        a = b = 1
+        for one, other in zip(row, reversed(row)):
+            a, b = (a * 31 + one) % 2**32, (b * 31 + other) % 2**32
+        want.append(a ^ b)
+
+    for dev in DEVICES:
+        y = dev.empty(points, yl.u32)
+        mix[points](dev.array(x, dtype=yl.u32), y)
+        assert y.tolist() == want
