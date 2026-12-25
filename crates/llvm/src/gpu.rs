@@ -120,6 +120,9 @@ pub fn gpu<'c>(ctx: &'c Context, f: &Func, machine: &TargetMachine) -> Result<Mo
     kernel.set_attr("uniform-work-group-size", "true");
     // Minima and maxima need no extra instruction for signaling NaNs.
     kernel.set_attr("amdgpu-ieee", "false");
+    // Else LLVM saves registers, and waits for each load before the next one: sums over two
+    // arrays took 3.4 times as long.
+    kernel.set_attr("amdgpu-sched-strategy", "max-ilp");
 
     let used = accesses(f);
 

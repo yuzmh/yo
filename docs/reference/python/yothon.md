@@ -9,11 +9,11 @@ import yothon.lang as yl
 
 ## Opening a device
 
-| Name     | Signature                                 | Meaning                                                                                                                                                                                                                      |
-| -------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name     | Signature                                 | Meaning                                                                                                                                                                                                                                                                  |
+| -------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `device` | `device(name="ref", *, level="balanced")` | Opens a device. `name` is `"ref"`, `"cpu"` or `"rocm"`, and `"rocm:1"` is the second GPU. `level` is `"none"`, `"balanced"` or `"max"`; see [Devices and levels](../../python/devices.md). The same name and level give the same device. An unknown name raises `Error`. |
-| `Device` | class                                     | A device. It holds arrays and runs kernels. It stays open while it, one of its arrays or a kernel for it exists.                                                                                                             |
-| `Error`  | `class Error(RuntimeError)`               | The error of a device and of a launch, for example an out-of-bounds access on `ref`, or an error of a kernel.                                                                                                                |
+| `Device` | class                                     | A device. It holds arrays and runs kernels. It stays open while it, one of its arrays or a kernel for it exists.                                                                                                                                                         |
+| `Error`  | `class Error(RuntimeError)`               | The error of a device and of a launch, for example an out-of-bounds access on `ref`, or an error of a kernel.                                                                                                                                                            |
 
 ```python
 dev = yo.device("cpu", level="max")

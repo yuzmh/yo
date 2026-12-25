@@ -23,10 +23,6 @@ use crate::{
 /// The system of LLVM for cards that ROCm drives.
 const TRIPLE: &str = "amdgcn-amd-amdhsa";
 
-/// More features for LLVM. With `,+cumode`, the threads of a group stay on one half of a
-/// pair of compute units of `gfx10` and later.
-const MODE: &str = "";
-
 /// Returns the passes of LLVM, and how hard it tries to choose instructions.
 fn pipeline(level: Level) -> (&'static str, CodeGenLevel) {
     match level {
@@ -58,7 +54,7 @@ impl Compiler {
         let tag = format!(
             "{} {} LLVM {major}.{minor}.{patch} {:x} {}",
             chip.id,
-            chip.features() + MODE,
+            chip.features(),
             yo_llvm::VERSION,
             pipeline(level).0
         );
@@ -81,7 +77,7 @@ impl Compiler {
         let (passes, level) = pipeline(self.level);
         let opts = MachineOpts {
             cpu: self.chip.cpu(),
-            features: &(self.chip.features() + MODE),
+            features: &(self.chip.features()),
             level,
             reloc: RelocModel::Pic,
             ..MachineOpts::default()
