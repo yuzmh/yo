@@ -28,7 +28,7 @@ pub(crate) fn unroll(f: &Func) -> Option<Func> {
     let mut loops = Vec::new();
 
     f.walk(Blk::ENTRY, &mut |v| {
-        if f.inst(v).op == Op::Loop && is_along_memory(f, v) {
+        if f.inst(v).op == Op::Loop && is_along(f, v) {
             loops.push(v);
         }
     });
@@ -46,7 +46,7 @@ pub(crate) fn unroll(f: &Func) -> Option<Func> {
 }
 
 /// Returns whether each iteration reads the element after that of the last one.
-fn is_along_memory(f: &Func, v: Val) -> bool {
+fn is_along(f: &Func, v: Val) -> bool {
     let body = f.block(f.inst(v).body());
     let counter = body.params().next().expect("a loop has a counter");
     let few = trips(f, v).is_some_and(|n| n < 2 * u64::from(JOINED));

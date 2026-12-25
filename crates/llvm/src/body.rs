@@ -649,7 +649,7 @@ impl<'m, 'f> Body<'m, 'f> {
         if ty[0].scalar().is_int() {
             return Err(Error::new("arithmetic of bf16 has to be lowered"));
         }
-        if self.gpu && has_no_gpu_code(inst.op, ty[0].scalar() == self.ctx.f64()) {
+        if self.gpu && is_missing(inst.op, ty[0].scalar() == self.ctx.f64()) {
             // LLVM would end the process.
             return Err(Error::new(format!(
                 "GPUs have no code for {:?} of {}",
@@ -900,7 +900,7 @@ fn same<'m>(ty: Type<'m>, one: Value<'m>) -> Value<'m> {
 }
 
 /// Returns whether LLVM lacks a function for GPUs, which have no C library to call.
-fn has_no_gpu_code(op: Op, is_f64: bool) -> bool {
+fn is_missing(op: Op, is_f64: bool) -> bool {
     match op {
         Op::Tanh => true,
         Op::Log | Op::Log2 | Op::Sin | Op::Cos | Op::Pow => is_f64,

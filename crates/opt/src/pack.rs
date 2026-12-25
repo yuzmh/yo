@@ -138,15 +138,15 @@ impl Packer<'_> {
         let out = fits
             && match inst.op {
                 Op::Const | Op::Splat => true,
-                Op::And | Op::Or | Op::Xor => self.can_pack_all(args),
-                Op::Add | Op::Sub => bits > 1 && self.can_pack_all(args),
+                Op::And | Op::Or | Op::Xor => self.all_pack(args),
+                Op::Add | Op::Sub => bits > 1 && self.all_pack(args),
 
                 // Comparisons of Booleans are logic, and so are choices between them.
                 Op::Eq | Op::Ne | Op::Ult | Op::Ule if f.ty(args[0]).elem() == Scalar::BOOL => {
-                    self.can_pack_all(args)
+                    self.all_pack(args)
                 }
 
-                Op::Select if bits == 1 => self.can_pack_all(args),
+                Op::Select if bits == 1 => self.all_pack(args),
 
                 // Whole rows repeat.
                 Op::Broadcast => {
@@ -165,7 +165,7 @@ impl Packer<'_> {
         out
     }
 
-    fn can_pack_all(&mut self, args: &[Val]) -> bool {
+    fn all_pack(&mut self, args: &[Val]) -> bool {
         args.iter().all(|&a| self.can_pack(a))
     }
 

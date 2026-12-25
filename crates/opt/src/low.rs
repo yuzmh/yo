@@ -285,7 +285,7 @@ impl Lower<'_> {
         let mut new = remake(b.func_mut(), inst, &args);
         new.ty = inst.ty.with(elem);
 
-        if narrows && self.is_cheap_enough(inst.op, to) {
+        if narrows && self.is_cheap(inst.op, to) {
             new.flags = new.flags | Flags::AFN;
         }
 
@@ -296,7 +296,7 @@ impl Lower<'_> {
 
     /// Returns whether the cheap version of a function in single precision still has more
     /// digits than a small float needs.
-    fn is_cheap_enough(&self, op: Op, to: Scalar) -> bool {
+    fn is_cheap(&self, op: Op, to: Scalar) -> bool {
         match op {
             Op::Pow => true,
             // No number of half precision is too large for the cheap reduction, but the
