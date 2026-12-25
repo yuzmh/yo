@@ -291,6 +291,10 @@ impl Tiles<'_> {
             return self.early(v);
         }
 
+        if self.flips(v)? {
+            return Ok(());
+        }
+
         // The shape that the operation runs over.
         let ty = match inst.op {
             Op::Reduce if self.is_total(v) => src.ty(args[0]),

@@ -16,6 +16,7 @@ use yo_yl::{Blk, Class, Flags, Func, Op, Val};
 use crate::{
     access::written,
     cost,
+    flip::has_blocks,
     split::{Fold, Plan, last},
 };
 
@@ -61,7 +62,7 @@ impl Lazy {
         out.nest(f, Blk::ENTRY, 0);
 
         f.walk(Blk::ENTRY, &mut |v| {
-            if !f.ty(v).is_tile() {
+            if !f.ty(v).is_tile() || has_blocks(f, plan, users, v) {
                 return;
             }
 

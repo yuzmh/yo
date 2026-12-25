@@ -216,3 +216,31 @@ fn signs_are_compared_in_words() {
         assert!(!g.to_string().contains("insert"), "{g}");
     }
 }
+
+/// The mean of a row is one product. Joined with each difference, it would be many.
+#[test]
+fn products_of_rows_stay_apart() {
+    let (_, g) = find("norm", &cpu());
+
+    g.walk(Blk::ENTRY, &mut |v| {
+        if g.inst(v).op == Op::Fma {
+            let [_, factor, sum] = g.args(v)[..] else {
+                panic!("three operands");
+            };
+
+            assert!(g.bits(factor).is_none() || g.bits(sum).is_some(), "{g}");
+        }
+    });
+}
+
+/// Rows that are read again would need more registers than there are.
+#[test]
+fn long_loops_on_vectors_stay() {
+    let loops = |name| count(&find(name, &cpu()).1, Op::Loop);
+
+    // Three rows of squares, the fourth, and two for the results. The first sums are short.
+    assert_eq!(loops("norm"), 4);
+
+    // One for each version.
+    assert_eq!(loops("bounds"), 2);
+}

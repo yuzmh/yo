@@ -4,7 +4,7 @@ use yo_device::{Caps, Kind, Level, Result};
 use yo_yl::{Blk, Func};
 
 use crate::{
-    Stats, compact, distribute, jam::jam, late::late, low::lowered, pack::pack, simp,
+    Stats, compact, distribute, fuse::apart, jam::jam, late::late, low::lowered, pack::pack, simp,
     tile::is_tiled, unroll::unroll, ver::version,
 };
 
@@ -37,7 +37,8 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
         return Ok((compact(new.as_ref().unwrap_or(&f)), report));
     }
 
-    let mut f = run(f, &mut report);
+    let apart = (caps.kind == Kind::Cpu).then(|| apart(f)).flatten();
+    let mut f = run(apart.as_ref().unwrap_or(f), &mut report);
 
     // Both work on whole tiles, so they come before these are distributed.
     if let Some(new) = version(&f) {
