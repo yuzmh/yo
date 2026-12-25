@@ -4,6 +4,9 @@
 //! kernels of Yolang into [`Kernel`]s, each of them once. A launch checks its
 //! arguments against what the kernel promises about its parameters.
 //!
+//! A [`Program`] is a kernel in the typed language of [`yo_lang`]. It is compiled for each
+//! combination of types and constants that it is launched with.
+//!
 //! ```
 //! use yo::{Arg, Level, open};
 //! use yo_yl::{Access, Builder, Op, Param, Scalar, Ty};
@@ -40,6 +43,7 @@ mod ops;
 mod plan;
 mod show;
 mod sim;
+mod spec;
 mod tensor;
 mod tune;
 
@@ -48,6 +52,7 @@ pub use dev::{Device, open};
 pub use fun::Fun;
 pub use kernel::{Arg, Kernel, access, overlaps};
 pub use ops::{Operand, max, min};
+pub use spec::{Args, Asked, Draft, Given, Key, Program, Reader, Spec, Stats, Variant};
 pub use tensor::{At, Tensor, pack, unpack};
 pub use tune::{Pick, Trial, Tuned, Tuner};
 pub use yo_device::{Caps, Error, Kind, Result};
@@ -73,6 +78,11 @@ mod devices {}
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/rust/builder.md")]
 mod builder {}
+
+/// Tests the examples of the Rust guide, `docs/rust/lang.md`.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/rust/lang.md")]
+mod lang {}
 
 /// Tests the examples of the Rust guide, `docs/rust/optimize.md`.
 #[cfg(doctest)]
