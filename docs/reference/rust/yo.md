@@ -3,7 +3,7 @@
 The crate that a Rust program uses. It opens devices, makes arrays, compiles and launches kernels,
 and builds tensors and tuning on top of them.
 
-- `open(name, level)` gives a `Device` by name: `ref` or `cpu`. The same name and level give the same
+- `open(name, level)` gives a `Device` by name: `ref`, `cpu` or `rocm`. The same name and level give the same
   device. `Device` holds `Array`s and compiles kernels.
 - `Device::array`, `Array` (`elem`, `len`, `slice`, `read`, `write`, `fill`, `overlaps`), see
   [Devices and arrays](../../rust/devices.md).
