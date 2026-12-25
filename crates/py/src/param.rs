@@ -123,6 +123,10 @@ pub fn read(func: &Bound<'_, PyAny>, title: &str) -> PyResult<Signature> {
                 ))
             })?;
         let kind = kind.map(|var| out.vars.add(&mut out.generics, var.bind(py)))?;
+        if let Some(elem) = kind.elem() {
+            let done = out.generics.check(&name, elem);
+            done.map_err(|text| PyTypeError::new_err(format!("{title}: {text}")))?;
+        }
 
         out.params.push(Param { name, kind });
         out.slots.push(Slot {

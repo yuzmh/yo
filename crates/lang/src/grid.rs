@@ -66,12 +66,17 @@ impl Trace {
     /// threads that [`sub_reduce`](Self::sub_reduce) and [`sub_scan`](Self::sub_scan)
     /// combine. This comes before anything else.
     pub fn group(&self, threads: u32, subgroup: Option<u32>) -> Res<()> {
+        // Parameters that are vectors consist of insertions.
         let is_first = self.emit(|b| {
             let f = b.func();
-            f.block(b.block()).insts.is_empty() && f.threads == 1
+            let free = |v| {
+                matches!(f.inst(v).op, Op::Param | Op::Const | Op::Insert) && !f.ty(v).is_tile()
+            };
+
+            f.threads == 1 && (0..f.len() as u32).map(Val).all(free)
         });
 
-        if !is_first {
+        if !is_first || self.is_inside() {
             return Fault::value("yl.group comes first, and only once");
         }
         if threads == 0 {
@@ -138,7 +143,7 @@ impl Trace {
     }
 
     fn combine(&self, x: Operand, op: Arith, how: Op) -> Res<Value> {
-        let op = op.pick(x.dtype())?;
+        let op = op.monoid_for(x.dtype())?;
         let mut v = self.plain(x)?;
 
         if self.subgroup()? > 1 {

@@ -177,16 +177,6 @@ impl DType {
         }
     }
 
-    /// Returns the type of the two that has all values of the other, if one does. A
-    /// kernel converts its operands to it.
-    pub fn join(self, other: Self) -> Option<Self> {
-        if self.holds(other) {
-            Some(self)
-        } else {
-            other.holds(self).then_some(other)
-        }
-    }
-
     /// Returns the type of a result from two tensors.
     ///
     /// It is the smallest type that has all values of both. There are two exceptions,
@@ -221,14 +211,15 @@ impl DType {
     #[inline]
     pub fn encode(self, num: Num) -> Result<u64, String> {
         if self.is_float() {
-            let real = match num {
-                Num::Bool(v) => f64::from(u8::from(v)),
-                Num::Int(v) => v as f64,
-                Num::Real(v) => v,
+            // An integer that went through double precision would be rounded twice.
+            let (op, from, bits) = match num {
+                Num::Int(v) if i64::try_from(v).is_ok() => (Op::SToF, Scalar::I64, v as u64),
+                Num::Int(v) if u64::try_from(v).is_ok() => (Op::UToF, Scalar::I64, v as u64),
+                _ => (Op::FCast, Scalar::F64, num.real().to_bits()),
             };
-            let bits = eval(Op::FCast, Scalar::F64, self.elem, &[real.to_bits()]);
+            let bits = eval(op, from, self.elem, &[bits]);
 
-            return Ok(bits.unwrap_or(real.to_bits()));
+            return Ok(bits.expect("every number has a nearest float"));
         }
 
         let int = match num {
