@@ -1,15 +1,19 @@
 //! Products of matrices.
 //!
-//! A group computes 64 rows and as many columns as two vector registers hold.
+//! On a CPU, a group computes 64 rows and as many columns as two vector registers hold.
 //! For each block of the inner extent, it copies its columns of the right matrix to
 //! memory that follows itself, and runs over them for four rows at a time. So the
 //! innermost loop reads one stream of neighbors and four numbers of the left matrix,
 //! whatever order the matrices have in memory.
 //!
+//! On a GPU, a group computes a tile of 64 x 64. For each block of the inner extent, it copies
+//! its part of both matrices to the memory that its threads share, as each element is needed
+//! by many of them.
+//!
 //! Rows and columns outside of the result repeat the last one, or are zero, and only the
 //! final store leaves them out. So the inner loops need no masks.
 
-use yo_device::{Error, Result};
+use yo_device::{Caps, Error, Kind, Result};
 use yo_yl::{Access, Builder, Flags, Func, Op, Param, Scalar, Space, Ty, Val};
 
 use crate::{
@@ -115,10 +119,22 @@ const TIMES: u32 = 16;
 /// The block of the inner extent, whose copy fits the cache next to a core.
 const DEPTH: u32 = 512;
 
+/// The least and the greatest side of a tile on a GPU. Small matrices need no large ones.
+const SIDES: [u32; 2] = [16, 64];
+
+/// The block of the inner extent whose parts of both matrices the threads of a GPU share.
+const SHARED: u32 = 32;
+
 /// What the code depends on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
     dtype: DType,
+
+    /// The rows and columns of a tile.
+    tile: [u32; 2],
+
+    /// The threads of a group share memory.
+    is_shared: bool,
 
     /// Neighbors in a row of the right matrix are neighbors in memory.
     unit: bool,
@@ -134,9 +150,6 @@ enum Slot {
     M,
     N,
     K,
-    /// The number of tiles along rows and columns.
-    Rows,
-    Columns,
     /// The first position in each matrix, and its strides for the batch, the row and the
     /// column.
     A0,
@@ -150,7 +163,7 @@ enum Slot {
 }
 
 /// The number of [`Slot`]s.
-const SLOTS: usize = 13;
+const SLOTS: usize = 11;
 
 /// Returns the product of two tensors with the same outer axes, as an array.
 pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array> {
@@ -164,8 +177,13 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
     let dtype = a.dtype();
     let out = device.array(dtype.elem, batch * m * n)?;
 
-    let [rows, columns] = [ROWS * TIMES, columns(dtype)].map(|n| n as usize);
-    let cells = [m.div_ceil(rows), n.div_ceil(columns)];
+    let is_shared = device.caps().kind == Kind::Gpu;
+    let tile = if is_shared {
+        [m, n].map(|n| side(device.caps(), dtype, n))
+    } else {
+        [ROWS * TIMES, columns(dtype)]
+    };
+    let [rows, columns] = tile.map(|n| n as usize);
 
     // The outer axes become one if the strides permit, else each has its own launch.
     let steps = [&x, &y].map(|place| joined(outer, &place.strides[..rank - 2]));
@@ -185,6 +203,8 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
 
     let key = Key {
         dtype,
+        tile,
+        is_shared,
         unit: y.strides[rank - 1] == 1,
         wide,
     };
@@ -196,8 +216,6 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
             m as isize,
             n as isize,
             k as isize,
-            cells[0] as isize,
-            cells[1] as isize,
             from_a,
             steps[0],
             x.strides[rank - 2],
@@ -215,7 +233,7 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
             Arg::Array(&part),
         ];
         args.extend(slots.map(|v| index(v, wide)));
-        kernel.run(count * cells[0] * cells[1], &args)?;
+        kernel.run([count, n.div_ceil(columns), m.div_ceil(rows)], &args)?;
     }
 
     Ok(out)
@@ -224,6 +242,17 @@ pub(crate) fn compute(cache: &mut Cache, a: &Tensor, b: &Tensor) -> Result<Array
 /// Returns the columns of a tile, which fill two vectors.
 fn columns(dtype: DType) -> u32 {
     if dtype.bits() == 64 { 8 } else { 16 }
+}
+
+/// Returns the side of a tile on a GPU for an extent of the result.
+fn side(caps: &Caps, dtype: DType, extent: usize) -> u32 {
+    let [least, most] = SIDES;
+    let side = extent.clamp(least as usize, most as usize) as u32;
+
+    // Parts of both matrices have to fit.
+    let fits = caps.shared_bytes / (2 * SHARED * dtype.bits() / 8);
+
+    side.next_power_of_two().min(1 << fits.max(1).ilog2())
 }
 
 /// Returns the stride of several axes as one, if they are.
@@ -277,11 +306,11 @@ impl Gen {
             b.param(pointer("y", elem, Access::ReadWrite)),
         ];
         let names = [
-            "m", "n", "k", "rows", "columns", "a0", "ab", "am", "ak", "b0", "bb", "bk", "bn",
+            "m", "n", "k", "a0", "ab", "am", "ak", "b0", "bb", "bk", "bn",
         ];
         let most = greatest(key.wide);
         let slots = std::array::from_fn(|k| {
-            b.param(if k < 5 {
+            b.param(if k < 3 {
                 Param::ranged(names[k], int, 1, most)
             } else {
                 Param::scalar(names[k], int)
@@ -371,17 +400,13 @@ impl Gen {
         self.b.binary(Op::Slt, lane, extent)
     }
 
-    /// Returns the batch and the first row and column of this group.
+    /// Returns the batch and the first row and column of this group. Batches are the innermost
+    /// dimension of the grid, which costs a CPU the least: matrices may be small.
     fn origin(&mut self, rows: u32, columns: u32) -> [Val; 3] {
-        let id = self.b.group_id(0);
-        let id = self.b.resize(id, false, self.int);
-        let (across, down) = (self.slot(Slot::Columns), self.slot(Slot::Rows));
-
-        let column = self.b.binary(Op::URem, id, across);
-        let rest = self.b.binary(Op::UDiv, id, across);
-        let row = self.b.binary(Op::URem, rest, down);
-        let batch = self.b.binary(Op::UDiv, rest, down);
-
+        let [batch, column, row] = [0, 1, 2].map(|k| {
+            let id = self.b.group_id(k);
+            self.b.resize(id, false, self.int)
+        });
         let [rows, columns] = [rows, columns].map(|n| self.int(n));
 
         [batch, self.mul(row, rows), self.mul(column, columns)]
@@ -398,19 +423,28 @@ impl Gen {
         let lane = self.b.broadcast(column, whole);
         let at = self.add(at, lane);
 
-        let rows = self.below(row, m);
-        let rows = self.b.broadcast(rows, whole);
-        let columns = self.below(column, n);
-        let columns = self.b.broadcast(columns, whole);
+        let rows = self.exist(row, Slot::M, whole);
+        let columns = self.exist(column, Slot::N, whole);
 
         (at, self.b.binary(Op::And, rows, columns))
     }
 
     fn kernel(mut self) -> Func {
+        if self.key.is_shared {
+            self.share();
+        } else {
+            self.pack();
+        }
+
+        self.b.finish()
+    }
+
+    /// Writes the kernel of a CPU, which packs columns of the right matrix.
+    fn pack(&mut self) {
         let elem = self.key.dtype.elem;
-        let columns = columns(self.key.dtype);
+        let [rows, columns] = self.key.tile;
         let width = self.int(columns);
-        let [batch, first_row, first] = self.origin(ROWS * TIMES, columns);
+        let [batch, first_row, first] = self.origin(rows, columns);
         let whole = self.b.tile(elem, &[ROWS, columns]);
         let line = self.b.tile(elem, &[columns]);
 
@@ -485,7 +519,117 @@ impl Gen {
 
         self.b.close(bands, &[]);
         self.b.close(blocks, &[]);
+    }
 
-        self.b.finish()
+    /// Writes the kernel of a GPU, whose threads share blocks of both matrices.
+    fn share(&mut self) {
+        let elem = self.key.dtype.elem;
+        let [rows, columns] = self.key.tile;
+        let [batch, row, column] = self.origin(rows, columns);
+        let whole = self.b.tile(elem, &[rows, columns]);
+
+        let row = self.lanes(row, rows, true);
+        let column = self.lanes(column, columns, false);
+
+        let from = self.mul_add(batch, self.slot(Slot::Ab), self.slot(Slot::A0));
+        let from_a = self.place(row, self.slot(Slot::Am), from);
+
+        let from = self.mul_add(batch, self.slot(Slot::Bb), self.slot(Slot::B0));
+        let from_b = if self.key.unit {
+            self.shift(from, column)
+        } else {
+            self.place(column, self.slot(Slot::Bn), from)
+        };
+
+        let near_a = self.b.alloc(Space::Private, elem, rows * SHARED);
+        let near_b = self.b.alloc(Space::Private, elem, SHARED * columns);
+
+        // Whole blocks, and then what is left.
+        let inner = self.slot(Slot::K);
+        let depth = self.int(SHARED);
+        let count = self.b.binary(Op::UDiv, inner, depth);
+        let end = self.mul(count, depth);
+        let mut sum = self.b.bits(whole, 0);
+
+        for (is_rest, [from, to]) in [(false, [self.int(0), end]), (true, [end, inner])] {
+            let (blocks, start, sums) = self.b.open([from, to, depth], &[sum]);
+
+            // Beyond the end is the last element again, which no sum takes.
+            let across = self.lanes(start, SHARED, false);
+            let down = self.lanes(start, SHARED, true);
+            let [across, down] = if is_rest {
+                [across, down].map(|lane| self.clamp(lane, inner))
+            } else {
+                [across, down]
+            };
+
+            let near = self.b.tile(elem, &[rows, SHARED]);
+            let exists = self.exist(row, Slot::M, near);
+            self.copy((self.ptrs[0], from_a, exists), across, Slot::Ak, near_a);
+
+            let near = self.b.tile(elem, &[SHARED, columns]);
+            let exists = self.exist(column, Slot::N, near);
+            self.copy((self.ptrs[1], from_b, exists), down, Slot::Bk, near_b);
+
+            let count = if is_rest {
+                self.b.elem(Op::Sub, &[inner, start], Flags::NSW)
+            } else {
+                depth
+            };
+            let next = self.multiply(near_a, near_b, count, sums[0]);
+            sum = self.b.close(blocks, &[next])[0];
+        }
+
+        let (at, mask) = self.result(batch, row, column, whole.with(self.int));
+        self.b.store_mask(self.ptrs[2], at, sum, mask);
+    }
+
+    /// Returns which elements of a tile are within an extent of the result. The comparison is
+    /// one of the whole tile, so that groups inside of all extents get a version without masks.
+    fn exist(&mut self, lane: Val, extent: Slot, ty: Ty) -> Val {
+        let lane = self.b.broadcast(lane, ty.with(self.int));
+
+        self.below(lane, self.slot(extent))
+    }
+
+    /// Copies a block of a matrix to `near`. The position of an element is the sum of `from`,
+    /// for the side of the result, and of the index along the inner extent times a stride.
+    fn copy(&mut self, (ptr, from, exists): (Val, Val, Val), inner: Val, stride: Slot, near: Val) {
+        let index = self.b.ty(exists).with(self.int);
+        let zero = self.int(0);
+        let inner = self.place(inner, self.slot(stride), zero);
+        let [from, inner] = [from, inner].map(|lane| self.b.broadcast(lane, index));
+        let at = self.add(from, inner);
+
+        let v = (self.b).load_mask(index.with(self.key.dtype.elem), ptr, at, exists);
+        let to = self.b.iota(index);
+        self.b.store(near, to, v);
+    }
+
+    /// Adds the products of the first `count` columns and rows of two blocks to a sum.
+    fn multiply(&mut self, a: Val, b: Val, count: Val, sum: Val) -> Val {
+        let [rows, columns] = self.key.tile;
+        let whole = self.b.ty(sum);
+        let [zero, one, depth, width] = [0, 1, SHARED, columns].map(|n| self.int(n));
+
+        let row = self.lanes(zero, rows, true);
+        let from_a = self.place(row, depth, zero);
+        let column = self.lanes(zero, columns, false);
+        let index = whole.with(self.int);
+        let [from_a, column] = [from_a, column].map(|lane| self.b.broadcast(lane, index));
+
+        // Each thread reads the elements that it needs, though others need them too.
+        let (open, k, sums) = self.b.open([zero, count, one], &[sum]);
+
+        let at = self.shift(k, from_a);
+        let x = self.b.load(whole, a, at);
+
+        let first = self.mul(k, width);
+        let at = self.shift(first, column);
+        let y = self.b.load(whole, b, at);
+
+        let next = self.accumulate(x, y, sums[0]);
+
+        self.b.close(open, &[next])[0]
     }
 }

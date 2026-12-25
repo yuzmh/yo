@@ -153,8 +153,10 @@ impl Kernel {
     }
 
     /// Runs a kernel that this crate wrote, whose arguments are right.
-    pub(crate) fn run(&self, grid: usize, args: &[Arg<'_>]) -> Result<()> {
-        let grid = u32::try_from(grid).map_err(|_| self.error(format_args!("too many groups")))?;
+    pub(crate) fn run(&self, grid: [usize; 3], args: &[Arg<'_>]) -> Result<()> {
+        if grid.iter().any(|&n| n > i32::MAX as usize) {
+            return Err(self.error(format_args!("too many groups")));
+        }
 
         let word = |arg: &Arg<'_>| match arg {
             Arg::Array(array) => array.addr(),
@@ -162,7 +164,8 @@ impl Kernel {
         };
         let words: Vec<u64> = args.iter().map(word).collect();
 
-        self.device.launch(&*self.code, [grid, 1, 1], &words)
+        self.device
+            .launch(&*self.code, grid.map(|n| n as u32), &words)
     }
 
     /// Returns how the kernel uses the memory of each parameter. Numbers and unused

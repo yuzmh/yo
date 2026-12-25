@@ -463,7 +463,7 @@ fn map(cache: &mut Cache, device: &Device, graph: Graph, to: Option<&Place>) -> 
         Some(to) => to.clone(),
         None => graph.room(device)?,
     };
-    let plan = Plan::new(&graph, Leaf::new(&place), 0, Job::Map, None);
+    let plan = Plan::new(device.caps(), &graph, Leaf::new(&place), 0, Job::Map, None);
 
     // Groups must not share a word that they write.
     let bits = graph.dtype().bits() as usize;
@@ -587,7 +587,14 @@ fn fold(
     let total = count(&kept)?;
     let set = (axes.iter().enumerate()).fold(0, |set, (k, &on)| set | u32::from(on) << k);
     let job = Job::Fold(fun, dtype, false);
-    let mut plan = Plan::new(&graph, Leaf::line(0, strides), set, job, split);
+    let mut plan = Plan::new(
+        device.caps(),
+        &graph,
+        Leaf::line(0, strides),
+        set,
+        job,
+        split,
+    );
     let parts = plan.split.parts;
     let last = parts == 1;
 
@@ -622,7 +629,7 @@ fn scan(cache: &mut Cache, device: &Device, graph: Graph, axis: usize, fun: Fun)
     let out = Place::new(device.array(dtype.elem, count(&shape)?)?, &shape);
 
     let job = Job::Scan(fun, dtype);
-    let mut plan = Plan::new(&graph, Leaf::new(&out), 1 << axis, job, None);
+    let mut plan = Plan::new(device.caps(), &graph, Leaf::new(&out), 1 << axis, job, None);
     let tile = plan.key.tiles[0];
     if plan.key.is_folded(tile.axis as usize) {
         plan.split.tile = tile.len;

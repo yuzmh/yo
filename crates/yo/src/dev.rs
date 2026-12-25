@@ -45,16 +45,10 @@ pub fn open(name: &str, level: Level) -> Result<Device> {
         return Ok(Device { inner });
     }
 
-    let inner = Arc::new(Inner {
-        name: name.into(),
-        level,
-        raw: connect(name, level)?,
-        kernels: Mutex::default(),
-        graph: Mutex::default(),
-    });
-    opened.push((name.into(), level, Arc::downgrade(&inner)));
+    let device = Device::new(name, level, connect(name, level)?);
+    opened.push((name.into(), level, Arc::downgrade(&device.inner)));
 
-    Ok(Device { inner })
+    Ok(device)
 }
 
 struct Inner {
@@ -78,6 +72,23 @@ pub struct Device {
 }
 
 impl Device {
+    /// Returns a device that a backend of the caller runs. [`open`] does not know it by its
+    /// name.
+    ///
+    /// The host reads and writes the memory of a backend whose kind is a CPU at the
+    /// addresses that kernels see.
+    pub fn new(name: &str, level: Level, raw: Arc<dyn yo_device::Device>) -> Self {
+        let inner = Arc::new(Inner {
+            name: name.into(),
+            level,
+            raw,
+            kernels: Mutex::default(),
+            graph: Mutex::default(),
+        });
+
+        Self { inner }
+    }
+
     /// Returns the name that opens the device.
     pub fn name(&self) -> &str {
         &self.inner.name
