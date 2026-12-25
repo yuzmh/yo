@@ -119,7 +119,6 @@ rules! {
     x % (1 << y) => x & (1 <<us y) + -1;
 
     // Operands whose order is known.
-    x / y if x < y => 0;
     x % y if x < y => x;
     x / C if C <s 0, 1 < |x| => x < C ? 0 : 1;
     x % C if C <s 0, 1 < |x| => x < C ? x : x - C;

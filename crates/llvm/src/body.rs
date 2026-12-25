@@ -369,6 +369,9 @@ impl<'m, 'f> Body<'m, 'f> {
     }
 
     /// Tells LLVM that a loop ends, and whether its iterations are independent.
+    ///
+    /// A thread of a GPU is one lane already. LLVM would still make vectors there, and take
+    /// them apart again after it repeated the body for them.
     fn describe_loop(&self, jump: Instruction<'m>, group: Option<Metadata<'m>>) {
         let ctx = self.ctx;
         let ends = Metadata::node(ctx, &[Some(Metadata::str(ctx, "llvm.loop.mustprogress"))]);
@@ -381,6 +384,13 @@ impl<'m, 'f> Body<'m, 'f> {
         let own = TempMetadata::new(ctx, &[]);
         let mut ops = vec![Some(own.md()), Some(ends)];
         ops.extend(parallel.map(Some));
+
+        if self.gpu {
+            let name = Metadata::str(ctx, "llvm.loop.vectorize.enable");
+            let no = ctx.int(1).val(0).md();
+            ops.push(Some(Metadata::node(ctx, &[Some(name), Some(no)])));
+        }
+
         let node = Metadata::node(ctx, &ops);
         own.replace(node);
 
@@ -639,6 +649,13 @@ impl<'m, 'f> Body<'m, 'f> {
         if ty[0].scalar().is_int() {
             return Err(Error::new("arithmetic of bf16 has to be lowered"));
         }
+        if self.gpu && has_no_gpu_code(inst.op, ty[0].scalar() == self.ctx.f64()) {
+            // LLVM would end the process.
+            return Err(Error::new(format!(
+                "GPUs have no code for {:?} of {}",
+                inst.op, ty[0]
+            )));
+        }
 
         let out = match inst.op {
             Op::FAdd => b.fadd(x, y, ""),
@@ -727,6 +744,16 @@ impl<'m, 'f> Body<'m, 'f> {
             Op::UToF => b.ui_to_fp(v, ty, ""),
             Op::FToS | Op::FToU if ty.is_vector() && self.has("+sse2") => {
                 self.saturate(v, ty, inst.op == Op::FToS)
+            }
+            Op::FToS if self.gpu && to == Scalar::I16 && from != Scalar::F16 => {
+                // LLVM 23 clamps 16 bits between 32,768, without its sign, and 32,767.
+                let wide = self.like(ty, self.ctx.i32());
+                let out = self.call(intr::FPTOSI_SAT, &[wide, v.ty()], &[v])?;
+                let least = same(wide, self.ctx.i32().sval(i16::MIN.into()));
+                let out = self.call(intr::SMAX, &[wide], &[out, least])?;
+                let most = repeat(wide, i16::MAX as u64);
+
+                b.trunc(self.call(intr::SMIN, &[wide], &[out, most])?, ty, "")
             }
             Op::FToS => self.call(intr::FPTOSI_SAT, &[ty, v.ty()], &[v])?,
             Op::FToU => self.call(intr::FPTOUI_SAT, &[ty, v.ty()], &[v])?,
@@ -869,5 +896,14 @@ fn same<'m>(ty: Type<'m>, one: Value<'m>) -> Value<'m> {
         Value::const_vector(&vec![one; ty.len() as usize])
     } else {
         one
+    }
+}
+
+/// Returns whether LLVM lacks a function for GPUs, which have no C library to call.
+fn has_no_gpu_code(op: Op, is_f64: bool) -> bool {
+    match op {
+        Op::Tanh => true,
+        Op::Log | Op::Log2 | Op::Sin | Op::Cos | Op::Pow => is_f64,
+        _ => false,
     }
 }

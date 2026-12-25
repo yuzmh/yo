@@ -4,29 +4,47 @@
 #[allow(dead_code, reason = "a benchmark uses the rest")]
 mod kern;
 
+use std::{env, fs, thread};
+
 use llvr::{
     Context, FileType, MachineOpts, PassOpts, Pipeline, RelocModel, Target, TargetMachine, Verify,
 };
-use yo_device::Level;
+use yo_device::{Caps, Level};
 use yo_llvm::gpu;
 use yo_opt::optimize;
-use yo_yl::Func;
+use yo_yl::{Access, Builder, Func, Op, Param, Scalar, Ty};
 
-/// Returns a processor with subgroups of 32 threads, unless this LLVM has no code for it.
-fn machine() -> Option<TargetMachine> {
-    if let Err(e) = Target::init("AMDGPU") {
-        println!("skipped: {e}");
-        return None;
-    }
+/// Chips of each family that ROCm drives, with the threads of their subgroups.
+const CHIPS: [(&str, u32); 11] = [
+    ("gfx900", 64),
+    ("gfx906", 64),
+    ("gfx90a", 64),
+    ("gfx942", 64),
+    ("gfx950", 64),
+    ("gfx1010", 32),
+    ("gfx1032", 32),
+    ("gfx1100", 32),
+    ("gfx1152", 32),
+    ("gfx1201", 32),
+    ("gfx1250", 32),
+];
 
+/// Returns whether this LLVM has code for GPUs.
+fn is_there() -> bool {
+    Target::init("AMDGPU")
+        .inspect_err(|e| println!("skipped: {e}"))
+        .is_ok()
+}
+
+fn machine(chip: &str, subgroup: u32) -> TargetMachine {
     let opts = MachineOpts {
-        cpu: "gfx1032",
-        features: "+wavefrontsize32",
+        cpu: chip,
+        features: &format!("+wavefrontsize{subgroup}"),
         reloc: RelocModel::Pic,
         ..MachineOpts::default()
     };
 
-    Some(TargetMachine::new("amdgcn-amd-amdhsa", &opts).unwrap())
+    TargetMachine::new("amdgcn-amd-amdhsa", &opts).unwrap()
 }
 
 /// Returns the assembly of a kernel.
@@ -47,20 +65,60 @@ fn assembly(machine: &TargetMachine, f: &Func) -> String {
 
 #[test]
 fn kernels_compile() {
-    let Some(machine) = machine() else { return };
+    if !is_there() {
+        return;
+    }
+
+    thread::scope(|s| {
+        for chips in CHIPS.chunks(4) {
+            s.spawn(|| chips.iter().for_each(|&(chip, n)| compile(chip, n)));
+        }
+    });
+}
+
+/// Compiles all kernels for a chip. `YO_ASM` names a folder for the results.
+fn compile(chip: &str, subgroup: u32) {
+    let machine = machine(chip, subgroup);
+    let caps = Caps {
+        subgroups: (subgroup, subgroup),
+        ..kern::gpu()
+    };
 
     for (name, kernel) in kern::kernels() {
         for level in [Level::None, Level::Balanced] {
-            let (f, _) = optimize(&kernel, &kern::gpu(), level).unwrap();
+            let (f, _) = optimize(&kernel, &caps, level).unwrap();
             let text = assembly(&machine, &f);
 
-            assert!(text.contains("yo_entry.kd"), "{text}");
+            assert!(text.contains("yo_entry.kd"), "{chip}: {text}");
 
-            if let Ok(folder) = std::env::var("YO_ASM") {
-                let name = format!("{folder}/{name}-{level:?}");
-                std::fs::write(format!("{name}.yl"), f.to_string()).unwrap();
-                std::fs::write(format!("{name}.s"), text).unwrap();
+            if let Ok(folder) = env::var("YO_ASM") {
+                let name = format!("{folder}/{name}-{chip}-{level:?}");
+                fs::write(format!("{name}.yl"), f.to_string()).unwrap();
+                fs::write(format!("{name}.s"), text).unwrap();
             }
         }
+    }
+}
+
+/// LLVM ends the process for functions that it has no code for.
+#[test]
+fn missing_functions_are_errors() {
+    if !is_there() {
+        return;
+    }
+    let machine = machine("gfx1032", 32);
+
+    for op in [Op::Log, Op::Log2, Op::Sin, Op::Cos, Op::Tanh] {
+        let mut b = Builder::new("missing");
+        let x = b.param(Param::ptr("x", Scalar::F64, Access::ReadWrite));
+        let i = b.group_id(0);
+        let v = b.load(Ty::scalar(Scalar::F64), x, i);
+        let v = b.unary(op, v);
+        b.store(x, i, v);
+
+        assert!(
+            gpu(&Context::new(), &b.finish(), &machine).is_err(),
+            "{op:?}"
+        );
     }
 }

@@ -7,10 +7,10 @@
 //!   library for each lane, and other backends have to refuse them.
 //! - Quotients and remainders by constants become products on GPUs, see [`div`].
 //! - Operations on bits and lanes become simpler ones on GPUs, see [`word`].
-//! - Elements of less than a byte are read from, and combined into, larger ones.
+//! - Elements of less than a byte are read from, and combined into, bytes.
 //!
-//! Most of it is rules, see [`math`], [`small`] and [`div`]. A matcher has those that a kind
-//! of device needs. Each operation of a result is lowered too, before it is appended.
+//! Most of it is rules, see [`math`] and [`small`]. A matcher has those that a kind of
+//! device needs. Each operation of a result is lowered too, before it is appended.
 
 use std::sync::OnceLock;
 
@@ -20,7 +20,7 @@ use yo_rule::{Found, Guard, Match, Matcher, Rule, Src, Type};
 use yo_yl::{Blk, Builder, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
 use crate::{
-    copy::{Copier, rebuild},
+    copy::{Copier, rebuild, remake},
     div,
     lang::{View, elem, literal, ty},
     math, small, word,
@@ -50,7 +50,7 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
     f.walk(Blk::ENTRY, &mut |v| {
         replaced |= low.is_small(f, v) || matches!(low.find(f, v), Found::Rule(_));
         quotients |= caps.kind == Kind::Gpu && div::is_by_const(f, v);
-        words |= caps.kind == Kind::Gpu && word::is_missing(f.inst(v).op);
+        words |= caps.kind == Kind::Gpu && word::is_weak(f, v);
         packed |= packed_ty(f, v).is_some();
     });
 
@@ -65,7 +65,7 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
     }
 
     if packed {
-        out = Some(widen_memory(out.as_ref().unwrap_or(f), caps));
+        out = Some(widen_memory(out.as_ref().unwrap_or(f)));
     }
 
     out
@@ -74,25 +74,17 @@ pub(crate) fn lowered(f: &Func, caps: &Caps) -> Option<Func> {
 /// Returns the rules for what a device lacks. Every kind of device has one matcher,
 /// which is compiled once.
 fn rules(caps: &Caps) -> &'static Matcher<Op> {
-    static KINDS: [OnceLock<Matcher<Op>>; 8] = [const { OnceLock::new() }; 8];
+    static KINDS: [OnceLock<Matcher<Op>>; 4] = [const { OnceLock::new() }; 4];
 
-    let is_gpu = caps.kind == Kind::Gpu;
-    let kind = [caps.f16, caps.native_math, is_gpu]
-        .iter()
-        .fold(0, |k, &has| 2 * k + usize::from(has));
+    let kind = 2 * usize::from(caps.f16) + usize::from(caps.native_math);
 
     KINDS[kind].get_or_init(|| {
         let native = if caps.native_math { math::NATIVE } else { &[] };
-        let div = if is_gpu { div::DIV } else { &[] };
 
         let is_f16 = |g: &Guard<Op>| matches!(*g, Guard::Is(_, ty::f16));
         let lacks = |r: &&Rule<Op>| !caps.f16 || !r.guards.iter().any(is_f16);
 
-        let all = native
-            .iter()
-            .chain(math::MATH)
-            .chain(small::SMALL)
-            .chain(div);
+        let all = native.iter().chain(math::MATH).chain(small::SMALL);
 
         Matcher::new::<View<'static>>(all.filter(lacks)).at_any_cost()
     })
@@ -288,12 +280,8 @@ impl Lower<'_> {
         let narrows = !direct && is_small(to);
         let elem = if narrows { Scalar::F32 } else { to };
 
-        let mut new = b.func_mut().make(inst.op, inst.ty.with(elem), &args);
-        (new.flags, new.sub) = (inst.flags, inst.sub);
-
-        if args.len() <= 2 {
-            new = new.with_imm(inst.imm());
-        }
+        let mut new = remake(b.func_mut(), inst, &args);
+        new.ty = inst.ty.with(elem);
 
         if narrows && self.is_cheap_enough(inst.op, to) {
             new.flags = new.flags | Flags::AFN;
@@ -341,13 +329,10 @@ fn packed_ty(f: &Func, v: Val) -> Option<Ty> {
     (elem.is_int() && elem.bits() < 8 && !local).then_some(ty)
 }
 
-/// Reads and writes packed elements through bytes or words, lane by lane.
-fn widen_memory(f: &Func, caps: &Caps) -> Func {
+/// Reads and writes packed elements through bytes, lane by lane. Nothing larger would do,
+/// as a pointer may lead to any byte, and a buffer may end after any.
+fn widen_memory(f: &Func) -> Func {
     let facts = Facts::new(f);
-    let unit = match caps.kind {
-        Kind::Cpu => Scalar::I8,
-        Kind::Gpu => Scalar::I32,
-    };
 
     rebuild(f, &mut |c, v| {
         let ty = packed_ty(c.src, v)?;
@@ -364,7 +349,7 @@ fn widen_memory(f: &Func, caps: &Caps) -> Func {
         let whole = facts.get(first).trailing() >= (8 / elem.bits()).ilog2()
             && (ty.lanes() * elem.bits()).is_multiple_of(8);
 
-        if near && whole && !masked && caps.kind == Kind::Cpu {
+        if near && whole && !masked {
             return None;
         }
 
@@ -386,9 +371,9 @@ fn widen_memory(f: &Func, caps: &Caps) -> Func {
 
             if matches!(op, Op::Store | Op::StoreMask) {
                 let x = b.lane(args[2], k);
-                write(b, args[0], at, x, unit, mask);
+                write(b, args[0], at, x, mask);
             } else {
-                lanes.push(read(b, args[0], at, elem, unit, mask));
+                lanes.push(read(b, args[0], at, elem, mask));
             }
         }
 
@@ -400,55 +385,55 @@ fn widen_memory(f: &Func, caps: &Caps) -> Func {
     })
 }
 
-/// Returns the index of the unit that holds an element, and its lowest bit there.
-fn locate(b: &mut Builder, at: Val, elem: Scalar, unit: Scalar) -> (Val, Val) {
+/// Returns the index of the byte that holds an element, and its lowest bit there.
+fn locate(b: &mut Builder, at: Val, elem: Scalar) -> (Val, Val) {
     let ty = b.ty(at);
-    let per = i64::from(unit.bits() / elem.bits());
+    let per = i64::from(8 / elem.bits());
 
     let log = b.int(ty, i64::from(per.ilog2()));
     let mask = b.int(ty, per - 1);
     let width = b.int(ty, i64::from(elem.bits()));
 
     // A pointer may lead into the middle of a buffer, so an index has a sign.
-    let word = b.binary(Op::AShr, at, log);
+    let byte = b.binary(Op::AShr, at, log);
     let rest = b.binary(Op::And, at, mask);
     let shift = b.binary(Op::Mul, rest, width);
 
-    (word, b.resize(shift, false, unit))
+    (byte, b.resize(shift, false, Scalar::I8))
 }
 
 /// Reads one element, or gives zero if the mask is false.
-fn read(b: &mut Builder, ptr: Val, at: Val, elem: Scalar, unit: Scalar, mask: Option<Val>) -> Val {
-    let (word, shift) = locate(b, at, elem, unit);
-    let ty = Ty::scalar(unit);
+fn read(b: &mut Builder, ptr: Val, at: Val, elem: Scalar, mask: Option<Val>) -> Val {
+    let (byte, shift) = locate(b, at, elem);
+    let ty = Ty::scalar(Scalar::I8);
 
     let bits = match mask {
-        Some(mask) => b.load_mask(ty, ptr, word, mask),
-        None => b.load(ty, ptr, word),
+        Some(mask) => b.load_mask(ty, ptr, byte, mask),
+        None => b.load(ty, ptr, byte),
     };
     let bits = b.binary(Op::LShr, bits, shift);
 
     b.cast(Op::Trunc, bits, elem)
 }
 
-/// Writes one element, unless the mask is false. Neighbors in the unit may belong to
+/// Writes one element, unless the mask is false. Neighbors in the byte may belong to
 /// other threads, so atomics change its bits.
-fn write(b: &mut Builder, ptr: Val, at: Val, v: Val, unit: Scalar, mask: Option<Val>) {
+fn write(b: &mut Builder, ptr: Val, at: Val, v: Val, mask: Option<Val>) {
     let elem = b.ty(v).elem();
-    let (word, shift) = locate(b, at, elem, unit);
-    let ty = Ty::scalar(unit);
+    let (byte, shift) = locate(b, at, elem);
+    let ty = Ty::scalar(Scalar::I8);
 
     let ones = b.bits(ty, elem.mask());
     let hole = b.binary(Op::Shl, ones, shift);
     let all = b.bits(ty, u64::MAX);
     let keep = b.binary(Op::Xor, hole, all);
 
-    let v = b.cast(Op::Zext, v, unit);
+    let v = b.cast(Op::Zext, v, Scalar::I8);
     let v = b.binary(Op::Shl, v, shift);
 
     let put = |b: &mut Builder| {
         for (op, x) in [(Op::And, keep), (Op::Or, v)] {
-            b.push(Inst::new(Op::Atomic, ty, &[ptr, word, x]).with_sub(op as u8));
+            b.push(Inst::new(Op::Atomic, ty, &[ptr, byte, x]).with_sub(op as u8));
         }
 
         Vec::new()

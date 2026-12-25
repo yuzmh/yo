@@ -15,7 +15,7 @@ use std::{
 };
 
 use check::{Typed, Types, is_real};
-use yo_opt::{CATALOGS, DIVISIONS, lang::literal};
+use yo_opt::{CATALOGS, lang::literal};
 use yo_rule::{Kind, Plan, Src};
 use yo_yl::{Class, Flags, Op, Scalar};
 
@@ -390,7 +390,8 @@ fn solve(part: usize, parts: usize) -> Vec<(String, u32, String)> {
     };
 
     let mut out = Vec::new();
-    let rules = (CATALOGS.iter().chain([&DIVISIONS]))
+    let rules = CATALOGS
+        .iter()
         .flat_map(|(name, rules)| rules.iter().map(move |r| (name, r)));
 
     for (catalog, rule) in rules.skip(part).step_by(parts) {

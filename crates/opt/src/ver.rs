@@ -24,7 +24,7 @@ struct Check {
 
 /// Returns a kernel with a version for groups that are inside of all bounds, or
 /// `None` if there is nothing to gain.
-pub fn version(f: &Func) -> Option<Func> {
+pub(crate) fn version(f: &Func) -> Option<Func> {
     if f.len() > SIZE {
         return None;
     }
@@ -57,7 +57,8 @@ pub fn version(f: &Func) -> Option<Func> {
         return None;
     }
 
-    // The test runs first, so it may only use what the start of the kernel gives.
+    // The test runs first, so it may only use what the start of the kernel gives. It takes
+    // the first elements of tiles, so [`Copier::first`] has to know the operations.
     let mut ready: Vec<bool> = (0..f.len() as u32)
         .map(|v| matches!(f.inst(Val(v)).op, Op::Const | Op::Param))
         .collect();
@@ -65,8 +66,14 @@ pub fn version(f: &Func) -> Option<Func> {
     for &v in &f.block(Blk::ENTRY).insts {
         let op = f.inst(v).op;
         let pure = op.has(Class::PURE) && !op.has(Class::TRAP);
+        let known = f.ty(v).is_scalar()
+            || op.has(Class::ELEM)
+            || matches!(
+                op,
+                Op::Iota | Op::Splat | Op::Broadcast | Op::Permute | Op::Reshape
+            );
 
-        ready[v.idx()] = pure && f.args(v).iter().all(|a| ready[a.idx()]);
+        ready[v.idx()] = pure && known && f.args(v).iter().all(|a| ready[a.idx()]);
     }
 
     if !checks

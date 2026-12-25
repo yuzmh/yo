@@ -4,7 +4,9 @@
 //! threads. Such elements share nothing. If they are neighbors instead, one access reads
 //! several of them, and an index that does not depend on a dimension is read once for all.
 //! In a product of matrices, a thread with a block of 4 x 4 elements reads 8 vectors where
-//! 16 threads would read 32 times one element.
+//! 16 threads would read 32 times one element. LLVM makes one access of neighbors, up to
+//! [`VECTOR`] bytes. For a block of 16 x 16 elements its code for `gfx1032` has 2
+//! instructions for each product of 32 threads, and 7 for each one of 256.
 //!
 //! The number of an element is that of the thread and that of the copy, whose bits are
 //! mixed: a mask says which belong to the copy. This file chooses masks and the number of
@@ -13,7 +15,7 @@
 use std::cmp::Reverse;
 
 use yo_device::Caps;
-use yo_yl::{Blk, Class, Func, Inst, Op, Shape, Ty, Val, eval};
+use yo_yl::{Blk, Class, Func, Inst, Op, Scalar, Shape, Ty, Val, eval};
 
 /// The most elements of a tile that one thread has.
 const COPIES: u32 = 16;
@@ -21,7 +23,7 @@ const COPIES: u32 = 16;
 /// The most values that a loop carries once each thread has several elements.
 const CARRIED: u32 = 48;
 
-/// Bytes that one access reads.
+/// Bytes that one access reads, as `global_load_dwordx4` does.
 const VECTOR: u32 = 16;
 
 /// How many values a [`probe`] visits.
@@ -319,15 +321,10 @@ impl Search<'_> {
 }
 
 /// Returns a number whose bits stand where the mask has ones.
-pub(crate) fn deposit(mut k: u32, mask: u32) -> u32 {
-    let mut out = 0;
+pub(crate) fn deposit(k: u32, mask: u32) -> u32 {
+    let args = [k, mask].map(u64::from);
 
-    for bit in (0..32).filter(|b| mask >> b & 1 == 1) {
-        out |= (k & 1) << bit;
-        k >>= 1;
-    }
-
-    out
+    eval(Op::Pdep, Scalar::I32, Scalar::I32, &args).expect("it always has a result") as u32
 }
 
 /// Returns whether an index grows by one with the counter of a loop.
