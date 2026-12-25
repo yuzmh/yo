@@ -247,7 +247,9 @@ pub fn _helper(
 
         if let Some(elem) = elem {
             let elem = elem.map(|var| vars.add(&mut generics, var.bind(py)))?;
-            params.push((p.getattr("name")?.extract()?, elem));
+            let name: String = p.getattr("name")?.extract()?;
+            generics.check(&name, &elem).map_err(PyTypeError::new_err)?;
+            params.push((name, elem));
         }
     }
 

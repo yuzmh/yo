@@ -176,11 +176,14 @@ impl Trace {
         }))
     }
 
-    /// Returns the kernel. Clones of the trace are empty then.
+    /// Returns the kernel. Clones of the trace are empty then, and know none of its values.
     pub fn finish(self) -> Traced {
+        self.0.scopes.replace(vec![new_scope()]);
+        self.0.sizes.take();
+
         Traced {
             func: self.0.builder.replace(Builder::new("")).finish(),
-            spans: self.0.spans.get(),
+            spans: self.0.spans.replace([1; 3]),
             missing: self.0.missing.take(),
         }
     }
@@ -206,17 +209,23 @@ impl Trace {
 
     // Scopes.
 
-    /// Starts a block, and returns the one before.
-    pub(crate) fn enter(&self, at: Blk) -> Blk {
+    /// Calls `f`, which adds to another block. The kernel goes on in the current one after
+    /// it, also if `f` fails: the host may handle the error.
+    pub(crate) fn within<T, E>(&self, at: Blk, f: impl FnOnce() -> Res<T, E>) -> Res<T, E> {
         self.0.scopes.borrow_mut().push(new_scope());
+        let outer = self.emit(|b| b.enter(at));
 
-        self.emit(|b| b.enter(at))
+        let out = f();
+
+        self.emit(|b| b.enter(outer));
+        self.0.scopes.borrow_mut().pop();
+
+        out
     }
 
-    /// Goes back to the block that [`enter`](Self::enter) returned.
-    pub(crate) fn leave(&self, to: Blk) {
-        self.0.scopes.borrow_mut().pop();
-        self.emit(|b| b.enter(to));
+    /// Returns whether this is inside of a loop or condition.
+    pub(crate) fn is_inside(&self) -> bool {
+        self.0.scopes.borrow().len() > 1
     }
 
     /// Returns the number of the current scope.
@@ -283,42 +292,50 @@ impl Trace {
 
     /// Returns the common type of operands. Numbers follow the values of the kernel.
     pub(crate) fn join(&self, args: &[Operand]) -> Res<DType> {
-        let mut dtype: Option<DType> = None;
+        let traced = args.iter().filter_map(|x| match x {
+            Operand::Traced(v) => Some(v.dtype),
+            Operand::Num(_) => None,
+        });
 
-        for x in args {
-            let Operand::Traced(v) = x else { continue };
-            let Some(old) = dtype else {
-                dtype = Some(v.dtype);
-                continue;
-            };
+        // If one type holds all others, this ends with it.
+        let wider = |old: DType, new: DType| if new.holds(old) { new } else { old };
+        let Some(dtype) = traced.clone().reduce(wider) else {
+            // Numbers alone have the richest type among them.
+            let any = |d: &DType| args.iter().any(|x| x.dtype() == *d);
+            let known = [DType::F32, DType::I32].into_iter().find(any);
 
-            dtype = old.join(v.dtype);
-            if dtype.is_none() {
-                return Fault::ty(format!(
-                    "{old} and {} do not mix, since neither has all values of the other: \
-                     convert one, as in yl.{old}(x)",
-                    v.dtype
-                ));
-            }
+            return Ok(known.unwrap_or(DType::U1));
+        };
+
+        if let Some(other) = { traced }.find(|&d| !dtype.holds(d)) {
+            return Fault::ty(format!(
+                "{dtype} and {other} do not mix, since neither has all values of the other: \
+                 convert one, as in yl.{dtype}(x)"
+            ));
         }
 
-        // Numbers alone have the richest type among them.
-        let any = |d: &DType| args.iter().any(|x| x.dtype() == *d);
-        let known = dtype.or_else(|| [DType::F32, DType::I32].into_iter().find(any));
-
-        Ok(known.unwrap_or(DType::U1))
+        Ok(dtype)
     }
 
     /// Converts operands to their common type.
     pub(crate) fn unify<const N: usize>(&self, args: [Operand; N]) -> Res<(DType, [Val; N])> {
         let dtype = self.join(&args)?;
 
+        Ok((dtype, self.convert_all(args, dtype)?))
+    }
+
+    /// Returns operands in another type, if that loses nothing.
+    pub(crate) fn convert_all<const N: usize>(
+        &self,
+        args: [Operand; N],
+        to: DType,
+    ) -> Res<[Val; N]> {
         let mut out = [Val::NONE; N];
         for (v, x) in out.iter_mut().zip(args) {
-            *v = self.convert(x, dtype)?;
+            *v = self.convert(x, to)?;
         }
 
-        Ok((dtype, out))
+        Ok(out)
     }
 
     /// Converts operands to their common type and shape.

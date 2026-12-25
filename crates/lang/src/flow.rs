@@ -11,12 +11,13 @@
 
 use std::fmt;
 
-use yo_yl::{Blk, Builder, Flags, Func, Op, Ty, Val};
+use yo_yl::{Blk, Builder, Flags, Op, Ty, Val};
 
-use crate::{DType, Fault, Num, Operand, Res, Trace, Value, trace::fits};
+use crate::{DType, Fault, Operand, Res, Trace, Value, trace::fits};
 
-/// How often a body is traced to find the types of what it carries.
-const TRIALS: usize = 8;
+/// The most variables that can change. An instruction has at most 127 operands, and a loop
+/// has its bounds and step among them.
+const MOST: usize = 124;
 
 const AFTER: &str = "it is assigned only inside of a loop, or by the loop itself";
 const FIRST: &str = "no iteration has assigned it before";
@@ -176,12 +177,14 @@ impl<'a, V: Var> Carry<'a, V> {
     fn init(&self, t: &Trace, state: &[V]) -> Result<Vec<Val>, V::Error> {
         let mut out = Vec::new();
 
-        for (slot, v) in self.slots.iter().zip(state) {
+        for ((slot, name), v) in self.slots.iter().zip(self.names).zip(state) {
             if let &Slot::Carried(dtype, ty) = slot {
-                let v = t.convert(operand(v)??, dtype)?;
+                let v = t.convert(operand(v)??, dtype);
+                let v = v.map_err(|e| in_loop(name, e))?;
                 out.push(t.emit(|b| b.broadcast(v, ty)));
             }
         }
+        check_count(out.len())?;
 
         Ok(out)
     }
@@ -299,30 +302,15 @@ fn unset<V: Var>(name: &str, why: &'static str) -> Result<V, V::Error> {
     })
 }
 
-fn unsettled() -> Fault {
-    Fault::Type(
-        "the types of the variables that the loop changes do not settle: convert them before"
-            .into(),
-    )
-}
-
-/// The kernel before a trial, to which it goes back if the types were wrong.
-struct Before {
-    func: Func,
-    at: Blk,
-}
-
-impl Before {
-    fn new(t: &Trace) -> Self {
-        t.emit(|b| Self {
-            func: b.func().clone(),
-            at: b.block(),
-        })
+/// Fails if a loop or condition cannot give so many values.
+fn check_count(count: usize) -> Res<()> {
+    if count > MOST {
+        return Fault::value(format!(
+            "at most {MOST} variables can change in a loop or condition of the kernel, not {count}"
+        ));
     }
 
-    fn undo(self, t: &Trace) {
-        t.emit(|b| *b = Builder::on(self.func, self.at));
-    }
+    Ok(())
 }
 
 /// Appends an instruction with blocks, and returns it with its results.
@@ -332,6 +320,13 @@ fn push(b: &mut Builder, op: Op, args: &[Val], blocks: &[Blk], types: &[Ty]) -> 
     let v = f.push_flow(at, op, args, blocks, types);
 
     (v, f.results(v).collect())
+}
+
+/// Ends a block with the values that it gives.
+fn end(b: &mut Builder, block: Blk, vals: &[Val]) {
+    let outer = b.enter(block);
+    b.ret(vals);
+    b.enter(outer);
 }
 
 /// Returns names for variables that have none.
@@ -426,30 +421,32 @@ impl Trace {
         let (dtype, bounds) = self.bounds(l)?;
         let mut carry = Carry::new(self, names, targets, state)?;
 
-        for _ in 0..TRIALS {
-            let before = Before::new(self);
+        // Each trial gives a variable its type or a larger shape, so this ends.
+        loop {
+            let before = self.emit(|b| b.func().clone());
             let init = carry.init(self, state)?;
 
             let mut types = vec![Ty::scalar(dtype.elem)];
             types.extend(carry.types());
-
             let inner = self.emit(|b| b.func_mut().add_block(&types));
-            let outer = self.enter(inner);
-            let params = self.params_of(inner);
 
-            let counter = V::new(self.wrap(params[0], dtype));
-            let out = body(counter, carry.vars(self, &params[1..], FIRST)?)?;
+            let next = self.within(inner, || {
+                let params = self.params_of(inner);
+                let counter = V::new(self.wrap(params[0], dtype));
+                let out = body(counter, carry.vars(self, &params[1..], FIRST)?)?;
 
-            let Some(next) = carry.settle(self, &out)? else {
-                self.leave(outer);
-                before.undo(self);
+                carry.settle(self, &out)
+            })?;
+
+            let Some(next) = next else {
+                self.emit(|b| *b.func_mut() = before);
                 continue;
             };
-            self.emit(|b| b.ret(&next));
-            self.leave(outer);
 
             let args = [&bounds[..], &init].concat();
             let results = self.emit(|b| {
+                end(b, inner, &next);
+
                 let (v, results) = push(b, Op::Loop, &args, &[inner], &carry.types());
                 if l.parallel {
                     b.func_mut().inst_mut(v).flags = Flags::PARALLEL;
@@ -460,8 +457,6 @@ impl Trace {
 
             return carry.vars(self, &results, AFTER);
         }
-
-        Err(unsettled().into())
     }
 
     /// Returns the type of the counter, and the bounds and step of a loop.
@@ -478,11 +473,7 @@ impl Trace {
             return Fault::ty(format!("a loop counts with i32 or i64, not with {dtype}"));
         }
 
-        let step = Operand::Num(Num::Int(i128::from(l.step)));
-        let mut out = [Val::NONE; 3];
-        for (slot, x) in out.iter_mut().zip([l.start, l.stop, step]) {
-            *slot = self.convert(x, dtype)?;
-        }
+        let out = self.convert_all([l.start, l.stop, l.step.into()], dtype)?;
         if out.iter().any(|&v| !self.ty(v).is_scalar()) {
             return Fault::ty("a loop has scalar bounds");
         }
@@ -507,52 +498,46 @@ impl Trace {
         let cond = self.condition(cond)?.val;
         let mut carry = Carry::new(self, names, 0, state)?;
 
-        for _ in 0..TRIALS {
-            let before = Before::new(self);
+        // This ends for the same reason as in `count`.
+        loop {
+            let before = self.emit(|b| b.func().clone());
             let init = carry.init(self, state)?;
+            let types = carry.types();
+            let inner = self.emit(|b| b.func_mut().add_block(&types));
 
-            let (arms, inner) = self.emit(|b| {
-                let f = b.func_mut();
-                let arms = [f.add_block(&[]), f.add_block(&[])];
+            // The condition for another iteration, and the values for it.
+            let next = self.within(inner, || {
+                let out = body(carry.vars(self, &self.params_of(inner), FIRST)?)?;
+                let Some(mut next) = carry.settle(self, &out)? else {
+                    return Ok(None);
+                };
 
-                (arms, f.add_block(&carry.types()))
-            });
-            let outer = self.enter(arms[0]);
-            self.enter(inner);
+                let go = test(carry.vars(self, &next, AFTER)?)?;
+                next.insert(0, self.condition(go)?.val);
 
-            let out = body(carry.vars(self, &self.params_of(inner), FIRST)?)?;
+                Ok::<_, V::Error>(Some(next))
+            })?;
 
-            let Some(next) = carry.settle(self, &out)? else {
-                self.leave(arms[0]);
-                self.leave(outer);
-                before.undo(self);
+            let Some(next) = next else {
+                self.emit(|b| *b.func_mut() = before);
                 continue;
             };
-            let go = test(carry.vars(self, &next, AFTER)?)?;
-            let go = self.condition(go)?.val;
-
-            let types = carry.types();
-            self.emit(|b| b.ret(&[&[go], &next[..]].concat()));
-            self.leave(arms[0]);
-
-            self.emit(|b| {
-                let (_, results) = push(b, Op::Repeat, &init, &[inner], &types);
-                b.ret(&results);
-            });
-            self.leave(outer);
 
             let results = self.emit(|b| {
-                b.enter(arms[1]);
-                b.ret(&init);
+                end(b, inner, &next);
+
+                let arms = [(); 2].map(|()| b.func_mut().add_block(&[]));
+                let outer = b.enter(arms[0]);
+                let (_, results) = push(b, Op::Repeat, &init, &[inner], &types);
+                b.ret(&results);
                 b.enter(outer);
+                end(b, arms[1], &init);
 
                 push(b, Op::If, &[cond], &arms, &types).1
             });
 
             return carry.vars(self, &results, AFTER);
         }
-
-        Err(unsettled().into())
     }
 
     /// Traces both sides of a condition, and returns the variables after it, which have the
@@ -565,10 +550,7 @@ impl Trace {
         other: impl FnOnce() -> Result<Vec<V>, V::Error>,
     ) -> Result<Vec<V>, V::Error> {
         let cond = self.condition(cond)?.val;
-        let blocks = self.emit(|b| {
-            let f = b.func_mut();
-            [f.add_block(&[]), f.add_block(&[])]
-        });
+        let blocks = [(); 2].map(|()| self.emit(|b| b.func_mut().add_block(&[])));
 
         let a = self.arm(blocks[0], then)?;
         let b = self.arm(blocks[1], other)?;
@@ -584,23 +566,24 @@ impl Trace {
         f: impl FnOnce() -> Result<Vec<V>, V::Error>,
     ) -> Result<Vec<(V, Content)>, V::Error> {
         let scope = self.scope();
-        let outer = self.enter(block);
-        let mut ends = Vec::new();
 
-        for v in f()? {
-            let mut content = v.read()?;
+        self.within(block, || {
+            let mut ends = Vec::new();
 
-            if let Content::Operand(Operand::Traced(x)) = &mut content {
-                self.see(x.scope)?;
-                // The end of the block still sees it when the scope is closed.
-                x.scope = scope;
+            for v in f()? {
+                let mut content = v.read()?;
+
+                if let Content::Operand(Operand::Traced(x)) = &mut content {
+                    self.see(x.scope)?;
+                    // The end of the block still sees it when the scope is closed.
+                    x.scope = scope;
+                }
+
+                ends.push((v, content));
             }
 
-            ends.push((v, content));
-        }
-        self.leave(outer);
-
-        Ok(ends)
+            Ok(ends)
+        })
     }
 
     /// Ends both sides with the values of the variables that differ, and returns the
@@ -639,7 +622,9 @@ impl Trace {
                 }
             };
 
-            let (dtype, pair) = self.meet(blocks, [x, y])?;
+            let met = self.meet(blocks, [x, y]);
+            let (dtype, pair) =
+                met.map_err(|e| e.map(|text| format!("`{name}` after a condition: {text}")))?;
             for (vals, v) in vals.iter_mut().zip(pair) {
                 vals.push(v);
             }
@@ -648,15 +633,14 @@ impl Trace {
             out.push(a);
         }
 
+        check_count(merged.len())?;
+
         let results = self.emit(|b| {
             let types: Vec<Ty> = vals[0].iter().map(|&v| b.ty(v)).collect();
-            let outer = b.block();
 
             for (vals, block) in vals.iter().zip(blocks) {
-                b.enter(block);
-                b.ret(vals);
+                end(b, block, vals);
             }
-            b.enter(outer);
 
             push(b, Op::If, &[cond], &blocks, &types).1
         });
@@ -671,23 +655,15 @@ impl Trace {
     /// Converts two operands to one type and shape, each at the end of its block.
     fn meet(&self, blocks: [Blk; 2], pair: [Operand; 2]) -> Res<(DType, [Val; 2])> {
         let dtype = self.join(&pair)?;
-        let outer = self.emit(|b| b.block());
 
-        let mut vals = [Val::NONE; 2];
-        for ((slot, x), block) in vals.iter_mut().zip(pair).zip(blocks) {
-            self.emit(|b| b.enter(block));
-            *slot = self.convert(x, dtype)?;
-        }
+        let [(a, x), (b, y)] = [(blocks[0], pair[0]), (blocks[1], pair[1])];
+        let v = self.within(a, || self.convert(x, dtype))?;
+        let w = self.within(b, || self.convert(y, dtype))?;
 
-        let ty = self.common(self.ty(vals[0]), self.ty(vals[1]))?;
-        self.emit(|b| {
-            for (v, block) in vals.iter_mut().zip(blocks) {
-                b.enter(block);
-                *v = b.broadcast(*v, ty);
-            }
-            b.enter(outer);
-        });
+        let ty = self.common(self.ty(v), self.ty(w))?;
+        let spread =
+            |block, v| self.within(block, || Ok::<_, Fault>(self.emit(|b| b.broadcast(v, ty))));
 
-        Ok((dtype, vals))
+        Ok((dtype, [spread(a, v)?, spread(b, w)?]))
     }
 }

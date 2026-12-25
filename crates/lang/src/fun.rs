@@ -35,7 +35,8 @@ functions! {
     /// The quotient of floats.
     div(t, a, b) -> Value { t.arith(Arith::Div, a, b) }
 
-    /// The quotient of integers, rounded down. Division by zero is undefined.
+    /// The quotient of integers, rounded down. Division by zero is undefined, and so is that
+    /// of the least number by -1.
     floor_div(t, a, b) -> Value { t.whole(a, b, false) }
 
     /// What [`floor_div`](Self::floor_div) leaves, with the sign of the divisor.
@@ -141,7 +142,7 @@ functions! {
 // Integers.
 functions! {
     /// The quotient of integers, rounded toward zero. It is as fast as the device allows.
-    /// Division by zero is undefined.
+    /// Undefined are the same divisions as for [`floor_div`](Self::floor_div).
     quot(t, a, b) -> Value { t.arith(Arith::Quot, a, b) }
 
     /// The remainder that belongs to [`quot`](Self::quot), with the sign of `a`.
@@ -177,10 +178,10 @@ functions! {
 
     /// Upper bits of `a:b`, as one number of twice the width, shifted to the left by `c`
     /// modulo the width.
-    fshl(t, a, b, c) -> Value { t.bitwise(Op::Fshl, [a, b, c]) }
+    fshl(t, a, b, c) -> Value { t.turn(a, b, c) }
 
     /// Rotates the bits to the left. The number is taken modulo the width.
-    rotl(t, x, by) -> Value { t.bitwise(Op::Fshl, [x, x, by]) }
+    rotl(t, x, by) -> Value { t.turn(x, x, by) }
 
     /// The lowest bits of `x`, in their order, at the places where `mask` has ones.
     pdep(t, x, mask) -> Value { t.bitwise(Op::Pdep, [x, mask]) }
@@ -324,8 +325,9 @@ functions! {
     /// The binary logarithm.
     log2(t, x) -> Value { t.math(Op::Log2, [x]) }
 
-    /// The sine. In f32 it is exact to about two units in the last place up to 2^20.
-    /// Beyond it loses digits, and from about 2^24 on the result means nothing.
+    /// The sine, accurate to two units in the last place in f32 and f64 for angles of any
+    /// size. With [`FAST`](crate::FAST) it loses digits beyond 2^20 in f32 and 2^40 in f64,
+    /// and from about 2^24 and 2^51 on the result means nothing.
     sin(t, x) -> Value { t.math(Op::Sin, [x]) }
 
     /// The cosine, with the limits of [`sin`](Self::sin).

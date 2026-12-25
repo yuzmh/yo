@@ -153,20 +153,22 @@ impl Trace {
         }
 
         let count = i64::from(self.emit(|b| b.func().count(from)));
-        let known: i64 = dims.iter().filter(|&&d| d != -1).product();
         let open = dims.iter().filter(|&&d| d == -1).count();
-        let fits = match open {
-            0 => known == count,
-            1 => known > 0 && count % known == 0,
-            _ => false,
+        let mut known = dims.iter().filter(|&&d| d != -1);
+
+        // What is left for the open extent.
+        let rest = known
+            .try_fold(1i64, |n, &d| n.checked_mul(d))
+            .filter(|&n| n > 0 && count % n == 0)
+            .map(|n| count / n)
+            .filter(|&rest| open == 1 || open == 0 && rest == 1);
+
+        let Some(rest) = rest.filter(|_| dims.iter().all(|&d| d >= -1)) else {
+            return Fault::value(format!("{count} elements do not have the shape {dims:?}"));
         };
 
-        if !fits || dims.iter().any(|&d| d < -1 || d == 0) {
-            return Fault::value(format!("{count} elements do not have the shape {dims:?}"));
-        }
-
         let dims: Vec<u32> = (dims.iter())
-            .map(|&d| if d == -1 { count / known } else { d } as u32)
+            .map(|&d| if d == -1 { rest } else { d } as u32)
             .collect();
         let ty = self.tile(from.elem(), &dims)?;
 
@@ -244,12 +246,12 @@ impl Trace {
 
     fn fold(&self, v: Val, dtype: DType, op: Arith, axes: Option<&[i64]>, keep: bool) -> Res<Val> {
         let ty = self.ty(v);
+        let op = op.monoid_for(dtype)?;
 
         if !ty.is_tile() {
             if axes.is_some() || keep {
                 return Fault::ty(format!("{} has no axes", self.describe(ty)));
             }
-            let op = op.pick(dtype)?;
 
             return Ok(if ty.is_scalar() {
                 v
@@ -271,7 +273,6 @@ impl Trace {
             return Ok(v);
         }
 
-        let op = op.pick(dtype)?;
         let out = self.emit(|b| b.reduce(op, v, set));
 
         if keep { self.form(out, &dims) } else { Ok(out) }
@@ -297,7 +298,7 @@ impl Trace {
     pub fn scan(&self, x: impl Into<Operand>, op: Arith, along: i64) -> Res<Value> {
         let x = x.into();
         let v = self.plain(x)?;
-        let op = op.pick(x.dtype())?;
+        let op = op.monoid_for(x.dtype())?;
         let rank = self.extents(v)?.len();
         let along = axis(along, rank)?;
 
@@ -393,6 +394,7 @@ impl Trace {
     /// from the count of lanes on are those of `y`.
     pub fn shuffle(&self, x: impl Into<Operand>, lanes: &[u32], y: Option<Operand>) -> Res<Value> {
         let x = x.into();
+        let count = if y.is_some() { 2 } else { 1 };
         let (dtype, [x, y]) = self.unify([x, y.unwrap_or(x)])?;
         let ty = self.ty(x);
 
@@ -400,7 +402,7 @@ impl Trace {
             return Fault::ty("this needs vectors with the same number of lanes");
         }
 
-        let count = if y == x { ty.lanes() } else { 2 * ty.lanes() };
+        let count = count * ty.lanes();
         if lanes.is_empty() || lanes.len() > 64 || lanes.iter().any(|&k| k >= count) {
             return Fault::value(format!("1 to 64 numbers from 0 to {}", count - 1));
         }
