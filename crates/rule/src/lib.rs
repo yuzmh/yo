@@ -66,7 +66,6 @@
 //! - `let name(x) = ...;` defines an abbreviation.
 //! - `under reassoc.nsz { ... }` gives the flags to every operation of the patterns
 //!   that can have them.
-//!
 //! - `let NAME = 0.5;` defines a number.
 //! - Several names may follow one `let`: `let a = x + y, b = a * a, b + 1`.
 //! - `poly(x, c2, c1, c0)` is a polynomial of fused operations.
@@ -94,14 +93,16 @@
 //! # Matching
 //!
 //! A [`Matcher`] compiles any choice of rules, so a phase or target selects its rules
-//! by filtering them once. A result is taken only if it costs no more than what it
+//! by filtering them once. `tests/toy.rs` has a small language with its host. A result is taken only if it costs no more than what it
 //! replaces, where parts with other users are not replaced.
 
 mod find;
+mod host;
 mod plan;
 mod rule;
 
-pub use find::{Found, Host, Match, Matcher};
+pub use find::{Found, Match, Matcher};
+pub use host::Host;
 pub use plan::{Call, Plan, Sort, Type};
 pub use rule::{Expr, Guard, Kind, Lit, Rel, Rule, Src, Step, Var};
 pub use yo_mac::rules;

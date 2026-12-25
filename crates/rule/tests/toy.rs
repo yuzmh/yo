@@ -225,6 +225,29 @@ fn rules_are_data() {
 }
 
 #[test]
+fn a_part_that_comes_again_is_the_same_value() {
+    rules! {
+        use crate::lang;
+        static TWICE;
+
+        (t @ (x + y)) * (t - z) => t;
+    }
+
+    let m = Matcher::new::<Toy>(TWICE);
+    let mut t = Toy::default();
+    let [x, y, z] = [(); 3].map(|()| t.add(Op::Var, &[]));
+    let sum = t.add(Op::Add, &[x, y]);
+
+    let [same, other] = [sum, y].map(|v| {
+        let rest = t.add(Op::Sub, &[v, z]);
+        t.add(Op::Mul, &[sum, rest])
+    });
+
+    assert!(name(&m, &t, same).is_some());
+    assert_eq!(name(&m, &t, other), None);
+}
+
+#[test]
 fn useless_rules_are_found() {
     rules! {
         use crate::lang;

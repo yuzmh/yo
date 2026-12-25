@@ -2,7 +2,7 @@
 
 use proc_macro::{Group, Ident, Literal, TokenStream, TokenTree};
 
-use crate::parse::{Catalog, Error, Expr, Guard, Kind, Rule, Src};
+use crate::tree::{Catalog, Error, Expr, Guard, Kind, Rule, Src};
 
 /// Returns tokens that make the compiler show an error.
 pub fn error(error: &Error) -> TokenStream {

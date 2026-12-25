@@ -140,28 +140,44 @@ impl<O: Copy> Plan<O> {
             }
         }
 
-        let calls = steps
-            .iter()
-            .zip(out.iter().zip(&args))
-            .map(|(s, (ty, arg))| {
-                let mut args = [Src::Var(0); 3];
-                args[..s.args.len()].copy_from_slice(s.args);
+        let calls = steps.iter().zip(out.into_iter().zip(args));
 
-                Some(Call {
-                    op: s.op,
-                    flags: s.flags,
-                    keep: s.keep,
-                    ty: (*ty)?,
-                    arg: (*arg)?,
-                    args,
-                    len: s.args.len() as u8,
-                })
-            });
+        let calls = calls.map(|(s, (ty, arg))| {
+            let mut args = [Src::Var(0); 3];
+            args[..s.args.len()].copy_from_slice(s.args);
+
+            Some(Call {
+                op: s.op,
+                flags: s.flags,
+                keep: s.keep,
+                ty: ty?,
+                arg: arg?,
+                args,
+                len: s.args.len() as u8,
+            })
+        });
 
         Some(Self {
             calls: calls.collect::<Option<_>>()?,
             root: expr.root,
             is_const: false,
+        })
+    }
+
+    /// Returns what the operations cost that have to run. Those of constants alone fold, and
+    /// `is_const` tells which variables are constants.
+    pub(crate) fn cost<H: Host<Op = O>>(&self, is_const: impl Fn(u8) -> bool) -> u32 {
+        let paid = (0..self.calls.len()).filter(|&k| !self.folds(k, &is_const));
+
+        paid.map(|k| H::cost(self.calls[k].op)).sum()
+    }
+
+    /// Returns whether the operands of an operation are all constant.
+    fn folds(&self, k: usize, is_const: &impl Fn(u8) -> bool) -> bool {
+        self.calls[k].args().iter().all(|a| match *a {
+            Src::Lit(_) | Src::Bits(_) => true,
+            Src::Step(s) => self.folds(s as usize, is_const),
+            Src::Var(v) => is_const(v),
         })
     }
 
