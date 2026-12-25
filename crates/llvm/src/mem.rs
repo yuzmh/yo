@@ -13,7 +13,7 @@ use yo_yl::{Blk, Flags, Func, Inst, Op, ParamKind, Scalar, Ty, Val};
 
 use crate::{
     body::{Body, repeat},
-    unit::failed,
+    emit::failed,
 };
 
 /// The most bytes of private memory that a kernel has on its stack.
@@ -31,7 +31,7 @@ pub(crate) enum Place {
 
 /// Returns the bytes that one element of private memory takes. Nothing else sees this
 /// memory, so narrow elements are not packed.
-fn cell(elem: Scalar) -> u32 {
+pub(crate) fn cell(elem: Scalar) -> u32 {
     elem.bits().next_power_of_two().max(8) / 8
 }
 
@@ -547,6 +547,7 @@ impl<'m> Body<'m, '_> {
         let first = self.b.load(ty, ptr, "");
         let load = first.as_inst().expect("a load");
         load.set_ordering(Ordering::Monotonic);
+        load.set_sync_scope(self.scope(shared));
         load.set_align(inst.ty.elem().bits() / 8);
 
         let before = self.here();

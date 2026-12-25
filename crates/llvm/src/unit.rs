@@ -11,7 +11,7 @@ use yo_ana::Facts;
 use yo_device::{Error, Result};
 use yo_yl::{Blk, Class, Flags, Func, Op, ParamKind, Scalar, Ty, Val};
 
-use crate::{body::Body, gpu::number};
+use crate::{body::Body, emit::failed, gpu::number};
 
 /// The name of the public function of every module.
 pub const ENTRY: &str = "yo_entry";
@@ -25,33 +25,6 @@ pub const ENTRY: &str = "yo_entry";
 /// `i32::MAX` in each dimension. Scratch memory has [`scratch`](crate::scratch) bytes, is
 /// aligned to 64 bytes, and nothing else uses it during the call.
 pub type Entry = unsafe extern "C" fn(*const u64, *const [u32; 3], u32, u32, u32, u32, *mut u8);
-
-/// Changes with the source of this crate and with releases of Yo, whose analyses it uses,
-/// so that stored code is not used with another version of the translation.
-pub const VERSION: u64 = {
-    let all = hash(env!("CARGO_PKG_VERSION").as_bytes(), 0);
-    let all = hash(include_bytes!("unit.rs"), all);
-    let all = hash(include_bytes!("body.rs"), all);
-    let all = hash(include_bytes!("gpu.rs"), all);
-    let all = hash(include_bytes!("mem.rs"), all);
-
-    hash(include_bytes!("word.rs"), all)
-};
-
-const fn hash(bytes: &[u8], seed: u64) -> u64 {
-    let mut out = seed ^ 0xCBF2_9CE4_8422_2325;
-    let mut k = 0;
-    while k < bytes.len() {
-        out = (out ^ bytes[k] as u64).wrapping_mul(0x100_0000_01B3);
-        k += 1;
-    }
-
-    out
-}
-
-pub(crate) fn failed(e: llvr::Error) -> Error {
-    Error::new(format!("LLVM: {e}"))
-}
 
 /// Translates a kernel without tiles, for groups of one thread.
 ///

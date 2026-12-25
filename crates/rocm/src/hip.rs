@@ -49,6 +49,9 @@ pub(crate) mod attr {
 
     /// The bytes of shared memory of a block.
     pub const SHARED: c_int = 74;
+
+    /// The threads of a subgroup.
+    pub const SUBGROUP: c_int = 87;
 }
 
 /// The device has not enough memory.
@@ -116,7 +119,15 @@ impl Hip {
     }
 
     fn load() -> Result<Self> {
-        let mut hip = Self::find()?;
+        let wrong = |e| Error::new(format!("rocm: cannot open HIP, the runtime of ROCm: {e}"));
+        let lib = Library::open(&["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"])
+            .map_err(wrong)?;
+
+        let mut hip = Self {
+            fns: Table::load(&lib).map_err(wrong)?,
+            text: lib.find("hipGetErrorString").map_err(wrong)?,
+            count: 0,
+        };
 
         // SAFETY: the flags have to be zero.
         hip.check("HIP does not start", unsafe { (hip.fns.hipInit)(0) })?;
@@ -129,19 +140,6 @@ impl Hip {
         hip.count = count;
 
         Ok(hip)
-    }
-
-    /// Opens the library and finds its functions, without a look at the devices.
-    pub fn find() -> Result<Self> {
-        let wrong = |e| Error::new(format!("rocm: cannot open HIP, the runtime of ROCm: {e}"));
-        let lib = Library::open(&["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"])
-            .map_err(wrong)?;
-
-        Ok(Self {
-            fns: Table::load(&lib).map_err(wrong)?,
-            text: lib.find("hipGetErrorString").map_err(wrong)?,
-            count: 0,
-        })
     }
 
     /// Turns a code of HIP into an error. `what` says what failed.
@@ -169,6 +167,18 @@ impl Hip {
         };
 
         Error::new(format!("rocm: {what}: {text}{hint}"))
+    }
+
+    /// Returns the current device of this thread, or the error of a kernel that failed.
+    /// Waiting for a kernel does not tell, but every other call does.
+    pub fn current(&self) -> Result<c_int> {
+        let mut out = 0;
+        // SAFETY: the number can be written.
+        self.check("a launch failed", unsafe {
+            (self.fns.hipGetDevice)(&mut out)
+        })?;
+
+        Ok(out)
     }
 
     /// Returns a number that describes a device.

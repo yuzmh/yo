@@ -10,7 +10,10 @@ use std::{
     collections::VecDeque,
     ffi::{CStr, c_int, c_void},
     mem, ptr,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use yo_device::{Error, Mem, Result};
@@ -65,8 +68,8 @@ pub(crate) struct Loaded {
     /// The file, which HIP may read as long as the module exists.
     pub image: Vec<u8>,
 
-    /// The number of the last launch.
-    used: u64,
+    /// The number of the last launch. It changes under the lock of the state.
+    used: AtomicU64,
 }
 
 impl Default for Loaded {
@@ -75,7 +78,7 @@ impl Default for Loaded {
             module: ptr::null_mut(),
             function: ptr::null_mut(),
             image: Vec::new(),
-            used: 0,
+            used: AtomicU64::new(0),
         }
     }
 }
@@ -115,11 +118,7 @@ fn enter(hip: &'static Hip, index: c_int) -> Result<Current> {
         return Ok(out);
     }
 
-    let mut old = 0;
-    // SAFETY: the number can be written.
-    hip.check("cannot find the current card", unsafe {
-        (hip.fns.hipGetDevice)(&mut old)
-    })?;
+    let old = hip.current()?;
 
     if old != index {
         // SAFETY: the card exists.
@@ -202,11 +201,14 @@ impl Card {
         self.finish()?;
         state.ended = state.begun;
 
+        for loaded in state.dead.drain(..) {
+            self.unload(loaded);
+        }
+
         for addr in state.heap.release() {
-            // SAFETY: the block came from HIP, no array is in it, and the card is idle.
-            self.hip.check("cannot free memory", unsafe {
-                (self.hip.fns.hipFree)(addr as *mut c_void)
-            })?;
+            // SAFETY: the block came from HIP, no array is in it, and the card is idle. An
+            // error only means that there is no more room than before.
+            unsafe { (self.hip.fns.hipFree)(addr as *mut c_void) };
         }
 
         for size in sizes {
@@ -319,27 +321,34 @@ impl Card {
         }
 
         drop(ring);
-        self.passed(begun);
 
-        Ok(())
+        self.passed(begun)
     }
 
-    /// Notes that launches have ended, and unloads code that waited for it.
-    fn passed(&self, ended: u64) {
+    /// Notes that launches have ended, and unloads code that waited for it. If one of them
+    /// failed, this is the error.
+    fn passed(&self, ended: u64) -> Result<()> {
+        self.hip.current()?;
+
         let mut state = self.state();
         state.ended = state.ended.max(ended);
 
         if state.dead.is_empty() {
-            return;
+            return Ok(());
         }
 
         let ended = state.ended;
-        let dead: Vec<_> = state.dead.extract_if(.., |x| x.used <= ended).collect();
+        let dead: Vec<_> = state
+            .dead
+            .extract_if(.., |x| *x.used.get_mut() <= ended)
+            .collect();
         drop(state);
 
         for loaded in dead {
             self.unload(loaded);
         }
+
+        Ok(())
     }
 
     /// Waits for all that is in the stream.
@@ -347,9 +356,8 @@ impl Card {
         let begun = self.state().begun;
         let _current = self.enter()?;
         self.finish()?;
-        self.passed(begun);
 
-        Ok(())
+        self.passed(begun)
     }
 
     fn finish(&self) -> Result<()> {
@@ -396,13 +404,11 @@ impl Card {
         unsafe { (self.hip.fns.hipModuleUnload)(loaded.module) };
     }
 
-    /// Unloads code as soon as the card does not run it any more. `used` is the number of
-    /// its last launch.
-    pub fn bury(&self, mut loaded: Loaded, used: u64) {
-        loaded.used = used;
+    /// Unloads code as soon as the card does not run it any more.
+    pub fn bury(&self, mut loaded: Loaded) {
         let mut state = self.state();
 
-        if used > state.ended {
+        if *loaded.used.get_mut() > state.ended {
             state.dead.push(loaded);
             return;
         }
@@ -411,7 +417,7 @@ impl Card {
         self.unload(loaded);
     }
 
-    /// Launches `blocks` of `block` threads, and returns the number of the launch.
+    /// Launches `blocks` of `block` threads.
     ///
     /// `pointers` are those of the words that have to lead into arrays.
     ///
@@ -425,7 +431,7 @@ impl Card {
         block: [u32; 3],
         words: &mut [u64],
         pointers: &[u32],
-    ) -> Result<u64> {
+    ) -> Result<()> {
         let mut size = size_of_val(words);
         let mut extra = [
             param::BUFFER,
@@ -465,8 +471,9 @@ impl Card {
             )
         })?;
         state.begun += 1;
+        loaded.used.store(state.begun, Ordering::Relaxed);
 
-        Ok(state.begun)
+        Ok(())
     }
 }
 

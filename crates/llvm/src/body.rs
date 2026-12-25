@@ -16,10 +16,7 @@ use yo_ana::Facts;
 use yo_device::{Error, Result};
 use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Ty, Val};
 
-use crate::{
-    mem::Place,
-    unit::{failed, type_of},
-};
+use crate::{emit::failed, mem::Place, unit::type_of};
 
 /// The state of a translation.
 pub(crate) struct Body<'m, 'f> {

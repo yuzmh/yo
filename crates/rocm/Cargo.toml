@@ -22,3 +22,9 @@ workspace = true
 [[bench]]
 name = "launch"
 harness = false
+
+# Stands in for the library of ROCm in the test `fake`.
+[[example]]
+name = "amdhip64"
+path = "tests/fake/hip.rs"
+crate-type = ["cdylib"]

@@ -9,25 +9,13 @@ use std::{
 };
 
 use llvr::{
-    Buffer, CodeGenLevel, Context, FileType, LLJIT, MachineOpts, PassOpts, Pipeline, RelocModel,
-    Target, TargetMachine, Verify, orc::Generator,
+    Buffer, FileType, LLJIT, MachineOpts, RelocModel, Target, TargetMachine, orc::Generator,
 };
 use yo_device::{Code, Error, Level, Result};
-use yo_llvm::{Cache, ENTRY, Entry, key, scratch, translate};
+use yo_llvm::{Cache, ENTRY, Entry, emit, failed, key, pipeline, scratch, translate};
 use yo_yl::Func;
 
 use crate::{half, pool::lock};
-
-/// Returns the passes of LLVM, and how hard it tries to choose instructions.
-///
-/// In the benchmark `compile`, O3 takes up to twice as long for code that is seldom
-/// faster, so it is left to those who ask for it. Code of O1 is up to four times slower.
-fn pipeline(level: Level) -> (&'static str, CodeGenLevel) {
-    match level {
-        Level::None | Level::Balanced => ("default<O2>", CodeGenLevel::Default),
-        Level::Max => ("default<O3>", CodeGenLevel::Aggressive),
-    }
-}
 
 /// Returns the features of the processor.
 fn features() -> String {
@@ -39,10 +27,6 @@ fn features() -> String {
     }
 
     all
-}
-
-pub(crate) fn failed(e: llvr::Error) -> Error {
-    Error::new(format!("LLVM: {e}"))
 }
 
 /// Compiles kernels and owns their code.
@@ -123,25 +107,25 @@ impl Compiler {
 
     /// Runs LLVM.
     fn generate(&self, f: &Func, kind: FileType) -> Result<Buffer> {
-        let ctx = Context::new();
-        let mut module = translate(&ctx, f, &self.features)?;
-
         let spare = lock(&self.machines).pop();
         let machine = match spare {
             Some(machine) => machine,
             None => machine(&self.features, self.level)?,
         };
-        module.set_triple(&machine.triple());
-        machine.layout().apply(&mut module);
-        if cfg!(debug_assertions) {
-            module.verify().map_err(failed)?;
-        }
 
-        let passes = Pipeline::from(pipeline(self.level).0);
-        let out = passes
-            .run(&mut module, Some(&machine), &PassOpts::new())
-            .and_then(|()| machine.emit(&mut module, kind))
-            .map_err(failed);
+        let out = emit(
+            |ctx| {
+                let mut module = translate(ctx, f, &self.features)?;
+                module.set_triple(&machine.triple());
+                machine.layout().apply(&mut module);
+
+                Ok(module)
+            },
+            &machine,
+            pipeline(self.level).0,
+            kind,
+        );
+
         lock(&self.machines).push(machine);
 
         out

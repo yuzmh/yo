@@ -7,7 +7,6 @@
 mod card;
 mod chip;
 mod code;
-mod grid;
 mod heap;
 mod hip;
 mod link;

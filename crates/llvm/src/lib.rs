@@ -22,12 +22,14 @@
 
 mod body;
 mod cache;
+mod emit;
 mod gpu;
 mod mem;
 mod unit;
 mod word;
 
 pub use cache::{Cache, Key, key};
-pub use gpu::{Group, gpu, group};
+pub use emit::{emit, failed, pipeline, version};
+pub use gpu::{divide, gpu, tail};
 pub use mem::scratch;
-pub use unit::{ENTRY, Entry, VERSION, translate};
+pub use unit::{ENTRY, Entry, translate};
