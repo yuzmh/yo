@@ -143,32 +143,55 @@ def test_broadcasting():
         same(yo.where(dev.array(x) > 0, dev.array(y), 7), np.where(x > 0, y, 7))
 
 
-def test_reductions():
+def reductions():
+    """Yields an array of each device and shape in both kinds, with every choice of axes."""
     for dev, shape in itertools.product(DEVICES, SHAPES):
         x = numbers(shape)
         a = dev.array(x)
         axes = [None, *range(-len(shape), len(shape)), *itertools.combinations(range(len(shape)), 2)]
 
         for axis, keep in itertools.product(axes, [False, True]):
-            both = {"axis": axis, "keepdims": keep}
-            same(a.sum(**both), x.sum(**both), 1e-4)
-            same((a * 0.5).prod(**both), (x * 0.5).prod(**both), 1e-4)
-            same((a > 1).any(**both), (x > 1).any(**both))
-            same((a > -3).all(**both), (x > -3).all(**both))
+            yield a, x, {"axis": axis, "keepdims": keep}
 
-            if x.size:
-                same(a.min(**both), x.min(**both))
-                same((a + 1).max(**both), (x + 1).max(**both))
-                same(a.mean(**both), x.mean(**both), 1e-4)
-                same(a.var(**both), x.var(**both), 1e-3)
-                same(a.std(**both), x.std(**both), 1e-3)
-                if not isinstance(axis, tuple):
-                    same(a.argmax(**both), x.argmax(**both))
-                    same(a.argmin(**both), x.argmin(**both))
 
+def test_sums():
+    for a, x, both in reductions():
+        same(a.sum(**both), x.sum(**both), 1e-4)
+        same((a * 0.5).prod(**both), (x * 0.5).prod(**both), 1e-4)
+
+    for dev, shape in itertools.product(DEVICES, SHAPES):
+        x = numbers(shape)
         for axis in [None, *range(len(shape))]:
-            same(a.cumsum(axis), x.cumsum(axis), 1e-3)
+            same(dev.array(x).cumsum(axis), x.cumsum(axis), 1e-3)
 
+
+def test_any_and_all():
+    for a, x, both in reductions():
+        same((a > 1).any(**both), (x > 1).any(**both))
+        same((a > -3).all(**both), (x > -3).all(**both))
+
+
+def test_least_and_greatest():
+    for a, x, both in reductions():
+        if not x.size:
+            continue
+
+        same(a.min(**both), x.min(**both))
+        same((a + 1).max(**both), (x + 1).max(**both))
+        if not isinstance(both["axis"], tuple):
+            same(a.argmax(**both), x.argmax(**both))
+            same(a.argmin(**both), x.argmin(**both))
+
+
+def test_means():
+    for a, x, both in reductions():
+        if x.size:
+            same(a.mean(**both), x.mean(**both), 1e-4)
+            same(a.var(**both), x.var(**both), 1e-3)
+            same(a.std(**both), x.std(**both), 1e-3)
+
+
+def test_reductions_without_elements():
     a = DEVICES[0].zeros((0, 3))
     assert a.min(axis=1).shape == (0,)
     with raises(ValueError, "no elements"):

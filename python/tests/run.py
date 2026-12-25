@@ -1,7 +1,7 @@
 """Runs the tests without pytest: `python python/tests/run.py [--jobs N] [word ...]`.
 
-With words, only tests whose names contain one of them run. With several jobs, each test
-has a process of its own, so that one that crashes does not hide the others.
+With words, only tests whose names contain one of them run. With several jobs, processes
+share the tests. One that crashes ends its process, and a new one takes the next test.
 """
 
 import argparse
@@ -13,6 +13,11 @@ import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from queue import SimpleQueue
+
+
+#: Begins the line that follows the output of a test.
+DONE = "\0done "
 
 
 def collect(words: list[str]) -> dict[str, Callable[[], None]]:
@@ -53,41 +58,81 @@ def run(name: str, test: Callable[[], None]) -> bool:
     return True
 
 
-def spawn(name: str) -> bool:
-    """Runs a test in a process of its own, and returns whether it passed."""
-    done = subprocess.run(
-        [sys.executable, "-X", "faulthandler", __file__, "--one", name],
+def serve() -> None:
+    """Runs the tests whose names come through the standard input, and tells how each went."""
+    tests = collect([])
+
+    for line in sys.stdin:
+        name = line.strip()
+        passed = run(name, tests[name])
+        print(f"{DONE}{passed}", flush=True)
+
+
+def spawn() -> subprocess.Popen:
+    """Starts a process that serves."""
+    return subprocess.Popen(
+        [sys.executable, "-X", "faulthandler", __file__, "--serve"],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
     )
-    text = done.stdout.rstrip()
-    if done.returncode and f"FAIL {name}" not in text:
-        text = f"FAIL {name}: exit code {done.returncode}\n{text}"
-    print(text, flush=True)
 
-    return not done.returncode
+
+def ask(workers: SimpleQueue, name: str) -> bool:
+    """Has a test run in a free process, and returns whether it passed."""
+    worker = workers.get() or spawn()
+    worker.stdin.write(name + "\n")
+    worker.stdin.flush()
+    text = []
+
+    for line in worker.stdout:
+        if line.startswith(DONE):
+            workers.put(worker)
+            print("".join(text).rstrip(), flush=True)
+
+            return line == f"{DONE}True\n"
+        text.append(line)
+
+    # The process has ended.
+    workers.put(None)
+    print(f"FAIL {name}: exit code {worker.wait()}\n{''.join(text).rstrip()}", flush=True)
+
+    return False
+
+
+def share(names: list[str], jobs: int) -> list[bool]:
+    """Runs tests in several processes, and returns which passed."""
+    workers = SimpleQueue()
+    for _ in range(jobs):
+        workers.put(None)
+
+    with ThreadPoolExecutor(jobs) as pool:
+        passed = list(pool.map(lambda name: ask(workers, name), names))
+
+    while not workers.empty():
+        if worker := workers.get():
+            worker.stdin.close()
+            worker.wait()
+
+    return passed
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--one", help="the full name of a single test")
+    parser.add_argument("--serve", action="store_true", help="run the tests that the input names")
     parser.add_argument("words", nargs="*")
     args = parser.parse_args()
 
-    if args.one:
-        module, name = args.one.split(".")
-        sys.path.insert(0, str(pathlib.Path(__file__).parent))
-        test = getattr(importlib.import_module(module), name)
-
-        return not run(args.one, test)
+    if args.serve:
+        serve()
+        return 0
 
     tests = collect(args.words)
     if args.jobs > 1:
-        with ThreadPoolExecutor(args.jobs) as pool:
-            passed = list(pool.map(spawn, tests))
+        passed = share(list(tests), args.jobs)
     else:
         passed = [run(name, test) for name, test in tests.items()]
 
