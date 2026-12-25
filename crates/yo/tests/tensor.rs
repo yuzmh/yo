@@ -392,7 +392,8 @@ fn elements_move_between_types_of_the_host() {
             let x = Tensor::ints(&device, &[3, 11], [0, 2], 5, dtype).unwrap();
             let want = x.numbers().unwrap();
 
-            let (name, bytes) = x.to_numpy().unwrap();
+            let (name, same) = x.to_numpy().unwrap();
+            let bytes = same.read().unwrap();
             assert_eq!(bytes.len(), 33 * name[2..].parse::<usize>().unwrap());
 
             x.save(&path).unwrap();

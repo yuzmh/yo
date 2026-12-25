@@ -53,9 +53,8 @@ impl Tensor {
         num: impl Into<Num>,
         dtype: DType,
     ) -> Result<Self> {
-        let bits = dtype.encode(num.into()).map_err(Error)?;
         let out = Self::empty(device, shape, dtype)?;
-        out.flat()?.fill(bits)?;
+        out.fill(num)?;
 
         Ok(out)
     }

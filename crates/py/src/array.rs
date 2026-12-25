@@ -14,7 +14,9 @@ use pyo3::{
     exceptions::{PyBufferError, PyIndexError, PyTypeError, PyValueError},
     ffi,
     prelude::*,
-    types::{PyByteArray, PyEllipsis, PyInt, PyList, PySequence, PySlice, PyString, PyTuple},
+    types::{
+        PyByteArray, PyBytes, PyEllipsis, PyInt, PyList, PySequence, PySlice, PyString, PyTuple,
+    },
 };
 use yo::{At, Fun, Operand, Tensor, unpack};
 
@@ -107,12 +109,12 @@ impl Array {
     /// Returns the elements for the host.
     pub fn host(&self, py: Python<'_>) -> PyResult<Host> {
         let tensor = self.tensor()?;
-        let bytes = run(py, || tensor.read())?;
+        let bytes = PyBytes::new_with(py, tensor.bytes(), |out| run(py, || tensor.read_to(out)))?;
 
         Ok(Host {
             shape: self.shape.clone(),
             dtype: self.dtype,
-            data: Data::Bytes(bytes, self.dtype.elem.bits()),
+            data: Data::Bytes(bytes.into(), self.dtype.elem.bits()),
         })
     }
 
@@ -411,10 +413,17 @@ impl Array {
         }
 
         let tensor = this.tensor()?;
-        let (name, bytes) = run(py, || tensor.to_numpy())?;
+        let (name, tensor) = run(py, || {
+            let (name, tensor) = tensor.to_numpy()?;
+            tensor.eval()?;
 
+            Ok((name, tensor))
+        })?;
+
+        let bytes =
+            PyByteArray::new_with(py, tensor.bytes(), |out| run(py, || tensor.read_to(out)))?;
         let shape = PyTuple::new(py, &this.shape)?;
-        let flat = numpy.call_method1("frombuffer", (PyByteArray::new(py, &bytes), name))?;
+        let flat = numpy.call_method1("frombuffer", (bytes, name))?;
 
         flat.call_method1("reshape", (shape,))
     }

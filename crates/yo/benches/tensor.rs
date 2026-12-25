@@ -101,9 +101,18 @@ impl Bench {
         self.row("map, rows of 3", &|| few.mul(&triple))?;
         self.row("map, to u8", &|| (&x * 255.0).cast(DType::U8))?;
         self.row("map, to bits", &|| x.lt(&y))?;
-        self.row("zeros", &|| {
-            Tensor::zeros(&self.device, &[1 << 24], DType::F32)
-        })
+
+        for bits in [10, 16, 18, 20, 22, 24] {
+            let len = 1 << bits;
+            let full = || Tensor::full(&self.device, &[len], 3, DType::F32);
+            self.row(&format!("filled, {len}"), &full)?;
+
+            let part = self.random(&[len])?;
+            let again = || part.fill(3).map(|()| part.clone());
+            self.row(&format!("filled again, {len}"), &again)?;
+        }
+
+        Ok(())
     }
 
     /// Combinations, whose steps groups share.

@@ -20,7 +20,7 @@ use std::ops;
 
 use yo_device::{Error, Result};
 
-use crate::{DType, Device, Fun, Num, Tensor, tensor::Expr};
+use crate::{DType, Device, Fun, Num, Tensor, array::CHUNK, tensor::Expr};
 
 /// A tensor, or a number that every element meets.
 #[derive(Clone)]
@@ -178,7 +178,23 @@ impl Tensor {
             return Ok(self.clone());
         }
 
-        Self::from_bytes(device, &self.read()?, self.shape(), self.dtype())
+        let from = self.flat()?;
+        let to = device.array(from.elem(), from.len())?;
+
+        // Both may be larger than what the host has free.
+        let each = 8 * CHUNK / from.elem().bits() as usize;
+        let mut bytes = vec![0; from.bytes().min(CHUNK)];
+
+        for start in (0..from.len()).step_by(each) {
+            let len = each.min(from.len() - start);
+            let part = from.slice(start, len)?;
+            let bytes = &mut bytes[..part.bytes()];
+
+            part.read(bytes)?;
+            to.slice(start, len)?.write(bytes)?;
+        }
+
+        Self::from_array(device, to, self.dtype(), self.shape())
     }
 
     /// Returns the elements of the first tensor where this one is true, else those of

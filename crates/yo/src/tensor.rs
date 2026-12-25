@@ -35,6 +35,10 @@ use crate::{
 /// more, so that kernels stay small and nothing is recursive without bounds.
 const MOST: u32 = 64;
 
+/// The most bytes that the host fills. A kernel does it for more, which needs no copy to a
+/// GPU, and on a CPU runs on all cores.
+const FEW: usize = 1 << 14;
+
 /// The most axes of a tensor.
 const RANK: usize = 16;
 
@@ -332,6 +336,11 @@ impl Tensor {
         self.0.shape.iter().product()
     }
 
+    /// Returns the size in bytes, as [`read`](Self::read) copies them.
+    pub fn bytes(&self) -> usize {
+        (self.len() * self.dtype().bits() as usize).div_ceil(8)
+    }
+
     /// Returns whether there are no elements.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -443,11 +452,15 @@ impl Tensor {
     /// Copies the elements to the host, in the layout of the device: in row-major order,
     /// with those of less than a byte packed from the least bit on.
     pub fn read(&self) -> Result<Vec<u8>> {
-        let array = self.flat()?;
-        let mut out = vec![0; array.bytes()];
-        array.read(&mut out)?;
+        let mut out = vec![0; self.bytes()];
+        self.read_to(&mut out)?;
 
         Ok(out)
+    }
+
+    /// Like [`read`](Self::read), to memory that is there already.
+    pub fn read_to(&self, out: &mut [u8]) -> Result<()> {
+        self.flat()?.read(out)
     }
 
     /// Replaces the elements by those of the host, in the layout of [`read`](Self::read).
@@ -555,7 +568,9 @@ impl Tensor {
         let bits = self.dtype().encode(num.into()).map_err(Error)?;
         let place = self.place()?;
 
-        if let Some(array) = place.array(self.shape()) {
+        if let Some(array) = place.array(self.shape())
+            && array.bytes() <= FEW
+        {
             return array.fill(bits);
         }
 
