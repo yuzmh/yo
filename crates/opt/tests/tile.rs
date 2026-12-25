@@ -1,7 +1,11 @@
 //! Tiles split over lanes and threads, against the interpretation of whole tiles.
 
+#[allow(dead_code, reason = "only the numbers are used here")]
+mod rand;
+
 use std::collections::HashMap;
 
+use rand::Rng;
 use yo_device::{Caps, Kind};
 use yo_opt::{distribute, simp, version};
 use yo_yl::{
@@ -34,22 +38,6 @@ fn gpu(subgroup: u32, threads: u32) -> Caps {
         subgroups: (subgroup, subgroup),
         shared_bytes: 1 << 16,
         ..cpu(32)
-    }
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-
-        (self.0 % n as u64) as usize
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
     }
 }
 
