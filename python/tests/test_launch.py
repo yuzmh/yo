@@ -189,6 +189,12 @@ def test_arguments_of_every_type():
         put[1](y, 1, 0, y, 0, 0, 0)
 
 
+def test_kernels_are_functions_of_python():
+    for other in [3, print, int]:
+        with raises(TypeError, "a kernel is a Python function"):
+            yl.kernel(other)
+
+
 def test_wrong_arguments_never_reach_the_device():
     add = kernel()
     dev, other = DEVICES

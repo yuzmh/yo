@@ -86,8 +86,10 @@ pub fn kernel(py: Python<'_>, func: Option<Py<PyAny>>, math: &str) -> PyResult<P
 
 impl Kernel {
     fn new(func: &Bound<'_, PyAny>, math: Flags) -> PyResult<Self> {
+        let code = func.getattr_opt("__code__")?.ok_or_else(|| {
+            PyTypeError::new_err(format!("a kernel is a Python function, not {func}"))
+        })?;
         let name: String = func.getattr("__name__")?.extract()?;
-        let code = func.getattr("__code__")?;
         let file: String = code.getattr("co_filename")?.extract()?;
         let line: u32 = code.getattr("co_firstlineno")?.extract()?;
         let place = format!("{file}:{line}");
