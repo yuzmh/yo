@@ -449,11 +449,12 @@ impl<C> Spec<C> {
         key: &Key,
         same: &impl Fn(&[C]) -> Result<bool, E>,
     ) -> Result<Option<Arc<Variant<C>>>, E> {
-        // The host may compare constants by code that switches threads or launches this
-        // kernel again. The cache must not be locked then.
-        let known = self.cache().0.get(&hash).cloned();
+        for k in 0.. {
+            // The host may compare constants by code that switches threads or launches this
+            // kernel again. The cache must not be locked then.
+            let next = (self.cache().0.get(&hash)).and_then(|list| list.get(k).cloned());
+            let Some((_, v)) = next else { break };
 
-        for (_, v) in known.into_iter().flatten() {
             if v.key == *key && same(&v.constants)? {
                 return Ok(Some(v));
             }
