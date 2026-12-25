@@ -16,7 +16,7 @@ fn wrong_type<T>(out: Res<T>) -> String {
     match out {
         Err(Fault::Type(text)) => text,
         Err(Fault::Value(text)) => panic!("a wrong value: {text}"),
-        Ok(_) => panic!("this is an error"),
+        _ => panic!("this is an error"),
     }
 }
 
@@ -25,7 +25,7 @@ fn wrong_value<T>(out: Res<T>) -> String {
     match out {
         Err(Fault::Value(text)) => text,
         Err(Fault::Type(text)) => panic!("a wrong type: {text}"),
-        Ok(_) => panic!("this is an error"),
+        _ => panic!("this is an error"),
     }
 }
 

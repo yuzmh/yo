@@ -293,7 +293,7 @@ def test_types_never_narrow_on_their_own():
         run(lambda a, b: a + b, yl.i32, yl.i64, yl.i32)
     with raises(ValueError, "300 does not fit into u8"):
         run(lambda a, b: a + 300, yl.u8, yl.u8, yl.u8)
-    with raises(ValueError, "0.5 is no integer"):
+    with raises(TypeError, "0.5 is no integer"):
         run(lambda a, b: a * 0.5, yl.i32, yl.i32, yl.i32)
     with raises(TypeError, "/ works on floats"):
         run(lambda a, b: a / b, yl.i32, yl.i32, yl.i32)

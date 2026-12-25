@@ -10,19 +10,19 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use yo::{Asked, Spec, Variant};
-use yo_lang::{Argument, FAST, Fault, Kind, Pick, Trace};
+use yo::{Given, Key, Spec, Variant};
+use yo_lang::{Argument, FAST, Kind, Pick, Trace};
 use yo_yl::Flags;
 
 use crate::{
-    dev::{self, Device},
+    dev::Device,
     dtype::DType,
     elem::meet,
     generic::{Vars, pick},
-    launch::Launcher,
+    launch::{Launcher, equal, hash},
     mem::Pointer,
     param::{self, Slot},
-    trace::{self, Res, Untraceable, raise, same},
+    trace::{self, Res, Stop, Untraceable},
     val::Value,
     variant::{Compiled, Stats},
 };
@@ -115,12 +115,6 @@ impl Kernel {
         PyTypeError::new_err(self.spec.error(text))
     }
 
-    /// Returns the error for what the core refuses.
-    #[cold]
-    pub fn fail(&self, fault: Fault) -> PyErr {
-        raise(fault.map(|text| self.spec.error(text)))
-    }
-
     /// Returns the function with run-time loops and conditions rewritten.
     fn rewrite(&self, py: Python<'_>) -> PyResult<&Py<PyAny>> {
         if let Some(func) = self.rewritten.get() {
@@ -134,64 +128,40 @@ impl Kernel {
         Ok(self.rewritten.get_or_init(|| new.unbind()))
     }
 
-    /// Finds or compiles a variant.
-    pub fn variant(
-        &self,
-        py: Python<'_>,
-        asked: &Asked,
-        constants: &[Bound<'_, PyAny>],
-    ) -> PyResult<Arc<Variant<Py<PyAny>>>> {
-        let same = |known: &[Py<PyAny>]| {
-            for (a, b) in known.iter().zip(constants) {
-                // Most are identical, which is fast to see.
-                if !a.is(b) && !same(a.bind(py), b)? {
-                    return Ok(false);
-                }
-            }
-
-            Ok(true)
-        };
-
-        self.spec
-            .variant(asked, same, || self.build(py, asked, constants))
-    }
-
     /// Traces, optimizes and compiles.
-    fn build(
+    pub fn build(
         &self,
         py: Python<'_>,
-        asked: &Asked,
+        key: &Key,
         constants: &[Bound<'_, PyAny>],
-    ) -> PyResult<Variant<Py<PyAny>>> {
+    ) -> Res<Variant<Py<PyAny>>> {
         let mut rewritten = self.rewritten.get().is_some();
 
         // The function runs again if it turns out to have loops of its own.
-        let draft = loop {
+        loop {
             let func = if rewritten {
                 self.rewrite(py)?
             } else {
                 &self.func
             };
-            let func = self.vars.specialize(func.bind(py), &asked.key.types)?;
+            let func = self.vars.specialize(func.bind(py), &key.types)?;
 
-            let draft = self.spec.trace(&asked.key, |t, args| {
-                self.run(t, &func, args, constants.iter())
+            let body = |t: &Trace, args| self.run(t, &func, args, constants.iter());
+            let own = constants.iter().map(|v| v.clone().unbind()).collect();
+            let done = (self.spec).build(key, own, body, |func| {
+                py.detach(|| key.device.compile(func))
             });
-            match draft.map_err(PyErr::from) {
-                Err(e) if e.is_instance_of::<Untraceable>(py) && !rewritten => rewritten = true,
-                Err(e) if e.is_instance_of::<Untraceable>(py) => {
-                    return Err(self.untraceable(py, &e));
+
+            match done {
+                Err(Stop::Raised(e)) if e.is_instance_of::<Untraceable>(py) => {
+                    if rewritten {
+                        return Err(self.untraceable(py, &e).into());
+                    }
+                    rewritten = true;
                 }
-                draft => break draft?,
+                done => return done,
             }
-        };
-
-        let kernel = py
-            .detach(|| asked.device.compile(&draft.func))
-            .map_err(|e| dev::raise(yo::Error(self.spec.error(e))))?;
-        let constants = constants.iter().map(|v| v.clone().unbind()).collect();
-
-        Ok(draft.done(asked, constants, kernel))
+        }
     }
 
     /// Runs the function, which adds to a trace.
@@ -274,11 +244,10 @@ impl Kernel {
             )));
         }
 
-        let given = self.bind(args, named)?;
+        let (args, mut types) = self.bind(args, named)?;
         let generics = &self.spec.generics;
-        let mut types = given.types;
 
-        for (param, v) in self.spec.params.iter().zip(&given.args) {
+        for (param, v) in self.spec.params.iter().zip(&args) {
             if let Some(elem) = param.kind.elem() {
                 meet(elem, generics, &mut types, &param.name, v)?
                     .map_err(|text| self.wrong(text))?;
@@ -288,7 +257,7 @@ impl Kernel {
         let types = generics.finish(&types).map_err(|text| self.wrong(text))?;
         let func = self.vars.specialize(self.rewrite(py)?.bind(py), &types)?;
 
-        func.call1(PyTuple::new(py, given.args)?)
+        func.call1(PyTuple::new(py, args)?)
     }
 
     /// Compiles the kernel for a device before its first launch, and returns the result.
@@ -315,7 +284,7 @@ impl Kernel {
             }
         }
 
-        let mut reader = self.spec.read(types);
+        let mut args = Vec::with_capacity(self.slots.len());
         let mut constants = Vec::new();
 
         for (param, slot) in self.spec.params.iter().zip(&self.slots) {
@@ -325,29 +294,22 @@ impl Kernel {
             };
             used += usize::from(v.is_some());
 
-            match &param.kind {
-                Kind::Ptr { elem, .. } => {
-                    let dtype = (v.as_ref())
-                        .map(|v| v.extract().map(DType::core))
-                        .transpose()?;
-                    reader
-                        .plan(&param.name, elem, dtype)
-                        .map_err(|e| self.fail(e))?;
-                }
+            args.push(match (&param.kind, v) {
+                (Kind::Ptr { .. }, Some(v)) => Given::Type(v.extract::<DType>()?.core()),
 
-                Kind::Const => {
+                (Kind::Const, v) => {
                     let default = || slot.default.as_ref().map(|v| v.bind(py).clone());
                     let v = v.or_else(default).ok_or_else(|| {
                         self.wrong(format_args!("the constant `{}` is missing", param.name))
                     })?;
 
-                    reader.constant(v.hash()? as u64);
                     constants.push(v);
+                    Given::Open
                 }
 
                 // Tuning passes all arguments that it has.
-                Kind::Scalar { .. } => {}
-            }
+                _ => Given::Open,
+            });
         }
 
         if let Some(named) = named
@@ -359,9 +321,12 @@ impl Kernel {
             )));
         }
 
-        let asked = reader.ahead(&device.0).map_err(|e| self.fail(e))?;
+        let hash = hash(&constants)?;
+        let same = |known: &[Py<PyAny>]| equal(known, &constants);
+        let build = |key: &Key| self.build(py, key, &constants);
+        let variant = (self.spec).compile(&device.0, &args, types, hash, same, build)?;
 
-        self.compiled(py, self.variant(py, &asked, &constants)?)
+        self.compiled(py, variant)
     }
 
     /// All variants that were compiled so far.

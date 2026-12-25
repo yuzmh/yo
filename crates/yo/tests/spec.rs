@@ -100,6 +100,26 @@ fn arrays_that_overlap_have_their_own_variant() {
 }
 
 #[test]
+fn arrays_with_gaps_are_copied_and_written_back() {
+    each(|device| {
+        let scale = scale();
+        let x = Tensor::new(device, &[1.0f32, 2.0, 3.0, 4.0], &[4, 1])?.broadcast_to(&[4, 2])?;
+        let y = Tensor::zeros(device, &[4, 2], DType::F32)?;
+        let args = [
+            (&x.slice(1, 1, 1)?).into(),
+            (&y.slice(1, 1, 1)?).into(),
+            2.into(),
+            1.into(),
+        ];
+
+        scale.launch([1, 1, 1], &args, &[])?;
+        assert_eq!(y.to_vec::<f32>()?, [0.0, 3.0, 0.0, 5.0, 0.0, 7.0, 0.0, 9.0]);
+
+        Ok(())
+    });
+}
+
+#[test]
 fn compiled_ahead() {
     each(|device| {
         let runs = Arc::new(AtomicU32::new(0));
@@ -222,7 +242,7 @@ fn wrong_arguments_never_reach_the_device() {
         let n = Tensor::empty(device, &[4], DType::I32)?;
         let gaps = x.permute(&[1, 0])?;
 
-        let launch = |x: &Tensor, y: &Tensor, a: Given<'_>, b: Given<'_>| {
+        let launch = |x: &Tensor, y: &Tensor, a: Given, b: Given| {
             wrong(scale.launch([1, 1, 1], &[x.into(), y.into(), a, b], &[]))
         };
 
@@ -233,13 +253,15 @@ fn wrong_arguments_never_reach_the_device() {
             text.contains("`T` takes") && text.ends_with("not i32"),
             "{text}"
         );
-        let text = launch(&gaps, &x, 1.into(), 1.into());
-        assert!(text.contains("take a copy"), "{text}");
         let text = launch(&x, &x, (&x).into(), 1.into());
         assert!(text.contains("`a`: "), "{text}");
         let text = wrong(scale.launch([1, 1, 1], &[(&x).into()], &[]));
         assert_eq!(text, "kernel `scale`: takes 4 arguments, not 1");
         assert_eq!(scale.spec().stats().variants, 0);
+
+        // Only the kernel tells whether it writes one of them.
+        let text = launch(&gaps, &x, 1.into(), 1.into());
+        assert!(text.contains("take a copy"), "{text}");
 
         // An error of the body names the kernel, and leaves no variant.
         let bad = Program::new(

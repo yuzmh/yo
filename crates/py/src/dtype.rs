@@ -7,7 +7,6 @@ use pyo3::{
     prelude::*,
     types::{PyBool, PyFloat, PyInt, PyType},
 };
-use yo_lang::literal;
 use yo_yl::Scalar;
 
 use crate::{array::Array, lang::apply, val::Value};
@@ -51,7 +50,7 @@ impl DType {
     /// Returns the bits of a number, or why the type has no such number. A float
     /// takes the nearest value.
     pub fn bits(self, num: Num) -> Result<u64, String> {
-        literal(self.0, num.into())
+        self.0.encode(num.into())
     }
 
     /// Returns the number with the given bits.

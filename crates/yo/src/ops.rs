@@ -174,7 +174,7 @@ impl Tensor {
 
     /// Returns the elements on a device. Does nothing if they are there already.
     pub fn to(&self, device: &Device) -> Result<Self> {
-        if self.device().is(device) {
+        if self.device() == device {
             return Ok(self.clone());
         }
 

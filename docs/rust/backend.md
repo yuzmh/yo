@@ -40,5 +40,9 @@ Use `yo_cpu::Cpu` as a model. It compiles through LLVM and runs the groups on a 
 that is not compiled by LLVM still gets the lowered kernel from `yo_opt::optimize`, and only the
 translation to its own code is new.
 
-To make the device usable by name, add it to `connect` in `crates/yo/src/dev.rs`, which is the only
-place that knows the backends.
+`yo::Device::new(name, level, Arc::new(backend))` makes a device of it, which has arrays, tensors and
+kernels like any other. If the kind is `Kind::Cpu`, the host has to see the memory at the addresses
+that `alloc` returns. Tensors choose their tiles by the kind, too.
+
+To open the device by name, add it to `connect` in `crates/yo/src/dev.rs`, which is the only place
+that knows the backends.

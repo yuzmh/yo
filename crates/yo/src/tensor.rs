@@ -390,7 +390,11 @@ impl Tensor {
     /// Computes the elements, unless that happened before. The launch may still run on
     /// return.
     pub fn eval(&self) -> Result<()> {
-        self.place().map(drop)
+        if self.is_pending() {
+            self.ready(&mut self.0.device.graph())?;
+        }
+
+        Ok(())
     }
 
     /// Returns the memory, and computes the elements for it if necessary.
@@ -428,7 +432,7 @@ impl Tensor {
     /// Returns the elements as an array that a kernel can take. Fails if they do not
     /// follow each other in memory, as [`Tensor::copy`] has them.
     pub fn array(&self) -> Result<Array> {
-        self.place()?.array(self.shape()).ok_or_else(|| {
+        self.dense()?.ok_or_else(|| {
             Error::new("the elements have gaps or another order in memory: take a copy")
         })
     }
@@ -441,9 +445,19 @@ impl Tensor {
         Ok((place.array, place.offset, place.strides))
     }
 
+    /// Returns the elements as an array, unless they have gaps.
+    pub(crate) fn dense(&self) -> Result<Option<Array>> {
+        self.eval()?;
+
+        Ok(match &*self.state() {
+            State::Ready(place) => place.array(self.shape()),
+            State::Pending(..) => unreachable!("a tensor stays ready"),
+        })
+    }
+
     /// Returns the elements as an array, which is a copy if they have gaps.
     pub fn flat(&self) -> Result<Array> {
-        match self.place()?.array(self.shape()) {
+        match self.dense()? {
             Some(array) => Ok(array),
             None => self.copy()?.array(),
         }
@@ -465,8 +479,7 @@ impl Tensor {
 
     /// Replaces the elements by those of the host, in the layout of [`read`](Self::read).
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
-        let array = self.place()?.array(self.shape());
-        if let Some(array) = array {
+        if let Some(array) = self.dense()? {
             return array.write(bytes);
         }
 
@@ -581,7 +594,7 @@ impl Tensor {
 
     /// Fails if another tensor is on another device.
     pub(crate) fn meets(&self, other: &Self) -> Result<()> {
-        if other.device().is(self.device()) {
+        if other.device() == self.device() {
             return Ok(());
         }
 

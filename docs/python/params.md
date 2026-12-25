@@ -88,7 +88,7 @@ shares its memory with it, so `x[1:]` overlaps `x`.
 
 A parameter annotated with a type takes a Python number or a NumPy number. It is
 converted to the type, and it is an error if the number does not fit: an integer
-argument of 16 for `yl.u4` gives `OverflowError`, and a fraction for an integer type
+argument of 16 for `yl.u4` gives `ValueError`, and a fraction for an integer type
 gives `TypeError`.
 
 `yl.scalar(dtype, min=None, max=None)` is the same, and it also checks the range at

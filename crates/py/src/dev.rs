@@ -331,7 +331,7 @@ impl Device {
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
-        (other.cast::<Self>()).is_ok_and(|other| self.0.is(&other.get().0))
+        (other.cast::<Self>()).is_ok_and(|other| self.0 == other.get().0)
     }
 
     fn __hash__(&self) -> u64 {

@@ -86,8 +86,8 @@ fn launches_run_each_group() {
 fn names_lead_to_one_device() {
     let device = device();
 
-    assert!(device.is(&open("ref", Level::Balanced).unwrap()));
-    assert!(!device.is(&open("ref", Level::None).unwrap()));
+    assert!(device == open("ref", Level::Balanced).unwrap());
+    assert!(device != open("ref", Level::None).unwrap());
     assert!(open("tpu", Level::Balanced).is_err_and(|e| e.0.contains("`tpu`")));
 }
 

@@ -14,7 +14,7 @@ use pyo3::{
 };
 use yo_lang::{Fault, Operand, Trace};
 
-use crate::{dtype::Num, flow::Undefined, val::Value};
+use crate::{dev::Error, dtype::Num, flow::Undefined, val::Value};
 
 create_exception!(
     yo,
@@ -64,6 +64,7 @@ pub fn raise(fault: Fault) -> PyErr {
     match fault {
         Fault::Type(text) => PyTypeError::new_err(text),
         Fault::Value(text) => PyValueError::new_err(text),
+        Fault::Device(text) => Error::new_err(text),
     }
 }
 
