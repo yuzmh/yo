@@ -24,7 +24,7 @@ const WORD: u32 = 32;
 type Words = FxHashMap<Val, Val>;
 
 /// Returns the kernel with packed arithmetic, or `None` if nothing can be packed.
-pub fn pack(f: &Func) -> Option<Func> {
+pub(crate) fn pack(f: &Func) -> Option<Func> {
     let mut packer = Packer {
         f,
         facts: OnceCell::new(),

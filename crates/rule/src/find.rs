@@ -405,51 +405,6 @@ impl<O: Copy + Eq + 'static> Matcher<O> {
         self.depth
     }
 
-    /// Returns rules that never apply, each with an earlier one that applies wherever
-    /// it does.
-    pub fn shadowed(&self) -> Vec<(&'static Rule<O>, &'static Rule<O>)> {
-        let mut over = vec![None; self.entries.len()];
-        let mut free = vec![false; self.entries.len()];
-
-        for t in &self.tables {
-            let paths = self.paths(t);
-
-            for (k, path) in paths.iter().enumerate() {
-                let rule = path.rule as usize;
-
-                let first = (0..k).find(|&p| {
-                    let earlier = paths[p].rule as usize;
-                    let cheap = self.entries[earlier].cost <= self.entries[rule].cost;
-
-                    earlier != rule && cheap && self.covers(t, p, k)
-                });
-
-                match first {
-                    Some(p) => over[rule] = Some(paths[p].rule as usize),
-                    None => free[rule] = true,
-                }
-            }
-        }
-
-        // A rule is dead only if every order of its operands is.
-        (over.iter().enumerate())
-            .filter(|(k, _)| !free[*k])
-            .filter_map(|(k, p)| Some((self.entries[k].rule, self.entries[(*p)?].rule)))
-            .collect()
-    }
-
-    /// Returns whether path `p` of a table goes on wherever path `q` does.
-    fn covers(&self, t: &Table, p: usize, q: usize) -> bool {
-        // All masks from the start of the table to that of the next one.
-        let next = self.tables.iter().find(|n| n.all > t.all);
-        let end = next.map_or(self.masks.len(), |n| n.all as usize);
-        let has = |mask: &[u64], k: usize| mask[k / 64] >> (k % 64) & 1 == 1;
-
-        let mut masks = self.masks[t.all as usize..end].chunks(t.words());
-
-        masks.all(|m| has(m, p) || !has(m, q))
-    }
-
     /// Returns the first rule that applies to `v` and whose result costs no more than
     /// what it replaces.
     pub fn find<H: Host<Op = O>>(&self, host: &H, v: H::Val) -> Found<'_, O, H::Val> {

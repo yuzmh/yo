@@ -24,7 +24,7 @@ struct Check {
 
 /// Returns a kernel with a version for groups that are inside of all bounds, or
 /// `None` if there is nothing to gain.
-pub fn version(f: &Func) -> Option<Func> {
+pub(crate) fn version(f: &Func) -> Option<Func> {
     if f.len() > SIZE {
         return None;
     }

@@ -13,7 +13,7 @@
 use yo_ana::{Fact, Facts, uses};
 use yo_yl::{Blk, Builder, Flags, Func, Op, Scalar, Val};
 
-use crate::{copy::rebuild, word::with};
+use crate::copy::rebuild;
 
 /// Returns whether an instruction divides whole bytes by a constant in a way that LLVM
 /// does not do as well.
@@ -80,7 +80,7 @@ pub(crate) fn expand(f: &Func) -> Func {
         };
 
         if is_rem {
-            let product = with(b, Op::Mul, out, d as u64);
+            let product = b.with(Op::Mul, out, d);
             out = b.binary(Op::Sub, x, product);
         }
 
@@ -174,14 +174,14 @@ fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     let zeros = d.trailing_zeros();
 
     if let Some((m, s)) = reciprocal(bits, d, 0, max) {
-        let q = with(b, Op::MulHiU, x, m);
+        let q = b.with(Op::MulHiU, x, m as i64);
 
-        return with(b, Op::LShr, q, s.into());
+        return b.with(Op::LShr, q, s.into());
     }
 
     // An even divisor leaves room for one more digit of the reciprocal.
     if zeros > 0 {
-        let x = with(b, Op::LShr, x, zeros.into());
+        let x = b.with(Op::LShr, x, zeros.into());
 
         return quotient(b, x, d >> zeros, max >> zeros);
     }
@@ -191,12 +191,12 @@ fn quotient(b: &mut Builder, x: Val, d: u64, max: u64) -> Val {
     let s = u64::BITS - d.leading_zeros();
     let m = ((1u128 << s) - u128::from(d) << bits).div_ceil(d.into());
 
-    let q = with(b, Op::MulHiU, x, m as u64);
+    let q = b.with(Op::MulHiU, x, m as i64);
     let rest = b.binary(Op::Sub, x, q);
-    let rest = with(b, Op::LShr, rest, 1);
+    let rest = b.with(Op::LShr, rest, 1);
     let sum = b.binary(Op::Add, rest, q);
 
-    with(b, Op::LShr, sum, u64::from(s) - 1)
+    b.with(Op::LShr, sum, i64::from(s) - 1)
 }
 
 /// Returns `x / d` with signs, rounded toward zero, for `x` within limits.
@@ -207,17 +207,17 @@ fn signed_quotient(b: &mut Builder, x: Val, d: i64, (min, max): (i64, i64)) -> V
 
     let (m, s) = reciprocal(bits, d.unsigned_abs(), least, most)
         .expect("a magnitude has one bit less than the word");
-    let mut q = with(b, Op::MulHiS, x, m);
+    let mut q = b.with(Op::MulHiS, x, m as i64);
 
     // The product takes such a factor for `m - 2^bits`.
     if m >> (bits - 1) == 1 {
         q = b.binary(Op::Add, q, x);
     }
 
-    let q = with(b, Op::AShr, q, s.into());
+    let q = b.with(Op::AShr, q, s.into());
 
     // It is rounded down, which is one too low for negative numbers.
-    let sign = with(b, Op::AShr, x, u64::from(bits) - 1);
+    let sign = b.with(Op::AShr, x, i64::from(bits) - 1);
 
     if d > 0 {
         b.binary(Op::Sub, q, sign)

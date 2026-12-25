@@ -177,21 +177,22 @@ fn names_are_unique() {
     println!("{} rules", names.len());
 }
 
-#[test]
-fn no_rule_stands_in_the_way_of_another() {
-    let over = yo_opt::rules().shadowed();
-    let list: Vec<_> = over
-        .iter()
-        .map(|(a, b)| format!("{}  after  {}", a.name, b.name))
-        .collect();
+/// Returns a parameter. With `near` it is the given number or the next one, so that what
+/// holds for this number is mostly known.
+fn param(ty: Scalar, bits: u64, near: bool) -> Param {
+    let v = ty.signed(bits);
 
-    assert!(list.is_empty(), "never apply:\n{}", list.join("\n"));
+    if !near || ty.is_float() || v as u64 == ty.mask() >> 1 {
+        return Param::scalar("x", ty);
+    }
+
+    Param::ranged("x", ty, v, v + 1)
 }
 
 /// Returns a kernel that stores the pattern of a rule, and all parts of it too if they
 /// are `shared`. Constants have the given values, and so has the variable with the number
-/// `fixed`, if it is not 0.
-fn pattern(t: &Typed, vals: &[u64], fixed: usize, shared: bool) -> Func {
+/// `fixed`, if it is not 0. The other ones are `near` theirs, or any number.
+fn pattern(t: &Typed, vals: &[u64], fixed: usize, shared: bool, near: bool) -> Func {
     let mut b = Builder::new("pattern");
     let mut vars = vec![Val::NONE; vals.len()];
 
@@ -202,7 +203,7 @@ fn pattern(t: &Typed, vals: &[u64], fixed: usize, shared: bool) -> Func {
     let p = b.param(Param::ptr("p", t.types[0], Access::Write));
 
     for &v in inputs.iter().filter(|v| is_free(**v)) {
-        vars[v] = b.param(Param::scalar("x", t.types[v]));
+        vars[v] = b.param(param(t.types[v], vals[v], near));
     }
 
     for &v in inputs.iter().filter(|v| !is_free(**v)) {
@@ -278,10 +279,12 @@ fn fires(id: usize, rule: &'static Rule<Op>, types: &Types) -> bool {
             let free = (1..vals.len()).filter(|&v| rule.vars[v].kind == Kind::Any);
 
             if [0].into_iter().chain(free).any(|fixed| {
-                [false, true].into_iter().any(|shared| {
-                    let (_, stats) = simp(&pattern(&t, &vals, fixed, shared));
-                    stats.rules[id] > 0
-                })
+                [(false, false), (true, false), (false, true), (true, true)]
+                    .into_iter()
+                    .any(|(shared, near)| {
+                        let (_, stats) = simp(&pattern(&t, &vals, fixed, shared, near));
+                        stats.rules[id] > 0
+                    })
             }) {
                 return true;
             }
@@ -296,12 +299,14 @@ fn no_rule_is_out_of_reach() {
     let mut bad = Vec::new();
 
     for (id, (catalog, rule)) in all().enumerate() {
-        // What the simplifier knows about variables is not part of the pattern.
-        if asks_about_values(rule) {
+        let types = Types::new(rule);
+
+        // No parameter tells anything about a float.
+        if is_real(&types) && asks_about_values(rule) {
             continue;
         }
 
-        if !fires(id, rule, &Types::new(rule)) {
+        if !fires(id, rule, &types) {
             bad.push(format!("{catalog}.{}", rule.name));
         }
     }

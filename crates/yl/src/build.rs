@@ -132,6 +132,13 @@ impl Builder {
         self.push(Inst::new(op, out, args).with_flags(flags))
     }
 
+    /// Appends an operation whose second operand is a constant.
+    pub fn with(&mut self, op: Op, x: Val, c: i64) -> Val {
+        let c = self.int(self.ty(x), c);
+
+        self.binary(op, x, c)
+    }
+
     /// Appends an operation on two operands.
     #[track_caller]
     pub fn binary(&mut self, op: Op, a: Val, b: Val) -> Val {

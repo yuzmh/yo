@@ -74,13 +74,6 @@ fn in_words(b: &mut Builder, op: Op, x: Val, y: Val) -> Val {
     b.resize(out, false, elem)
 }
 
-/// Appends an operation whose second operand is a constant.
-pub(crate) fn with(b: &mut Builder, op: Op, x: Val, c: u64) -> Val {
-    let c = b.bits(b.ty(x), c);
-
-    b.binary(op, x, c)
-}
-
 /// Multiplies numbers with every fourth bit, whose sums have room for their carries,
 /// and drops these. In the highest group of 64 bits they leave the word.
 fn clmul(b: &mut Builder, x: Val, y: Val) -> Val {
@@ -111,22 +104,22 @@ fn clmul_hi(b: &mut Builder, x: Val, y: Val, bits: u32) -> Val {
     if 2 * bits <= word {
         let out = clmul(b, x, y);
 
-        return with(b, Op::LShr, out, bits.into());
+        return b.with(Op::LShr, out, bits.into());
     }
 
     // Reversed, the upper bits of a product are the lower ones. Operands at the top of
     // the word leave the upper half there.
     let [x, y] = [x, y].map(|v| {
-        let v = with(b, Op::Shl, v, (word - bits).into());
+        let v = b.with(Op::Shl, v, (word - bits).into());
         b.unary(Op::BitRev, v)
     });
     let out = clmul(b, x, y);
     let out = b.unary(Op::BitRev, out);
 
     // The product has one bit less than both operands.
-    let up = with(b, Op::LShr, out, 1);
+    let up = b.with(Op::LShr, out, 1);
 
-    with(b, Op::LShr, up, (word - bits).into())
+    b.with(Op::LShr, up, (word - bits).into())
 }
 
 /// Chooses between two halves of the table by each bit of the index.
@@ -179,7 +172,7 @@ fn compress(b: &mut Builder, v: Val, mask: Val) -> Val {
 
     while step < n {
         let from: Vec<u32> = (step..n + step).collect();
-        let bit = with(b, Op::And, by, step.into());
+        let bit = b.with(Op::And, by, step.into());
         let leaves = b.binary(Op::Ne, bit, stay);
         let no = b.bits(ty.with(Scalar::BOOL), 0);
         let comes = word::shuffle(b, leaves, no, &from);

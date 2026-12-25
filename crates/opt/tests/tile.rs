@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use rand::Rng;
 use yo_device::{Caps, Kind, Result};
-use yo_opt::{Level, distribute, optimize, simp, version};
+use yo_opt::{Level, distribute, optimize, simp};
 use yo_yl::{
     Access, Arg, Blk, Builder, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar, Space, Ty,
     Val, verify,
@@ -700,7 +700,7 @@ fn an_index_that_wraps_stays_checked() {
     b.store(y, lane, elems);
 
     let f = b.finish();
-    let g = version(&f).unwrap_or_else(|| f.clone());
+    let (g, _) = optimize(&f, &cpu(256), Level::Balanced).unwrap();
 
     assert_eq!(run(&g, 9), run(&f, 9), "{g}");
 }
@@ -727,7 +727,7 @@ fn a_tile_of_sums_is_an_extent() {
     b.store(y, lane, elems);
 
     let f = b.finish();
-    let g = version(&f).unwrap_or_else(|| f.clone());
+    let (g, _) = optimize(&f, &cpu(256), Level::Balanced).unwrap();
 
     assert_eq!(run(&g, 8), run(&f, 8), "{g}");
 }
