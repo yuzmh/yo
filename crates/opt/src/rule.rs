@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use yo_rule::{Matcher, Rule};
 use yo_yl::Op;
 
-use crate::{bit, cast, cmp, div, int, lang::View, real, sel};
+use crate::{bit, cast, cmp, int, lang::View, real, sel};
 
 /// A catalog and its name.
 pub type Catalog = (&'static str, &'static [Rule<Op>]);
@@ -25,9 +25,6 @@ pub const CATALOGS: [Catalog; 7] = [
     ("cast", cast::CAST),
     ("real", real::REAL),
 ];
-
-/// Rules for the divisions of GPUs, which only [`lower`](crate::lower) uses.
-pub const DIVISIONS: Catalog = ("div", div::DIV);
 
 /// Returns all rules, compiled once.
 pub fn rules() -> &'static Matcher<Op> {

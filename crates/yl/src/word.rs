@@ -12,13 +12,6 @@ const GOLDEN: [i64; 2] = [0x9E37_79B9, 0xBB67_AE85];
 /// The factors of Philox.
 const PHILOX: [i64; 2] = [0xD251_1F53, 0xCD9E_8D57];
 
-/// Appends an operation whose second operand is a constant.
-fn with(b: &mut Builder, op: Op, x: Val, c: i64) -> Val {
-    let c = b.int(b.ty(x), c);
-
-    b.binary(op, x, c)
-}
-
 /// The bytes in the opposite order. Elements have 8, 16, 32 or 64 bits.
 pub fn bswap(b: &mut Builder, x: Val) -> Val {
     let bits = b.ty(x).elem().bits();
@@ -41,8 +34,8 @@ pub fn bswap(b: &mut Builder, x: Val) -> Val {
         let mask = b.bits(b.ty(x), mask);
 
         let low = b.binary(Op::And, out, mask);
-        let low = with(b, Op::Shl, low, i64::from(size));
-        let high = with(b, Op::LShr, out, i64::from(size));
+        let low = b.with(Op::Shl, low, i64::from(size));
+        let high = b.with(Op::LShr, out, i64::from(size));
         let high = b.binary(Op::And, high, mask);
         out = b.binary(Op::Or, low, high);
     }
@@ -61,7 +54,7 @@ pub fn average(b: &mut Builder, x: Val, y: Val, signed: bool, up: bool) -> Val {
 
     let shift = if signed { Op::AShr } else { Op::LShr };
     let differ = b.binary(Op::Xor, x, y);
-    let half = with(b, shift, differ, 1);
+    let half = b.with(shift, differ, 1);
 
     if up {
         let ones = b.binary(Op::Or, x, y);
@@ -94,9 +87,9 @@ pub fn round_shift(b: &mut Builder, x: Val, by: u32, signed: bool) -> Val {
 
     // The last bit that is lost decides.
     let shift = if signed { Op::AShr } else { Op::LShr };
-    let out = with(b, shift, x, i64::from(by));
-    let last = with(b, Op::LShr, x, i64::from(by - 1));
-    let last = with(b, Op::And, last, 1);
+    let out = b.with(shift, x, i64::from(by));
+    let last = b.with(Op::LShr, x, i64::from(by - 1));
+    let last = b.with(Op::And, last, 1);
 
     b.binary(Op::Add, out, last)
 }
@@ -156,14 +149,14 @@ pub fn mix(b: &mut Builder, x: Val) -> Val {
         bits => panic!("{bits} bits have no hash"),
     };
 
-    let mut out = with(b, Op::Add, x, first);
+    let mut out = b.with(Op::Add, x, first);
 
     for (shift, factor) in steps {
-        let high = with(b, Op::LShr, out, shift);
+        let high = b.with(Op::LShr, out, shift);
         out = b.binary(Op::Xor, out, high);
 
         if factor != 1 {
-            out = with(b, Op::Mul, out, factor);
+            out = b.with(Op::Mul, out, factor);
         }
     }
 
@@ -179,7 +172,7 @@ pub fn philox(b: &mut Builder, counter: [Val; 4], key: [Val; 2]) -> [Val; 4] {
 
     for round in 0..10 {
         if round > 0 {
-            key = [0, 1].map(|k| with(b, Op::Add, key[k], GOLDEN[k]));
+            key = [0, 1].map(|k| b.with(Op::Add, key[k], GOLDEN[k]));
         }
 
         let [first, second] = [(x0, PHILOX[0]), (x2, PHILOX[1])].map(|(x, factor)| {
@@ -210,7 +203,7 @@ pub fn uniform(b: &mut Builder, bits: Val) -> Val {
 
     if elem == Scalar::F32 {
         // The integer has no sign and fits into the mantissa.
-        let v = with(b, Op::LShr, bits, i64::from(width - digits));
+        let v = b.with(Op::LShr, bits, i64::from(width - digits));
         let v = b.cast(Op::SToF, v, elem);
         let unit = b.real(b.ty(v), 2f64.powi(-24));
 
@@ -219,15 +212,15 @@ pub fn uniform(b: &mut Builder, bits: Val) -> Val {
 
     // Few processors convert 64 bits. The upper 52 become a mantissa from 1 to 2, and
     // the last one is added as a half of its unit.
-    let v = with(b, Op::LShr, bits, 12);
-    let v = with(b, Op::Or, v, 1023 << 52);
+    let v = b.with(Op::LShr, bits, 12);
+    let v = b.with(Op::Or, v, 1023 << 52);
     let v = b.cast(Op::Bitcast, v, elem);
     let ty = b.ty(v);
     let one = b.real(ty, 1.0);
     let v = b.binary(Op::FSub, v, one);
 
-    let last = with(b, Op::LShr, bits, 11);
-    let last = with(b, Op::Shl, last, 63);
+    let last = b.with(Op::LShr, bits, 11);
+    let last = b.with(Op::Shl, last, 63);
     let unit = b.real(ty, 2f64.powi(-53));
     let unit = b.cast(Op::Bitcast, unit, Scalar::I64);
     let zero = b.int(b.ty(last), 0);

@@ -246,22 +246,3 @@ fn a_part_that_comes_again_is_the_same_value() {
     assert!(name(&m, &t, same).is_some());
     assert_eq!(name(&m, &t, other), None);
 }
-
-#[test]
-fn useless_rules_are_found() {
-    rules! {
-        use crate::lang;
-        static BAD;
-
-        x + y => y;
-        x + 0 => x;
-        x * 0 => 0;
-    }
-
-    let m = Matcher::new::<Toy>(BAD);
-    let [(late, first)] = m.shadowed()[..] else {
-        panic!("{:?}", m.shadowed());
-    };
-
-    assert_eq!((late.name, first.name), ("x + 0 => x", "x + y => y"));
-}

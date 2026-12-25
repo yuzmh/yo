@@ -151,8 +151,16 @@ fn blocks_of_a_product_stay_in_registers() {
 
     let (_, g) = find("matmul", &gpu());
     assert_eq!(count(&g, Op::Alloc) + count(&g, Op::Barrier), 0, "{g}");
-    // Four iterations read neighbors together, and a second loop does what is left.
-    assert_eq!(count(&g, Op::Load), 4 * 2 + 2, "{g}");
+    // LLVM joins the iterations of so small a loop.
+    assert_eq!(count(&g, Op::Load), 2, "{g}");
+
+    // Each of 32 threads has 16 elements, from 4 rows and 4 neighbors in them. Four
+    // iterations read together, and a second loop does what is left.
+    let f = kern::matmul(32, 16);
+    let (g, _) = optimize(&f, &gpu(), Level::Balanced).unwrap();
+    assert_eq!(g.threads, 32, "{g}");
+    assert_eq!(count(&g, Op::Loop), 2, "{g}");
+    assert_eq!(count(&g, Op::Load), (4 + 1) * (4 + 4), "{g}");
 
     // Sums of products need no memory for the products.
     for caps in [cpu(), gpu()] {

@@ -86,7 +86,6 @@ rules! {
     }
 
     sub_sat(x, y) if y <= x => x - y;
-    sub_sat(x, y) if x <= y => 0;
     add_sat(x, y) if x <= ~y => x + y;
     ~x < y ? -1 : x + y => add_sat(x, y);
     C < x ? -1 : x + D if C == ~D => add_sat(x, D);

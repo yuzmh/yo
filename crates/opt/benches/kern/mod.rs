@@ -261,7 +261,7 @@ pub fn kernels() -> Vec<Kernel> {
         ("dot", dot()),
         ("softmax", softmax()),
         ("norm", norm()),
-        ("matmul", matmul()),
+        ("matmul", matmul(4, 8)),
         ("gemm", gemm()),
         ("transpose", transpose()),
         ("stencil", stencil()),
@@ -397,28 +397,28 @@ fn norm() -> Func {
 }
 
 /// A block of a product of matrices, which stays in registers.
-fn matmul() -> Func {
+pub fn matmul(rows: u32, cols: u32) -> Func {
     let mut d = Draft::new("matmul");
     let a = d.ptr("a", S::F32, Read);
     let b = d.ptr("b", S::F32, Read);
     let c = d.ptr("c", S::F32, Write);
     let n = d.extent("n");
 
-    let (i, j) = (d.start(1, 4), d.start(0, 8));
-    let t = d.tile(S::F32, &[4, 8]);
+    let (i, j) = (d.start(1, rows), d.start(0, cols));
+    let t = d.tile(S::F32, &[rows, cols]);
     let bounds = [d.int(0), n, d.int(1)];
     let none = d.b.real(t, 0.0);
 
     let (open, k, sum) = d.b.open(bounds, &[none]);
-    let left = d.block([i, k], n, [4, 1]);
+    let left = d.block([i, k], n, [rows, 1]);
     let left = d.load(S::F32, a, left);
-    let right = d.block([k, j], n, [1, 8]);
+    let right = d.block([k, j], n, [1, cols]);
     let right = d.load(S::F32, b, right);
     let (left, right) = (d.b.broadcast(left, t), d.b.broadcast(right, t));
     let next = d.fast(Op::Fma, &[left, right, sum[0]]);
     let out = d.b.close(open, &[next])[0];
 
-    let at = d.block([i, j], n, [4, 8]);
+    let at = d.block([i, j], n, [rows, cols]);
     d.b.store(c, at, out);
 
     d.done()

@@ -29,8 +29,11 @@ The simplifier, which applies the rewrite rules, runs after each pass.
 3. **Pack.** Narrow elements (less than a byte) are computed in whole words.
 4. **Distribute.** Tiles are cut into the work of one group and one thread.
 5. **Jam or unroll.** On a CPU, loops are jammed so that the code fits the registers. On a
-   device with thread groups, loops are unrolled for the accesses.
-6. **Lower.** Operations that the backend lacks are replaced by sequences that it has.
+   device with thread groups, loops with large bodies are unrolled for the accesses. LLVM
+   unrolls the small ones.
+6. **Lower.** Operations that the backend lacks are replaced by sequences that it has. On a
+   GPU so are those that LLVM makes worse code for: divisions by constants, products without
+   carries, and choices of lanes.
 
 With `Level::None` only the compaction, the distribution of tiles and the lowering run. That is
 what the `none` level of a device runs.

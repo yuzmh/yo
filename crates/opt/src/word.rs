@@ -1,51 +1,57 @@
-//! Operations on bits and lanes that GPUs lack, in terms of those that they have.
+//! Operations on bits and lanes that LLVM makes worse code for on a GPU than this does.
 //!
-//! All are straight code. A constant mask turns most of the work of `pdep` and `pext`
-//! into constants, and a constant index leaves nothing of a `lookup`.
+//! The rest is left to it. On AMDGPU it finds the instructions for the sums of products in
+//! words, and expands `pdep` and `pext` as well as can be.
 
 use yo_yl::{Builder, Func, Op, Scalar, Val, word};
 
 use crate::copy::rebuild;
 
 /// Returns whether [`expand`] replaces an operation.
-pub(crate) fn is_missing(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Pdep | Op::Pext | Op::ClMul | Op::ClMulHi | Op::SDot2 | Op::Lookup | Op::Compress
-    )
+///
+/// The numbers of instructions are those of LLVM 23 for `gfx1032`, without and with this.
+pub(crate) fn is_weak(f: &Func, v: Val) -> bool {
+    let args = f.args(v);
+
+    match f.inst(v).op {
+        // A product of 64 bits takes 380 and 116, the upper half of one of 32 bits 156 and
+        // 41. Few bits or a constant leave only some shifts, 23 instead of 43 for a byte.
+        Op::ClMul | Op::ClMulHi => {
+            f.ty(v).elem().bits() > 8 && args.iter().all(|&a| f.bits(a).is_none())
+        }
+
+        // LLVM compares the index with every lane: 63 and 42 for 32 of them. A table of 64
+        // bits is one number, which it shifts.
+        Op::Lookup => {
+            let table = f.ty(args[0]);
+            let lanes = table.lanes();
+
+            lanes > 4 && lanes * table.elem().bits() > 64
+        }
+
+        // It goes through memory of the thread.
+        Op::Compress => true,
+
+        _ => false,
+    }
 }
 
-/// Replaces the operations that no GPU has.
+/// Replaces the operations that [`is_weak`] finds.
 pub(crate) fn expand(f: &Func) -> Func {
     rebuild(f, &mut |c, v| {
-        let op = c.src.inst(v).op;
-
-        if !is_missing(op) {
+        if !is_weak(c.src, v) {
             return None;
         }
 
+        let op = c.src.inst(v).op;
         let args = c.args(v);
         let (b, x, y) = (&mut c.b, args[0], args[1]);
 
         Some(match op {
-            Op::SDot2 => dot(b, x, y, args[2]),
             Op::Lookup => lookup(b, x, y),
             Op::Compress => compress(b, x, y),
             _ => in_words(b, op, x, y),
         })
-    })
-}
-
-/// Adds the products of the halves of words, which have a sign.
-fn dot(b: &mut Builder, x: Val, y: Val, sum: Val) -> Val {
-    [16, 0].into_iter().fold(sum, |sum, up| {
-        let [x, y] = [x, y].map(|v| {
-            let v = with(b, Op::Shl, v, up);
-            with(b, Op::AShr, v, 16)
-        });
-        let product = b.binary(Op::Mul, x, y);
-
-        b.binary(Op::Add, sum, product)
     })
 }
 
@@ -59,83 +65,13 @@ fn in_words(b: &mut Builder, op: Op, x: Val, y: Val) -> Val {
     };
     let [x, y] = [x, y].map(|v| b.resize(v, false, word));
 
-    let out = match op {
-        Op::Pdep => deposit(b, x, y),
-        Op::Pext => extract(b, x, y),
-        Op::ClMul => clmul(b, x, y),
-        _ => clmul_hi(b, x, y, elem.bits()),
+    let out = if op == Op::ClMul {
+        clmul(b, x, y)
+    } else {
+        clmul_hi(b, x, y, elem.bits())
     };
 
     b.resize(out, false, elem)
-}
-
-/// Appends an operation whose second operand is a constant.
-pub(crate) fn with(b: &mut Builder, op: Op, x: Val, c: u64) -> Val {
-    let c = b.bits(b.ty(x), c);
-
-    b.binary(op, x, c)
-}
-
-// Bits move by powers of two, as in "Hacker's Delight" by Warren, chapter 7.
-
-/// The bits that move by 1, 2, 4 and so on places when all ones of a mask move down.
-fn moves(b: &mut Builder, mask: Val) -> Vec<Val> {
-    let bits = b.ty(mask).elem().bits();
-    let mut mask = mask;
-    let mut out = Vec::new();
-
-    // Ones at the places above each zero.
-    let zeros = with(b, Op::Xor, mask, u64::MAX);
-    let mut above = with(b, Op::Shl, zeros, 1);
-
-    for k in 0..bits.ilog2() {
-        // Whether the number of zeros below is odd.
-        let mut odd = above;
-
-        for j in 0..bits.ilog2() {
-            let more = with(b, Op::Shl, odd, 1 << j);
-            odd = b.binary(Op::Xor, odd, more);
-        }
-
-        let moved = b.binary(Op::And, odd, mask);
-        out.push(moved);
-
-        let left = b.binary(Op::Xor, mask, moved);
-        let down = with(b, Op::LShr, moved, 1 << k);
-        mask = b.binary(Op::Or, left, down);
-
-        let even = with(b, Op::Xor, odd, u64::MAX);
-        above = b.binary(Op::And, above, even);
-    }
-
-    out
-}
-
-fn extract(b: &mut Builder, x: Val, mask: Val) -> Val {
-    let mut out = b.binary(Op::And, x, mask);
-
-    for (k, moved) in moves(b, mask).into_iter().enumerate() {
-        let bits = b.binary(Op::And, out, moved);
-        let left = b.binary(Op::Xor, out, bits);
-        let down = with(b, Op::LShr, bits, 1 << k);
-        out = b.binary(Op::Or, left, down);
-    }
-
-    out
-}
-
-/// Undoes the steps of [`extract`], the last one first.
-fn deposit(b: &mut Builder, x: Val, mask: Val) -> Val {
-    let mut out = x;
-
-    for (k, moved) in moves(b, mask).into_iter().enumerate().rev() {
-        let up = with(b, Op::Shl, out, 1 << k);
-        let differ = b.binary(Op::Xor, out, up);
-        let differ = b.binary(Op::And, differ, moved);
-        out = b.binary(Op::Xor, out, differ);
-    }
-
-    b.binary(Op::And, out, mask)
 }
 
 /// Multiplies numbers with every fourth bit, whose sums have room for their carries,
@@ -168,22 +104,22 @@ fn clmul_hi(b: &mut Builder, x: Val, y: Val, bits: u32) -> Val {
     if 2 * bits <= word {
         let out = clmul(b, x, y);
 
-        return with(b, Op::LShr, out, bits.into());
+        return b.with(Op::LShr, out, bits.into());
     }
 
     // Reversed, the upper bits of a product are the lower ones. Operands at the top of
     // the word leave the upper half there.
     let [x, y] = [x, y].map(|v| {
-        let v = with(b, Op::Shl, v, (word - bits).into());
+        let v = b.with(Op::Shl, v, (word - bits).into());
         b.unary(Op::BitRev, v)
     });
     let out = clmul(b, x, y);
     let out = b.unary(Op::BitRev, out);
 
     // The product has one bit less than both operands.
-    let up = with(b, Op::LShr, out, 1);
+    let up = b.with(Op::LShr, out, 1);
 
-    with(b, Op::LShr, up, (word - bits).into())
+    b.with(Op::LShr, up, (word - bits).into())
 }
 
 /// Chooses between two halves of the table by each bit of the index.
@@ -236,7 +172,7 @@ fn compress(b: &mut Builder, v: Val, mask: Val) -> Val {
 
     while step < n {
         let from: Vec<u32> = (step..n + step).collect();
-        let bit = with(b, Op::And, by, step.into());
+        let bit = b.with(Op::And, by, step.into());
         let leaves = b.binary(Op::Ne, bit, stay);
         let no = b.bits(ty.with(Scalar::BOOL), 0);
         let comes = word::shuffle(b, leaves, no, &from);
