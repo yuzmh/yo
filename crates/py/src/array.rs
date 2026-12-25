@@ -78,6 +78,11 @@ impl Array {
         self.tensor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Returns the extent of the last axis.
+    pub fn last(&self) -> Option<usize> {
+        self.shape.last().copied()
+    }
+
     /// Returns the tensor, which lives at least as long as the result.
     pub fn tensor(&self) -> PyResult<Tensor> {
         let tensor = self.slot().clone();

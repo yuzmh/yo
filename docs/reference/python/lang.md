@@ -39,6 +39,8 @@ def total(x: yl.ptr(yl.f32), y: yl.ptr(yl.f32)):
 | `i8`, `i16`, `i32`, `i64`                   | signed integers                                                                                                                         |
 | `f16`, `bf16`, `f32`, `f64`                 | floats; `bf16` has the range of `f32` and fewer digits                                                                                  |
 | `Value`                                     | class                                                                                                                                   | A value of a kernel: a scalar, a vector or a tile. It has `dtype`, `shape`, `lanes`, `T`, and the methods `astype`, `reshape`, `permute`, `sum`, `prod`, `min`, `max`, `any` and `all`, with `axis` and `keepdims`. Its operators compute on each element. |
+| `UInt`, `SInt`, `Int`, `Float`, `Number`    | groups of types, as tuples, for `yl.ptr` and [type parameters](../../python/generics.md)                                                |
+| `Vec`                                       | `Vec(dtype, lanes)`, the type of vectors, for parameters and memory. Calling it makes a vector.                                         |
 | `DType`                                     | the class of the types, with `name`, `bits`, `signed`, `min`, `max`. `DType("f32")` finds one by name. Calling a type converts a value. |
 
 Converting by calling a type: `yl.f32(x)` converts `x` to `f32`. The rules are in
@@ -63,7 +65,7 @@ Converting by calling a type: `yl.f32(x)` converts `x` to `f32`. The rules are i
 
 | Name              | Signature                                                             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `Pointer`         | class                                                                 | An array in a kernel. Indexed with `p[i]` and `p[i] = v`, with `dtype` and `size`.                        |
+| `Pointer`         | class                                                                 | An array in a kernel. Indexed with `p[i]` and `p[i] = v`, with `dtype`, `lanes` and `size`.               |
 | `load`            | `load(ptr, i, *, boundary=False, other=None, where=None, lanes=None)` | Reads elements. `boundary=True` gives `other` for indices outside of the array. `lanes=k` reads a vector. |
 | `store`           | `store(ptr, i, value, *, boundary=False, where=None)`                 | Writes elements. With `boundary=True`, indices outside of the array write nothing.                        |
 | `shared`          | `shared(dtype, count)`                                                | Memory of `count` elements that the threads of the group share. Its contents are undefined at first.      |

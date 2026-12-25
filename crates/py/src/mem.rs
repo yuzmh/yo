@@ -28,6 +28,8 @@ pub struct Pointer {
     pub scope: u64,
     pub val: Val,
     pub dtype: DType,
+    /// The lanes that an index leads to, if the elements are vectors.
+    pub lanes: Option<u32>,
     pub extent: Extent,
 }
 
@@ -117,6 +119,86 @@ impl Trace {
         Ok(out)
     }
 
+    /// Returns where the lanes of vectors with some indices are, the type of all their
+    /// elements, and those that an access leaves out. A tile of indices gets one more
+    /// axis for the lanes.
+    fn lanes(
+        &mut self,
+        p: &Pointer,
+        i: Operand,
+        lanes: u32,
+        guard: Guard,
+    ) -> Res<(Val, Ty, Option<Val>)> {
+        let mut at = self.index(i)?;
+        let ty = self.ty(at);
+        let (elem, index) = (p.dtype.elem, ty.elem());
+        let count = self.b.int(Ty::scalar(index), i64::from(lanes));
+
+        if ty.is_vector() {
+            return Fault::ty("the index of vectors is a scalar or a tile, not a vector");
+        }
+
+        let mut rank = 0;
+        let data = if ty.is_tile() {
+            let mut dims = self.dims(at)?;
+            rank = dims.len();
+            at = self.widen(at)?;
+            dims.push(lanes);
+
+            self.tile(elem, &dims)?
+        } else {
+            self.vector(elem, lanes)?
+        };
+
+        // The product could wrap into the bounds, so the index itself is compared.
+        let mut inside = None;
+        if guard.boundary {
+            let extent = self.extent(p, index);
+            let extent = self.b.binary(Op::UDiv, extent, count);
+            let extent = self.b.broadcast(extent, self.ty(at));
+            let v = self.b.binary(Op::Ult, at, extent);
+
+            inside = Some(self.b.broadcast(v, data));
+        }
+
+        if let Some(mask) = guard.mask {
+            let mut mask = self.boolean(mask)?;
+            // One for each vector, unless there is one for each lane.
+            if rank > 0 && self.ty(mask).is_tile() && self.dims(mask)?.len() <= rank {
+                mask = self.widen(mask)?;
+            }
+            let mask = self.spread(mask, data, "the mask")?;
+
+            inside = Some(match inside {
+                Some(old) => self.b.binary(Op::And, old, mask),
+                None => mask,
+            });
+        }
+
+        let count = self.b.broadcast(count, self.ty(at));
+        at = self.b.binary(Op::Mul, at, count);
+
+        // A vector at a scalar index has neighbors. Tiles name each element.
+        if rank > 0 {
+            let to = data.with(index);
+            let line = self.tile(index, &[lanes])?;
+            let lane = self.b.iota(line);
+            let lane = self.b.broadcast(lane, to);
+            let first = self.b.broadcast(at, to);
+            at = self.b.binary(Op::Add, first, lane);
+        }
+
+        Ok((at, data, inside))
+    }
+
+    /// Adds an axis of one element to the end of a tile.
+    fn widen(&mut self, v: Val) -> Res<Val> {
+        let mut dims: Vec<i64> = self.dims(v)?.into_iter().map(i64::from).collect();
+        dims.push(1);
+
+        self.reshape(v, &dims)
+    }
+
     /// Broadcasts a value to the elements that an index leads to.
     fn spread(&mut self, v: Val, to: Ty, what: &str) -> Res<Val> {
         let ty = self.ty(v);
@@ -142,20 +224,30 @@ impl Trace {
         other: Option<Operand>,
     ) -> Res<Value> {
         self.check_scope(p.scope)?;
-        let at = self.index(i)?;
         let elem = p.dtype.elem;
 
-        let ty = match lanes {
-            None => self.ty(at).with(elem),
-            Some(n) => {
-                if !self.ty(at).is_scalar() {
-                    return Fault::ty("lanes=... needs a scalar index, that of the first lane");
-                }
-                self.vector(elem, n)?
+        let (at, ty, mask) = if let Some(n) = p.lanes {
+            if lanes.is_some() {
+                return Fault::ty("the pointer has vectors already, so lanes=... has no use");
             }
+
+            self.lanes(p, i, n, guard)?
+        } else {
+            let at = self.index(i)?;
+            let ty = match lanes {
+                None => self.ty(at).with(elem),
+                Some(n) => {
+                    if !self.ty(at).is_scalar() {
+                        return Fault::ty("lanes=... needs a scalar index, that of the first lane");
+                    }
+                    self.vector(elem, n)?
+                }
+            };
+
+            (at, ty, self.mask(p, at, ty, guard)?)
         };
 
-        let Some(mask) = self.mask(p, at, ty, guard)? else {
+        let Some(mask) = mask else {
             if other.is_some() {
                 return Fault::value("other=... has no use without boundary=True or where=...");
             }
@@ -180,16 +272,26 @@ impl Trace {
 
     pub fn store(&mut self, p: &Pointer, i: Operand, v: Operand, guard: Guard) -> Res<()> {
         self.check_scope(p.scope)?;
-        let at = self.index(i)?;
         let mut v = self.convert(v, p.dtype)?;
 
-        // A vector at a scalar index goes to neighbors. All others follow the index.
-        let near = self.ty(at).is_scalar() && self.ty(v).is_vector();
-        if !near {
-            v = self.spread(v, self.ty(at), "the value")?;
-        }
+        let (at, mask) = if let Some(n) = p.lanes {
+            let (at, data, mask) = self.lanes(p, i, n, guard)?;
+            v = self.spread(v, data, "the value")?;
 
-        match self.mask(p, at, self.ty(v), guard)? {
+            (at, mask)
+        } else {
+            let at = self.index(i)?;
+
+            // A vector at a scalar index goes to neighbors. All others follow the index.
+            let near = self.ty(at).is_scalar() && self.ty(v).is_vector();
+            if !near {
+                v = self.spread(v, self.ty(at), "the value")?;
+            }
+
+            (at, self.mask(p, at, self.ty(v), guard)?)
+        };
+
+        match mask {
             Some(mask) => self.b.store_mask(p.val, at, v, mask),
             None => self.b.store(p.val, at, v),
         }
@@ -230,6 +332,9 @@ impl Trace {
         vals: [Operand; N],
     ) -> Res<(Val, [Val; N])> {
         self.check_scope(p.scope)?;
+        if p.lanes.is_some() {
+            return Fault::ty("atomics work on single elements, not on vectors");
+        }
         if p.dtype.elem.bits() < 32 {
             return Fault::ty(format!(
                 "atomics work on elements of 32 and 64 bits, not on {}",
@@ -248,15 +353,6 @@ impl Trace {
 
         Ok((at, out))
     }
-
-    /// Returns the type of a vector.
-    pub fn vector(&self, elem: Scalar, lanes: u32) -> Res<Ty> {
-        if !(2..=64).contains(&lanes) {
-            return Fault::value(format!("vectors have 2 to 64 lanes, not {lanes}"));
-        }
-
-        Ok(Ty::vector(elem, lanes))
-    }
 }
 
 #[pymethods]
@@ -267,12 +363,22 @@ impl Pointer {
         self.dtype
     }
 
-    /// The number of elements, as an i32. The launch finds it from the array.
+    /// The lanes of each element, or `None` if the elements are no vectors.
+    #[getter]
+    fn lanes(&self) -> Option<u32> {
+        self.lanes
+    }
+
+    /// The number of elements or vectors, as an i32. The launch finds it from the array.
     #[getter]
     fn size(&self, py: Python<'_>) -> PyResult<Value> {
         trace::with(py, |t| {
             t.check_scope(self.scope)?;
-            let v = t.extent(self, Scalar::I32);
+            let mut v = t.extent(self, Scalar::I32);
+            if let Some(n) = self.lanes {
+                let n = t.b.int(Ty::scalar(Scalar::I32), i64::from(n));
+                v = t.b.binary(Op::UDiv, v, n);
+            }
 
             Ok(t.wrap(v, DType::I32))
         })

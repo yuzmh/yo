@@ -12,12 +12,14 @@
 mod array;
 mod dev;
 mod dtype;
+mod elem;
 mod flow;
 mod fun;
 mod generic;
 mod host;
 mod kernel;
 mod lang;
+mod launch;
 mod math;
 mod mem;
 mod param;
@@ -31,13 +33,15 @@ compile_error!("a panic would end Python: build with the profile `python`, not w
 
 #[pyo3::pymodule]
 mod _yo {
-    use pyo3::prelude::*;
+    use pyo3::{prelude::*, types::PyTuple};
 
+    use crate::param::Kind;
     #[pymodule_export]
     use crate::{
         array::Array,
         dev::{Device, Error, device},
         dtype::DType,
+        elem::Vector,
         flow::{Loop, Undefined, and_, choose_, for_, get_, if_, not_, or_, while_},
         fun::{
             abs_diff, acos, add_carry, asin, atan, atan2, avg_ceil, avg_floor, bswap, cbrt, clmul,
@@ -45,7 +49,8 @@ mod _yo {
             mul_wide, normal, pdep, pext, philox, round_shift, rsqrt, shuffle, sigmoid, sinh,
             sinpi, softplus, sort, sub_borrow, tan, uniform,
         },
-        kernel::{Kernel, Launcher, kernel},
+        generic::_helper,
+        kernel::{Kernel, kernel},
         lang::{
             abs, add_sat, assume, atomic_add, atomic_and, atomic_cas, atomic_exchange, atomic_max,
             atomic_min, atomic_or, atomic_xor, barrier, bitcast, bitreverse, broadcast_to, cast,
@@ -54,6 +59,7 @@ mod _yo {
             range, reduce, rem, rotl, round, scan, select, shared, sin, splat, sqrt, store, sub_id,
             sub_reduce, sub_sat, sub_scan, tanh, thread_id, thread_range, trunc, vector,
         },
+        launch::Launcher,
         math::{_concatenate, _stack},
         mem::Pointer,
         param::{Contract, ptr, scalar},
@@ -65,9 +71,13 @@ mod _yo {
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        module.add("const", Contract::Const {})?;
+        module.add("const", Contract(Kind::Const))?;
         for (name, dtype) in DType::ALL {
             module.add(name, dtype)?;
+        }
+
+        for (name, dtypes) in DType::groups() {
+            module.add(name, PyTuple::new(module.py(), dtypes)?)?;
         }
 
         Ok(())

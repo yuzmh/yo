@@ -64,6 +64,22 @@ impl DType {
         ("f64", Self::signed(Scalar::F64)),
     ];
 
+    /// Returns groups of types with their names. Booleans are in none of them.
+    pub fn groups() -> [(&'static str, Vec<Self>); 5] {
+        let pick = |test: fn(Self) -> bool| {
+            let all = Self::ALL.into_iter().map(|(_, d)| d);
+            all.filter(|&d| d != Self::U1 && test(d)).collect()
+        };
+
+        [
+            ("UInt", pick(|d| !d.signed)),
+            ("SInt", pick(|d| d.signed && !d.is_float())),
+            ("Int", pick(|d| !d.is_float())),
+            ("Float", pick(Self::is_float)),
+            ("Number", pick(|_| true)),
+        ]
+    }
+
     const fn unsigned(elem: Scalar) -> Self {
         Self {
             elem,

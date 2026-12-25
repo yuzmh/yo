@@ -25,6 +25,7 @@ The compiler does all this only if a kernel needs it. Line numbers stay the same
 from __future__ import annotations
 
 import ast
+import functools
 import inspect
 import types
 from collections.abc import Callable, Iterable
@@ -81,24 +82,24 @@ def rewrite(func: Callable[..., Any]) -> Callable[..., Any]:
     return _copy(func, code, func.__globals__, closure)
 
 
-def specialize(func: Callable[..., Any], pairs: Iterable[tuple[Any, _yo.DType]]) -> Any:
-    """Returns a function that sees types in the place of type variables.
+def specialize(func: Callable[..., Any], pairs: Iterable[tuple[Any, Any]]) -> Any:
+    """Returns a function that sees types and numbers in the place of type variables.
 
     The variables of ``def f[T]`` are in cells, and those of ``typing.TypeVar`` mostly
     are global. The function gets its own copy of both.
     """
-    dtypes = {id(var): dtype for var, dtype in pairs}
+    picks = {id(var): pick for var, pick in pairs}
 
     def cell(old: types.CellType) -> types.CellType:
         try:
-            dtype = dtypes.get(id(old.cell_contents))
+            pick = picks.get(id(old.cell_contents))
         except ValueError:  # The variable has no value yet.
             return old
 
-        return old if dtype is None else types.CellType(dtype)
+        return old if pick is None else types.CellType(pick)
 
     closure = tuple(cell(c) for c in func.__closure__ or ())
-    names = {name: dtypes.get(id(value), value) for name, value in func.__globals__.items()}
+    names = {name: picks.get(id(value), value) for name, value in func.__globals__.items()}
 
     return _copy(func, func.__code__, names, closure)
 
@@ -122,9 +123,19 @@ def func(function: Callable[..., Any]) -> Callable[..., Any]:
 
     A kernel calls its helpers like any Python function, and their operations become
     part of it. Only those with an ``if``, ``while`` or ``yl.loop`` on traced values
-    need this decorator.
+    need this decorator, and those with type parameters: ``def f[T](x: T)`` sees the type
+    of the argument as ``T``. As with kernels, ``yl.ptr(T)`` and ``yl.Vec(T, N)`` work too.
     """
-    return rewrite(function)
+    new = rewrite(function)
+    helper = _yo._helper(function, new)
+    if helper is None:
+        return new
+
+    @functools.wraps(function)
+    def call(*args: Any, **named: Any) -> Any:
+        return helper(*args, **named)
+
+    return call
 
 
 def _dedent(lines: list[str]) -> str:

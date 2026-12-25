@@ -16,5 +16,5 @@ python -c 'import numpy' 2> /dev/null || pip install -q numpy
 pip install -q "$root"/dist/*.whl
 
 export PYTHONDONTWRITEBYTECODE=1
-YO_DEVICE=ref python "$root/python/tests/run.py"
-YO_DEVICE=cpu python "$root/python/tests/run.py"
+YO_DEVICE=ref python "$root/python/tests/run.py" --jobs "$(nproc)"
+YO_DEVICE=cpu python "$root/python/tests/run.py" --jobs "$(nproc)"

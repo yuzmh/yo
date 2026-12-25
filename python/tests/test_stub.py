@@ -13,7 +13,7 @@ STUB = pathlib.Path(yo.__file__).with_name("_yo.pyi")
 TREE = ast.parse(STUB.read_text())
 
 #: Names that only the stub has, to describe types.
-TYPES = {"_Num", "_Operand", "_Shape", "_Axis", "_Data", "_Other", "_At", "_Monoid", "_Block"}
+TYPES = {"_Num", "_Operand", "_Shape", "_Axis", "_Data", "_Other", "_At", "_Monoid", "_Block", "_Elem"}
 
 
 def names(body):

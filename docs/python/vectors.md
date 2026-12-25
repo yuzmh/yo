@@ -55,6 +55,9 @@ assert y.tolist() == [2.0, 4.0, 6.0, 8.0]
 `yl.iota(lanes=4)` is the vector `0, 1, 2, 3`, so `yl.iota(lanes=4) < n` is a mask that keeps the
 first `n` lanes.
 
+Arrays whose elements are vectors, such as points or colors, have an annotation of their
+own, `yl.ptr(yl.Vec(yl.f32, 4))`. See [Type parameters](generics.md#vectors).
+
 ## Moving lanes
 
 Some functions move values between lanes, without a load or a store:

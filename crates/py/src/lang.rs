@@ -5,6 +5,7 @@ use yo_yl::{Class, Flags, Inst, Op, Scalar, Space, Ty};
 
 use crate::{
     dtype::{DType, Num},
+    elem::Elem,
     flow::Loop,
     mem::{Extent, Guard, Pointer},
     trace::{self, Arith, Fault, Operand, Res, Trace, fits},
@@ -231,17 +232,20 @@ pub fn barrier(py: Python<'_>) -> PyResult<()> {
 /// Memory of `count` elements that the threads of the group share. Its contents are
 /// undefined at first.
 #[pyfunction]
-pub fn shared(py: Python<'_>, dtype: DType, count: u32) -> PyResult<Pointer> {
+pub fn shared(py: Python<'_>, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
     local(py, Space::Shared, dtype, count)
 }
 
 /// Memory of `count` elements for this thread. Its contents are undefined at first.
 #[pyfunction]
-pub fn private(py: Python<'_>, dtype: DType, count: u32) -> PyResult<Pointer> {
+pub fn private(py: Python<'_>, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
     local(py, Space::Private, dtype, count)
 }
 
-fn local(py: Python<'_>, space: Space, dtype: DType, count: u32) -> PyResult<Pointer> {
+fn local(py: Python<'_>, space: Space, dtype: Any<'_, '_>, count: u32) -> PyResult<Pointer> {
+    let (dtype, lanes) = Elem::read(&PyTuple::new(py, [dtype])?)?.known()?;
+    let count = count.saturating_mul(lanes.unwrap_or(1));
+
     trace::with(py, |t| {
         if count == 0 || count > i32::MAX as u32 {
             return Fault::value(format!("{count} elements are none or too many"));
@@ -251,6 +255,7 @@ fn local(py: Python<'_>, space: Space, dtype: DType, count: u32) -> PyResult<Poi
             val: t.b.alloc(space, dtype.elem, count),
             scope: t.scope(),
             dtype,
+            lanes,
             extent: Extent::Count(count),
         })
     })
@@ -416,19 +421,12 @@ pub fn vector(py: Python<'_>, lanes: &Bound<'_, PyTuple>) -> PyResult<Value> {
         let list: Res<Vec<Operand>> = lanes.iter().map(|x| t.operand(&x)).collect();
         let list = list?;
         let dtype = t.join(&list)?;
-        let ty = t.vector(dtype.elem, list.len() as u32)?;
-        let mut out = t.b.bits(ty, 0);
-
-        for (k, x) in list.into_iter().enumerate() {
-            let x = t.convert(x, dtype)?;
-            if !t.ty(x).is_scalar() {
-                return Fault::ty("a vector consists of scalars");
-            }
-
-            out = (t.b).push(Inst::new(Op::Insert, ty, &[out, x]).with_imm(k as u32));
+        let mut vals = Vec::with_capacity(list.len());
+        for x in list {
+            vals.push(t.convert(x, dtype)?);
         }
 
-        Ok(t.wrap(out, dtype))
+        t.pack(&vals, dtype)
     })
 }
 

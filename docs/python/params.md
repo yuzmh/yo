@@ -92,9 +92,9 @@ argument of 16 for `yl.u4` gives `OverflowError`, and a fraction for an integer 
 gives `TypeError`.
 
 `yl.scalar(dtype, min=None, max=None)` is the same, and it also checks the range at
-each launch. The compiler relies on these bounds, so a number outside of them must
-not be passed. Only integer types can have bounds, and `yl.scalar(yl.u32, min=1)` is
-an error because `u32` has no range of its own.
+each launch. The compiler relies on these bounds. Only integer types can have them. The
+type may be a [type parameter](generics.md), as in `yl.scalar(T, min=0)`, and
+`yl.Vec(yl.f32, 3)` takes a tuple with three numbers.
 
 ## Constants: `yl.const`
 

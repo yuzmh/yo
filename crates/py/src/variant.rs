@@ -8,15 +8,15 @@ use pyo3::{
 };
 use yo_yl::ParamKind;
 
-use crate::{dev::Device, dtype::DType};
+use crate::{dev::Device, dtype::DType, generic::Pick};
 
 /// What a variant is compiled for, apart from the device and constants.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     /// The types of the arrays.
     pub dtypes: Vec<DType>,
-    /// The types of the type parameters.
-    pub types: Vec<DType>,
+    /// What the type parameters stand for.
+    pub types: Vec<Pick>,
     /// Pairs of arrays that overlap, as [`yo::overlaps`] gives them.
     pub overlap: u64,
     /// All arrays are aligned to [`ALIGN`](crate::param::ALIGN).
@@ -44,7 +44,7 @@ pub struct Compiled {
     /// The names of the constants.
     pub names: Vec<Py<PyString>>,
 
-    /// The types of the type parameters by name.
+    /// What the type parameters stand for, by name.
     #[pyo3(get)]
     pub types: Py<PyDict>,
 }

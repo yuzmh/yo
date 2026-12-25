@@ -56,6 +56,17 @@ impl From<PyErr> for Fault {
     }
 }
 
+/// Outside of the code of a kernel, where there is no place to add.
+impl From<Fault> for PyErr {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Type(text) => PyTypeError::new_err(text),
+            Fault::Value(text) => PyValueError::new_err(text),
+            Fault::Raised(e) => e,
+        }
+    }
+}
+
 impl Fault {
     pub fn ty<T>(text: impl Display) -> Res<T> {
         Err(Self::Type(text.to_string()))
@@ -494,6 +505,29 @@ impl Trace {
         Ok(self.b.tile(elem, dims))
     }
 
+    /// Returns the type of a vector.
+    pub fn vector(&self, elem: Scalar, lanes: u32) -> Res<Ty> {
+        check_lanes(lanes)?;
+
+        Ok(Ty::vector(elem, lanes))
+    }
+
+    /// Returns a vector of scalars that have its type already.
+    pub fn pack(&mut self, vals: &[Val], dtype: DType) -> Res<Value> {
+        let ty = self.vector(dtype.elem, vals.len() as u32)?;
+        let mut out = self.b.bits(ty, 0);
+
+        for (k, &v) in vals.iter().enumerate() {
+            if !self.ty(v).is_scalar() {
+                return Fault::ty("a vector consists of scalars");
+            }
+
+            out = (self.b).push(Inst::new(Op::Insert, ty, &[out, v]).with_imm(k as u32));
+        }
+
+        Ok(self.wrap(out, dtype))
+    }
+
     /// Returns the extents of a tile, or fails for others.
     pub fn dims(&self, v: Val) -> Res<Vec<u32>> {
         let ty = self.ty(v);
@@ -900,6 +934,15 @@ impl Trace {
 
         self.permute(v, &order)
     }
+}
+
+/// Fails if vectors cannot have so many lanes.
+pub fn check_lanes(lanes: u32) -> Res<()> {
+    if !(2..=64).contains(&lanes) {
+        return Fault::value(format!("vectors have 2 to 64 lanes, not {lanes}"));
+    }
+
+    Ok(())
 }
 
 /// Returns whether both types have the same lanes or shape.

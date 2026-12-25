@@ -155,8 +155,8 @@ def test_contracts():
         scale[1](x[1:], y, 8)
     with raises(TypeError, "`x` takes f32 or f64, not i32"):
         scale[1](dev.ones(8, yl.i32), y, 8)
-    with raises(ValueError, "no range of u32"):
-        yl.scalar(yl.u32, min=1)
+    with raises(ValueError, "no range of u8"):
+        yl.scalar(yl.u8, min=1, max=256)
     with raises(TypeError, "only integers"):
         yl.scalar(yl.f32, min=1)
     with raises(ValueError, "aligned to 1, 2, 4"):

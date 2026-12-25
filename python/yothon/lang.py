@@ -30,6 +30,8 @@ Types
 
     A type can stay open, as in ``def add[T](a: yl.ptr(T), y: yl.ptr(T), b: T)``. The
     arrays of a launch tell it, or a keyword, ``T=yl.f32``, and the body sees it as ``T``.
+    ``T: yl.Float`` limits it to a group of types. ``yl.ptr(yl.Vec(T, 4))`` is an array of
+    vectors, whose lanes are the last axis of the array.
 
 Control flow
     A ``for`` over ``range`` is unrolled. A ``for`` over ``yl.loop(n)``, and ``if`` and
@@ -52,12 +54,18 @@ from yothon._yo import (
     Compiled,
     Contract,
     DType,
+    Float,
+    Int,
     Kernel,
     Launcher,
     Loop,
+    Number,
     Pointer,
+    SInt,
     Stats,
+    UInt,
     Value,
+    Vec,
     abs,
     abs_diff,
     acos,
