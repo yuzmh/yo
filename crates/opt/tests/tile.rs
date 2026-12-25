@@ -1,5 +1,6 @@
 //! Tiles split over lanes and threads, against the interpretation of whole tiles.
 
+mod group;
 #[allow(dead_code, reason = "only the numbers are used here")]
 mod rand;
 
@@ -9,8 +10,8 @@ use rand::Rng;
 use yo_device::{Caps, Kind, Result};
 use yo_opt::{Level, distribute, optimize, simp, version};
 use yo_yl::{
-    Access, Arg, Blk, Builder, Class, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar,
-    Space, Ty, Val, eval, verify,
+    Access, Arg, Blk, Builder, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar, Space, Ty,
+    Val, verify,
 };
 
 fn cpu(bits: u32) -> Caps {
@@ -282,301 +283,9 @@ fn run(f: &Func, n: u32) -> Vec<u8> {
     m.mem.remove(1)
 }
 
-/// Runs the threads of a group in step, for kernels on numbers of 32 bits.
-///
-/// It fails if two threads touch an element without a barrier between them, and one of
-/// them writes. All threads have to take the same way through loops and conditions,
-/// except that a condition may leave some out.
-struct Group<'f> {
-    f: &'f Func,
-
-    /// The value of each thread.
-    vals: Vec<Vec<u64>>,
-
-    /// The elements behind each pointer.
-    mem: HashMap<Val, Vec<Cell>>,
-
-    /// The number of the grid point.
-    point: u64,
-
-    /// Whether something reads each value.
-    used: Vec<bool>,
-}
-
-/// An element in memory, and who touched it since the last barrier.
-#[derive(Clone, Default)]
-struct Cell {
-    bits: u64,
-    readers: Vec<usize>,
-    writers: Vec<usize>,
-
-    /// The operation, if there were only atomic ones without a use of the old element.
-    /// They need no order.
-    blend: Option<Op>,
-}
-
-impl Cell {
-    /// Forgets who touched it.
-    fn settle(&mut self) {
-        self.readers.clear();
-        self.writers.clear();
-        self.blend = None;
-    }
-}
-
-impl Group<'_> {
-    /// Runs the threads in `on` through a block, and returns what it gives.
-    fn block(&mut self, b: Blk, on: &[usize]) -> Vec<Vec<u64>> {
-        let f = self.f;
-
-        for &v in &f.block(b).insts {
-            let inst = f.inst(v);
-
-            if inst.op == Op::Yield {
-                return self.all(f.args(v));
-            }
-
-            if inst.op.has(Class::FLOW) {
-                let out = self.flow(v, on);
-
-                for (r, new) in f.results(v).zip(out) {
-                    for &t in on {
-                        self.vals[r.idx()][t] = new[t];
-                    }
-                }
-            } else {
-                self.inst(v, inst, on);
-            }
-        }
-
-        Vec::new()
-    }
-
-    /// Returns the values in all threads.
-    fn all(&self, vals: &[Val]) -> Vec<Vec<u64>> {
-        vals.iter().map(|a| self.vals[a.idx()].clone()).collect()
-    }
-
-    /// Returns a number that is the same in all threads.
-    fn same(&self, vals: &[u64], on: &[usize]) -> i32 {
-        assert_eq!(on.len(), vals.len(), "only some threads run a loop");
-        assert!(vals.iter().all(|v| *v == vals[0]), "threads part");
-
-        vals[0] as i32
-    }
-
-    /// Runs a loop or condition, and returns its results.
-    fn flow(&mut self, v: Val, on: &[usize]) -> Vec<Vec<u64>> {
-        let f = self.f;
-        let inst = f.inst(v);
-        let args = self.all(f.args(v));
-
-        match inst.op {
-            Op::Loop => {
-                let [lo, hi, step] = [0, 1, 2].map(|k| self.same(&args[k], on));
-                let mut carried = args[3..].to_vec();
-
-                for i in (lo..hi).step_by(step as usize) {
-                    let counter = vec![i as u64; on.len()];
-                    let new = std::iter::once(counter).chain(carried);
-
-                    for (p, new) in f.block(inst.body()).params().zip(new) {
-                        self.vals[p.idx()] = new;
-                    }
-
-                    carried = self.block(inst.body(), on);
-                }
-
-                carried
-            }
-
-            Op::Repeat => {
-                let mut carried = args;
-
-                loop {
-                    for (p, new) in f.block(inst.body()).params().zip(carried) {
-                        self.vals[p.idx()] = new;
-                    }
-
-                    carried = self.block(inst.body(), on);
-                    let more = carried.remove(0);
-
-                    if self.same(&more, on) == 0 {
-                        return carried;
-                    }
-                }
-            }
-
-            _ => {
-                let (yes, no): (Vec<usize>, Vec<usize>) =
-                    on.iter().partition(|&&t| args[0][t] == 1);
-                let [then, other] = inst.arms();
-
-                // An arm that no thread takes must not run, as it may divide by zero.
-                let mut run = |arm, on: &[usize]| match on {
-                    [] => Vec::new(),
-                    _ => self.block(arm, on),
-                };
-                let mut out = run(then, &yes);
-                let others = run(other, &no);
-
-                if out.is_empty() {
-                    return others;
-                }
-
-                for (out, other) in out.iter_mut().zip(&others) {
-                    for &t in &no {
-                        out[t] = other[t];
-                    }
-                }
-
-                out
-            }
-        }
-    }
-
-    /// Runs an instruction that is no loop or condition in the threads of `on`.
-    fn inst(&mut self, v: Val, inst: &Inst, on: &[usize]) {
-        let f = self.f;
-        let args = f.args(v);
-
-        match inst.op {
-            Op::Barrier => {
-                assert_eq!(on.len(), f.threads as usize, "some threads never arrive");
-
-                self.mem.values_mut().flatten().for_each(Cell::settle);
-            }
-
-            Op::Alloc => {
-                let garbage = Cell {
-                    bits: 0xBAD_F00D,
-                    ..Cell::default()
-                };
-                self.mem.insert(v, vec![garbage; inst.imm() as usize]);
-            }
-
-            Op::SubReduce | Op::SubScan => {
-                assert_eq!(f.subgroup, f.threads, "the group is one subgroup");
-                assert_eq!(on.len(), f.threads as usize, "the subgroup is not full");
-
-                let elem = inst.ty.elem();
-                let mut sum = inst.monoid().identity(elem);
-
-                for t in 0..on.len() {
-                    let own = self.vals[args[0].idx()][t];
-                    sum = eval(inst.monoid(), elem, elem, &[sum, own]).unwrap();
-                    self.vals[v.idx()][t] = sum;
-                }
-
-                if inst.op == Op::SubReduce {
-                    self.vals[v.idx()].fill(sum);
-                }
-            }
-
-            _ => {
-                for &t in on {
-                    self.vals[v.idx()][t] = self.one(v, inst, t);
-                }
-            }
-        }
-    }
-
-    /// Runs an instruction in one thread.
-    fn one(&mut self, v: Val, inst: &Inst, t: usize) -> u64 {
-        let f = self.f;
-        let args = f.args(v);
-        let vals: Vec<u64> = args.iter().map(|a| self.vals[a.idx()][t]).collect();
-
-        match inst.op {
-            Op::LocalId => return t as u64,
-            Op::GroupId => return self.point,
-            Op::LoadMask if vals[2] == 0 => return 0,
-            Op::StoreMask if vals[3] == 0 => return 0,
-            _ => {}
-        }
-
-        if inst.op.has(Class::ELEM) {
-            let from = f.ty(args[args.len() - 1]).elem();
-            // A division by zero has no result, and a choice may drop it.
-            return eval(inst.op, from, inst.ty.elem(), &vals).unwrap_or(0xBAD_F00D);
-        }
-
-        let cell = &mut self.mem.get_mut(&args[0]).unwrap()[vals[1] as usize];
-        let old = cell.bits;
-        let other = |k: &usize| *k != t;
-
-        let blend = (inst.op == Op::Atomic && !self.used[v.idx()]).then(|| inst.monoid());
-        let fresh = cell.readers.is_empty() && cell.writers.is_empty();
-        let blends = blend.is_some() && (fresh || cell.blend == blend);
-        cell.blend = blend.filter(|_| blends);
-
-        assert!(
-            blends || !cell.writers.iter().any(other),
-            "%{} races with a write",
-            v.0
-        );
-
-        if inst.op.has(Class::WRITE) {
-            assert!(
-                !cell.readers.iter().any(other),
-                "%{} races with a read",
-                v.0
-            );
-            cell.writers.push(t);
-            cell.bits = match inst.op {
-                Op::Atomic => {
-                    eval(inst.monoid(), Scalar::I32, Scalar::I32, &[old, vals[2]]).unwrap()
-                }
-                _ => vals[2],
-            };
-        } else if !cell.readers.contains(&t) {
-            cell.readers.push(t);
-        }
-
-        old
-    }
-}
-
 /// Does what [`run`] does, with all threads of a group.
 fn run_group(f: &Func, n: u32) -> Vec<u8> {
-    let threads = f.threads as usize;
-    let constant = |v| vec![f.bits(Val(v)).unwrap_or(0); threads];
-    let mut used = vec![false; f.len()];
-    f.walk(Blk::ENTRY, &mut |v| {
-        f.args(v).iter().for_each(|a| used[a.idx()] = true);
-    });
-
-    let mut group = Group {
-        f,
-        used,
-        vals: (0..f.len() as u32).map(constant).collect(),
-        mem: HashMap::new(),
-        point: 0,
-    };
-
-    for (k, bytes) in buffers(n).iter().enumerate() {
-        let cell = |b: &[u8; 4]| Cell {
-            bits: u32::from_le_bytes(*b).into(),
-            ..Cell::default()
-        };
-        let cells = bytes.as_chunks().0.iter().map(cell).collect();
-        group.mem.insert(Val(k as u32), cells);
-    }
-
-    let all: Vec<usize> = (0..threads).collect();
-
-    for point in 0..3 {
-        // Points do not wait for each other, and are apart in these kernels.
-        group.mem.values_mut().flatten().for_each(Cell::settle);
-
-        group.point = point;
-        group.block(Blk::ENTRY, &all);
-    }
-
-    group.mem[&Val(1)]
-        .iter()
-        .flat_map(|c| (c.bits as u32).to_le_bytes())
-        .collect()
+    group::run(f, &buffers(n), 3).remove(1)
 }
 
 /// Calls `check` for each seed, on several cores. `YO_FUZZ` is the number of seeds.
@@ -703,11 +412,10 @@ fn random_tiles_reach_the_special_cases() {
     assert!(found.iter().all(|&n| n > 20), "{found:?}");
 }
 
-/// The same for tiles that threads do not divide evenly, threads that have neighbors, and
-/// loops whose iterations are joined.
+/// The same for tiles that threads do not divide evenly, and threads that have neighbors.
 #[test]
 fn random_threads_reach_the_special_cases() {
-    let mut found = [0; 3];
+    let mut found = [0; 2];
 
     for seed in 0..400 {
         let (f, n) = random(seed);
@@ -715,20 +423,93 @@ fn random_threads_reach_the_special_cases() {
             continue;
         };
 
-        let mut joined = false;
-        g.walk(Blk::ENTRY, &mut |v| {
-            joined |= g.inst(v).op == Op::Loop && g.bits(g.args(v)[2]) == Some(4);
-        });
-
         let is_partial = !n.is_multiple_of(g.threads);
         let is_near = n.is_power_of_two() && n > g.threads;
 
-        for (n, here) in found.iter_mut().zip([is_partial, is_near, joined]) {
+        for (n, here) in found.iter_mut().zip([is_partial, is_near]) {
             *n += u32::from(here);
         }
     }
 
-    assert!(found.iter().all(|&n| n > 10), "{found:?}");
+    assert!(found.iter().all(|&n| n > 20), "{found:?}");
+}
+
+/// A product of matrices, whose threads have so many elements that they join iterations.
+#[test]
+fn joined_iterations_compute_the_same() {
+    // No iteration is left over, some are, and only the kernel knows how many there are.
+    for steps in [Some(12), Some(15), None] {
+        let mut b = Builder::new("product");
+        let [x, y] = [("x", Access::Read), ("y", Access::Write)].map(|(name, access)| {
+            let mut p = Param::ptr(name, Scalar::I32, access);
+            p.kind = ParamKind::Ptr {
+                access,
+                noalias: true,
+                align: 4,
+            };
+
+            b.param(p)
+        });
+
+        let t = b.tile(Scalar::I32, &[32, 16]);
+        let i = b.group_id(0);
+        let size = b.int(Ty::I32, 512);
+        let start = b.binary(Op::Mul, i, size);
+
+        let steps = match steps {
+            Some(n) => b.int(Ty::I32, n),
+
+            None => {
+                let v = b.load(Ty::I32, x, i);
+                let mask = b.int(Ty::I32, 15);
+                b.binary(Op::And, v, mask)
+            }
+        };
+
+        let (zero, one) = (b.int(Ty::I32, 0), b.int(Ty::I32, 1));
+        let none = b.int(t, 0);
+
+        let sum = b.for_loop([zero, steps, one], &[none], Flags::NONE, |b, k, sum| {
+            let (rows, cols) = (b.tile(Scalar::I32, &[32, 1]), b.tile(Scalar::I32, &[1, 16]));
+            let width = b.int(Ty::I32, 16);
+
+            // An element of the left side for each row, next to that of the last iteration.
+            let row = b.iota(rows);
+            let widths = b.splat(width, rows);
+            let row = b.binary(Op::Mul, row, widths);
+            let at = b.splat(k, rows);
+            let at = b.binary(Op::Add, row, at);
+            let left = b.load(rows, x, at);
+
+            let col = b.iota(cols);
+            let base = b.binary(Op::Mul, k, width);
+            let base = b.splat(base, cols);
+            let at = b.binary(Op::Add, base, col);
+            let right = b.load(cols, x, at);
+
+            let (left, right) = (b.broadcast(left, t), b.broadcast(right, t));
+            let p = b.binary(Op::Mul, left, right);
+
+            vec![b.binary(Op::Add, sum[0], p)]
+        })[0];
+
+        let base = b.splat(start, t);
+        let lane = b.iota(t);
+        let at = b.binary(Op::Add, base, lane);
+        b.store(y, at, sum);
+
+        let f = b.finish();
+        let (g, _) = optimize(&f, &gpu(32, 256), Level::Balanced).unwrap();
+
+        let mut joined = 0;
+        g.walk(Blk::ENTRY, &mut |v| {
+            let is_joined = g.inst(v).op == Op::Loop && g.bits(g.args(v)[2]) == Some(4);
+            joined += u32::from(is_joined);
+        });
+
+        assert_eq!(joined, 1, "{g}");
+        assert_eq!(run_group(&g, 512), run(&f, 512), "{g}");
+    }
 }
 
 #[test]
@@ -922,6 +703,33 @@ fn an_index_that_wraps_stays_checked() {
     let g = version(&f).unwrap_or_else(|| f.clone());
 
     assert_eq!(run(&g, 9), run(&f, 9), "{g}");
+}
+
+#[test]
+fn a_tile_of_sums_is_an_extent() {
+    let mut b = Builder::new("sums");
+    let x = b.param(Param::ptr("x", Scalar::I32, Access::Read));
+    let y = b.param(Param::ptr("y", Scalar::I32, Access::ReadWrite));
+
+    let t = b.tile(Scalar::I32, &[1, 8]);
+    let one = b.tile(Scalar::I32, &[1, 1]);
+    let lane = b.iota(t);
+
+    let few = b.int(t, 1);
+    let few = b.binary(Op::Ult, lane, few);
+    let few = b.cast(Op::Zext, few, Scalar::I32);
+    let extent = b.reduce(Op::Add, few, 2);
+    let extent = b.push(Inst::new(Op::Reshape, one, &[extent]));
+    let extent = b.broadcast(extent, t);
+    let mask = b.binary(Op::Ult, lane, extent);
+
+    let elems = b.load_mask(t, x, lane, mask);
+    b.store(y, lane, elems);
+
+    let f = b.finish();
+    let g = version(&f).unwrap_or_else(|| f.clone());
+
+    assert_eq!(run(&g, 8), run(&f, 8), "{g}");
 }
 
 /// One running sum would make each addition wait for the one before.
