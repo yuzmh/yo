@@ -102,7 +102,6 @@ rules! {
 
     // Comparisons of magnitudes, and of a number with itself.
     fabs(x) == 0.0 => x == 0.0;
-    fabs(x) < 0.0 => 0;
     x ==nnan x => 1;
     x !=nnan x => 0;
 
@@ -146,8 +145,6 @@ rules! {
         }
 
         x * C /arcp D => x * (C / D);
-        (x /arcp C) *arcp D => x * (D / C);
-        x /arcp C / D => x / (C * D);
     }
 
     // Regrouping that cancels.

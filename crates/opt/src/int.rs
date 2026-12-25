@@ -11,7 +11,6 @@ rules! {
 
     // Neutral operands, and operations on a value and itself.
     x + 0 => x;
-    x - 0 => x;
     x - x => 0;
     x * 1 => x;
     x * -1 => -s x;
@@ -20,13 +19,13 @@ rules! {
         x /s 1 => x;
         x /s x => 1;
         x %s x => 0;
-        0 /s x => 0;
-        0 %s x => 0;
     }
 
+    // Without sign, the limits of these are known.
+    0 /s x => 0;
+    0 %s x => 0;
     x %s -1 => 0;
     x /s -1 => -nsw x;
-    mulhi.u(x, 1) => 0;
     mulhi.s(x, 1) if 1 < |x| => x >>s |x| - 1;
     mulhi.s(x, y) if |x| == 1 => 0;
     mulhi.s(x, 0) => 0;
@@ -128,7 +127,6 @@ rules! {
 
     // Quotients of quotients.
     x / C / D if C != 0, D != 0, mulhi(C, D) == 0 => x / (C * D);
-    x / C / D if C != 0, D != 0, mulhi(C, D) != 0 => 0;
     (x >> C) / D if D != 0, C < |x|, D << C >> C == D => x / (D << C);
 
     // Quotients and remainders of products that did not wrap.
@@ -163,10 +161,7 @@ rules! {
         x - (x /s y) * y => x %s y;
     }
 
-    x - x % y => (x / y) *u y;
-
     // Differences from a part of the same bits.
-    x - (x >> C << C) if C < |x| => x & (1 << C) + -1;
     x - (x & y) => x & ~y;
     (x & y) - x => -us (x & ~y);
     (x | y) - x => y & ~x;

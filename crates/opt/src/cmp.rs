@@ -22,18 +22,14 @@ rules! {
     // Equality of Booleans.
     x == 1 if |x| == 1 => x;
     x == 0 if |x| == 1 => !x;
-    x != 0 if |x| == 1 => x;
     x != y if |x| == 1 => x ^ y;
-    x == y if |x| == 1 => !(x ^ y);
     x <s 0 if |x| == 1 => x;
     0 <=s x if |x| == 1 => !x;
     -1 <s x if |x| == 1 => !x;
 
     // The limits of the type.
-    x <= 0 => x == 0;
     0 < x => x != 0;
     x < 1 if 1 < |x| => x == 0;
-    1 <= x if 1 < |x| => x != 0;
     x < -1 => x != -1;
     -1 <= x => x == -1;
 
@@ -75,7 +71,7 @@ rules! {
         // Counts and limits that are zero.
         popcnt(x) e 0 => x e 0;
         max(x, y) e 0 => x | y e 0;
-        x | y e x => y & ~x e 0;
+        x | C e C => x & ~C e 0;
     }
 
     // Equality that is an order.
@@ -156,6 +152,12 @@ rules! {
     x == y && x != y => 0;
     x == y || x != y => 1;
 
+    // The same comparison of two values with zero.
+    x == 0 && y == 0 if |x| == |y| => x | y == 0;
+    x != 0 || y != 0 if |x| == |y| => x | y != 0;
+    -1 <s x && -1 <s y if |x| == |y| => -1 <s x | y;
+    x <s 0 || y <s 0 if |x| == |y| => x | y <s 0;
+
     for s in [u, s] {
         x <=s y && y <=s x => x == y;
         x <s y || y <s x => x != y;
@@ -174,20 +176,12 @@ rules! {
         x <s z || y <s z => min.s(x, y) <s z;
     }
 
-    // The same comparison of two values with zero.
-    x == 0 && y == 0 if |x| == |y| => x | y == 0;
-    x != 0 || y != 0 if |x| == |y| => x | y != 0;
-    0 <=s x && 0 <=s y if |x| == |y| => 0 <=s x | y;
-    x <s 0 || y <s 0 if |x| == |y| => x | y <s 0;
-
     // Bounds from both sides.
-    0 <=s x && x <s y if 0 <=s y => x < y;
     -1 <s x && x <s y if 0 <=s y => x < y;
     x <s 0 || y <=s x if 0 <=s y => y <= x;
     x <s 0 || y <s x if 0 <=s y => y < x;
 
     for s in [u, s] {
-        C <=s x && x <s D if C <s D => x - C < D - C;
         C <s x && x <s D if C <s D => x - (C + 1) < D - (C + 1);
     }
 }

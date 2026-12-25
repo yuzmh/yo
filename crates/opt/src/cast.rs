@@ -10,7 +10,6 @@ rules! {
     // Conversions of conversions, and of numbers without sign.
     zext(zext(x)) => zext(x);
     sext(sext(x)) => sext(x);
-    sext(zext(x)) => zext(x);
     trunc(trunc(x)) => trunc(x);
     sext(x) if 0 <=s x => zext(x);
 
@@ -21,14 +20,23 @@ rules! {
         trunc(ext(x)) if |root| < |x| => trunc(x);
 
         // Narrow arithmetic where only the lower bits matter.
-        for (o, own) in [(+, add), (-, -u), (*, *)] {
+        for (o, own) in [(+, add), (-, -u), (*, *), (&, &), (|, |), (^, ^)] {
             trunc(ext(x) o ext(y)) if |x| == |root|, |y| == |root| => x own y;
         }
 
-        // Equality of extended values.
+        for o in [+, *, &, |, ^] {
+            trunc(ext(x) o C) if |x| == |root| => x o trunc.x(C);
+        }
+
+        // Logic in the narrow type.
+        for o in [&, |, ^] {
+            ext(x) o ext(y) if |x| == |y| => ext(x o y);
+        }
+
+        // Equality of extended values, and with constants that the narrow type has.
         for e in [==, !=] {
             ext(x) e ext(y) if |x| == |y| => x e y;
-            ext(x) e 0 => x e 0;
+            ext(x) e C if ext.C(trunc.x(C)) == C => x e trunc.x(C);
         }
     }
 
@@ -36,25 +44,19 @@ rules! {
     zext(t @ trunc(x)) if |x| == |root| => x & -1 >> |x| - |t|;
     sext(t @ trunc(x)) if |x| == |root|, -(1 << |t| - 1) <=s x, x <s 1 << |t| - 1 => x;
 
-    // Logic, order and choices in the narrow type.
-    for o in [&, |, ^] {
-        trunc(zext(x) o zext(y)) if |x| == |root|, |y| == |root| => x o y;
-        zext(x) o zext(y) if |x| == |y| => zext(x o y);
-    }
-
+    // Order and choices in the narrow type.
     for (ext, s) in [(zext, u), (sext, s)] {
         min.s(ext(x), ext(y)) if |x| == |y| => ext(min.s(x, y));
         max.s(ext(x), ext(y)) if |x| == |y| => ext(max.s(x, y));
         ext(x) <s ext(y) if |x| == |y| => x <s y;
         ext(x) <=s ext(y) if |x| == |y| => x <=s y;
+        ext(x) <s C if ext.C(trunc.x(C)) == C => x <s trunc.x(C);
+        C <s ext(x) if ext.C(trunc.x(C)) == C => trunc.x(C) <s x;
     }
 
     c ? zext(x) : zext(y) if |x| == |y| => zext(c ? x : y);
-    sext(x) <s 0 => x <s 0;
 
     // Choices between constants, and the way back.
-    zext(x) == 1 if |x| == 1 => x;
-    zext(x) != 1 if |x| == 1 => !x;
     c ? 1 : 0 if 1 < |root| => zext(c);
     c ? -1 : 0 if 1 < |root| => sext(c);
     trunc(x) if |root| == 1, x <= 1 => x != 0;

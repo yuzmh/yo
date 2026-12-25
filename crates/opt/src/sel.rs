@@ -47,16 +47,16 @@ rules! {
         }
 
         for (min, max, o) in [(min.s, max.s, <=s), (max.s, min.s, >=s)] {
-            // Values whose order is known, or that are the same.
+            // Values whose order is known, as with the limits of the type, or that are
+            // the same.
             min(x, x) => x;
             min(x, y) if x o y => x;
 
             // Constants gather at the end.
             min(min(x, C), D) => min(x, min(C, D));
 
-            // Absorption, and limits that exclude each other.
+            // Absorption.
             min(x, min(x, y)) => min(x, y);
-            min(max(x, C), D) if D o C => D;
 
             // Common operands and complements move out.
             max(min(x, y), min(x, z)) => min(x, max(y, z));
@@ -77,14 +77,11 @@ rules! {
         min.s(x +nsw z, y +nsw z) => min.s(x, y) +us z;
     }
 
-    // The limits of the type.
-    min(x, -1) => x;
-    max(x, 0) => x;
-
     // Saturation with zero, and that never or always happens.
+    add_sat.s(x, 0) => x;
+    sub_sat.s(x, 0) => x;
+
     for s in [u, s] {
-        add_sat.s(x, 0) => x;
-        sub_sat.s(x, 0) => x;
         sub_sat.s(x, x) => 0;
     }
 
@@ -111,10 +108,7 @@ rules! {
     sub_sat(x, y) + y => max(x, y);
     x - sub_sat(x, y) => min(x, y);
 
-    // Absolute value and sign.
-    max.s(-x, --x) => max.s(x, -us x);
+    // Absolute value.
     x <s 0 ? -x : x => max.s(x, -s x);
     -1 <s x ? x : -x => max.s(x, -s x);
-    0 <=s x ? x : -x => max.s(x, -s x);
-    x <s 0 ? -1 : 0 if |x| == |root| => x >>s |x| - 1;
 }

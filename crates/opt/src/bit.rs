@@ -63,9 +63,7 @@ rules! {
     x & y | x & ~y => x;
     (x | y) & (x | ~y) => x;
 
-    // Consensus, majority and the bitwise choice.
-    x & y | ~x & z | y & z => x & y | ~x & z;
-    x & y | x & z | y & z => x & (y | z) | y & z;
+    // The bitwise choice.
     x & y | ~x & z => (y ^ z) & x ^ z;
 
     // Masks move inwards, or make a part vanish.
@@ -104,10 +102,11 @@ rules! {
     -1 >>s x => -1;
 
     // Two shifts in the same direction.
-    for (o, end) in [(<<us, 0), (>>, 0), (>>s, x >>s |x| - 1)] {
+    for o in [<<us, >>, >>s] {
         x o C o D if C < |x|, D < |x|, C < |x| - D => x o C + D;
-        x o C o D if C < |x|, D < |x|, C >= |x| - D => end;
     }
+
+    x >>s C >>s D if C < |x|, D < |x|, C >= |x| - D => x >>s |x| - 1;
 
     // Arithmetic shifts that need no sign.
     (x >>s y) >> C if C == |x| - 1 => x >> C;
