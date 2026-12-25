@@ -21,11 +21,12 @@
 //! parts, `region` emits the code of a region, `place` that of one part of a tile, and
 //! `wait` tells where threads need a barrier.
 
-use yo_ana::strides;
 use yo_device::{Caps, Error, Result};
 use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Scalar, Space, Ty, Val};
 
 use crate::{
+    access::{data, is_distinct},
+    copy::remake,
     lazy::Lazy,
     place::Memo,
     split::{Fold, Plan},
@@ -194,7 +195,7 @@ impl Tiles<'_> {
             if inst.op.has(Class::FLOW) {
                 self.flush()?;
                 self.flow(v)?;
-            } else if inst.ty.is_tile() || src.args(v).iter().any(|&a| src.ty(a).is_tile()) {
+            } else if is_tiled(src, v) {
                 self.tile(v)?;
             } else {
                 self.scalar(v)?;
@@ -232,13 +233,7 @@ impl Tiles<'_> {
         }
 
         let args: Vec<Val> = src.args(v).iter().map(|&a| self.one(a)).collect();
-        let mut new = self.b.func_mut().make(inst.op, inst.ty, &args);
-        (new.flags, new.sub) = (inst.flags, inst.sub);
-
-        // More operands take the place of the immediate.
-        if args.len() <= 2 {
-            new = new.with_imm(inst.imm());
-        }
+        let mut new = remake(self.b.func_mut(), inst, &args);
 
         // What belonged to the only thread now belongs to all threads of the group.
         if inst.op == Op::Alloc && self.plan.threads > 1 {
@@ -427,25 +422,27 @@ impl Tiles<'_> {
         let inst = src.inst(v);
         let args = src.args(v);
 
-        let (how, data) = match inst.op {
-            Op::Load | Op::LoadMask => (How::Read, inst.ty),
-            Op::Store | Op::StoreMask => (How::Write, src.ty(args[2])),
+        let how = match inst.op {
+            Op::Load | Op::LoadMask => How::Read,
+            Op::Store | Op::StoreMask => How::Write,
 
             Op::Atomic if self.users[v.idx()].is_empty() && inst.monoid() != Op::Select => {
-                (How::Blend(inst.monoid()), inst.ty)
+                How::Blend(inst.monoid())
             }
 
-            Op::Atomic | Op::Cas => (How::Write, inst.ty),
+            Op::Atomic | Op::Cas => How::Write,
             _ => return None,
         };
 
         // Atomics return what other threads left, so no thread has their elements alone.
         let own = matches!(how, How::Read) || !inst.op.has(Class::READ);
 
+        let own = own && src.ty(args[1]).is_tile() && self.is_own(args[1]);
+
         Some(Touch {
             ptr: self.one(args[0]),
-            own: (own && src.ty(args[1]).is_tile() && self.is_distinct(args[1])).then_some(args[1]),
-            elem: data.elem(),
+            own: own.then_some(args[1]),
+            elem: data(src, v).elem(),
             how,
         })
     }
@@ -460,32 +457,11 @@ impl Tiles<'_> {
     }
 
     /// Returns whether no two threads or parts share an element of an index.
-    fn is_distinct(&self, index: Val) -> bool {
+    fn is_own(&self, index: Val) -> bool {
         let src = self.src;
 
         // Threads without an element repeat that of another.
-        if !src.count(src.ty(index)).is_multiple_of(self.plan.threads) {
-            return false;
-        }
-
-        // Each dimension has to step over all that the inner ones reach.
-        let dims = src.shape(src.ty(index)).dims();
-        let steps = strides(src, index);
-        let mut reach = 0;
-
-        for (&d, step) in dims.iter().zip(steps).rev().filter(|(d, _)| **d > 1) {
-            let Some(step) = step else {
-                return false;
-            };
-
-            if step.abs() <= reach {
-                return false;
-            }
-
-            reach += step.abs() * i64::from(d - 1);
-        }
-
-        true
+        src.count(src.ty(index)).is_multiple_of(self.plan.threads) && is_distinct(src, index)
     }
 
     /// Emits a loop or condition with everything in it.
@@ -517,14 +493,8 @@ impl Tiles<'_> {
         self.map[counter.idx()] = i;
 
         let next = self.iteration(outer, inst.body(), params, &carried)?;
-        let out = self.b.close(open, &next);
 
-        let block = self.b.block();
-        let f = self.b.func_mut();
-        let new = *f.block(block).insts.last().expect("the loop was added");
-        f.inst_mut(new).flags = inst.flags;
-
-        Ok(out)
+        Ok(self.b.end(open, &next, inst.flags))
     }
 
     /// Emits a loop that ends by a condition, and returns the parts of its results.
@@ -837,9 +807,9 @@ pub(crate) fn when(b: &mut Builder, cond: Val, then: impl FnOnce(&mut Builder)) 
     );
 }
 
-/// Returns whether an operation reads, writes or orders memory.
-pub(crate) fn touches_memory(op: Op) -> bool {
-    op.has(Class::READ) || op.has(Class::WRITE)
+/// Returns whether an instruction computes with tiles.
+pub(crate) fn is_tiled(f: &Func, v: Val) -> bool {
+    f.ty(v).is_tile() || f.args(v).iter().any(|&a| f.ty(a).is_tile())
 }
 
 /// Returns an error that names what a device cannot do.

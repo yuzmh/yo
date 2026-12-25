@@ -1,12 +1,13 @@
 //! How the elements of tiles are split.
 
 use yo_device::{Caps, Kind, Result};
-use yo_yl::{Blk, Class, Func, Op, Scalar, Shape, Ty, Val};
+use yo_yl::{Blk, Class, Func, Op, Scalar, Shape, Ty};
 
 use crate::{
+    access::{access, data},
     lazy::Lazy,
     near::near,
-    tile::{touches_memory, unsupported},
+    tile::unsupported,
 };
 
 /// The most parts of a tile that become straight code on a CPU.
@@ -85,7 +86,7 @@ impl Plan {
             let inst = f.inst(v);
             let data = data(f, v);
 
-            if data.is_tile() && touches_memory(inst.op) {
+            if data.is_tile() && access(f, v).is_some() {
                 widest = widest.max(data.elem().bits());
             }
 
@@ -296,14 +297,6 @@ impl Plan {
         let most = if self.threads > 1 { COPIES } else { STRAIGHT };
 
         self.count(shape.len()) <= most || self.carried.contains(&shape.len())
-    }
-}
-
-/// Returns the type of what an instruction computes, or of what it writes.
-fn data(f: &Func, v: Val) -> Ty {
-    match f.inst(v).op {
-        Op::Store | Op::StoreMask | Op::Atomic | Op::Cas => f.ty(f.args(v)[2]),
-        _ => f.ty(v),
     }
 }
 

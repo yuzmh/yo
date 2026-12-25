@@ -19,7 +19,7 @@ use yo_ana::{Alias, alias};
 use yo_device::Caps;
 use yo_yl::{Blk, Class, Func, Op, Val};
 
-use crate::copy::Copier;
+use crate::{access::access, copy::Copier};
 
 /// The least values that keep the processor busy.
 const BUSY: usize = 8;
@@ -154,12 +154,7 @@ fn emit(c: &mut Copier<'_>, parts: &[(Val, &[usize])]) {
         next.extend(keep.iter().map(|&k| c.get(body.ends[k])));
     }
 
-    let mut out = c.b.close(open, &next).into_iter();
-
-    let block = c.b.block();
-    let f = c.b.func_mut();
-    let new = *f.block(block).insts.last().expect("the loop was added");
-    f.inst_mut(new).flags = src.inst(first).flags;
+    let mut out = c.b.end(open, &next, src.inst(first).flags).into_iter();
 
     for &(v, keep) in parts {
         let results: Vec<Val> = src.results(v).collect();
@@ -395,7 +390,7 @@ impl Moved {
         self.vals.insert(v);
         self.vals.extend(f.results(v));
 
-        each(f, v, &mut |v| self.touches.extend(touch(f, v)));
+        each(f, v, &mut |v| self.touches.extend(access(f, v)));
     }
 
     /// Returns whether an instruction has to move, too: it needs one of the others, or
@@ -406,7 +401,7 @@ impl Moved {
         each(f, v, &mut |v| {
             out |= f.args(v).iter().any(|a| self.vals.contains(a));
 
-            if let Some((ptr, writes)) = touch(f, v) {
+            if let Some((ptr, writes)) = access(f, v) {
                 let clash = |&(p, w): &(Val, bool)| (w || writes) && alias(f, p, ptr) != Alias::No;
                 out |= self.touches.iter().any(clash);
             }
@@ -423,13 +418,4 @@ fn each(f: &Func, v: Val, visit: &mut impl FnMut(Val)) {
     for b in f.inst(v).blocks() {
         f.walk(b, visit);
     }
-}
-
-/// Returns the pointer of an access, and whether it writes.
-fn touch(f: &Func, v: Val) -> Option<(Val, bool)> {
-    let op = f.inst(v).op;
-    let writes = op.has(Class::WRITE);
-
-    (op != Op::Assume && op != Op::Barrier && (writes || op.has(Class::READ)))
-        .then(|| (f.args(v)[0], writes))
 }

@@ -8,7 +8,7 @@ use yo_ana::trips;
 use yo_yl::{Blk, Class, Flags, Func, Op, Val};
 
 use crate::{
-    copy::Copier,
+    copy::{Copier, rebuild},
     near::{JOINED, follows},
 };
 
@@ -30,11 +30,12 @@ pub(crate) fn unroll(f: &Func) -> Option<Func> {
         return None;
     }
 
-    let mut c = Copier::new(f);
-    c.joined = loops;
-    c.block(Blk::ENTRY, &mut |_, _| None);
-
-    Some(c.b.finish())
+    Some(rebuild(f, &mut |c, v| {
+        loops.contains(&v).then(|| {
+            join(c, v);
+            Val::NONE
+        })
+    }))
 }
 
 /// Returns whether each iteration reads the element after that of the last one.
@@ -59,7 +60,7 @@ fn is_end(f: &Func, v: Val) -> bool {
 }
 
 /// Copies a loop, so that each iteration does what [`JOINED`] did before.
-pub(crate) fn join(c: &mut Copier<'_>, v: Val) {
+fn join(c: &mut Copier<'_>, v: Val) {
     let src = c.src;
     let args = c.args(v);
     let (lo, hi, one) = (args[0], args[1], args[2]);
@@ -99,12 +100,7 @@ pub(crate) fn join(c: &mut Copier<'_>, v: Val) {
             now = iteration(c, v, at, &now);
         }
 
-        state = c.b.close(open, &now);
-
-        let block = c.b.block();
-        let f = c.b.func_mut();
-        let new = *f.block(block).insts.last().expect("the loop was added");
-        f.inst_mut(new).flags = flags;
+        state = c.b.end(open, &now, flags);
     }
 
     for (old, new) in src.results(v).zip(state) {

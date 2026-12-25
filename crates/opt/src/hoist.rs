@@ -11,10 +11,15 @@
 //! so a barrier in the loop allows this only for memory of the thread, or memory that is
 //! never written.
 
-use yo_ana::{Alias, alias};
-use yo_yl::{Blk, Class, Flags, Func, Inst, Op, Scalar, Space, Ty, Val};
+use std::cell::LazyCell;
 
-use crate::simp::Rewriter;
+use rustc_hash::FxHashSet;
+use yo_yl::{Blk, Func, Inst, Op, Scalar, Space, Ty, Val};
+
+use crate::{
+    access::{access, data, is_apart},
+    simp::Rewriter,
+};
 
 /// The most places that a loop keeps in registers.
 const SLOTS: usize = 8;
@@ -66,15 +71,22 @@ impl Rewriter<'_> {
         let body = src.inst(v).body();
         let mut out = Still::default();
 
-        let mut all = Vec::new();
+        let (mut all, mut writes) = (Vec::new(), Vec::new());
         let mut waits = false;
 
         for &at in &src.block(body).insts {
-            let mut add = |v: Val, top: bool| match src.inst(v).op {
-                Op::Barrier => waits = true,
-                Op::Assume => {}
-                op if op.has(Class::READ) || op.has(Class::WRITE) => all.push((v, top)),
-                _ => {}
+            let mut add = |v: Val, top: bool| {
+                waits |= src.inst(v).op == Op::Barrier;
+
+                let Some((_, is_write)) = access(src, v) else {
+                    return;
+                };
+
+                all.push((v, top));
+
+                if is_write {
+                    writes.push(v);
+                }
             };
             add(at, true);
 
@@ -83,6 +95,9 @@ impl Rewriter<'_> {
             }
         }
 
+        // Few loops have an access that asks for these.
+        let inside = LazyCell::new(|| inside(src, body));
+
         // Tiles stay where they are, as a loop cannot carry large ones.
         let fits = |v: Val| !data(src, v).is_tile() && self.live[v.idx()];
 
@@ -90,35 +105,29 @@ impl Rewriter<'_> {
             let args = src.args(at);
             let steady = !waits || self.is_steady(args[0]);
 
-            if !steady || !args.iter().take(2).all(|&a| is_outside(src, body, a)) {
+            if !steady || args[..2].iter().any(|a| inside.contains(a)) {
                 continue;
             }
 
             match src.inst(at).op {
                 Op::Load | Op::LoadMask => {
-                    let mask = args.get(2).is_none_or(|&m| is_outside(src, body, m));
-                    let writes = |a: &&Access| src.inst(a.0).op.has(Class::WRITE);
+                    let mask = args.get(2).is_none_or(|m| !inside.contains(m));
 
-                    if mask && all.iter().filter(writes).all(|a| is_apart(src, a.0, at)) {
+                    if mask && writes.iter().all(|&w| is_apart(src, w, at)) {
                         out.loads.push(at);
                     }
                 }
 
-                Op::Store if out.slots.len() < SLOTS => out.slots.extend(slot(src, &all, at)),
+                Op::Store if out.slots.len() < SLOTS => {
+                    // Several stores may go to one place.
+                    let is_known = |s: &Slot| [s.ptr, s.index] == args[..2];
+
+                    if !out.slots.iter().any(is_known) {
+                        out.slots.extend(slot(src, &all, at));
+                    }
+                }
+
                 _ => {}
-            }
-        }
-
-        // A place with several stores was found several times.
-        let mut k = 0;
-
-        while k < out.slots.len() {
-            let is_same = |s: &Slot| (s.ptr, s.index) == (out.slots[k].ptr, out.slots[k].index);
-
-            if out.slots[..k].iter().any(is_same) {
-                out.slots.remove(k);
-            } else {
-                k += 1;
             }
         }
 
@@ -254,101 +263,19 @@ fn slot(f: &Func, all: &[Access], store: Val) -> Option<Slot> {
     })
 }
 
-/// Returns whether two accesses of a kernel certainly lead to different elements.
-fn is_apart(f: &Func, a: Val, b: Val) -> bool {
-    let (p, q) = (f.args(a), f.args(b));
+/// Returns the values that a block gives in each run: those of its instructions, and the
+/// parameters and results of the blocks inside.
+fn inside(f: &Func, body: Blk) -> FxHashSet<Val> {
+    let mut out: FxHashSet<Val> = f.block(body).params().collect();
 
-    match alias(f, p[0], q[0]) {
-        Alias::No => true,
-        Alias::May => false,
-        Alias::Must => are_apart(f, (p[1], data(f, a)), (q[1], data(f, b)), |_| None),
-    }
-}
+    f.walk(body, &mut |v| {
+        out.insert(v);
+        out.extend(f.results(v));
 
-/// Returns whether two accesses through one pointer lead to different elements. Each is
-/// an index and the type of the data. `range` tells the least and greatest value of an
-/// index, if it is known.
-///
-/// Indices that differ by a constant lead to different places even if their sums wrap,
-/// since an index that is used is not negative, and the constants are small.
-pub(crate) fn are_apart(
-    f: &Func,
-    a: (Val, Ty),
-    b: (Val, Ty),
-    range: impl Fn(Val) -> Option<(i64, i64)>,
-) -> bool {
-    if a.1.elem().bits() != b.1.elem().bits() || a.1.is_scalable() || b.1.is_scalable() {
-        return false;
-    }
-
-    // How many elements follow the index.
-    let more = |(index, ty): (Val, Ty)| {
-        if f.ty(index).is_scalar() {
-            i64::from(ty.lanes()) - 1
-        } else {
-            0
+        for b in f.inst(v).blocks() {
+            out.extend(f.block(b).params());
         }
-    };
-    let (more_a, more_b) = (more(a), more(b));
-
-    let (base_a, at_a) = split(f, a.0);
-    let (base_b, at_b) = split(f, b.0);
-    let scalar = f.ty(a.0).is_scalar() && f.ty(b.0).is_scalar();
-
-    if scalar && base_a == base_b {
-        let gap = at_a.saturating_sub(at_b);
-
-        return gap.abs() < 1 << 30 && (gap > more_b || -gap > more_a);
-    }
-
-    match (range(a.0), range(b.0)) {
-        (Some(a), Some(b)) => a.1 + more_a < b.0 || b.1 + more_b < a.0,
-        _ => false,
-    }
-}
-
-/// Splits an index into a value and a constant that is added to it.
-fn split(f: &Func, mut v: Val) -> (Val, i64) {
-    let elem = f.ty(v).elem();
-    let shift = 64 - elem.bits();
-    let signed = |bits: u64| (bits as i64) << shift >> shift;
-    let mut sum = 0i64;
-
-    loop {
-        if let Some(bits) = f.bits(v) {
-            return (Val::NONE, sum.wrapping_add(signed(bits)));
-        }
-
-        let inst = f.inst(v);
-        let adds = inst.op == Op::Add || inst.op == Op::Or && inst.flags.has(Flags::DISJOINT);
-
-        let Some(bits) = adds.then(|| f.bits(f.args(v)[1])).flatten() else {
-            return (v, sum);
-        };
-
-        sum = sum.wrapping_add(signed(bits));
-        v = f.args(v)[0];
-    }
-}
-
-/// Returns the type of what an access reads or writes.
-fn data(f: &Func, v: Val) -> Ty {
-    match f.inst(v).op {
-        Op::Load | Op::LoadMask => f.ty(v),
-        _ => f.ty(f.args(v)[2]),
-    }
-}
-
-/// Returns whether a value is known before the loop with this body starts.
-fn is_outside(f: &Func, body: Blk, v: Val) -> bool {
-    let mut inside = false;
-
-    let takes = |b: Blk| f.block(b).params().any(|p| p == v);
-
-    f.walk(body, &mut |at| {
-        inside |= at == v || f.results(at).any(|r| r == v);
-        inside |= f.inst(at).blocks().any(takes);
     });
 
-    !inside && !takes(body)
+    out
 }

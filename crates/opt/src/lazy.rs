@@ -14,6 +14,7 @@ use yo_ana::{Alias, alias, strides};
 use yo_yl::{Blk, Class, Flags, Func, Op, Val};
 
 use crate::{
+    access::written,
     cost,
     split::{Fold, Plan, last},
 };
@@ -56,14 +57,7 @@ impl Lazy {
             written: Vec::new(),
         };
 
-        f.walk(Blk::ENTRY, &mut |v| {
-            let op = f.inst(v).op;
-
-            if op.has(Class::WRITE) && !matches!(op, Op::Barrier | Op::Assume) {
-                out.written.push(f.args(v)[0]);
-            }
-        });
-
+        f.walk(Blk::ENTRY, &mut |v| out.written.extend(written(f, v)));
         out.nest(f, Blk::ENTRY, 0);
 
         f.walk(Blk::ENTRY, &mut |v| {
@@ -166,11 +160,15 @@ impl Lazy {
                         .iter()
                         .all(|&p| alias(f, p, args[0]) == Alias::No);
 
+                if !fixed {
+                    return None;
+                }
+
                 // A vector of lanes that are apart costs as much as the lanes.
                 let near = matches!(strides(f, args[1])[last(f.shape(inst.ty))], Some(0 | 1));
                 let own = if near || plan.lanes == 1 { ACCESS } else { CPU };
 
-                fixed.then(|| Some(all(&args[1..])? + own))?
+                Some(all(&args[1..])? + own)
             }
 
             op if op.has(Class::ELEM) => {

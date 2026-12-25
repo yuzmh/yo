@@ -388,7 +388,8 @@ impl Builder {
         self.end(open, next, Flags::NONE)
     }
 
-    fn end(&mut self, open: Open, next: &[Val], flags: Flags) -> Vec<Val> {
+    /// Does what [`close`](Self::close) does, and gives the loop flags.
+    pub fn end(&mut self, open: Open, next: &[Val], flags: Flags) -> Vec<Val> {
         let Open { outer, inner, args } = open;
         let types = self.types(&args[3..]);
 
