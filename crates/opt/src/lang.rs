@@ -153,22 +153,13 @@ impl Host for View<'_> {
 }
 
 impl View<'_> {
-    /// Returns the type of an element of a plan.
-    fn elem(&self, ty: Type, vars: &[Val]) -> Scalar {
-        match ty {
-            Type::Of(v) => self.func.ty(vars[v as usize]).elem(),
-            Type::Truth => Scalar::BOOL,
-            Type::Is(code) => Scalar::from_code(code),
-        }
-    }
-
     /// Returns the value of an operand whose variables are constants, or `None` if
     /// it has none.
     fn number(&self, plan: &Plan<Op>, src: Src, ty: Type, vars: &[Val]) -> Option<u64> {
         let call = match src {
             Src::Var(v) => return self.func.bits(vars[v as usize]),
-            Src::Lit(lit) => return literal(lit, self.elem(ty, vars)),
-            Src::Bits(v) => return Some(self.width(v, vars) & self.elem(ty, vars).mask()),
+            Src::Lit(lit) => return literal(lit, elem(self.func, ty, vars)),
+            Src::Bits(v) => return Some(self.width(v, vars) & elem(self.func, ty, vars).mask()),
             Src::Step(k) => &plan.calls[k as usize],
         };
 
@@ -178,7 +169,7 @@ impl View<'_> {
             *slot = self.number(plan, a, call.arg, vars)?;
         }
 
-        let (from, to) = (self.elem(call.arg, vars), self.elem(call.ty, vars));
+        let [from, to] = [call.arg, call.ty].map(|ty| elem(self.func, ty, vars));
 
         eval(call.op, from, to, &args[..call.args().len()])
     }
@@ -186,12 +177,12 @@ impl View<'_> {
     /// Returns what is known about an operand, or `None` if a literal does not fit
     /// its type.
     fn fact(&self, plan: &Plan<Op>, src: Src, ty: Type, vars: &[Val]) -> Option<Fact> {
-        let elem = self.elem(ty, vars);
+        let of = elem(self.func, ty, vars);
 
         let call = match src {
             Src::Var(v) => return Some(self.facts[vars[v as usize].idx()]),
-            Src::Lit(lit) => return Some(Fact::exact(elem, literal(lit, elem)?)),
-            Src::Bits(v) => return Some(Fact::exact(elem, self.width(v, vars))),
+            Src::Lit(lit) => return Some(Fact::exact(of, literal(lit, of)?)),
+            Src::Bits(v) => return Some(Fact::exact(of, self.width(v, vars))),
             Src::Step(k) => &plan.calls[k as usize],
         };
 
@@ -201,7 +192,7 @@ impl View<'_> {
             *slot = self.fact(plan, a, call.arg, vars)?;
         }
 
-        let to = self.elem(call.ty, vars);
+        let to = elem(self.func, call.ty, vars);
         let args = &args[..call.args().len()];
 
         Some(Fact::transfer(call.op, Flags::NONE, to, args))
@@ -209,6 +200,15 @@ impl View<'_> {
 
     fn width(&self, v: u8, vars: &[Val]) -> u64 {
         u64::from(self.bits(vars[v as usize]))
+    }
+}
+
+/// Returns what a type of a plan stands for, given the values of the variables.
+pub(crate) fn elem(f: &Func, ty: Type, vars: &[Val]) -> Scalar {
+    match ty {
+        Type::Of(v) => f.ty(vars[v as usize]).elem(),
+        Type::Truth => Scalar::BOOL,
+        Type::Is(code) => Scalar::from_code(code),
     }
 }
 
