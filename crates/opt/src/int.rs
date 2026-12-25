@@ -42,6 +42,7 @@ rules! {
     (x + C) + D if add_sat.s(C, D) == C + D => x +us (C + D);
     (x + C) + D => x +u (C + D);
     (x + C) + y => (x +u y) +u C;
+    (x |disjoint C) + y => (x +u y) +u C;
     (x + C) - y => (x - y) + C;
     x - (y + C) => (x -u y) + -C;
     (C - x) + D => (C + D) - x;
