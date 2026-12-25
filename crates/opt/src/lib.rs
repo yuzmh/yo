@@ -1,5 +1,6 @@
 //! Transformations and lowering of Yolang.
 
+mod access;
 mod bit;
 mod cast;
 mod cmp;

@@ -4,8 +4,8 @@ use yo_device::{Caps, Kind, Level, Result};
 use yo_yl::{Blk, Func};
 
 use crate::{
-    Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, unroll::unroll,
-    ver::version,
+    Stats, compact, distribute, jam::jam, low::lowered, pack::pack, simp, tile::is_tiled,
+    unroll::unroll, ver::version,
 };
 
 /// What the passes did.
@@ -28,7 +28,7 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
     if level == Level::None {
         let mut f = compact(f);
 
-        if is_tiled(&f) {
+        if has_tiles(&f) {
             f = distribute(&f, caps)?;
         }
 
@@ -50,7 +50,7 @@ pub fn optimize(f: &Func, caps: &Caps, level: Level) -> Result<(Func, Report)> {
         report.packed = true;
     }
 
-    if is_tiled(&f) {
+    if has_tiles(&f) {
         f = run(&distribute(&f, caps)?, &mut report);
     }
 
@@ -79,13 +79,11 @@ fn run(f: &Func, report: &mut Report) -> Func {
     out
 }
 
-/// Returns whether a kernel computes with tiles.
-fn is_tiled(f: &Func) -> bool {
+/// Returns whether any instruction of a kernel computes with tiles.
+fn has_tiles(f: &Func) -> bool {
     let mut out = false;
 
-    f.walk(Blk::ENTRY, &mut |v| {
-        out |= f.ty(v).is_tile() || f.args(v).iter().any(|&a| f.ty(a).is_tile());
-    });
+    f.walk(Blk::ENTRY, &mut |v| out |= is_tiled(f, v));
 
     out
 }

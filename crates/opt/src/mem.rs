@@ -10,11 +10,12 @@
 //! moves accesses out of loops.
 
 use rustc_hash::FxHashMap;
-use yo_ana::{Alias, alias, strides};
-use yo_yl::{Blk, Class, Func, Inst, Op, Space, Ty, Val};
+use yo_ana::{Alias, alias};
+use yo_yl::{Blk, Func, Inst, Op, Space, Ty, Val};
 
 use crate::{
-    hoist::{Slot, are_apart},
+    access::{are_apart, is_distinct, written},
+    hoist::Slot,
     simp::Rewriter,
 };
 
@@ -48,12 +49,12 @@ impl Memory {
         let mut fixed = vec![true; f.params.len()];
 
         f.walk(Blk::ENTRY, &mut |v| {
-            if !writes(f, v) {
+            let Some(ptr) = written(f, v) else {
                 return;
-            }
+            };
 
             for (k, fixed) in fixed.iter_mut().enumerate() {
-                *fixed &= alias(f, Val(k as u32), f.args(v)[0]) == Alias::No;
+                *fixed &= alias(f, Val(k as u32), ptr) == Alias::No;
             }
         });
 
@@ -71,13 +72,6 @@ impl Memory {
     pub(crate) fn is_fixed(&self, ptr: Val) -> bool {
         self.fixed.get(ptr.idx()) == Some(&true)
     }
-}
-
-/// Returns whether an instruction writes through a pointer.
-fn writes(f: &Func, v: Val) -> bool {
-    let op = f.inst(v).op;
-
-    op.has(Class::WRITE) && !matches!(op, Op::Assume | Op::Barrier)
 }
 
 impl Rewriter<'_> {
@@ -260,7 +254,7 @@ impl Rewriter<'_> {
         let new = self.keep(inst);
         self.memory.unread.push((new, ptr, index, ty));
 
-        if is_full && self.is_distinct(index) {
+        if is_full && is_distinct(&self.dst, index) {
             let key = (read, self.state(ptr));
             self.note(self.depth(), key, value);
         }
@@ -297,11 +291,10 @@ impl Rewriter<'_> {
             src.walk(b, &mut |v| {
                 waits |= src.inst(v).op == Op::Barrier;
 
-                if !writes(src, v) {
+                let Some(ptr) = written(src, v) else {
                     return;
-                }
+                };
 
-                let ptr = src.args(v)[0];
                 let new = self.map[ptr.idx()];
 
                 // Memory that is reserved inside of the loop has no copy yet.
@@ -377,36 +370,6 @@ impl Rewriter<'_> {
                 *state = self.epoch;
             }
         }
-    }
-
-    /// Returns whether no two elements of an index are equal.
-    fn is_distinct(&self, index: Val) -> bool {
-        let ty = self.dst.ty(index);
-
-        if ty.is_scalar() {
-            return true;
-        }
-
-        let strides = strides(&self.dst, index);
-        let lanes = [ty.lanes()];
-        let dims = if ty.is_tile() {
-            self.dst.shape(ty).dims()
-        } else {
-            &lanes
-        };
-
-        // Each dimension steps over everything that the inner ones reach.
-        let mut reach = 0;
-
-        for (&d, s) in dims.iter().zip(strides).rev().filter(|(d, _)| **d > 1) {
-            let Some(step) = s.map(i64::abs).filter(|&s| s > reach) else {
-                return false;
-            };
-
-            reach += step * i64::from(d - 1);
-        }
-
-        true
     }
 
     /// Appends an instruction with an effect to the current block.

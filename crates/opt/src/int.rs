@@ -27,8 +27,6 @@ rules! {
     x %s -1 => 0;
     x /s -1 => -nsw x;
     mulhi.s(x, 1) if 1 < |x| => x >>s |x| - 1;
-    mulhi.s(x, y) if |x| == 1 => 0;
-    mulhi.s(x, 0) => 0;
 
     // Arithmetic of Booleans is logic.
     x + y if |root| == 1 => x ^ y;

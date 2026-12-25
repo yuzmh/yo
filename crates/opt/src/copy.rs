@@ -3,9 +3,21 @@
 //! A pass that changes few instructions calls [`rebuild`]. One that also adds code
 //! around the copy, or copies a block twice, drives a [`Copier`] itself.
 
-use yo_yl::{Blk, Builder, Class, Func, Op, Ty, Val};
+use yo_yl::{Blk, Builder, Class, Func, Inst, Op, Ty, Val};
 
-use crate::unroll::join;
+/// Returns a copy of an instruction with other operands, for the function `f`. It must own
+/// no block.
+pub(crate) fn remake(f: &mut Func, inst: &Inst, args: &[Val]) -> Inst {
+    let new = f.make(inst.op, inst.ty, args);
+    let new = new.with_flags(inst.flags).with_sub(inst.sub);
+
+    // Longer lists take the place of the immediate.
+    if args.len() > 2 {
+        return new;
+    }
+
+    new.with_imm(inst.imm())
+}
 
 /// Copies a kernel while a pass replaces instructions.
 pub(crate) struct Copier<'f> {
@@ -14,9 +26,6 @@ pub(crate) struct Copier<'f> {
 
     /// The copy so far.
     pub b: Builder,
-
-    /// Loops that [`join`] copies instead.
-    pub joined: Vec<Val>,
 
     /// The new name of each value that has a copy.
     map: Vec<Val>,
@@ -50,7 +59,6 @@ impl<'f> Copier<'f> {
         Self {
             src: f,
             b: Builder::on(f.like(), Blk::ENTRY),
-            joined: Vec::new(),
             map,
             args: Vec::new(),
         }
@@ -78,15 +86,7 @@ impl<'f> Copier<'f> {
 
     /// Appends the copy of an instruction with the given operands.
     fn copy(&mut self, v: Val, args: &[Val]) -> Val {
-        let inst = self.src.inst(v);
-
-        let mut new = self.b.func_mut().make(inst.op, inst.ty, args);
-        (new.flags, new.sub) = (inst.flags, inst.sub);
-
-        // Longer lists take the place of the immediate.
-        if args.len() <= 2 {
-            new = new.with_imm(inst.imm());
-        }
+        let new = remake(self.b.func_mut(), self.src.inst(v), args);
 
         self.b.push(new)
     }
@@ -129,11 +129,6 @@ impl<'f> Copier<'f> {
 
     /// Copies a loop or condition with its blocks.
     fn flow(&mut self, v: Val, replace: Replace<'_>) {
-        if self.joined.contains(&v) {
-            join(self, v);
-            return;
-        }
-
         let src = self.src;
         let inst = src.inst(v);
 

@@ -1,27 +1,14 @@
 //! Accesses to memory: which ones stay, and that the others changed nothing.
 
+#[allow(dead_code, reason = "only the numbers are used here")]
+mod rand;
+
+use rand::Rng;
 use yo_opt::simp;
 use yo_yl::{
     Access, Arg, Blk, Builder, Flags, Func, Inst, Machine, Op, Param, ParamKind, Scalar, Space, Ty,
     Val, verify,
 };
-
-/// The kernels are the same in every run.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-
-        (self.0 % n as u64) as usize
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
-    }
-}
 
 /// The elements of each buffer that a grid point owns.
 const OWN: i64 = 16;

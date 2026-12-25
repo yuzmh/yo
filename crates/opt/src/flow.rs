@@ -19,19 +19,16 @@ const ARM: usize = 8;
 /// The most instructions that unrolling a short loop may give.
 const UNROLL: u64 = 96;
 
-/// What is needed to end a loop.
-struct End<'a> {
-    /// The old loop.
-    old: Val,
+/// The places that a loop keeps in registers, and what is needed to end it.
+struct Held {
+    /// The places, with their values before the loop.
+    still: Still,
 
-    /// The number of its results that stay.
-    count: usize,
-
-    /// The places that it keeps in registers.
-    still: &'a Still,
-
-    /// Whether it runs at all.
+    /// Whether the loop runs at all.
     runs: Val,
+
+    /// Loads from before the loop, and what they gave.
+    loads: Vec<(Inst, Val)>,
 
     /// The pointers that the group wrote through before.
     dirty: Vec<Val>,
@@ -190,11 +187,35 @@ impl Rewriter<'_> {
         keep
     }
 
-    /// Opens the body of a loop with copies of the given old parameters. The places in
-    /// `still` follow them.
-    fn open(&mut self, params: &[Val], still: &Still) -> Blk {
+    /// Reads the places that a loop keeps in registers, and forgets the memory that it
+    /// writes. A loop with `bounds` may not run at all.
+    fn hold(&mut self, v: Val, bounds: Option<&[Val]>) -> Held {
+        let mut still = self.still(v);
+
+        let runs = match bounds {
+            Some(bounds) if !still.is_empty() => self.emit(Inst::new(Op::Slt, Ty::BOOL, bounds), 0),
+
+            _ => self.constant(Ty::BOOL, 1),
+        };
+
+        let loads = self.fetch(&mut still, runs);
+        let dirty = self.memory.dirty.clone();
+        self.clobber(v);
+
+        Held {
+            still,
+            runs,
+            loads,
+            dirty,
+        }
+    }
+
+    /// Opens the body of a loop with copies of the given old parameters. The places that
+    /// it holds follow them.
+    fn open(&mut self, params: &[Val], held: &Held) -> Blk {
+        let slots = &held.still.slots;
         let own = params.iter().map(|&p| self.src.ty(p));
-        let types: Vec<Ty> = own.chain(still.slots.iter().map(|s| s.ty)).collect();
+        let types: Vec<Ty> = own.chain(slots.iter().map(|s| s.ty)).collect();
         let body = self.enter(true, &types);
 
         for (new, &old) in self.dst.block(body).params().zip(params) {
@@ -203,36 +224,54 @@ impl Rewriter<'_> {
         }
 
         let carried = self.dst.block(body).params().skip(params.len());
-        let slots = still.slots.iter().zip(carried);
+        let slots = slots.iter().zip(carried);
         let slots = slots.map(|(&slot, now)| Slot { now, ..slot });
         self.memory.slots.extend(slots);
+
+        self.expect(&held.loads);
 
         body
     }
 
     /// Ends the body of a loop, whose values follow in `ends`, and appends the loop. Its
-    /// first `count` results are those of the old loop. The others go to the places in
-    /// `still`.
-    fn close(&mut self, op: Op, init: &[Val], mut ends: Vec<Val>, body: Blk, end: End<'_>) -> Val {
-        let open = self.memory.slots.len() - end.still.slots.len();
-        ends.extend(self.memory.slots.drain(open..).map(|s| s.now));
+    /// first results are those of the old loop `v` whose numbers are in `keep`. The others
+    /// go to the places that it holds.
+    fn close(
+        &mut self,
+        v: Val,
+        mut init: Vec<Val>,
+        mut ends: Vec<Val>,
+        body: Blk,
+        keep: &[usize],
+        held: Held,
+    ) {
+        let slots = held.still.slots;
+        let count = keep.len() + slots.len();
+        init.extend(slots.iter().map(|s| s.now));
+
+        let first = self.memory.slots.len() - slots.len();
+        ends.extend(self.memory.slots.drain(first..).map(|s| s.now));
 
         self.end(&ends);
         self.leave();
-        self.memory.dirty = end.dirty;
-        self.clobber(end.old);
+        self.memory.dirty = held.dirty;
+        self.clobber(v);
 
-        let skip = ends.len() - end.count - end.still.slots.len();
-        let types: Vec<Ty> = ends[skip..].iter().map(|&v| self.dst.ty(v)).collect();
-        let new = self.push_flow(op, init, &[body], &types);
+        // The condition of a `Repeat` is no result.
+        let results = &ends[ends.len() - count..];
+        let types: Vec<Ty> = results.iter().map(|&v| self.dst.ty(v)).collect();
 
-        let last = self.dst.results(new).skip(end.count);
+        let old = self.src.inst(v);
+        let new = self.push_flow(old.op, &init, &[body], &types);
+        self.dst.inst_mut(new).flags = old.flags;
 
-        for (slot, v) in end.still.slots.iter().zip(last) {
-            self.put(slot, v, end.runs);
+        let last = self.dst.results(new).skip(keep.len());
+
+        for (slot, now) in slots.iter().zip(last) {
+            self.put(slot, now, held.runs);
         }
 
-        new
+        self.finish(v, new, keep);
     }
 
     /// Copies a `Loop`, whose first parameter is the counter.
@@ -252,48 +291,28 @@ impl Rewriter<'_> {
         let end = src.terminator(old).expect("verified");
         let params: Vec<Val> = src.block(old).params().collect();
 
-        let mut still = self.still(v);
-        let runs = if still.is_empty() {
-            self.constant(Ty::BOOL, 1)
-        } else {
-            self.emit(Inst::new(Op::Slt, Ty::BOOL, &bounds[..2]), 0)
-        };
-        let loads = self.fetch(&mut still, runs);
-        let dirty = self.memory.dirty.clone();
-        self.clobber(v);
-
+        let held = self.hold(v, Some(&bounds[..2]));
         let keep = self.carried(v, &params[1..], src.args(end), &args[3..]);
         let mut init = bounds.to_vec();
         init.extend(keep.iter().map(|&k| self.get(args[3 + k])));
-        init.extend(still.slots.iter().map(|s| s.now));
 
         let mut kept = vec![params[0]];
         kept.extend(keep.iter().map(|&k| params[1 + k]));
 
-        let body = self.open(&kept, &still);
-        self.expect(&loads);
+        let body = self.open(&kept, &held);
 
         // The bounds may be known better than in the old kernel.
-        let at = self.map[params[0].idx()].idx();
+        let at = self.get(params[0]);
         let step = &self.facts[bounds[2].idx()];
-        self.facts[at] = self.facts[at].meet(&counter(&lo, &hi, step));
-        self.below(self.map[params[0].idx()], bounds[1], lo.smin >= 0);
-        self.compare(params[0], self.map[params[0].idx()]);
+        self.facts[at.idx()] = self.facts[at.idx()].meet(&counter(&lo, &hi, step));
+
+        self.below(at, bounds[1], lo.smin >= 0);
+        self.compare(params[0], at);
 
         let ends = self.block(old);
-        let ends: Vec<Val> = keep.iter().map(|&k| ends[k]).collect();
+        let ends = keep.iter().map(|&k| ends[k]).collect();
 
-        let end = End {
-            old: v,
-            count: keep.len(),
-            still: &still,
-            runs,
-            dirty,
-        };
-        let new = self.close(Op::Loop, &init, ends, body, end);
-        self.dst.inst_mut(new).flags = src.inst(v).flags;
-
-        self.finish(v, new, &keep);
+        self.close(v, init, ends, body, &keep, held);
     }
 
     /// Notes that a counter is less than the end of its loop.
@@ -378,35 +397,18 @@ impl Rewriter<'_> {
         let end = src.terminator(old).expect("verified");
         let params: Vec<Val> = src.block(old).params().collect();
 
-        // The body runs at least once.
-        let mut still = self.still(v);
-        let runs = self.constant(Ty::BOOL, 1);
-        let loads = self.fetch(&mut still, runs);
-        let dirty = self.memory.dirty.clone();
-        self.clobber(v);
-
+        let held = self.hold(v, None);
         let keep = self.carried(v, &params, &src.args(end)[1..], args);
-        let mut init: Vec<Val> = keep.iter().map(|&k| self.get(args[k])).collect();
-        init.extend(still.slots.iter().map(|s| s.now));
+        let init = keep.iter().map(|&k| self.get(args[k])).collect();
         let kept: Vec<Val> = keep.iter().map(|&k| params[k]).collect();
 
-        let body = self.open(&kept, &still);
-        self.expect(&loads);
+        let body = self.open(&kept, &held);
         let all = self.block(old);
 
         let mut ends = vec![all[0]];
         ends.extend(keep.iter().map(|&k| all[1 + k]));
 
-        let end = End {
-            old: v,
-            count: keep.len(),
-            still: &still,
-            runs,
-            dirty,
-        };
-        let new = self.close(Op::Repeat, &init, ends, body, end);
-
-        self.finish(v, new, &keep);
+        self.close(v, init, ends, body, &keep, held);
     }
 
     /// Copies an `If`.
@@ -459,11 +461,11 @@ impl Rewriter<'_> {
         }
 
         // What both arms give stands before them.
-        for k in (0..keep.len())
-            .rev()
-            .filter(|&k| a[k] == b[k])
-            .collect::<Vec<_>>()
-        {
+        for k in (0..keep.len()).rev() {
+            if a[k] != b[k] {
+                continue;
+            }
+
             let result = src.results(v).nth(keep.remove(k)).expect("it is kept");
             self.set(result, a.remove(k));
             b.remove(k);
