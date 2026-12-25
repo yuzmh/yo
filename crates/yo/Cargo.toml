@@ -10,6 +10,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+libc.workspace = true
 rustc-hash.workspace = true
 yo-cpu.workspace = true
 yo-device.workspace = true
@@ -20,6 +21,10 @@ yo-yl.workspace = true
 
 [[bench]]
 name = "tensor"
+harness = false
+
+[[bench]]
+name = "size"
 harness = false
 
 [lints]

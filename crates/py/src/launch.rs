@@ -3,7 +3,7 @@
 //! [`Kernel::launch`] is the path that has to be fast. It reads the arguments of Python, and
 //! [`yo::Spec`] does all else.
 
-use std::hash::Hasher;
+use std::{hash::Hasher, sync::Arc};
 
 use pyo3::{
     exceptions::PyValueError,
@@ -21,6 +21,7 @@ use crate::{
     dtype::number,
     kernel::Kernel,
     trace::{Res, same},
+    variant::Compiled,
 };
 
 /// The argument of each parameter, with defaults in the gaps, and what a call names for each
@@ -110,7 +111,7 @@ impl Kernel {
         py: Python<'_>,
         grid: [u32; 3],
         (args, types): Call<'_>,
-    ) -> PyResult<Launch> {
+    ) -> PyResult<Launch<Py<PyAny>>> {
         let mut given = Vec::with_capacity(args.len());
         let mut constants = Vec::new();
 
@@ -240,6 +241,34 @@ impl Launcher {
         let kernel = self.kernel.get();
 
         kernel.launch(py, self.grid, kernel.bind(args, named)?)
+    }
+
+    /// Compiles the kernel for the grid and the lengths of the arrays of a launch, without
+    /// running it, and returns the result. If they are not worth a kernel of their own, that
+    /// is the one for all sizes.
+    #[pyo3(signature = (*args, **named))]
+    fn compile(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        named: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Compiled> {
+        let kernel = self.kernel.get();
+        let launch = kernel.prepare(py, self.grid, kernel.bind(args, named)?)?;
+
+        let new = py.detach(|| launch.compile());
+        let new = new.map_err(|e| raise(yo::Error(kernel.spec.error(e))))?;
+
+        let variant = launch.variant();
+        let mut all = variant.sized().into_iter();
+        let sizes = all.find(|fit| Arc::ptr_eq(&fit.kernel, &new));
+
+        kernel.compiled(
+            py,
+            variant.clone(),
+            new,
+            sizes.map_or_else(Vec::new, |fit| fit.sizes),
+        )
     }
 
     fn __repr__(&self) -> String {
