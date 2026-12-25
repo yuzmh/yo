@@ -9,6 +9,8 @@ nothing of Yo.
 
 - `yl` knows nothing of the rest. `rule` knows no representation. `ana` and `opt`
   build on both, `llvm` and `cpu` on those, `yo` and `py` on everything.
+- `lang` is the typed language of kernels, and builds on `yl` alone. `py` only converts
+  objects and errors: what a kernel in Rust can use as well belongs in `lang` or `yo`.
 - A layout or algorithm that matters for speed is chosen by a benchmark in the
   `benches/` of its crate. The reason stands next to the code.
 - Rules are data. Each is tested exhaustively on small types, and proved with an SMT
