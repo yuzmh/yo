@@ -1,4 +1,8 @@
 file(GLOB YO_TESTS CONFIGURE_DEPENDS *.cpp *.c)
+if(NOT UNIX)
+  # This one is about folders and processes of Unix.
+  list(FILTER YO_TESTS EXCLUDE REGEX "/Cache\\.cpp$")
+endif()
 
 foreach(SOURCE ${YO_TESTS})
   get_filename_component(NAME "${SOURCE}" NAME_WE)
@@ -17,12 +21,18 @@ foreach(SOURCE ${YO_TESTS})
   endif()
 
   foreach(DEVICE ${YO_DEVICES})
-    foreach(PART IN LISTS PARTS ITEMS "")
-      if(PARTS AND PART STREQUAL "")
-        continue()
+    set(NAMES ${PARTS})
+    if(NOT NAMES)
+      set(NAMES all)
+    endif()
+    foreach(PART IN LISTS NAMES)
+      set(TEST "${DEVICE}.${NAME}.${PART}")
+      set(ONLY ${PART})
+      if(PART STREQUAL "all")
+        set(TEST "${DEVICE}.${NAME}")
+        set(ONLY)
       endif()
-      string(REGEX REPLACE "\\.$" "" TEST "${DEVICE}.${NAME}.${PART}")
-      add_test(NAME "${TEST}" COMMAND test-${NAME} "${DEVICE}" ${PART})
+      add_test(NAME "${TEST}" COMMAND test-${NAME} "${DEVICE}" ${ONLY})
       # The passes of the compiler are checked. Each test has its own cache.
       set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
         "YO_VERIFY=1;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache")

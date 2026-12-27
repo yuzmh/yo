@@ -22,14 +22,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "num.h"
 #include "yo/Yo.h"
 
 /// A function of a test program. TEST names it once.
-struct test {
+struct TestCase {
   const char *Name;
   void (*Run)();
 };
@@ -37,7 +39,7 @@ struct test {
 #define TEST(f) {#f, f}
 
 /// The most seconds of one function, before it counts as endless.
-#define MOSTTIME 300
+static constexpr unsigned MostSeconds = 300;
 
 /// The device, its context, and the number of failed checks.
 static const char *Device = "cpu";
@@ -211,7 +213,7 @@ static inline bool expect(const char *File, int Line, Buffer B, ElementType T,
 }
 
 /// Run T in this process, and return whether it failed.
-static inline bool runHere(const test *T) {
+static inline bool runHere(const TestCase *T) {
   Failures = 0;
   Ctx = Context::create(Device);
 
@@ -229,13 +231,20 @@ static inline bool runHere(const test *T) {
   return Failures;
 }
 
-/// Run T in a new process, and return whether it failed.
-static inline bool runaway(const test *T) {
+/// Run T in a new process where the system can copy this one, and return
+/// whether it failed.
+static inline bool runAlone(const TestCase *T) {
+#ifdef _WIN32
+  bool Failed = runHere(T);
+  if (Failed)
+    printf("%s: failed\n", T->Name);
+  return Failed;
+#else
   int Status = 0;
   pid_t Child = fork();
 
   if (!Child) {
-    alarm(MOSTTIME);
+    alarm(MostSeconds);
     exit(runHere(T));
   }
 
@@ -250,9 +259,10 @@ static inline bool runaway(const test *T) {
     printf("%s: failed\n", T->Name);
 
   return Status;
+#endif
 }
 
-static inline int runAll(int Argc, char **Argv, const test *All, size_t N) {
+static inline int runAll(int Argc, char **Argv, const TestCase *All, size_t N) {
   const char *Only = Argc > 2 ? Argv[2] : nullptr;
   int Wrong = 0, Count = 0;
 
@@ -265,7 +275,7 @@ static inline int runAll(int Argc, char **Argv, const test *All, size_t N) {
   for (size_t I = 0; I < N; I++) {
     if (Only && strcmp(Only, All[I].Name))
       continue;
-    Wrong += Only ? runHere(&All[I]) : runaway(&All[I]);
+    Wrong += Only ? runHere(&All[I]) : runAlone(&All[I]);
     Count++;
   }
 
@@ -279,10 +289,10 @@ static inline int runAll(int Argc, char **Argv, const test *All, size_t N) {
 
 /// The main function of a program with the tests in the arguments.
 #define MAIN(...)                                                              \
-  int main(int argc, char **argv) {                                            \
-    static const test all[] = {__VA_ARGS__};                                   \
+  int main(int Argc, char **Argv) {                                            \
+    static const TestCase Tests[] = {__VA_ARGS__};                             \
                                                                                \
-    return runAll(argc, argv, all, std::size(all));                            \
+    return runAll(Argc, Argv, Tests, std::size(Tests));                        \
   }
 
 #endif // TEST_H

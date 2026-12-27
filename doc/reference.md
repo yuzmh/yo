@@ -1,196 +1,122 @@
 # Reference
 
-`#include <yo.h>` includes the whole interface. The parts are grouped like the headers, whose
-comments are the exact description.
+`#include "yo/Yo.h"` is the whole interface for C++, in the namespace `yo`, and
+`#include "yo-c/Core.h"` the one for C. The comments in the headers are the exact description.
 
-- Functions that return `int` return 0, or -1 on errors.
-- Functions that return a pointer return `NULL` on errors.
-- [`yo_error`](#contexts-and-errors) has the text of the error.
+## Types
 
-## Element types
+| Name                         | Elements                                                              |
+| ---------------------------- | --------------------------------------------------------------------- |
+| `Bool`                       | 0 or 1; the same as `getUnsigned(1)`                                  |
+| `U8` `U16` `U32` `U64`       | integers without a sign                                               |
+| `I8` `I16` `I32` `I64`       | integers with a sign, in two's complement                             |
+| `getUnsigned(N)` `getSigned(N)` | integers of `N` bits, from 1 to 128                                |
+| `F16` `F32` `F64` `F80` `F128` | floats of IEEE 754, and those of x87 with 80 bits                   |
+| `BF16`                       | floats of 16 bits with the exponent of `F32`                          |
+| `F8E5M2` `F8E4M3` `F8E3M4` `F8E4M3FN` `F8E5M2FNUZ` `F8E4M3FNUZ` `F8E4M3B11FNUZ` `F8E8M0FNU` | floats of 8 bits, which only casts compute with |
+| `F6E3M2FN` `F6E2M3FN` `F4E2M1FN` | the same with 6 and 4 bits                                        |
+| `Index`                      | axes and positions: 64 bits with a sign                               |
 
-Header `yo-type.h`. See [Operations and types](guide/types.md).
+In memory, an integer takes the next power of two of bits: `getUnsigned(17)` takes 32, and
+`getSigned(3)` takes 4. Elements with less than 8 bits are packed, the first one in the lowest bits.
+The arithmetic has the exact width.
 
-| Name                                              | Meaning                                                              |
-| ------------------------------------------------- | -------------------------------------------------------------------- |
-| `yo_dtype`                                        | the type of an element: the kind in the upper 8 bits, and the width in the lower 24 |
-| `YO_BOOL`                                         | `YO_U(1)`                                                            |
-| `YO_U8`, `YO_U16`, `YO_U32`, `YO_U64`             | integers without a sign                                              |
-| `YO_I8`, `YO_I16`, `YO_I32`, `YO_I64`             | integers with a sign                                                 |
-| `YO_U(n)`, `YO_I(n)`                              | integers of `n` bits, from 1 to 128                                  |
-| `YO_F16`, `YO_F32`, `YO_F64`                      | floats of IEEE 754                                                   |
-| `YO_BF16`                                         | floats of 16 bits with the exponent of `YO_F32`                      |
-| `YO_INDEX`                                        | axes and positions: 64 bits with a sign                              |
-| `YO_DTYPE(kind, bits)`                            | a type from its parts                                                |
-| `YO_KINDOF(t)`, `YO_BITSOF(t)`                    | the parts of a type                                                  |
-| `enum yo_kind`                                    | `YO_KIND_UINT`, `YO_KIND_INT`, `YO_KIND_FLOAT`, `YO_KIND_BFLOAT`, `YO_KIND_INDEX` |
+Not every device has every type. What it cannot compute is an error when the kernel is compiled.
 
-| Name                 | Meaning                                                                       |
-| -------------------- | ----------------------------------------------------------------------------- |
-| `YO_SHAPE(m, n, ...)` | a shape, as the two arguments "number of dimensions, dimensions"             |
-| `YO_SCALAR`          | the shape of a single element, without dimensions                             |
-| `YO_MAXRANK`         | the most dimensions of a tensor: 8                                            |
+## Operations with one operand
 
-| Opaque type | Meaning                                                                 |
-| ----------- | ----------------------------------------------------------------------- |
-| `yo_ctx`    | a device with everything that belongs to it                             |
-| `yo_def`    | a function on symbolic values                                           |
-| `yo_kern`   | a definition that stores into its arguments and can be launched         |
-| `yo_ten`    | a symbolic value: a tensor, or a scalar that may depend on axes         |
-| `yo_buf`    | memory of a device                                                      |
+`unary(UnaryOp::Neg, A)` is the same as `neg(A)`, and `-A` is a short form.
 
-## Contexts and errors
+| C++        | Operation  | Types    | Result                                        |
+| ---------- | ---------- | -------- | --------------------------------------------- |
+| `neg`      | `Neg`      | all      | The negative number.                          |
+| `bitNot`   | `Not`      | integers | All bits inverted.                            |
+| `abs`      | `Abs`      | all      | The absolute value.                           |
+| `popCount` | `PopCount` | integers | The number of bits that are 1.                |
+| `sqrt`     | `Sqrt`     | floats   | The square root.                              |
+| `exp`      | `Exp`      | floats   | The power of e.                               |
+| `log`      | `Log`      | floats   | The natural logarithm.                        |
+| `sin`      | `Sin`      | floats   | As in the C library.                          |
+| `cos`      | `Cos`      | floats   | As in the C library.                          |
+| `tanh`     | `Tanh`     | floats   | As in the C library.                          |
+| `floor`    | `Floor`    | floats   | The next integer that is not larger.          |
+| `ceil`     | `Ceil`     | floats   | The next integer that is not smaller.         |
+| `round`    | `Round`    | floats   | The nearest integer, and the even one of two. |
+| `trunc`    | `Trunc`    | floats   | Rounds to zero.                               |
+| `rsqrt`    | `Rsqrt`    | floats   | 1 / sqrt(A).                                  |
+| `cbrt`     | `Cbrt`     | floats   | The cube root.                                |
+| `exp2`     | `Exp2`     | floats   | The power of 2.                               |
+| `expm1`    | `Expm1`    | floats   | exp(A) - 1.                                   |
+| `log2`     | `Log2`     | floats   | As in the C library.                          |
+| `log10`    | `Log10`    | floats   | As in the C library.                          |
+| `log1p`    | `Log1p`    | floats   | log(1 + A).                                   |
+| `tan`      | `Tan`      | floats   | As in the C library.                          |
+| `asin`     | `Asin`     | floats   | As in the C library.                          |
+| `acos`     | `Acos`     | floats   | As in the C library.                          |
+| `atan`     | `Atan`     | floats   | As in the C library.                          |
+| `sinh`     | `Sinh`     | floats   | As in the C library.                          |
+| `cosh`     | `Cosh`     | floats   | As in the C library.                          |
+| `asinh`    | `Asinh`    | floats   | As in the C library.                          |
+| `acosh`    | `Acosh`    | floats   | As in the C library.                          |
+| `atanh`    | `Atanh`    | floats   | As in the C library.                          |
+| `erf`      | `Erf`      | floats   | The error function.                           |
+| `erfc`     | `Erfc`     | floats   | 1 - erf(A).                                   |
+| `clz`      | `Clz`      | integers | The zeros above the highest 1.                |
+| `ctz`      | `Ctz`      | integers | The zeros below the lowest 1.                 |
+| `isNaN`    | `IsNaN`    | floats   | `Bool`: whether it is NaN.                    |
+| `isInf`    | `IsInf`    | floats   | `Bool`: whether it is infinite.               |
+| `isFinite` | `IsFinite` | floats   | `Bool`: whether it is neither.                |
 
-Header `yo-ctx.h`. See [Contexts](guide/index.md#contexts) and [Errors](guide/errors.md).
+## Operations with two operands
 
-| Function                           | Meaning                                                               |
-| ---------------------------------- | --------------------------------------------------------------------- |
-| `yo_ctx *yo_open(const char *name)` | open the device `"cpu"`, `"rocm"` or `"rocm:N"`                      |
-| `void yo_close(yo_ctx *c)`         | wait for all launches, and free `c` with everything that belongs to it |
-| `const char *yo_error(void)`       | the text of the last error of this thread, or `""`                    |
+Those with an R also work with `reduce` and `update`. The operators of C++ work too: `+ - * /` and so
+on. `gt` and `ge` are `lt` and `le` with exchanged operands.
 
-## Definitions and kernels
+| C++        | Operation  | R | Types    | Result                                         |
+| ---------- | ---------- | - | -------- | ---------------------------------------------- |
+| `add`      | `Add`      | R | all      | The sum.                                       |
+| `mul`      | `Mul`      | R | all      | The product.                                   |
+| `min`      | `Min`      | R | all      | The smaller one, or NaN if an operand is NaN.  |
+| `max`      | `Max`      | R | all      | The larger one, or NaN if an operand is NaN.   |
+| `bitAnd`   | `And`      | R | integers | The bits that both have.                       |
+| `bitOr`    | `Or`       | R | integers | The bits that one of them has.                 |
+| `bitXor`   | `Xor`      | R | integers | The bits that differ.                          |
+| `sub`      | `Sub`      |   | all      | The difference.                                |
+| `div`      | `Div`      |   | all      | Rounds to zero for integers.                   |
+| `rem`      | `Rem`      |   | all      | Has the sign of the first operand.             |
+| `shl`      | `Shl`      |   | integers | Shifted left. The distance is below the width. |
+| `shr`      | `Shr`      |   | integers | Copies the sign bit of signed integers.        |
+| `mulHi`    | `MulHi`    |   | integers | The upper half of the whole product.           |
+| `pow`      | `Pow`      |   | floats   | A to the power of B.                           |
+| `atan2`    | `Atan2`    |   | floats   | The angle of the point (B, A).                 |
+| `copySign` | `CopySign` |   | floats   | The size of A with the sign of B.              |
+| `eq`       | `Eq`       |   | all      | `Bool`: equal.                                 |
+| `ne`       | `Ne`       |   | all      | `Bool`: not equal.                             |
+| `lt`       | `Lt`       |   | all      | `Bool`: less.                                  |
+| `le`       | `Le`       |   | all      | `Bool`: less or equal.                         |
 
-Header `yo-def.h`. See [Definitions and kernels](guide/kernels.md) and [Loops](guide/loops.md).
+`fma(A, B, C)` is `A * B + C`, rounded once. `select`, `cast`, `bitCast`, `bind`, `reduce`, `sum`,
+`store` and `update` are in the [guide](guide.md).
 
-| Function                                                                                | Meaning                                             |
-| --------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `yo_def *yo_newdef(yo_ctx *c)`                                                          | begin a definition                                  |
-| `yo_kern *yo_newkern(yo_ctx *c)`                                                        | begin a kernel                                      |
-| `yo_ten *yo_arg(yo_def *d, yo_dtype t, int rank, const int64_t *shape)`                 | add an argument                                     |
-| `yo_ten *yo_var(yo_kern *k, yo_dtype t, int rank, const int64_t *shape)`                | add memory that lives for one launch                |
-| `yo_ten *yo_const(yo_def *d, yo_dtype t, int rank, const int64_t *shape, const void *data)` | add a tensor with the elements `data`, which are copied |
-| `yo_ten *yo_axis(yo_def *d, int64_t n)`                                                 | a new axis with the indices from 0 to `n - 1`       |
-| `yo_ten *yo_for(yo_kern *k, int64_t n)`                                                 | begin a loop, and return the number of the iteration |
-| `void yo_end(yo_kern *k)`                                                               | end the innermost loop                              |
-| `void yo_ret(yo_def *d, yo_ten *v)`                                                     | make `v` the result of a definition                 |
-| `yo_ten *yo_calln(yo_def *d, int n, yo_ten *const *args)`                               | the result of `d` for `n` arguments                 |
+## C
 
-| Macro                  | Meaning                                                      |
-| ---------------------- | ------------------------------------------------------------ |
-| `yo_call(d, a, b, ...)` | `yo_calln` with the arguments as a list                     |
-| `YO_TENS(a, b, ...)`   | a list of values, as the two arguments "number, values"      |
+Names begin with `Yo`, as those of LLVM begin with `LLVM`. Objects are references, such as
+`YoContextRef`, and lists are a pointer and a number. Functions that do something return a `YoBool`,
+which is **0 on success**.
 
-## Operations
-
-Header `yo-op.h`. See [Values and axes](guide/axes.md), [Operations and types](guide/types.md),
-[Reductions](guide/reductions.md) and [Stores and updates](guide/stores.md).
-
-| Function                                                                          | Meaning                                                        |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `yo_ten *yo_unary(enum yo_un op, yo_ten *a)`                                      | `op` of `a`                                                    |
-| `yo_ten *yo_binary(enum yo_bin op, yo_ten *a, yo_ten *b)`                         | `a op b`                                                       |
-| `yo_ten *yo_select(yo_ten *c, yo_ten *a, yo_ten *b)`                              | `a` where `c` is true, and `b` elsewhere                       |
-| `yo_ten *yo_cast(yo_ten *a, yo_dtype t)`                                          | the number `a` in the type `t`                                 |
-| `yo_ten *yo_bits(yo_ten *a, yo_dtype t)`                                          | the bits of `a` as the type `t` of the same width              |
-| `yo_ten *yo_int(yo_ten *like, int64_t v)`                                         | the number `v` in the type of `like`                           |
-| `yo_ten *yo_float(yo_ten *like, double v)`                                        | the same, for types of floats                                  |
-| `yo_ten *yo_atn(yo_ten *a, int n, yo_ten *const *idx)`                            | the element of `a` at `n` positions                            |
-| `yo_ten *yo_bindn(yo_ten *v, int n, yo_ten *const *axes)`                         | the tensor whose element at `n` axes is `v`                    |
-| `yo_ten *yo_reducen(enum yo_bin op, yo_ten *v, int n, yo_ten *const *axes)`       | `v` combined over `n` axes                                     |
-| `void yo_store(yo_ten *a, yo_ten *v)`                                             | store `v` into memory or an element of it                      |
-| `void yo_update(enum yo_bin op, yo_ten *a, yo_ten *v)`                            | combine an element of memory with `v`, for all indices         |
-| `yo_dtype yo_typeof(const yo_ten *a)`                                             | the type of the elements, or 0 for `NULL`                      |
-| `int yo_rank(const yo_ten *a)`                                                    | the number of dimensions, or -1 for `NULL`                     |
-| `int64_t yo_dim(const yo_ten *a, int i)`                                          | the length of dimension `i`, or -1 if there is none            |
-
-| Macro                         | Meaning                                   |
-| ----------------------------- | ----------------------------------------- |
-| `yo_at(a, i, j, ...)`         | `yo_atn` with the positions as a list     |
-| `yo_bind(v, i, j, ...)`       | `yo_bindn` with the axes as a list        |
-| `yo_reduce(op, v, k, ...)`    | `yo_reducen` with the axes as a list      |
-
-### One operand
-
-Each function takes `yo_ten *a`, and is `yo_unary` with the operation next to it.
-
-| Function    | `enum yo_un` | Types    | Result                                               |
-| ----------- | ------------ | -------- | ---------------------------------------------------- |
-| `yo_neg`    | `YO_NEG`     | all      | the negative number                                  |
-| `yo_not`    | `YO_NOT`     | integers | all bits inverted                                    |
-| `yo_abs`    | `YO_ABS`     | all      | the absolute value                                   |
-| `yo_popcnt` | `YO_POPCNT`  | integers | the number of bits that are 1                        |
-| `yo_sqrt`   | `YO_SQRT`    | floats   | the square root                                      |
-| `yo_exp`    | `YO_EXP`     | floats   | the power of e                                       |
-| `yo_log`    | `YO_LOG`     | floats   | the natural logarithm                                |
-| `yo_sin`    | `YO_SIN`     | floats   | the sine                                             |
-| `yo_cos`    | `YO_COS`     | floats   | the cosine                                           |
-| `yo_tanh`   | `YO_TANH`    | floats   | the hyperbolic tangent                               |
-| `yo_floor`  | `YO_FLOOR`   | floats   | the next integer that is not larger                  |
-| `yo_ceil`   | `YO_CEIL`    | floats   | the next integer that is not smaller                 |
-| `yo_round`  | `YO_ROUND`   | floats   | the nearest integer, and the even one of two         |
-
-### Two operands
-
-Each function takes `yo_ten *a, yo_ten *b`, and is `yo_binary` with the operation next to it. Those
-with a mark in the column R also work with `yo_reduce` and `yo_update`, but not for `YO_INDEX`.
-
-| Function | `enum yo_bin` | R   | Types    | Result                                                    |
-| -------- | ------------- | --- | -------- | --------------------------------------------------------- |
-| `yo_add` | `YO_ADD`      | R   | all      | the sum                                                   |
-| `yo_mul` | `YO_MUL`      | R   | all      | the product                                               |
-| `yo_min` | `YO_MIN`      | R   | all      | the smaller one, or NaN if an operand is NaN              |
-| `yo_max` | `YO_MAX`      | R   | all      | the larger one, or NaN if an operand is NaN               |
-| `yo_and` | `YO_AND`      | R   | integers | the bits that both have                                   |
-| `yo_or`  | `YO_OR`       | R   | integers | the bits that one of them has                             |
-| `yo_xor` | `YO_XOR`      | R   | integers | the bits that differ                                      |
-| `yo_sub` | `YO_SUB`      |     | all      | the difference                                            |
-| `yo_div` | `YO_DIV`      |     | all      | the quotient, which rounds to zero for integers           |
-| `yo_rem` | `YO_REM`      |     | all      | the remainder, with the sign of `a`                       |
-| `yo_shl` | `YO_SHL`      |     | integers | `a` shifted left by `b`, which is below the width         |
-| `yo_shr` | `YO_SHR`      |     | integers | `a` shifted right; copies the sign bit of signed integers |
-| `yo_eq`  | `YO_EQ`       |     | all      | `YO_BOOL`: `a` is equal to `b`                            |
-| `yo_ne`  | `YO_NE`       |     | all      | `YO_BOOL`: they are not equal                             |
-| `yo_lt`  | `YO_LT`       |     | all      | `YO_BOOL`: `a` is less than `b`                           |
-| `yo_le`  | `YO_LE`       |     | all      | `YO_BOOL`: `a` is less than or equal to `b`               |
-| `yo_gt`  | `YO_LT`       |     | all      | `yo_lt` with exchanged operands                           |
-| `yo_ge`  | `YO_LE`       |     | all      | `yo_le` with exchanged operands                           |
-
-## Buffers
-
-Header `yo-buf.h`. See [Buffers](guide/buffers.md#buffers).
-
-| Function                                                                   | Meaning                                                        |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `yo_buf *yo_newbuf(yo_ctx *c, yo_dtype t, int rank, const int64_t *shape)` | new memory, whose elements have no certain value               |
-| `void yo_freebuf(yo_buf *b)`                                               | free `b`; launches that use it still finish                    |
-| `int yo_write(yo_buf *b, const void *src)`                                 | copy `yo_size(b)` bytes to `b`                                 |
-| `int yo_read(yo_buf *b, void *dst)`                                        | wait for the launches so far, and copy `yo_size(b)` bytes from `b` |
-| `size_t yo_size(const yo_buf *b)`                                          | the size in bytes                                              |
-| `void *yo_ptr(yo_buf *b)`                                                  | the memory, or `NULL` if the host cannot access it             |
-
-## Compilation and launches
-
-Header `yo-run.h`. See [Launches](guide/buffers.md#launches).
-
-| Function                                                  | Meaning                                                   |
-| --------------------------------------------------------- | --------------------------------------------------------- |
-| `int yo_compile(yo_kern *k)`                              | compile `k`, or find it in the caches                     |
-| `int yo_launchn(yo_kern *k, int n, yo_buf *const *args)`  | run `k` with `n` buffers, one for each argument           |
-| `int yo_wait(yo_ctx *c)`                                  | wait until all launches have finished                     |
-
-| Macro                    | Meaning                                                    |
-| ------------------------ | ---------------------------------------------------------- |
-| `yo_launch(k, x, y, ...)` | `yo_launchn` with the buffers as a list                   |
-| `YO_BUFS(x, y, ...)`     | a list of buffers, as the two arguments "number, buffers"  |
-
-## Version and attributes
-
-`yo.h` has the version of the interface in `YO_MAJOR` and `YO_MINOR`.
-
-`yo-attr.h` has macros for attributes of compilers. They expand to nothing if the compiler lacks
-the attribute. Programs do not need them.
-
-| Macro                          | Meaning                                                                    |
-| ------------------------------ | -------------------------------------------------------------------------- |
-| `YO_HAS(x)`                    | whether the compiler knows the GNU attribute `x`                           |
-| `YO_BEGIN`, `YO_END`           | C linkage for the declarations in between                                  |
-| `YO_RESTRICT`                  | a pointer that no other pointer in scope aliases                           |
-| `YO_INLINE`                    | a small function in a header, which is always inlined                      |
-| `YO_API`                       | a symbol that the shared library exports                                   |
-| `YO_CHECK`                     | a result that the caller has to use                                        |
-| `YO_PURE`, `YO_CONST`          | a function without effects; with `YO_CONST` it depends on its arguments only |
-| `YO_COLD`                      | a function that rarely runs                                                |
-| `YO_PRINTF(f, a)`              | a function with a format like `printf`                                     |
-| `YO_ALIGN(n)`                  | the alignment of an object                                                 |
-| `YO_LIKELY(x)`, `YO_UNLIKELY(x)` | the likely or unlikely outcome of a condition                            |
+| C++                                    | C                                                             |
+| -------------------------------------- | ------------------------------------------------------------- |
+| `Context::create`, the end of a context | `YoContextCreate`, `YoContextDispose`                        |
+| `Context::wait`, `getLastError`        | `YoContextWait`, `YoGetLastError`                             |
+| `createBuffer`, `release`              | `YoCreateBuffer`, `YoDisposeBuffer`                           |
+| `write`, `read`, `getSize`, `getData`  | `YoWriteBuffer`, `YoReadBuffer`, `YoGetBufferSize`, `YoGetBufferData` |
+| `createFunction`, `createKernel`       | `YoCreateFunction`, `YoCreateKernel`                          |
+| `addArgument`, `createVariable`        | `YoAddArgument`, `YoCreateVariable`                           |
+| `createConstant`, `createAxis`         | `YoCreateConstant`, `YoCreateAxis`                            |
+| `beginLoop`, `endLoop`, `setResult`    | `YoBeginLoop`, `YoEndLoop`, `YoSetResult`                     |
+| `compile`, `launch`, `call`            | `YoCompileKernel`, `YoLaunchKernel`, `YoBuildCall`            |
+| `getInt`, `getFloat`                   | `YoConstInt`, `YoConstReal`                                   |
+| `getType`, `getRank`, `getDim`         | `YoTypeOf`, `YoGetRank`, `YoGetDim`                           |
+| `A(I, J)`, `bind`, `reduce`            | `YoBuildAt`, `YoBuildBind`, `YoBuildReduce`                   |
+| `store`, `update`                      | `YoBuildStore`, `YoBuildUpdate`                               |
+| `add`, `exp` and the other operations  | `YoBuildAdd`, `YoBuildExp`, and so on; `YoBuildUnary`, `YoBuildBinary` |

@@ -21,6 +21,8 @@ concurrency:
 env:
   CCACHE: ccache
   CCACHE_MAXSIZE: 300M
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
 
 jobs:
   style:
@@ -30,7 +32,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: make format FORMAT="pipx run clang-format==23.1.* --dry-run -Werror"
+      - run: >
+          git ls-files '*.cpp' '*.c' '*.h' |
+          xargs pipx run clang-format==23.1.* --dry-run -Werror
 
   clang:
     name: ${{ matrix.os }} (${{ matrix.mode }})
@@ -40,9 +44,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, mode: release }
-          - { os: ubuntu-24.04, mode: debug }
-          - { os: macos-15, mode: release }
+          - { os: ubuntu-24.04, mode: release, build: build }
+          - { os: ubuntu-24.04, mode: debug, build: build/debug }
+          - { os: macos-15, mode: release, build: build }
     env:
       MODE: ${{ matrix.mode }}
     steps:
@@ -50,8 +54,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/llvm
-      - run: make -j4
-      - run: make -j4 test
+      - run: cmake --preset ${{ matrix.mode }} -DYO_INCLUDE_BENCHMARKS=OFF
+      - run: cmake --build ${{ matrix.build }} -j4
+      - run: ctest --test-dir ${{ matrix.build }} -j4 --output-on-failure
 
   gcc:
     name: Arch Linux (GCC)
@@ -59,19 +64,20 @@ jobs:
     container: archlinux:latest
     timeout-minutes: 60
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel ccache lld llvm mlir
+      - run: pacman -Syu --noconfirm --needed base-devel ccache cmake git lld llvm mlir
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
       - uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-arch-${{ github.sha }}
           restore-keys: ccache-arch-
-      - run: CCACHE_DIR="$PWD/.ccache" make -j4 all test
+      - run: cmake --preset release
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build -j4 --output-on-failure
 
-  # The tests need `fork`, which Windows does not have.  So this job only builds
-  # the libraries, and runs one kernel.
   windows:
     name: Windows (MSYS2)
     runs-on: windows-2025
@@ -87,32 +93,36 @@ jobs:
         with:
           msystem: CLANG64
           update: true
-          install: make
-          pacboy: ccache:p clang:p lld:p llvm:p llvm-tools:p mlir:p
+          path-type: minimal
+          pacboy: ccache:p clang:p cmake:p lld:p llvm:p llvm-tools:p mlir:p ninja:p
       - uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-windows-${{ github.sha }}
           restore-keys: ccache-windows-
-      - run: CCACHE_DIR="$PWD/.ccache" make -j4
-      - name: Run a kernel
-        run: |
-          cat > run.c <<'EOF'
-          #include <stdio.h>
-          #include <yo.h>
-          int main(void)
-          {
-              yo_ctx *c = yo_open("cpu");
-              yo_kern *k = yo_newkern(c);
-              yo_ten *a = yo_arg(k, YO_F32, YO_SHAPE(4));
-              yo_buf *b = yo_newbuf(c, YO_F32, YO_SHAPE(4));
-              float v[4] = {1, 2, 3, 4};
-              yo_store(a, yo_add(a, a));
-              if (yo_write(b, v) || yo_launch(k, b) || yo_read(b, v) || v[3] != 8)
-                  return puts(yo_error()), 1;
-              yo_close(c);
-              return 0;
-          }
-          EOF
-          clang -std=c17 -Iinclude run.c -L_build/lib -lyo -o _build/bin/run
-          _build/bin/run
+      - run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --preset release -G Ninja
+          cmake --build build
+      - run: PATH="$PWD/build:$PATH" ctest --test-dir build -j4 --output-on-failure
+
+  # The packages of FreeBSD may lack MLIR 23. Then this only says so.
+  freebsd:
+    name: FreeBSD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y cmake ninja llvm23
+          run: |
+            cmake --preset release -G Ninja -DYO_INCLUDE_BENCHMARKS=OFF \
+              -DCMAKE_C_COMPILER=clang23 -DCMAKE_CXX_COMPILER=clang++23
+            cmake --build build
+            ctest --test-dir build -j4 --output-on-failure

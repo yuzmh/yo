@@ -28,7 +28,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
-          path: _build/doc
+          path: build/doc
 
   deploy:
     needs: build

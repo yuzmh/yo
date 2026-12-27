@@ -29,11 +29,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/llvm
-      - run: make -j4 all test
+      - run: cmake --preset release -DYO_INCLUDE_BENCHMARKS=OFF
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build -j4 --output-on-failure
       - run: |
-          make install PREFIX="/$NAME" DESTDIR="$PWD/_build"
-          cp LICENSE README.md "_build/$NAME"
-          tar -C _build -czf "$NAME.tar.gz" "$NAME"
+          cmake --install build --prefix "$PWD/dist/$NAME"
+          cp LICENSE README.md "dist/$NAME"
+          tar -C dist -czf "$NAME.tar.gz" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
@@ -57,13 +59,14 @@ jobs:
         with:
           msystem: CLANG64
           update: true
-          install: make zip
-          pacboy: clang:p lld:p llvm:p llvm-tools:p mlir:p
-      - run: make -j4
+          install: zip
+          pacboy: clang:p cmake:p lld:p llvm:p llvm-tools:p mlir:p ninja:p
+      - run: cmake --preset release -G Ninja -DYO_INCLUDE_TESTS=OFF
+      - run: cmake --build build
       - run: |
-          make install PREFIX="/$NAME" DESTDIR="$PWD/_build"
-          cp LICENSE README.md "_build/$NAME"
-          cd _build && zip -r "../$NAME.zip" "$NAME"
+          cmake --install build --prefix "$PWD/dist/$NAME"
+          cp LICENSE README.md "dist/$NAME"
+          cd dist && zip -r "../$NAME.zip" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
@@ -81,7 +84,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare the tag with the version
-        run: grep -qx "VERSION := ${GITHUB_REF_NAME#v}" Makefile
+        run: grep -q "^project(Yo VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
       - uses: actions/download-artifact@v8
         with:
           path: dist

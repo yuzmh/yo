@@ -17,13 +17,19 @@ runs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools ccache
+        echo "CC=clang-23" >> "$GITHUB_ENV"
+        echo "CXX=clang++-23" >> "$GITHUB_ENV"
     # The name has no version while 23 is the newest one.
     - if: runner.os == 'macOS'
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: brew install llvm@23 ccache || brew install llvm ccache
+      run: |
+        brew install llvm@23 ccache || brew install llvm ccache
+        bin=$(brew --prefix llvm@23 || brew --prefix llvm)/bin
+        echo "CC=$bin/clang" >> "$GITHUB_ENV"
+        echo "CXX=$bin/clang++" >> "$GITHUB_ENV"
     # Releases do not set CCACHE, and so compile everything.
     - if: env.CCACHE
       uses: actions/cache@v6

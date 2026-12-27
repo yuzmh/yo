@@ -820,6 +820,7 @@ static void program() {
     printf("  FUZZ_SEED=%llu\n", (unsigned long long)Seed);
 }
 
+#ifndef _WIN32
 /// Say which program crashed.
 static void crash(int Number) {
   char Text[64];
@@ -831,6 +832,7 @@ static void crash(int Number) {
   signal(Number, SIG_DFL);
   raise(Number);
 }
+#endif
 
 /// Run part I of 16 of the programs.
 static void part(int I) {
@@ -839,10 +841,12 @@ static void part(int I) {
   uint64_t Start = Begins ? strtoull(Begins, nullptr, 10) / 16 * 16 : 0;
   uint64_t End = Start + (Count ? strtoull(Count, nullptr, 10) : 160);
 
+#ifndef _WIN32
   signal(SIGSEGV, crash);
   signal(SIGABRT, crash);
   signal(SIGFPE, crash);
   signal(SIGALRM, crash);
+#endif
 
   if (One) {
     Seed = strtoull(One, nullptr, 10);
@@ -862,7 +866,8 @@ static void part(int I) {
   static void part##n(void) { part(n); }
 
 PART(0)
-PART(1) PART(2) PART(3) PART(4) PART(5) PART(6) PART(7) PART(8) PART(9) PART(10)
+PART(1)
+PART(2) PART(3) PART(4) PART(5) PART(6) PART(7) PART(8) PART(9) PART(10)
     PART(11) PART(12) PART(13) PART(14) PART(15)
 
         MAIN(TEST(part0), TEST(part1), TEST(part2), TEST(part3), TEST(part4),
