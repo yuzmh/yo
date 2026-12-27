@@ -1,0 +1,29 @@
+# For editors, without compile_commands.json.  Paths start at the folder of the
+# file.  The files of mlir-tblgen are there after the first `make`, and the
+# headers of LLVM must be those of version 23.
+CompileFlags:
+  Add:
+    - -I../include
+    - -I../src
+    - -I../_build/gen
+    - -D_GNU_SOURCE
+    - -Wall
+    - -Wextra
+  Compiler: clang
+---
+If:
+  PathMatch: .*\.(c|h)
+CompileFlags:
+  Add: [-xc, -std=c17]
+---
+If:
+  PathMatch: .*\.cpp
+CompileFlags:
+  Add: [-xc++, -std=c++17, -fno-exceptions, -Wno-unused-parameter]
+---
+# The headers of src are C++, except those that C files use.
+If:
+  PathMatch: src/.*\.h
+  PathExclude: src/err\.h
+CompileFlags:
+  Add: [-xc++, -std=c++17, -fno-exceptions, -Wno-unused-parameter]

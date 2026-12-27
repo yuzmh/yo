@@ -1,0 +1,18 @@
+# The style of the code.  `make format` applies it.
+BasedOnStyle: LLVM
+IndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 80
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+AllowShortFunctionsOnASingleLine: Inline
+BreakTemplateDeclarations: Leave
+
+# What the author has arranged by hand stays as it is.
+AlignTrailingComments:
+  Kind: Leave
+IncludeBlocks: Preserve
+ReflowComments: Never
+SkipMacroDefinitionBody: true
+SortIncludes: Never

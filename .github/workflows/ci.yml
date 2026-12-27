@@ -1,0 +1,118 @@
+# Builds YoPi and runs its tests on the processor.  Only the compiler that built
+# MLIR can be used: Clang for the packages of apt.llvm.org, Homebrew and MSYS2,
+# and GCC for those of Arch Linux.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["doc/**", "**.md", "mkdocs.yml"]
+  pull_request:
+    paths-ignore: ["doc/**", "**.md", "mkdocs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE: ccache
+  CCACHE_MAXSIZE: 300M
+
+jobs:
+  style:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make format FORMAT="pipx run clang-format==23.1.* --dry-run -Werror"
+
+  clang:
+    name: ${{ matrix.os }} (${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, mode: release }
+          - { os: ubuntu-24.04, mode: debug }
+          - { os: macos-15, mode: release }
+    env:
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/llvm
+      - run: make -j4
+      - run: make -j4 test
+
+  gcc:
+    name: Arch Linux (GCC)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 60
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel ccache lld llvm mlir
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-arch-${{ github.sha }}
+          restore-keys: ccache-arch-
+      - run: CCACHE_DIR="$PWD/.ccache" make -j4 all test
+
+  # The tests need `fork`, which Windows does not have.  So this job only builds
+  # the libraries, and runs one kernel.
+  windows:
+    name: Windows (MSYS2)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: make
+          pacboy: ccache:p clang:p lld:p llvm:p llvm-tools:p mlir:p
+      - uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
+      - run: CCACHE_DIR="$PWD/.ccache" make -j4
+      - name: Run a kernel
+        run: |
+          cat > run.c <<'EOF'
+          #include <stdio.h>
+          #include <yopi.h>
+          int main(void)
+          {
+              yo_ctx *c = yo_open("cpu");
+              yo_kern *k = yo_newkern(c);
+              yo_ten *a = yo_arg(k, YO_F32, YO_SHAPE(4));
+              yo_buf *b = yo_newbuf(c, YO_F32, YO_SHAPE(4));
+              float v[4] = {1, 2, 3, 4};
+              yo_store(a, yo_add(a, a));
+              if (yo_write(b, v) || yo_launch(k, b) || yo_read(b, v) || v[3] != 8)
+                  return puts(yo_error()), 1;
+              yo_close(c);
+              return 0;
+          }
+          EOF
+          clang -std=c17 -Iinclude run.c -L_build/lib -lyopi -o _build/bin/run
+          _build/bin/run

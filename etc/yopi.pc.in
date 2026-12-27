@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/../..
+includedir=${prefix}/include/yopi
+libdir=${prefix}/lib
+
+Name: YoPi
+Description: A small C interface to build, compile and run compute kernels
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lyopi
+Libs.private: @PRIVATE@

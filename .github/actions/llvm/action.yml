@@ -1,0 +1,35 @@
+name: LLVM
+description: Installs LLVM and MLIR 23, Clang and ccache on Linux and macOS
+
+runs:
+  using: composite
+  steps:
+    # The packages of apt.llvm.org are built by Clang, so YoPi is too.
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        . /etc/os-release
+        key=/etc/apt/keyrings/llvm.asc
+        sudo install -d /etc/apt/keyrings
+        sudo curl -fsSL --retry 5 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+        echo "deb [signed-by=$key] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" |
+          sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools ccache
+    # The name has no version while 23 is the newest one.
+    - if: runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: brew install llvm@23 ccache || brew install llvm ccache
+    # Releases do not set CCACHE, and so compile everything.
+    - if: env.CCACHE
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/ccache
+          ~/Library/Caches/ccache
+        key: ccache-${{ runner.os }}-${{ github.job }}-${{ env.MODE }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.os }}-${{ github.job }}-${{ env.MODE }}-

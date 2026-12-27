@@ -1,0 +1,83 @@
+site_name: YoPi
+site_description: A small C interface to build, compile and run compute kernels, built on MLIR and LLVM
+docs_dir: doc
+site_dir: _build/doc
+site_url: https://yuzmh.github.io/yopi/
+repo_url: https://github.com/yuzmh/yopi
+repo_name: yuzmh/yopi
+edit_uri: edit/main/doc/
+strict: true
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: blue
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: blue
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - content.action.edit
+    - content.code.copy
+    - navigation.footer
+    - navigation.indexes
+    - navigation.sections
+    - navigation.tabs
+    - navigation.top
+
+extra_css:
+  - assets/style.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  # Pygments colors the code of blocks that name their language.
+  - codehilite:
+      css_class: highlight
+      guess_lang: false
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  # Copies the fonts into the site, so that readers do not load them from Google.
+  - privacy:
+      cache_dir: _build/doc-cache
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Quick start: start.md
+  - Guide:
+      - guide/index.md
+      - Definitions and kernels: guide/kernels.md
+      - Values and axes: guide/axes.md
+      - Operations and types: guide/types.md
+      - Reductions: guide/reductions.md
+      - Stores and updates: guide/stores.md
+      - Loops: guide/loops.md
+      - Buffers and launches: guide/buffers.md
+      - Errors: guide/errors.md
+  - Examples: examples.md
+  - How it works:
+      - The compiler: how/compiler.md
+      - The cache: how/cache.md
+      - Environment variables: how/environment.md
+  - Reference: reference.md
+  - Limits: limits.md

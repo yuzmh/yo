@@ -1,0 +1,292 @@
+/* From steps to an object file.
+   SPDX-License-Identifier: MIT
+
+   Each step has a body, and a function around it that the device calls.  */
+
+#include "gen.h"
+
+#include "err.h"
+#include "ir.h"
+
+#include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/SmallVectorMemoryBuffer.h"
+#include "llvm/Support/TargetSelect.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/Utils/Cloning.h"
+#include "mlir/Conversion/Passes.h"
+#include "mlir/Dialect/Affine/Transforms/Passes.h"
+#include "mlir/Dialect/Arith/Transforms/Passes.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Math/Transforms/Passes.h"
+#include "mlir/Dialect/MemRef/Transforms/Passes.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Target/LLVMIR/ModuleTranslation.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
+
+using namespace mlir;
+
+namespace yo {
+
+namespace {
+
+/* Tell LLVM what is known about the pointers of FUNC.  */
+void addhints(func::FuncOp func)
+{
+    MLIRContext *c = func.getContext();
+    Builder b(c);
+    unsigned count = func.getNumArguments();
+    unsigned out = 0;
+
+    for (BlockArgument arg : func.getArguments()) {
+        if (isa<MemRefType>(arg.getType()))
+            out = arg.getArgNumber();
+    }
+
+    for (unsigned i = 0; i < count; i++) {
+        func.setArgAttr(i, "llvm.noundef", b.getUnitAttr());
+
+        auto type = dyn_cast<MemRefType>(func.getArgument(i).getType());
+        if (!type)
+            continue;
+
+        int64_t bytes = type.getNumElements() * type.getElementTypeBitWidth();
+        func.setArgAttr(i, "llvm.noalias", b.getUnitAttr());
+        func.setArgAttr(i, "llvm.nonnull", b.getUnitAttr());
+        func.setArgAttr(i, "llvm.align", b.getI64IntegerAttr(64));
+        func.setArgAttr(i, "llvm.dereferenceable",
+                        b.getI64IntegerAttr(bytes / 8));
+        if (i != out)
+            func.setArgAttr(i, "llvm.readonly", b.getUnitAttr());
+    }
+}
+
+/* Replace functions that GPUs do not have.  */
+struct Expand : PassWrapper<Expand, OperationPass<func::FuncOp>> {
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(Expand)
+
+    void runOnOperation() final
+    {
+        RewritePatternSet set(&getContext());
+        populatePolynomialApproximateTanhPattern(set);
+        if (failed(applyPatternsGreedily(getOperation(), std::move(set))))
+            return signalPassFailure();
+
+        auto isbad = [](Operation *op) {
+            return isa<math::ExpOp, math::LogOp, math::SinOp, math::CosOp,
+                       math::TanhOp>(op) &&
+                   getElementTypeOrSelf(op->getResult(0)).isF64();
+        };
+        getOperation().walk([&](Operation *op) {
+            if (!isbad(op))
+                return;
+            op->emitError("the GPU cannot compute this function with YO_F64");
+            signalPassFailure();
+        });
+    }
+};
+
+/* Convert MODULE to the dialect llvm.  */
+LogicalResult tollvm(ModuleOp module, bool isgpu)
+{
+    PassManager pm(module.getContext());
+    pm.enableVerifier(yo_flag("YOPI_VERIFY"));
+
+    if (isgpu)
+        pm.addNestedPass<func::FuncOp>(std::make_unique<Expand>());
+
+    arith::ArithExpandOpsPassOptions expand;
+    expand.includeBf16 = true;
+    pm.addPass(arith::createArithExpandOpsPass(expand));
+
+    ConvertFuncToLLVMPassOptions options;
+    options.useBarePtrCallConv = true;
+
+    pm.addPass(createCanonicalizerPass());
+    pm.addPass(createCSEPass());
+    pm.addPass(affine::createAffineExpandIndexOpsPass());
+    pm.addPass(createLowerAffinePass());
+    pm.addPass(createConvertVectorToLLVMPass());
+    pm.addPass(createSCFToControlFlowPass());
+    pm.addPass(memref::createExpandStridedMetadataPass());
+    pm.addPass(createLowerAffinePass());
+    pm.addPass(createFinalizeMemRefToLLVMConversionPass());
+    pm.addPass(createConvertMathToLLVMPass());
+    pm.addPass(createArithToLLVMConversionPass());
+    pm.addPass(createConvertIndexToLLVMPass());
+    pm.addPass(createConvertFuncToLLVMPass(options));
+    pm.addPass(createConvertControlFlowToLLVMPass());
+    pm.addPass(createUBToLLVMConversionPass());
+    pm.addPass(createReconcileUnrealizedCastsPass());
+
+    return pm.run(module);
+}
+
+/* Start the parts of LLVM for TARGET, and return a machine for it.  */
+std::unique_ptr<llvm::TargetMachine> newmachine(const Target &target)
+{
+    if (target.isgpu) {
+        LLVMInitializeAMDGPUTargetInfo();
+        LLVMInitializeAMDGPUTarget();
+        LLVMInitializeAMDGPUTargetMC();
+        LLVMInitializeAMDGPUAsmPrinter();
+    } else {
+        llvm::InitializeNativeTarget();
+        llvm::InitializeNativeTargetAsmPrinter();
+        llvm::InitializeNativeTargetAsmParser();
+    }
+
+    std::string error;
+    llvm::Triple triple(target.triple);
+    const auto *found = llvm::TargetRegistry::lookupTarget(triple, error);
+    if (!found) {
+        yo_fail("%s", error.c_str());
+        return nullptr;
+    }
+
+    llvm::TargetOptions options;
+    options.AllowFPOpFusion = llvm::FPOpFusion::Fast;
+
+    std::unique_ptr<llvm::TargetMachine> machine(found->createTargetMachine(
+        triple, target.cpu, target.features, options, llvm::Reloc::PIC_,
+        std::nullopt, llvm::CodeGenOptLevel::Aggressive));
+    if (!machine)
+        yo_fail("LLVM has no compiler for %s", target.cpu.c_str());
+
+    return machine;
+}
+
+/* Optimize MODULE for TARGET and its MACHINE.  */
+void optimize(llvm::Module &module, llvm::TargetMachine &machine,
+              const Target &target)
+{
+    llvm::PipelineTuningOptions tuning;
+    tuning.LoopVectorization = !target.isgpu;
+    tuning.SLPVectorization = true;
+    tuning.LoopInterleaving = true;
+
+    llvm::PassBuilder builder(&machine, tuning);
+    llvm::LoopAnalysisManager loops;
+    llvm::FunctionAnalysisManager functions;
+    llvm::CGSCCAnalysisManager calls;
+    llvm::ModuleAnalysisManager modules;
+
+    /* Vectors of functions like exp are in the C library.  */
+    if (target.vectormath) {
+        llvm::TargetLibraryInfoImpl library(module.getTargetTriple(),
+                                            llvm::VectorLibrary::LIBMVEC);
+        functions.registerPass(
+            [&] { return llvm::TargetLibraryAnalysis(library); });
+    }
+
+    builder.registerModuleAnalyses(modules);
+    builder.registerCGSCCAnalyses(calls);
+    builder.registerFunctionAnalyses(functions);
+    builder.registerLoopAnalyses(loops);
+    builder.crossRegisterProxies(loops, functions, calls, modules);
+
+    builder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3)
+        .run(module, modules);
+}
+
+/* Set the properties that all functions of MODULE have.  */
+void addattributes(llvm::Module &module, const Target &target)
+{
+    for (llvm::Function &f : module) {
+        if (f.isDeclaration())
+            continue;
+        f.addFnAttr("target-cpu", target.cpu);
+        f.addFnAttr("target-features", target.features);
+        f.addFnAttr("denormal-fp-math", "ieee,ieee");
+        f.addFnAttr(llvm::Attribute::NoUnwind);
+        if (!target.isgpu)
+            f.addFnAttr("prefer-vector-width",
+                        std::to_string(target.vectorbits));
+    }
+}
+
+void dumptext(const char *stage, llvm::function_ref<void(llvm::raw_ostream &)> f)
+{
+    const char *want = getenv("YOPI_DUMP");
+    if (want && (StringRef(want) == "all" || StringRef(want).contains(stage)))
+        f(llvm::errs());
+}
+
+/* Write MODULE to BYTES as a file of the kind TYPE.  */
+int write(llvm::Module &module, llvm::TargetMachine &machine,
+          llvm::CodeGenFileType type, llvm::SmallVectorImpl<char> &bytes)
+{
+    llvm::raw_svector_ostream stream(bytes);
+    llvm::legacy::PassManager passes;
+
+    if (machine.addPassesToEmitFile(passes, stream, nullptr, type))
+        return yo_fail("LLVM cannot write an object file for this device");
+    passes.run(module);
+
+    return 0;
+}
+
+} // namespace
+
+int emit(ModuleOp module, const Target &target, Program &p)
+{
+    llvm::StringMap<int64_t> units;
+    for (auto func : module.getOps<func::FuncOp>()) {
+        units[func.getName()] =
+            func->getAttrOfType<IntegerAttr>(mark::units).getInt();
+        addhints(func);
+        for (StringRef name : {mark::step, mark::units, mark::work})
+            func->removeAttr(name);
+    }
+
+    if (failed(tollvm(module, target.isgpu)))
+        return -1;
+    dump(module, "llvm");
+
+    auto machine = newmachine(target);
+    if (!machine)
+        return -1;
+
+    llvm::LLVMContext context;
+    auto code = translateModuleToLLVMIR(module, context);
+    if (!code)
+        return yo_fail("internal: MLIR cannot translate a step to LLVM");
+    code->setTargetTriple(llvm::Triple(target.triple));
+    code->setDataLayout(machine->createDataLayout());
+
+    for (const std::string &name : p.names) {
+        llvm::Function *body = code->getFunction(name);
+        body->setName(name + ".body");
+        body->setLinkage(llvm::Function::InternalLinkage);
+        if (target.isgpu)
+            wrapgpu(*body, name, units[name]);
+        else
+            wrapcpu(*body, name);
+    }
+    addattributes(*code, target);
+
+    if (llvm::verifyModule(*code, &llvm::errs()))
+        return yo_fail("internal: a step is not valid for LLVM");
+
+    optimize(*code, *machine, target);
+    dumptext("ir", [&](auto &out) { code->print(out, nullptr); });
+    dumptext("asm", [&](auto &out) {
+        llvm::SmallVector<char, 0> text;
+        auto copy = llvm::CloneModule(*code);
+        if (!write(*copy, *machine, llvm::CodeGenFileType::AssemblyFile, text))
+            out << StringRef(text.data(), text.size());
+    });
+
+    llvm::SmallVector<char, 0> bytes;
+    if (write(*code, *machine, llvm::CodeGenFileType::ObjectFile, bytes))
+        return -1;
+    p.object.assign(bytes.begin(), bytes.end());
+
+    return 0;
+}
+
+} // namespace yo
