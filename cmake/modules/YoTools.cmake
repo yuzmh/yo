@@ -1,9 +1,9 @@
-#===- YoTools.cmake - Style, mistakes and documentation -------------------===//
+#===- YoTools.cmake - Style, mistakes and documentation --------------------===#
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
 #
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 find_program(YO_CLANG_FORMAT NAMES clang-format
              HINTS "${LLVM_TOOLS_BINARY_DIR}")

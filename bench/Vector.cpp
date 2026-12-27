@@ -1,4 +1,4 @@
-//===- Vector.cpp - Vectors and rows -------------------------------------===//
+//===- Vector.cpp - Vectors and rows --------------------------------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT

@@ -1,20 +1,20 @@
-/*===-- yo-c/Core.h - C interface -------------------------------*- C -*-===*\
+/*===-- yo-c/Core.h - The C interface -----------------------------*- C -*-===*\
 |*                                                                            *|
-|* Part of the Yo project, under the MIT License.                           *|
+|* Part of the Yo project, under the MIT License.                             *|
 |* SPDX-License-Identifier: MIT                                               *|
 |*                                                                            *|
 |*===----------------------------------------------------------------------===*|
 |*                                                                            *|
-|* This header declares the C interface of Yo, which wraps the classes in   *|
-|* yo/. It has the conventions of llvm-c: opaque references, functions that *|
-|* begin with Yo, and YoBool, where 0 means success in the results of     *|
-|* functions that can fail.                                                   *|
+|* Yo builds, compiles and runs compute kernels on processors and GPUs. This  *|
+|* header is the whole interface, and needs only the C library.               *|
 |*                                                                            *|
-|* Functions that build values return NULL on errors, and accept NULL where
-they*|
-|* take a value. So it is enough to check the result of YoCompileKernel,
-which*|
-|* fails with the first mistake of the kernel.                                *|
+|* Objects are references, which belong to their context and end with it.     *|
+|* Lists are a pointer and a number, and may be NULL if the number is 0.      *|
+|*                                                                            *|
+|* Functions that can fail return a YoBool, which is 0 on success. Functions  *|
+|* that build values return NULL on errors, and accept NULL where they take a *|
+|* value. So it is enough to check the result of YoCompileKernel, which fails *|
+|* with the first mistake of the kernel.                                      *|
 |*                                                                            *|
 \*===----------------------------------------------------------------------===*/
 
@@ -28,6 +28,9 @@ which*|
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** The most dimensions of a tensor. */
+#define YO_MAX_RANK 8
 
 typedef int YoBool;
 
@@ -135,6 +138,12 @@ typedef enum {
 
 /*===-- Types -------------------------------------------------------------===*/
 
+/** Return the kind and the width in bits of a type. */
+static inline YoTypeKind YoGetTypeKind(YoType Ty) {
+  return (YoTypeKind)(Ty >> 24);
+}
+static inline unsigned YoGetTypeWidth(YoType Ty) { return Ty & 0xffffff; }
+
 /** Return the type of integers with Width bits, from 1 to 128. */
 static inline YoType YoSignedType(unsigned Width) {
   return (YoType)YoSignedTypeKind << 24 | Width;
@@ -207,53 +216,214 @@ static inline YoType YoF4E2M1FNType(void) {
     The text is valid until the next error. */
 YO_ABI const char *YoGetLastError(void);
 
-/*===-- Contexts ----------------------------------------------------------===*/
+/** Free what YoPrintFunctionToString or YoSaveKernel returned. */
+YO_ABI void YoDisposeMemory(void *Memory);
 
-/** Open the device Name: "cpu", "rocm" or "rocm:N". Return NULL on errors. */
+/*===-- Devices and contexts ----------------------------------------------===*/
+
+/** What a context may use. All zeros are the usual settings. */
+typedef struct {
+  /** The threads that run kernels on a processor, or 0 for one on each core.
+      There are never more than cores, or than YO_THREADS says. */
+  unsigned NumThreads;
+
+  /** Whether compiled kernels are not kept on disk for later processes. */
+  YoBool NoDiskCache;
+} YoContextOptions;
+
+/** What is known about a device. Unknown numbers are 0. */
+typedef struct {
+  /** The name of the product, and the one that compilers use. */
+  char Name[256];
+  char Chip[64];
+
+  YoBool IsGPU;
+
+  /** The cores that run a kernel, which are the compute units of a GPU. */
+  unsigned NumCores;
+
+  /** The bits of a vector, or those of all work items that run in step. */
+  unsigned VectorBits;
+
+  /** The bytes of the caches, and of all memory. */
+  size_t L1Bytes;
+  size_t L2Bytes;
+  size_t L3Bytes;
+  size_t MemoryBytes;
+} YoDeviceInfo;
+
+/** Return how many devices of the kind Kind there are, "cpu" or "rocm". */
+YO_ABI unsigned YoGetNumDevices(const char *Kind);
+
+/** Open the device Name: "cpu", or "rocm" or "rocm:N" for GPU number N of AMD.
+    Return NULL on errors. Only one thread may use a context at a time. */
 YO_ABI YoContextRef YoContextCreate(const char *Name);
+
+/** The same with settings, which may be NULL. */
+YO_ABI YoContextRef YoContextCreateWithOptions(const char *Name,
+                                               const YoContextOptions *Options);
 
 /** Wait for all launches, and free C with everything that belongs to it. */
 YO_ABI void YoContextDispose(YoContextRef C);
 
-/** Wait until all launches of C have finished. */
+/** Wait until all launches have finished. This fails if one of them failed. */
 YO_ABI YoBool YoContextWait(YoContextRef C);
+
+/** Return 1 if all launches have finished, and 0 otherwise. Do not wait. */
+YO_ABI YoBool YoContextIsIdle(YoContextRef C);
+
+/** Give memory that is kept for new buffers and launches back to the system. */
+YO_ABI void YoContextTrim(YoContextRef C);
+
+/** Set Info to what is known about the device. */
+YO_ABI void YoContextGetDevice(YoContextRef C, YoDeviceInfo *Info);
+
+/** Return 1 if the device can compute with elements of type Ty, or convert them
+    if they are small floats. All devices store all types. */
+YO_ABI YoBool YoContextSupportsType(YoContextRef C, YoType Ty);
+
+/** Return the hipStream_t that all work of a GPU goes through, to add work of
+    other libraries in between. It is NULL on a processor. */
+YO_ABI void *YoContextGetNativeQueue(YoContextRef C);
 
 /*===-- Buffers -----------------------------------------------------------===*/
 
+/** Return new memory on the device, or NULL if there is not enough. Its
+   elements have no certain value. They lie in the order of rows without gaps,
+   and the memory is aligned to 64 bytes. */
 YO_ABI YoBufferRef YoCreateBuffer(YoContextRef C, YoType Ty,
                                   const int64_t *Shape, unsigned Rank);
+
+/** Use the memory of the caller as a buffer, without a copy. It has to be
+    aligned to 64 bytes, has to outlive the buffer, and is not freed. For a GPU,
+    it is an address of the device. */
+YO_ABI YoBufferRef YoWrapMemory(YoContextRef C, YoType Ty, const int64_t *Shape,
+                                unsigned Rank, void *Memory);
+
+/** Return the elements First to First + Count - 1 of the first dimension as a
+    buffer that shares the memory. The part has to begin at a multiple of 64
+    bytes. It must not be used after B is disposed. */
+YO_ABI YoBufferRef YoSliceBuffer(YoBufferRef B, int64_t First, int64_t Count);
+
+/** Free the buffer. Launches that use it still finish. */
 YO_ABI void YoDisposeBuffer(YoBufferRef B);
+
+/** Copy all bytes from Source to the buffer, which can be reused after the
+    call, or from the buffer to Target, after the launches so far. */
 YO_ABI YoBool YoWriteBuffer(YoBufferRef B, const void *Source);
 YO_ABI YoBool YoReadBuffer(YoBufferRef B, void *Target);
+
+/** The same for Size bytes of the buffer, starting with the byte Offset. */
+YO_ABI YoBool YoWriteBufferPart(YoBufferRef B, const void *Source,
+                                size_t Offset, size_t Size);
+YO_ABI YoBool YoReadBufferPart(YoBufferRef B, void *Target, size_t Offset,
+                               size_t Size);
+
+/** Copy Size bytes from the byte SourceOffset of Source to the byte Offset of
+   B. The two parts must not overlap. */
+YO_ABI YoBool YoCopyBuffer(YoBufferRef B, size_t Offset, YoBufferRef Source,
+                           size_t SourceOffset, size_t Size);
+
+/** Set all bytes to Byte. */
+YO_ABI YoBool YoFillBuffer(YoBufferRef B, uint8_t Byte);
+
+/** Return the type, the number of dimensions, the length of dimension I and the
+    size in bytes. For NULL, they are 0, -1, -1 and 0. */
+YO_ABI YoType YoGetBufferType(YoBufferRef B);
+YO_ABI int YoGetBufferRank(YoBufferRef B);
+YO_ABI int64_t YoGetBufferDim(YoBufferRef B, int I);
 YO_ABI size_t YoGetBufferSize(YoBufferRef B);
+
+/** Return the memory, for access without a copy. It is NULL if the host cannot
+    access the memory of the device. */
 YO_ABI void *YoGetBufferData(YoBufferRef B);
+
+/** Return the address of the memory for the device, to use it with other
+    libraries. On a GPU, the host cannot follow it. */
+YO_ABI void *YoGetBufferDevicePointer(YoBufferRef B);
 
 /*===-- Functions and kernels ---------------------------------------------===*/
 
+/** Begin a new function, which computes a value from its arguments, or a new
+    kernel, which stores into them. The first call, compilation or launch closes
+    it: nothing can be added after that. */
 YO_ABI YoFunctionRef YoCreateFunction(YoContextRef C);
 YO_ABI YoFunctionRef YoCreateKernel(YoContextRef C);
 
+/** Add an argument, after those that there are already. The arguments of a
+    kernel are memory, and those of a function are values. */
 YO_ABI YoTensorRef YoAddArgument(YoFunctionRef F, YoType Ty,
                                  const int64_t *Shape, unsigned Rank);
+
+/** Return the tensor with the elements Data, which are copied and have the
+    layout of a buffer. */
 YO_ABI YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty,
                                     const int64_t *Shape, unsigned Rank,
                                     const void *Data);
+
+/** Return the number V as a scalar of type Ty. */
+YO_ABI YoTensorRef YoCreateInt(YoFunctionRef F, YoType Ty, int64_t V);
+YO_ABI YoTensorRef YoCreateReal(YoFunctionRef F, YoType Ty, double V);
+
+/** Return a new axis, which stands for all indices from 0 to Size - 1. A value
+    that depends on axes is computed for each of their indices, in any order and
+    in parallel. */
 YO_ABI YoTensorRef YoCreateAxis(YoFunctionRef F, int64_t Size);
+
+/** Make V the result of a function. Kernels have none. */
 YO_ABI void YoSetResult(YoFunctionRef F, YoTensorRef V);
-YO_ABI YoTensorRef YoBuildCall(YoFunctionRef F, YoTensorRef *Args,
+
+/** Return the result of F for at least one argument. A call costs nothing: the
+    compiler optimizes the caller and the function together. */
+YO_ABI YoTensorRef YoBuildCall(YoFunctionRef F, const YoTensorRef *Args,
                                unsigned NumArgs);
 
-/** The following functions need a kernel. */
+/** Return the function as text, in the form of MLIR, to look at it. Free it
+   with YoDisposeMemory. */
+YO_ABI char *YoPrintFunctionToString(YoFunctionRef F);
+
+/** Add memory to a kernel that lives for one launch, outside of all loops. Its
+    elements have no certain value before the first store. */
 YO_ABI YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty,
                                     const int64_t *Shape, unsigned Rank);
+
+/** Begin a loop that runs Count times, one iteration after another, and return
+    the number of the iteration, starting with 0. YoEndLoop ends the innermost
+    loop. */
 YO_ABI YoTensorRef YoBeginLoop(YoFunctionRef K, int64_t Count);
 YO_ABI void YoEndLoop(YoFunctionRef K);
+
+/** Compile the kernel, or find it in the caches in memory and on disk. This
+    fails if the kernel has a mistake or the device cannot run it. */
 YO_ABI YoBool YoCompileKernel(YoFunctionRef K);
-YO_ABI YoBool YoLaunchKernel(YoFunctionRef K, YoBufferRef *Args,
+
+/** Run the kernel with one buffer for each argument, and compile it before if
+    needed. Launches of a context take effect in their order. A GPU may still
+   run when this returns, while a processor has finished. What the kernel stores
+    into must not share memory with another argument. */
+YO_ABI YoBool YoLaunchKernel(YoFunctionRef K, const YoBufferRef *Args,
                              unsigned NumArgs);
+
+/** Compile the kernel, and return it as bytes for YoLoadKernel. Set Size to
+    their number, and free them with YoDisposeMemory. Return NULL on errors. */
+YO_ABI void *YoSaveKernel(YoFunctionRef K, size_t *Size);
+
+/** Return a saved kernel, which is ready to run, or NULL on errors: it only
+    works with the same kind of device and version of Yo. The bytes contain
+   code, so they must come from a source that you trust. */
+YO_ABI YoFunctionRef YoLoadKernel(YoContextRef C, const void *Bytes,
+                                  size_t Size);
+
+/** Return the number of steps that a compiled kernel runs one after another,
+    each on all cores, and the bytes of its temporary memory. Both are 0 before
+    YoCompileKernel. */
+YO_ABI unsigned YoGetNumSteps(YoFunctionRef K);
+YO_ABI size_t YoGetTempSize(YoFunctionRef K);
 
 /*===-- Values ------------------------------------------------------------===*/
 
+/** Return the type of the elements, the number of dimensions, and the length of
+    dimension I. For NULL, they are 0, -1 and -1. */
 YO_ABI YoType YoTypeOf(YoTensorRef A);
 YO_ABI int YoGetRank(YoTensorRef A);
 YO_ABI int64_t YoGetDim(YoTensorRef A, int I);
@@ -262,22 +432,43 @@ YO_ABI int64_t YoGetDim(YoTensorRef A, int I);
 YO_ABI YoTensorRef YoConstInt(YoTensorRef Like, int64_t V);
 YO_ABI YoTensorRef YoConstReal(YoTensorRef Like, double V);
 
+/** Operations work on each element. Both operands have the same type, and the
+    same shape unless one of them is a scalar without axes. */
 YO_ABI YoTensorRef YoBuildUnary(YoUnaryOp Op, YoTensorRef A);
 YO_ABI YoTensorRef YoBuildBinary(YoBinaryOp Op, YoTensorRef A, YoTensorRef B);
+
+/** Return A where Condition is true, and B elsewhere. */
 YO_ABI YoTensorRef YoBuildSelect(YoTensorRef Condition, YoTensorRef A,
                                  YoTensorRef B);
+
+/** Return A * B + C for floats, rounded once. */
 YO_ABI YoTensorRef YoBuildFMA(YoTensorRef A, YoTensorRef B, YoTensorRef C);
+
+/** Convert the numbers of A to type Ty, or keep the bits, for a type of the
+   same width. */
 YO_ABI YoTensorRef YoBuildCast(YoTensorRef A, YoType Ty);
 YO_ABI YoTensorRef YoBuildBitCast(YoTensorRef A, YoType Ty);
 
-/** Return the element of A at Positions, which is also a place to store to. */
-YO_ABI YoTensorRef YoBuildAt(YoTensorRef A, YoTensorRef *Positions,
+/** Return the element of A at Positions. If A is memory, this is also a place
+   to store to. Positions must be inside of the shape. Yo checks this only for
+    those whose range it knows when the kernel is built. */
+YO_ABI YoTensorRef YoBuildAt(YoTensorRef A, const YoTensorRef *Positions,
                              unsigned NumPositions);
-YO_ABI YoTensorRef YoBuildBind(YoTensorRef V, YoTensorRef *Axes,
+
+/** Return the tensor whose element at the axes Axes is V. */
+YO_ABI YoTensorRef YoBuildBind(YoTensorRef V, const YoTensorRef *Axes,
                                unsigned NumAxes);
+
+/** Combine V over the axes Axes with Op, one of YoAdd to YoXor. */
 YO_ABI YoTensorRef YoBuildReduce(YoBinaryOp Op, YoTensorRef V,
-                                 YoTensorRef *Axes, unsigned NumAxes);
+                                 const YoTensorRef *Axes, unsigned NumAxes);
+
+/** Store V into Place, which is memory of a kernel, or an element of it. All
+    axes that V depends on have to be in the positions. */
 YO_ABI void YoBuildStore(YoTensorRef Place, YoTensorRef V);
+
+/** Combine the element Place of memory with V by Op, one of YoAdd to YoXor, for
+    all indices. Any number of them may lead to the same place. */
 YO_ABI void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V);
 
 /** Short names, as in YoBuildAdd(A, B). */
@@ -349,6 +540,51 @@ YO_BUILD_BINARY(Ne)
 YO_BUILD_BINARY(Lt)
 YO_BUILD_BINARY(Le)
 #undef YO_BUILD_BINARY
+
+/** Comparisons with swapped operands. */
+static inline YoTensorRef YoBuildGt(YoTensorRef A, YoTensorRef B) {
+  return YoBuildLt(B, A);
+}
+static inline YoTensorRef YoBuildGe(YoTensorRef A, YoTensorRef B) {
+  return YoBuildLe(B, A);
+}
+
+/** Return A, but at least Low and at most High. */
+static inline YoTensorRef YoBuildClamp(YoTensorRef A, YoTensorRef Low,
+                                       YoTensorRef High) {
+  return YoBuildMin(YoBuildMax(A, Low), High);
+}
+
+/** Return the sum of V over the axes Axes. */
+static inline YoTensorRef YoBuildSum(YoTensorRef V, const YoTensorRef *Axes,
+                                     unsigned NumAxes) {
+  return YoBuildReduce(YoAdd, V, Axes, NumAxes);
+}
+
+/*===-- Lists -------------------------------------------------------------===*/
+
+/* These take lists as they are, as in YO_AT(A, I, J). They need at least one
+   element, and compound literals, which C++ does not have. */
+#ifndef __cplusplus
+#define YO_LIST(TYPE, ...)                                                     \
+  (const TYPE[]){__VA_ARGS__}, sizeof((TYPE[]){__VA_ARGS__}) / sizeof(TYPE)
+
+#define YO_AT(A, ...) YoBuildAt(A, YO_LIST(YoTensorRef, __VA_ARGS__))
+#define YO_BIND(V, ...) YoBuildBind(V, YO_LIST(YoTensorRef, __VA_ARGS__))
+#define YO_SUM(V, ...) YoBuildSum(V, YO_LIST(YoTensorRef, __VA_ARGS__))
+#define YO_REDUCE(OP, V, ...)                                                  \
+  YoBuildReduce(OP, V, YO_LIST(YoTensorRef, __VA_ARGS__))
+#define YO_CALL(F, ...) YoBuildCall(F, YO_LIST(YoTensorRef, __VA_ARGS__))
+#define YO_LAUNCH(K, ...) YoLaunchKernel(K, YO_LIST(YoBufferRef, __VA_ARGS__))
+
+/* What follows is the shape. */
+#define YO_ARGUMENT(F, TY, ...)                                                \
+  YoAddArgument(F, TY, YO_LIST(int64_t, __VA_ARGS__))
+#define YO_VARIABLE(K, TY, ...)                                                \
+  YoCreateVariable(K, TY, YO_LIST(int64_t, __VA_ARGS__))
+#define YO_BUFFER(C, TY, ...)                                                  \
+  YoCreateBuffer(C, TY, YO_LIST(int64_t, __VA_ARGS__))
+#endif
 
 #ifdef __cplusplus
 }

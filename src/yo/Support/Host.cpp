@@ -133,6 +133,19 @@ size_t getCacheSize(int Level) {
 #endif
 }
 
+size_t getMemorySize() {
+#if defined(_WIN32)
+  MEMORYSTATUSEX Status;
+  Status.dwLength = sizeof(Status);
+  return GlobalMemoryStatusEx(&Status) ? size_t(Status.ullTotalPhys) : 0;
+#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+  long Pages = sysconf(_SC_PHYS_PAGES), Size = sysconf(_SC_PAGESIZE);
+  return Pages > 0 && Size > 0 ? size_t(Pages) * size_t(Size) : 0;
+#else
+  return 0;
+#endif
+}
+
 bool isPrivate(const std::filesystem::path &Path) {
 #ifdef _WIN32
   // Folders of a user are private there, and there are no such bits.

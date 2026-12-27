@@ -127,12 +127,16 @@ struct BufferImpl {
   llvm::SmallVector<int64_t, 4> Shape;
   size_t Size;
   void *Memory;
+
+  /// Whether the memory is freed with the buffer.
+  bool IsOwner = true;
 };
 
 struct ContextImpl {
   mlir::MLIRContext MLIRCtx;
   mlir::OwningOpRef<mlir::ModuleOp> Module;
   std::unique_ptr<Device> Dev;
+  bool UseDiskCache;
 
   std::deque<FunctionImpl> Functions;
   std::vector<std::unique_ptr<BufferImpl>> Buffers;
@@ -149,7 +153,7 @@ struct ContextImpl {
   /// The number of axes so far, which is the identity of the next.
   uint64_t NumAxes = 0;
 
-  explicit ContextImpl(std::unique_ptr<Device> Dev);
+  ContextImpl(std::unique_ptr<Device> Dev, bool UseDiskCache);
   ~ContextImpl();
 };
 

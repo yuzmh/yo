@@ -1,4 +1,4 @@
-//===- Matrix.cpp - Matrix products --------------------------------------===//
+//===- Matrix.cpp - Matrix products ---------------------------------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT

@@ -38,6 +38,7 @@ void OpenedRuntime::find(ROCmLibrary &L) {
   L.find(HIP.SetDevice, "hipSetDevice");
   L.find(HIP.GetAttribute, "hipDeviceGetAttribute");
   L.find(HIP.GetProperties, "hipGetDevicePropertiesR0600");
+  L.find(HIP.GetMemorySize, "hipDeviceTotalMem");
 
   L.find(HIP.Malloc, "hipMalloc");
   L.find(HIP.Free, "hipFree");
@@ -47,10 +48,12 @@ void OpenedRuntime::find(ROCmLibrary &L) {
   L.find(HIP.Upload, "hipMemcpyHtoDAsync");
   L.find(HIP.Download, "hipMemcpyDtoHAsync");
   L.find(HIP.Copy, "hipMemcpyDtoDAsync");
+  L.find(HIP.Fill, "hipMemsetAsync");
 
   L.find(HIP.NewStream, "hipStreamCreateWithFlags");
   L.find(HIP.FreeStream, "hipStreamDestroy");
   L.find(HIP.WaitStream, "hipStreamSynchronize");
+  L.find(HIP.AskStream, "hipStreamQuery");
 
   L.find(HIP.NewEvent, "hipEventCreateWithFlags");
   L.find(HIP.FreeEvent, "hipEventDestroy");
@@ -176,6 +179,15 @@ LogicalResult HIPRuntime::getChipName(int Idx, std::string &Name) const {
   Name.assign(Bytes + At, strnlen(Bytes + At, Most));
 
   return success();
+}
+
+std::string HIPRuntime::getProductName(int Idx) const {
+  // The name is at the start of the structure above.
+  constexpr size_t Most = 256;
+  alignas(16) char Bytes[8192] = {};
+  if (GetProperties(Bytes, Idx))
+    return "";
+  return std::string(Bytes, strnlen(Bytes, Most));
 }
 
 const HIPRuntime *openHIP() {

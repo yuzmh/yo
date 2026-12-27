@@ -1,4 +1,4 @@
-//===- Launch.cpp - The cost of a launch and of compilation --------------===//
+//===- Launch.cpp - The cost of a launch and of compilation ---------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT

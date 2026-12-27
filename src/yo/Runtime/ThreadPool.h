@@ -19,7 +19,7 @@ using StepFn = void(void *const *Slots, const int64_t *Numbers, int64_t First,
 /// Run all \p Units units of \p Step, and return when they are done. They take
 /// about \p Work nanoseconds on one thread, and run on all cores if it pays.
 void runInParallel(StepFn *Step, void *const *Slots, const int64_t *Numbers,
-                   int64_t Units, int64_t Work);
+                   int64_t Units, int64_t Work, unsigned NumThreads);
 
 } // namespace yo
 

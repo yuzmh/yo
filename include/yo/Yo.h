@@ -12,8 +12,6 @@
 #ifndef YO_YO_H
 #define YO_YO_H
 
-#define YO_VERSION_MAJOR 0
-#define YO_VERSION_MINOR 2
 
 #include "yo/Context.h"
 #include "yo/ElementType.h"

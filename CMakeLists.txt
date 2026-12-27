@@ -1,4 +1,4 @@
-#===- CMakeLists.txt - Build, test and install Yo -------------------------===//
+#===- CMakeLists.txt - Build, test and install Yo --------------------------===#
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
@@ -10,7 +10,7 @@
 #   cmake --build build -t format     the style of the code; also: lint, doc
 #   cmake --install build
 #
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 cmake_minimum_required(VERSION 3.25)
 project(Yo VERSION 0.2.0 LANGUAGES C CXX
@@ -28,9 +28,9 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # LLVM and MLIR
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 # Set LLVM_DIR for another place. These come before the folders of PATH, where
 # another version may be first.
@@ -62,9 +62,9 @@ message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} and ${YO_LIBMLIR}")
 
 include(YoCompiler)
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # The library
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 include(YoTableGen)
 
@@ -115,9 +115,9 @@ yo_link_library(Yo)
 add_library(Yo::Yo ALIAS Yo)
 add_library(Yo::YoStatic ALIAS YoStatic)
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # Tests, measurements and tools
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 if(YO_INCLUDE_TESTS)
   enable_testing()
@@ -131,9 +131,9 @@ if(PROJECT_IS_TOP_LEVEL)
   include(YoTools)
 endif()
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # Installation
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 install(DIRECTORY include/yo include/yo-c
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")

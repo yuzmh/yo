@@ -1,9 +1,9 @@
-#===- YoCompiler.cmake - Flags of the compiler and the linker -------------===//
+#===- YoCompiler.cmake - Flags of the compiler and the linker --------------===#
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
 #
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -38,9 +38,9 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "${YO_MLIR_COMPILER}")
     "${CMAKE_CXX_COMPILER} builds cannot run; set CMAKE_CXX_COMPILER")
 endif()
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # Modes
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 # Release: optimized and without symbols. Debug: with checks of memory and
 # undefined behavior. Quick: without optimization, to build faster.
@@ -72,9 +72,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   list(APPEND YO_LIBRARY_FLAGS -Wno-maybe-uninitialized)
 endif()
 
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 # Linker
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 find_program(YO_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}")
 

@@ -95,7 +95,7 @@ struct CheckTypes : PassWrapper<CheckTypes, OperationPass<ModuleOp>> {
   LogicalResult check(Operation *Op, Type T) {
     if (isSmallFloat(T) && !isa<CastOp>(Op))
       return Op->emitError("only casts compute with ") << T << "; cast it";
-    if (!computes(Target, T) && !(isSmallFloat(T) && converts(Target, T)))
+    if (!isSupported(Target, T))
       return Op->emitError("this device has no instructions for ") << T;
     if (Target.IsGPU && T.isF64() && isMathFunction(Op))
       return Op->emitError("the GPU cannot compute this function with "
@@ -106,6 +106,10 @@ struct CheckTypes : PassWrapper<CheckTypes, OperationPass<ModuleOp>> {
 };
 
 } // namespace
+
+bool isSupported(const TargetInfo &Target, Type T) {
+  return computes(Target, T) || (isSmallFloat(T) && converts(Target, T));
+}
 
 std::unique_ptr<Pass> createCheckTypesPass(const TargetInfo &Target) {
   return std::make_unique<CheckTypes>(Target);

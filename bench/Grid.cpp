@@ -1,4 +1,4 @@
-//===- Grid.cpp - Stencils, convolutions and tables ----------------------===//
+//===- Grid.cpp - Stencils, convolutions and tables -----------------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT

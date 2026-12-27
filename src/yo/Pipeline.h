@@ -46,6 +46,7 @@
 namespace yo {
 
 namespace detail {
+struct ContextImpl;
 struct FunctionImpl;
 } // namespace detail
 
@@ -99,6 +100,17 @@ std::unique_ptr<mlir::Pass> createLowerMathPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createPackBitsPass();
 std::unique_ptr<mlir::Pass> createPairProductsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createSplitVectorsPass();
+
+/// Return whether \p Target can compute with \p T, or at least convert it if it
+/// is a small float.
+bool isSupported(const TargetInfo &Target, mlir::Type T);
+
+/// Return what code for \p Target needs to run on another device.
+std::string getTargetName(const TargetInfo &Target);
+
+/// Bring the code and the constants of \p P to the device of \p Ctx. This can
+/// fail.
+llvm::LogicalResult install(detail::ContextImpl &Ctx, CompiledKernel &P);
 
 /// Write the commands of the kernel \p Func to \p P, and mark the steps that
 /// work in place. This can fail.

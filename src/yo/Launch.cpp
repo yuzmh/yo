@@ -140,17 +140,22 @@ static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args) {
   return success();
 }
 
-/// Check that no buffer that \p Program stores into is passed twice.
+/// Check that nothing that \p Program stores into is also another argument.
 static LogicalResult checkShared(const CompiledKernel &Program,
                                  ListRef<Buffer> Args) {
+  auto GetBegin = [&](size_t I) {
+    return reinterpret_cast<uintptr_t>(Args[I].getImpl()->Memory);
+  };
   for (const MemorySlot &Slot : Program.Slots) {
     if (Slot.Origin != SlotOrigin::Argument || !Slot.Written)
       continue;
+    size_t Out = size_t(Slot.Value);
     for (size_t I = 0; I < Args.size(); ++I) {
-      if (I != Slot.Value && Args[I] == Args[Slot.Value])
-        return reportError("the kernel stores into buffer %zu, which is also "
-                           "buffer %zu",
-                           size_t(Slot.Value), I);
+      if (I != Out && GetBegin(I) < GetBegin(Out) + Args[Out].getSize() &&
+          GetBegin(Out) < GetBegin(I) + Args[I].getSize())
+        return reportError("the kernel stores into buffer %zu, which shares "
+                           "memory with buffer %zu",
+                           Out, I);
     }
   }
   return success();
@@ -160,6 +165,14 @@ bool Kernel::compile() {
   if (!Impl || !Impl->IsKernel)
     return succeeded(reportError("only a kernel can be compiled"));
   return compileKernel(*Impl) != nullptr;
+}
+
+unsigned Kernel::getNumSteps() const {
+  return Impl && Impl->Program ? unsigned(Impl->Program->Names.size()) : 0;
+}
+
+size_t Kernel::getTempSize() const {
+  return Impl && Impl->Program ? size_t(Impl->Program->ArenaSize) : 0;
 }
 
 /// Check the buffers \p Args for the compiled kernel \p K, and find the memory

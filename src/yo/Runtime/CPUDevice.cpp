@@ -45,12 +45,21 @@ void copyUnits(void *const *Pointers, const int64_t *Size, int64_t First,
          static_cast<const char *>(Pointers[1]) + Begin, End - Begin);
 }
 
+/// Set the bytes of the first pointer, in the same units, to the second number.
+void fillUnits(void *const *Pointers, const int64_t *Numbers, int64_t First,
+               int64_t Last) {
+  size_t Begin = size_t(First) * CopyUnit;
+  size_t End = std::min(size_t(Last) * CopyUnit, size_t(Numbers[0]));
+  memset(static_cast<char *>(Pointers[0]) + Begin, int(Numbers[1]),
+         End - Begin);
+}
+
 struct CPUDevice : Device {
   Heap TheHeap;
   std::unique_ptr<LLJIT> Loader;
   unsigned Loaded = 0;
 
-  CPUDevice();
+  explicit CPUDevice(unsigned NumThreads);
 
   void *allocate(size_t Size) final { return TheHeap.allocate(Size); }
 
@@ -76,11 +85,22 @@ struct CPUDevice : Device {
     void *Pointers[] = {To, const_cast<void *>(From)};
     int64_t Bytes = int64_t(Size);
     runInParallel(copyUnits, Pointers, &Bytes,
-                  int64_t(divideCeil(Size, CopyUnit)), Bytes / 10);
+                  int64_t(divideCeil(Size, CopyUnit)), Bytes / 10,
+                  Target.NumCores);
+    return success();
+  }
+
+  LogicalResult fill(void *To, uint8_t Byte, size_t Size) final {
+    int64_t Numbers[] = {int64_t(Size), Byte};
+    runInParallel(fillUnits, &To, Numbers, int64_t(divideCeil(Size, CopyUnit)),
+                  Numbers[0] / 20, Target.NumCores);
     return success();
   }
 
   LogicalResult wait() final { return success(); }
+  bool isIdle() final { return true; }
+  void trim() final { TheHeap.clear(); }
+  DeviceInfo getInfo() final;
 
   std::unique_ptr<LoadedCode> load(ArrayRef<std::vector<char>> Objects,
                                    ArrayRef<std::string> Names) final;
@@ -88,7 +108,7 @@ struct CPUDevice : Device {
   LogicalResult run(LoadedCode &Code, unsigned Step, ArrayRef<void *> Pointers,
                     ArrayRef<int64_t> Scalars, StepExtent Extent) final {
     runInParallel(static_cast<CPUCode &>(Code).Steps[Step], Pointers.data(),
-                  Scalars.data(), Extent.Units, Extent.Work);
+                  Scalars.data(), Extent.Units, Extent.Work, Target.NumCores);
     return success();
   }
 };
@@ -115,7 +135,7 @@ bool loadVectorMath() {
 #endif
 }
 
-CPUDevice::CPUDevice() {
+CPUDevice::CPUDevice(unsigned NumThreads) {
   StringMap<bool> All = sys::getHostCPUFeatures();
   std::vector<std::string> List;
 
@@ -137,7 +157,21 @@ CPUDevice::CPUDevice() {
   Target.L1Bytes = L1Bytes ? L1Bytes : 32 << 10;
   Target.L2Bytes = L2Bytes ? L2Bytes : 512 << 10;
   Target.L3Bytes = getCacheSize(3);
-  Target.NumCores = unsigned(getNumCores());
+  Target.NumCores = getNumCores();
+  if (NumThreads)
+    Target.NumCores = std::min(Target.NumCores, NumThreads);
+}
+
+DeviceInfo CPUDevice::getInfo() {
+  DeviceInfo Info;
+  Info.Name = Info.Chip = Target.CPU;
+  Info.NumCores = Target.NumCores;
+  Info.VectorBits = Target.VectorBits;
+  Info.L1Bytes = Target.L1Bytes;
+  Info.L2Bytes = Target.L2Bytes;
+  Info.L3Bytes = Target.L3Bytes;
+  Info.MemoryBytes = getMemorySize();
+  return Info;
 }
 
 std::unique_ptr<LoadedCode> CPUDevice::load(ArrayRef<std::vector<char>> Objects,
@@ -182,6 +216,8 @@ std::unique_ptr<LoadedCode> CPUDevice::load(ArrayRef<std::vector<char>> Objects,
 
 } // namespace
 
-std::unique_ptr<Device> openCPU() { return std::make_unique<CPUDevice>(); }
+std::unique_ptr<Device> openCPU(unsigned NumThreads) {
+  return std::make_unique<CPUDevice>(NumThreads);
+}
 
 } // namespace yo

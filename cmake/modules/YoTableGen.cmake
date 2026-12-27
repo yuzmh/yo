@@ -1,9 +1,9 @@
-#===- YoTableGen.cmake - Generated files ----------------------------------===//
+#===- YoTableGen.cmake - Generated files -----------------------------------===#
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
 #
-#===-----------------------------------------------------------------------===//
+#===------------------------------------------------------------------------===#
 
 set(YO_GENERATED_DIR "${PROJECT_BINARY_DIR}/generated")
 set(YO_GENERATED)

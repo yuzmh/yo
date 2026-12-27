@@ -114,8 +114,7 @@ std::string getKey(ModuleOp Mod, const TargetInfo &Target) {
   LLVMGetVersion(&Major, &Minor, &Patch);
 
   Stream << YO_STAMP << '|' << Major << '.' << Minor << '.' << Patch << '|'
-         << Target.Triple << '|' << Target.CPU << '|' << Target.Features << '|'
-         << Target.VectorBits << '|' << Target.HasVectorMath << '|'
+         << getTargetName(Target) << '|' << Target.VectorBits << '|'
          << Target.L1Bytes << '|' << Target.L2Bytes << '|' << Target.L3Bytes
          << '|' << Target.NumCores << '|';
   Mod.print(Stream, OpPrintingFlags().elideLargeElementsAttrs(INT64_MAX));
@@ -222,7 +221,7 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
 
   constexpr size_t LeastSteps = 2;
   std::optional<PassThreads> Threads;
-  unsigned Count = getNumCores();
+  unsigned Count = Target.IsGPU ? getNumCores() : Target.NumCores;
   if (P.Names.size() >= LeastSteps && Count > 1)
     Threads.emplace(*Mod.getContext(), Count);
 
@@ -255,8 +254,12 @@ std::unique_ptr<CompiledKernel> compileNew(ModuleOp Mod,
 }
 
 /// Get the program of \p Mod from the disk, or compile it.
-std::unique_ptr<CompiledKernel>
-findOrCompile(ModuleOp Mod, const TargetInfo &Target, const std::string &Key) {
+std::unique_ptr<CompiledKernel> findOrCompile(ModuleOp Mod,
+                                              const TargetInfo &Target,
+                                              const std::string &Key,
+                                              bool UseDiskCache) {
+  if (!UseDiskCache)
+    return compileNew(Mod, Target);
   if (auto Bytes = loadFromCache(Key)) {
     if (auto P = unpack(*Bytes))
       return P;
@@ -269,7 +272,8 @@ findOrCompile(ModuleOp Mod, const TargetInfo &Target, const std::string &Key) {
   return P;
 }
 
-/// Bring \p P to the device of \p Ctx.
+} // namespace
+
 LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
   Device &Dev = *Ctx.Dev;
 
@@ -278,7 +282,6 @@ LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
     if (!P.Code)
       return failure();
   }
-  P.Objects = {};
 
   if (P.Constants.empty())
     return success();
@@ -289,8 +292,6 @@ LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
 
   return Dev.write(P.Data, P.Constants.data(), P.Constants.size());
 }
-
-} // namespace
 
 const DialectRegistry &getDialects() {
   static const DialectRegistry All = [] {
@@ -323,6 +324,11 @@ const DialectRegistry &getDialects() {
   return All;
 }
 
+std::string getTargetName(const TargetInfo &Target) {
+  return Target.Triple + '|' + Target.CPU + '|' + Target.Features + '|' +
+         std::to_string(Target.HasVectorMath);
+}
+
 bool shouldDump(StringRef Stage) {
   const char *Want = getenv("YO_DUMP");
 
@@ -350,7 +356,7 @@ CompiledKernel *compileKernel(FunctionImpl &K) {
       return K.Program = P.get();
   }
 
-  auto P = findOrCompile(*Mod, Target, Key);
+  auto P = findOrCompile(*Mod, Target, Key, Ctx.UseDiskCache);
   if (!P || failed(install(Ctx, *P)))
     return nullptr;
 

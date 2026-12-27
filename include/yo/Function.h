@@ -19,6 +19,8 @@
 
 #include "yo/Context.h"
 #include "yo/Tensor.h"
+#include <string>
+#include <vector>
 
 namespace yo {
 
@@ -49,6 +51,10 @@ public:
   /// order and in parallel.
   Tensor createAxis(int64_t Size);
 
+  /// Return the number \p V as a scalar of type \p Ty.
+  Tensor getInt(ElementType Ty, int64_t V);
+  Tensor getFloat(ElementType Ty, double V);
+
   /// Make \p V the result. Kernels have none.
   void setResult(Tensor V);
 
@@ -59,6 +65,9 @@ public:
   template <typename... Ts> Tensor operator()(Tensor First, Ts... Rest) {
     return call({First, Tensor(Rest)...});
   }
+
+  /// Return the function as text, in the form of MLIR, to look at it.
+  std::string getText() const;
 
   detail::FunctionImpl *getImpl() const { return Impl; }
 
@@ -92,6 +101,16 @@ public:
   /// Compile the kernel, or find it in the caches in memory and on disk. Return
   /// false if the kernel has a mistake or the device cannot run it.
   bool compile();
+
+  /// Compile the kernel, and return it as bytes for Context::loadKernel. The
+  /// list is empty on errors.
+  std::vector<char> save();
+
+  /// Return the number of steps that a compiled kernel runs one after another,
+  /// each on all cores, and the bytes of its temporary memory. Both are 0
+  /// before compile().
+  unsigned getNumSteps() const;
+  size_t getTempSize() const;
 
   /// Run the kernel with one buffer for each argument. Return true on success.
   ///

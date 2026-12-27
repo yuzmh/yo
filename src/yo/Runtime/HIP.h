@@ -37,6 +37,7 @@ using HIPFunction = struct HIPFunctionRaw *;
 enum HIPAttribute : int {
   HIPSecondCache = 19, // The bytes of the second cache.
   HIPMostItems = 56,   // The most work items of a group.
+  HIPNumUnits = 63,    // The compute units.
   HIPWaveSize = 87     // The work items that run in step.
 };
 
@@ -52,6 +53,7 @@ struct HIPRuntime {
   int (*SetDevice)(int Idx);
   int (*GetAttribute)(int *Val, int Attr, int Idx);
   int (*GetProperties)(void *Properties, int Idx);
+  int (*GetMemorySize)(size_t *Bytes, int Idx);
 
   int (*Malloc)(void **Memory, size_t Size);
   int (*Free)(void *Memory);
@@ -61,10 +63,12 @@ struct HIPRuntime {
   int (*Upload)(void *To, const void *From, size_t Size, HIPStream S);
   int (*Download)(void *To, void *From, size_t Size, HIPStream S);
   int (*Copy)(void *To, void *From, size_t Size, HIPStream S);
+  int (*Fill)(void *To, int Byte, size_t Size, HIPStream S);
 
   int (*NewStream)(HIPStream *S, unsigned Flags);
   int (*FreeStream)(HIPStream S);
   int (*WaitStream)(HIPStream S);
+  int (*AskStream)(HIPStream S);
 
   int (*NewEvent)(HIPEvent *E, unsigned Flags);
   int (*FreeEvent)(HIPEvent E);
@@ -91,6 +95,9 @@ struct HIPRuntime {
   /// Set \p Name to the name of the chip of device \p Idx with its settings,
   /// such as "gfx1032" or "gfx90a:sramecc+:xnack-". This can fail.
   llvm::LogicalResult getChipName(int Idx, std::string &Name) const;
+
+  /// Return the name of the product, or an empty text.
+  std::string getProductName(int Idx) const;
 };
 
 /// Return HIP, which is opened once, or NULL on errors.

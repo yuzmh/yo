@@ -236,7 +236,12 @@ struct ROCmDevice : Device {
   LogicalResult write(void *To, const void *From, size_t Size) final;
   LogicalResult read(void *To, const void *From, size_t Size) final;
   LogicalResult copy(void *To, const void *From, size_t Size) final;
+  LogicalResult fill(void *To, uint8_t Byte, size_t Size) final;
   LogicalResult wait() final;
+  bool isIdle() final;
+  void trim() final;
+  DeviceInfo getInfo() final;
+  void *getNativeQueue() final { return Stream; }
 
   std::unique_ptr<LoadedCode> load(ArrayRef<std::vector<char>> Objects,
                                    ArrayRef<std::string> Names) final;
@@ -409,6 +414,41 @@ LogicalResult ROCmDevice::copy(void *To, const void *From, size_t Size) {
                    "copy on the GPU");
 }
 
+LogicalResult ROCmDevice::fill(void *To, uint8_t Byte, size_t Size) {
+  CurrentDevice Current(HIP, Idx);
+  return HIP.check(HIP.Fill(To, Byte, Size, Stream), "fill memory of the GPU");
+}
+
+bool ROCmDevice::isIdle() {
+  CurrentDevice Current(HIP, Idx);
+  return !HIP.AskStream(Stream);
+}
+
+void ROCmDevice::trim() {
+  CurrentDevice Current(HIP, Idx);
+  // The GPU may still work with memory that is not in use any more.
+  HIP.WaitStream(Stream);
+  TheHeap.clear(HIP);
+}
+
+DeviceInfo ROCmDevice::getInfo() {
+  CurrentDevice Current(HIP, Idx);
+  int Units = 0, Wave = 0, Cache = 0;
+  DeviceInfo Info;
+  Info.Name = HIP.getProductName(Idx);
+  Info.Chip = Chip;
+  Info.IsGPU = true;
+  if (!HIP.GetAttribute(&Units, HIPNumUnits, Idx) && Units > 0)
+    Info.NumCores = unsigned(Units);
+  if (!HIP.GetAttribute(&Wave, HIPWaveSize, Idx) && Wave > 0)
+    Info.VectorBits = unsigned(Wave) * 32;
+  if (!HIP.GetAttribute(&Cache, HIPSecondCache, Idx) && Cache > 0)
+    Info.L2Bytes = size_t(Cache);
+  if (HIP.GetMemorySize(&Info.MemoryBytes, Idx))
+    Info.MemoryBytes = 0;
+  return Info;
+}
+
 LogicalResult ROCmDevice::wait() {
   CurrentDevice Current(HIP, Idx);
   int Now;
@@ -478,6 +518,11 @@ LogicalResult ROCmDevice::run(LoadedCode &Code, unsigned Step,
 }
 
 } // namespace
+
+unsigned countROCm() {
+  const HIPRuntime *HIP = openHIP();
+  return HIP ? unsigned(HIP->Count) : 0;
+}
 
 std::unique_ptr<Device> openROCm(int Idx) {
   const HIPRuntime *HIP = openHIP();

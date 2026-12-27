@@ -8,6 +8,7 @@
 #ifndef YO_RUNTIME_DEVICE_H
 #define YO_RUNTIME_DEVICE_H
 
+#include "yo/Context.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/LogicalResult.h"
@@ -64,7 +65,7 @@ struct Device {
 
   virtual ~Device() = default;
 
-  /// Return \p Size bytes of memory, aligned to 64 bytes, or NULL.
+  /// Return \p Size bytes of memory, aligned to 64 bytes, or null.
   virtual void *allocate(size_t Size) = 0;
   virtual void release(void *Memory, size_t Size) = 0;
 
@@ -75,10 +76,25 @@ struct Device {
   virtual llvm::LogicalResult read(void *To, const void *From, size_t Size) = 0;
   virtual llvm::LogicalResult copy(void *To, const void *From, size_t Size) = 0;
 
-  /// Wait for all work. Return 0, or -1 if some of it failed.
+  /// Set \p Size bytes to \p Byte. This can fail.
+  virtual llvm::LogicalResult fill(void *To, uint8_t Byte, size_t Size) = 0;
+
+  /// Wait for all work. This fails if some of it failed.
   virtual llvm::LogicalResult wait() = 0;
 
-  /// Load the files \p Objects with the functions \p Names. Return NULL on
+  /// Return whether there is no work left.
+  virtual bool isIdle() = 0;
+
+  /// Give the memory that is kept for later back to the system.
+  virtual void trim() = 0;
+
+  /// Return what users can know about the device.
+  virtual DeviceInfo getInfo() = 0;
+
+  /// Return the queue of the driver, or null.
+  virtual void *getNativeQueue() { return nullptr; }
+
+  /// Load the files \p Objects with the functions \p Names. Return null on
   /// errors.
   virtual std::unique_ptr<LoadedCode>
   load(llvm::ArrayRef<std::vector<char>> Objects,
@@ -91,9 +107,14 @@ struct Device {
                                   StepExtent Extent) = 0;
 };
 
-/// Open the processor, or GPU number Idx. Return NULL on errors.
-std::unique_ptr<Device> openCPU();
+/// Open the processor with \p NumThreads threads, or one on each core for 0.
+std::unique_ptr<Device> openCPU(unsigned NumThreads);
+
+/// Open the GPU number \p Idx. Return null on errors.
 std::unique_ptr<Device> openROCm(int Idx);
+
+/// Return the number of GPUs, which is 0 without a driver.
+unsigned countROCm();
 
 } // namespace yo
 

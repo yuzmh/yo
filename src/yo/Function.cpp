@@ -212,6 +212,15 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
                                       getStorageBits(Ty), Data)));
 }
 
+std::string Function::getText() const {
+  std::string Text;
+  if (Impl) {
+    llvm::raw_string_ostream Stream(Text);
+    Impl->Func->print(Stream);
+  }
+  return Text;
+}
+
 Tensor Function::createAxis(int64_t Size) {
   if (!Impl || !Impl->isOpen())
     return {};

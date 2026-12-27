@@ -1,4 +1,4 @@
-//===- Network.cpp - A block of a transformer ----------------------------===//
+//===- Network.cpp - A block of a transformer -----------------------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT

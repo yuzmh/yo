@@ -107,36 +107,51 @@ Tensor Tensor::at(ListRef<Tensor> Positions) const {
   return Out;
 }
 
-/// Return the number that \p Attr has for the type of \p Like.
-static Tensor createNumber(Tensor Like,
-                           llvm::function_ref<TypedAttr(Type)> GetAttr) {
-  FunctionImpl *F = getCommonFunction({Like});
-  if (!F)
-    return {};
+/// Return the integer \p V with type \p Ty in \p F.
+static Tensor createInt(FunctionImpl &F, ElementType Ty, int64_t V) {
+  Type T = convertType(&F.Ctx.MLIRCtx, Ty);
+  if (!T)
+    return F.setFault("0x%x is not a type of elements", Ty.getRaw());
 
+  TypedAttr Attr;
+  if (isa<FloatType>(T))
+    Attr = FloatAttr::get(T, double(V));
+  else if (isa<IndexType>(T))
+    Attr = IntegerAttr::get(T, V);
+  else
+    Attr = IntegerAttr::get(T, APInt(64, uint64_t(V), /*isSigned=*/true)
+                                   .sextOrTrunc(T.getIntOrFloatBitWidth()));
   // At the start, a constant can be used everywhere.
-  OpBuilder B = OpBuilder::atBlockBegin(F->Body);
-  Type Ty = convertType(&F->Ctx.MLIRCtx, Like.getType());
-  return F->createTensor(Like.getType(),
-                         ConstOp::create(B, F->getLoc(), GetAttr(Ty)));
+  OpBuilder B = OpBuilder::atBlockBegin(F.Body);
+  return F.createTensor(Ty, ConstOp::create(B, F.getLoc(), Attr));
+}
+
+/// Return the float \p V with type \p Ty in \p F.
+static Tensor createFloat(FunctionImpl &F, ElementType Ty, double V) {
+  auto T = dyn_cast_or_null<FloatType>(convertType(&F.Ctx.MLIRCtx, Ty));
+  if (!T)
+    return F.setFault("a number with a fraction needs a type of floats");
+  OpBuilder B = OpBuilder::atBlockBegin(F.Body);
+  return F.createTensor(Ty,
+                        ConstOp::create(B, F.getLoc(), FloatAttr::get(T, V)));
 }
 
 Tensor Tensor::getInt(int64_t V) const {
-  return createNumber(*this, [&](Type Ty) -> TypedAttr {
-    if (isa<FloatType>(Ty))
-      return FloatAttr::get(Ty, double(V));
-    if (isa<IndexType>(Ty))
-      return IntegerAttr::get(Ty, V);
-    return IntegerAttr::get(Ty, APInt(64, uint64_t(V), /*isSigned=*/true)
-                                    .sextOrTrunc(Ty.getIntOrFloatBitWidth()));
-  });
+  FunctionImpl *F = getCommonFunction({*this});
+  return F ? createInt(*F, Impl->Ty, V) : Tensor();
 }
 
 Tensor Tensor::getFloat(double V) const {
-  if (Impl && !Impl->Ty.isFloat())
-    return Impl->Fn->setFault(
-        "a number with a fraction needs a type of floats");
-  return createNumber(*this, [&](Type Ty) { return FloatAttr::get(Ty, V); });
+  FunctionImpl *F = getCommonFunction({*this});
+  return F ? createFloat(*F, Impl->Ty, V) : Tensor();
+}
+
+Tensor Function::getInt(ElementType Ty, int64_t V) {
+  return Impl && Impl->isOpen() ? createInt(*Impl, Ty, V) : Tensor();
+}
+
+Tensor Function::getFloat(ElementType Ty, double V) {
+  return Impl && Impl->isOpen() ? createFloat(*Impl, Ty, V) : Tensor();
 }
 
 //===----------------------------------------------------------------------===//

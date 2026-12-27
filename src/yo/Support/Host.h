@@ -27,6 +27,9 @@ unsigned getNumCores();
 /// the system does not tell.
 size_t getCacheSize(int Level);
 
+/// Return the bytes of all memory, or 0 if the system does not tell.
+size_t getMemorySize();
+
 /// Return whether the folder \p Path belongs to the user, and nobody else can
 /// write to it.
 bool isPrivate(const std::filesystem::path &Path);
@@ -44,6 +47,9 @@ public:
 
   /// Return \p Size bytes, aligned to 64 bytes, or NULL.
   void *allocate(size_t Size);
+
+  /// Give all blocks that nobody uses back to the system.
+  void clear() { shrink(0); }
 
   /// Take back the block \p Memory, which was allocated with \p Size bytes.
   void release(void *Memory, size_t Size);

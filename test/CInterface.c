@@ -1,12 +1,12 @@
 /*===-- CInterface.c - The C interface ----------------------------*- C -*-===*\
 |*                                                                            *|
-|* Part of the Yo project, under the MIT License.                           *|
+|* Part of the Yo project, under the MIT License.                             *|
 |* SPDX-License-Identifier: MIT                                               *|
 |*                                                                            *|
 |*===----------------------------------------------------------------------===*|
 |*                                                                            *|
 |* The other tests use the C++ interface, which this one only wraps. So this  *|
-|* calls each function once, from C.                                          *|
+|* calls each function at least once, from C.                                 *|
 |*                                                                            *|
 \*===----------------------------------------------------------------------===*/
 
@@ -119,12 +119,87 @@ static void testBuilders(YoContextRef C) {
   CHECK(strstr(YoGetLastError(), "different types"));
 }
 
+/* The same product with lists, on parts of buffers, and from a saved kernel. */
+static void testDevice(const char *Name, YoContextRef Other) {
+  enum { M = 16, N = 32 };
+  YoContextOptions Options = {0};
+  Options.NumThreads = 2;
+  Options.NoDiskCache = 1;
+  YoContextRef C = YoContextCreateWithOptions(Name, &Options);
+  CHECK(C);
+  if (!C)
+    return;
+
+  YoDeviceInfo Info;
+  YoContextGetDevice(C, &Info);
+  CHECK(Info.Chip[0] && Info.NumCores && Info.VectorBits && Info.MemoryBytes);
+  CHECK(YoGetNumDevices("cpu") == 1);
+  CHECK(Info.IsGPU == (YoContextGetNativeQueue(C) != NULL));
+  CHECK(YoContextSupportsType(C, YoF32Type()));
+  CHECK(!YoContextSupportsType(C, YoF128Type()));
+  CHECK(YoGetTypeKind(YoSignedType(17)) == YoSignedTypeKind);
+  CHECK(YoGetTypeWidth(YoSignedType(17)) == 17);
+
+  YoFunctionRef K = YoCreateKernel(C);
+  YoTensorRef A = YO_ARGUMENT(K, YoF32Type(), M, N);
+  YoTensorRef Y = YO_ARGUMENT(K, YoF32Type(), M);
+  YoTensorRef V = YO_VARIABLE(K, YoF32Type(), M);
+  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+  YoTensorRef Sum = YO_SUM(YO_AT(A, I, J), J);
+  Sum = YoBuildClamp(Sum, YoCreateInt(K, YoF32Type(), 0),
+                     YoCreateReal(K, YoF32Type(), 1e6));
+  YoBuildStore(V, YO_BIND(Sum, I));
+  YoTensorRef Most = YO_REDUCE(YoMax, YO_AT(V, I), I);
+  YoBuildStore(Y, YoBuildSelect(YoBuildGe(V, Most), YoBuildNeg(V), V));
+
+  char *Text = YoPrintFunctionToString(K);
+  CHECK(Text && strstr(Text, "yo."));
+  YoDisposeMemory(Text);
+
+  size_t Size = 0;
+  CHECK(!YoGetNumSteps(K));
+  void *Bytes = YoSaveKernel(K, &Size);
+  CHECK(Bytes && Size && YoGetNumSteps(K) && YoGetTempSize(K));
+  K = YoLoadKernel(Other, Bytes, Size);
+  CHECK(K && !YoLoadKernel(Other, Bytes, Size - 1));
+  YoDisposeMemory(Bytes);
+
+  /* The matrix is the second half of a buffer. */
+  float Data[M][N], Out[M];
+  for (int E = 0; E < M * N; ++E)
+    Data[E / N][E % N] = (float)(E / N);
+  YoBufferRef All = YO_BUFFER(Other, YoF32Type(), 2 * M, N);
+  YoBufferRef Half = YoSliceBuffer(All, M, M);
+  YoBufferRef B = YO_BUFFER(Other, YoF32Type(), M);
+  CHECK(YoGetBufferType(All) == YoF32Type() && YoGetBufferRank(All) == 2);
+  CHECK(YoGetBufferDim(Half, 0) == M);
+  CHECK(!YoFillBuffer(All, 0));
+  CHECK(!YoWriteBufferPart(All, Data, 0, sizeof(Data)));
+  CHECK(!YoCopyBuffer(All, sizeof(Data), All, 0, sizeof(Data)));
+  CHECK(!YO_LAUNCH(K, Half, B));
+  CHECK(!YoReadBufferPart(B, Out, 0, sizeof(Out)));
+  for (int E = 0; E < M; ++E)
+    CHECK(Out[E] == (float)(E == M - 1 ? -E * N : E * N));
+  CHECK(YoContextIsIdle(Other));
+
+  void *Memory = YoGetBufferDevicePointer(All);
+  YoBufferRef Same = YoWrapMemory(Other, YoF32Type(), NULL, 0, Memory);
+  CHECK(Same && YoGetBufferDevicePointer(Same) == Memory);
+  YoDisposeBuffer(Same);
+  YoDisposeBuffer(Half);
+  YoDisposeBuffer(All);
+  YoContextTrim(Other);
+  YoContextDispose(C);
+}
+
 int main(int Argc, char **Argv) {
-  YoContextRef C = YoContextCreate(Argc > 1 ? Argv[1] : "cpu");
+  const char *Name = Argc > 1 ? Argv[1] : "cpu";
+  YoContextRef C = YoContextCreate(Name);
   CHECK(C);
   if (C) {
     testProduct(C);
     testBuilders(C);
+    testDevice(Name, C);
     YoContextDispose(C);
   }
   CHECK(!YoContextCreate("toaster"));

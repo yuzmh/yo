@@ -33,7 +33,7 @@ namespace {
 /// The oldest files go when all together are larger than this.
 constexpr uintmax_t MaxBytes = uintmax_t(512) << 20;
 
-constexpr char Magic[8] = {'Y', 'O', 'P', 'I', 0, 0, 0, 2};
+constexpr char Magic[8] = {'Y', 'O', 0, 0, 0, 0, 0, 3};
 
 /// What a file starts with.
 struct FileHeader {

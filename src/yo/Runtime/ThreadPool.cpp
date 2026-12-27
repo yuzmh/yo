@@ -76,9 +76,10 @@ public:
 
   unsigned getNumThreads() const { return NumThreads; }
 
-  /// Run a job of \p Count units. Only one thread may do this at a time.
+  /// Run a job of \p Count units with at most \p Most threads. Only one thread
+  /// may do this at a time.
   void run(StepFn *F, void *const *Pointers, const int64_t *Scalars,
-           uint32_t Count);
+           uint32_t Count, unsigned Most);
 
   std::mutex Caller;
 
@@ -92,6 +93,9 @@ private:
   std::atomic<StepFn *> Step{nullptr};
   std::atomic<void *const *> Slots{nullptr};
   std::atomic<const int64_t *> Numbers{nullptr};
+
+  /// The number of threads that work on the job.
+  std::atomic<unsigned> Helpers{0};
 
   /// The number of units that are not done yet.
   alignas(64) std::atomic<uint32_t> Left{0};
@@ -202,22 +206,25 @@ void ThreadPool::work(unsigned Me) {
       --Asleep;
     }
     Last = Number.load();
-    help(Last, Me);
+    if (Me < Helpers.load(std::memory_order_relaxed))
+      help(Last, Me);
   }
 }
 
 void ThreadPool::run(StepFn *F, void *const *Pointers, const int64_t *Scalars,
-                     uint32_t Count) {
+                     uint32_t Count, unsigned Most) {
   uint32_t Job = (Number.load(std::memory_order_relaxed) + 1) & 0xffffff;
 
   Step.store(F, std::memory_order_relaxed);
   Slots.store(Pointers, std::memory_order_relaxed);
   Numbers.store(Scalars, std::memory_order_relaxed);
   Left.store(Count, std::memory_order_relaxed);
+  uint64_t Active = std::min(Most, NumThreads);
+  Helpers.store(unsigned(Active), std::memory_order_relaxed);
   for (uint64_t I = 0; I < NumThreads; ++I)
-    Shares[I].Units.store(
-        UnitRange{Job, Count * I / NumThreads, Count * (I + 1) / NumThreads},
-        std::memory_order_release);
+    Shares[I].Units.store(UnitRange{Job, Count * std::min(I, Active) / Active,
+                                    Count * std::min(I + 1, Active) / Active},
+                          std::memory_order_release);
   Number.store(Job);
 
   // A thread first counts itself as asleep and then looks at the number, so one
@@ -265,8 +272,8 @@ bool isWorthThreads(int64_t Work) {
 } // namespace
 
 void runInParallel(StepFn *Step, void *const *Slots, const int64_t *Numbers,
-                   int64_t Units, int64_t Work) {
-  if (Units < 2 || Units > MaxUnits || !isWorthThreads(Work))
+                   int64_t Units, int64_t Work, unsigned NumThreads) {
+  if (NumThreads < 2 || Units < 2 || Units > MaxUnits || !isWorthThreads(Work))
     return Step(Slots, Numbers, 0, Units);
 
   // If another thread uses the pool, this one does its work alone.
@@ -274,7 +281,7 @@ void runInParallel(StepFn *Step, void *const *Slots, const int64_t *Numbers,
   std::unique_lock<std::mutex> Hold(Pool.Caller, std::defer_lock);
   if (Pool.getNumThreads() < 2 || !Hold.try_lock())
     return Step(Slots, Numbers, 0, Units);
-  Pool.run(Step, Slots, Numbers, uint32_t(Units));
+  Pool.run(Step, Slots, Numbers, uint32_t(Units), NumThreads);
 }
 
 } // namespace yo

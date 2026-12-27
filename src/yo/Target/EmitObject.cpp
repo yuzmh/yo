@@ -27,6 +27,7 @@
 #include "yo/Pipeline.h"
 #include "yo/Runtime/ThreadPool.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Host.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -562,7 +563,8 @@ LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
   if (shouldDump("ir") || shouldDump("asm"))
     compileSteps(&Slot, nullptr, 0, Count);
   else
-    runInParallel(compileSteps, &Slot, nullptr, Count, Count * 5'000'000);
+    runInParallel(compileSteps, &Slot, nullptr, Count, Count * 5'000'000,
+                  Target.IsGPU ? getNumCores() : Target.NumCores);
 
   for (const auto &Step : Steps) {
     if (!Step->Error.empty())
