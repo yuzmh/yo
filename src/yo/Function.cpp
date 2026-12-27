@@ -157,6 +157,9 @@ Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
 
   Value V = Impl->Body->addArgument(ArgTy, Impl->getLoc());
   Impl->ArgTys.push_back(Ty);
+  Impl->ArgShapes.push_back(ArrayRef<int64_t>());
+  if (auto TensorTy = dyn_cast<RankedTensorType>(ArgTy))
+    Impl->ArgShapes.back() = TensorTy.getShape();
   return Impl->IsKernel ? Impl->createPlace(Ty, V) : Impl->createTensor(Ty, V);
 }
 

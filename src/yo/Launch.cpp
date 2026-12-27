@@ -133,8 +133,7 @@ static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args) {
       return reportError("buffer %zu belongs to another context", I);
     if (B->Ty != K.ArgTys[I])
       return reportError("buffer %zu has another type than the argument", I);
-    if (ArrayRef<int64_t>(B->Shape) !=
-        cast<ShapedType>(K.Func.getArgumentTypes()[I]).getShape())
+    if (ArrayRef<int64_t>(B->Shape) != K.ArgShapes[I])
       return reportError("buffer %zu has another shape than the argument", I);
   }
   return success();

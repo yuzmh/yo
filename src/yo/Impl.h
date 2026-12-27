@@ -77,6 +77,7 @@ struct FunctionImpl {
 
   ElementType ResultTy;
   std::vector<ElementType> ArgTys;
+  std::vector<llvm::ArrayRef<int64_t>> ArgShapes;
   std::vector<MemoryPlace> Places;
   std::vector<OpenLoop> Loops;
   std::deque<TensorImpl> Values;

@@ -713,6 +713,18 @@ void addNests(Value V, llvm::SmallPtrSetImpl<Operation *> &Out) {
   }
 }
 
+/// Return whether \p Op is a reduction of so many numbers that loops for them
+/// alone pay.
+bool isLongReduction(Operation *Op) {
+  constexpr uint64_t Least = 64;
+  auto Reduce = dyn_cast<ReduceOp>(Op);
+  uint64_t Length = 1;
+  if (Reduce)
+    for (AxisOp Axis : toAxes(Reduce.getAxes()))
+      Length *= Axis.getSize();
+  return Length >= Least;
+}
+
 /// Give expensive numbers that a reduction and somebody else need a tensor, as
 /// the loops would compute them twice.
 void shareExpensive(KernOp Kern) {
@@ -723,7 +735,7 @@ void shareExpensive(KernOp Kern) {
       return;
     llvm::SmallPtrSet<Operation *, 4> Nests;
     addNests(Op->getResult(0), Nests);
-    if (Nests.size() > 1 && llvm::any_of(Nests, llvm::IsaPred<ReduceOp>))
+    if (Nests.size() > 1 && llvm::any_of(Nests, isLongReduction))
       Shared.push_back(Op->getResult(0));
   });
 
