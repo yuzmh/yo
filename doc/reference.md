@@ -14,9 +14,8 @@ interface.
   objects of a context, and end with it. Functions that make one return `NULL` on errors.
 - **NULL.** Functions that take a value, a function, a kernel or a buffer accept `NULL`, which is an
   error and no crash. Functions that take a context need one, except for `YoContextDispose`.
-- **Lists.** A list is a pointer and the number of elements. The pointer may be `NULL` if the number
-  is
-  0. Lists are only read during the call.
+- **Lists.** A list is a pointer and the number of elements. The pointer may be `NULL` for no
+  elements. Lists are only read during the call.
 - **Errors of kernels.** A function or kernel remembers its first mistake. All functions that build
   values can fail, and `YoCompileKernel` and `YoLaunchKernel` then fail with that mistake.
 - **Threads.** Only one thread may use a context at a time, with everything that belongs to it.
