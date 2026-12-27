@@ -209,10 +209,9 @@ static bool isRepeated(const FunctionImpl &K, ListRef<Buffer> Args) {
 }
 
 bool Kernel::launch(ListRef<Buffer> Args) {
-  if (!Impl || !Impl->Program) {
-    if (!compile())
-      return false;
-  }
+  // This also refuses a null handle.
+  if ((!Impl || !Impl->Program) && !compile())
+    return false;
   if (!isRepeated(*Impl, Args) && failed(prepare(*Impl, Args)))
     return false;
 

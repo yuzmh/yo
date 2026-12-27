@@ -151,7 +151,7 @@ struct SplitLongReduction : RewritePattern {
       B.setInsertionPoint(Sum);
     }
 
-    auto Control = [&](linalg::LinalgOp Op) {
+    auto Control = [&](linalg::LinalgOp) {
       // The new loop comes first, so that a piece is contiguous.
       linalg::SplitReductionOptions Options;
       Options.ratio = Whole / Length;

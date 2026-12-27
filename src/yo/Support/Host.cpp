@@ -69,7 +69,9 @@ std::align_val_t alignment(size_t Size) {
 unsigned getNumCores() {
   constexpr int Most = 256;
   const char *Want = getenv("YO_THREADS");
-  int Count = Want ? atoi(Want) : 0;
+  int Count = 0;
+  if (!Want || llvm::StringRef(Want).getAsInteger(10, Count))
+    Count = 0;
 
   if (Count < 1)
     Count = llvm::get_physical_cores();

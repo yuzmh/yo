@@ -35,7 +35,7 @@ static bool isNumber(Attribute A, int64_t X) {
   A = single(A);
 
   if (auto Integer = dyn_cast_or_null<IntegerAttr>(A)) {
-    APInt Bits = Integer.getValue();
+    const APInt &Bits = Integer.getValue();
     return Bits == APInt(64, uint64_t(X), true).sextOrTrunc(Bits.getBitWidth());
   }
 

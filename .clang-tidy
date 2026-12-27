@@ -17,7 +17,6 @@ Checks: >
   -clang-analyzer-optin.core.EnumCastOutOfRange,
   -clang-analyzer-optin.cplusplus.UninitializedObject,
   -clang-analyzer-security.insecureAPI.*,
-  llvm-header-guard,
   llvm-namespace-comment,
   misc-unused-*,
   modernize-use-override,
@@ -40,5 +39,5 @@ CheckOptions:
   readability-identifier-naming.ParameterCase: CamelCase
   readability-identifier-naming.UnionCase: CamelCase
   readability-identifier-naming.VariableCase: CamelCase
-  # Names that MLIR looks for.
-  readability-identifier-naming.FunctionIgnoredRegexp: '(inferReturnTypes|classof|walk)'
+  # Names that MLIR looks for, and those of the interface for C.
+  readability-identifier-naming.FunctionIgnoredRegexp: '(inferReturnTypes|classof|walk|Yo[A-Z].*)'

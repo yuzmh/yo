@@ -12,12 +12,16 @@ foreach(SOURCE ${YO_TESTS})
     target_link_libraries(test-${NAME} PRIVATE m)
   endif()
 
-  # The parts of the longest program run at the same time.
+  # The parts of the longest programs run at the same time.
   set(PARTS "")
   if(NAME STREQUAL "Fuzz")
     foreach(PART RANGE 15)
       list(APPEND PARTS "part${PART}")
     endforeach()
+  elseif(NAME STREQUAL "Patterns")
+    file(STRINGS "${SOURCE}" LINES REGEX "TEST\\([a-zA-Z]+\\)")
+    string(REGEX MATCHALL "TEST\\([a-zA-Z]+\\)" PARTS "${LINES}")
+    list(TRANSFORM PARTS REPLACE "TEST\\((.*)\\)" "\\1")
   endif()
 
   foreach(DEVICE ${YO_DEVICES})

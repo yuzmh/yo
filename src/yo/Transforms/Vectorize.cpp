@@ -21,7 +21,6 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
-#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/Vector/Transforms/LoweringPatterns.h"
 #include "mlir/Dialect/Vector/Transforms/VectorRewritePatterns.h"
@@ -149,54 +148,6 @@ struct ReduceRows : OpRewritePattern<vector::MultiDimReductionOp> {
   }
 };
 
-/// Repeat rows or numbers in each row of the result on their own. MLIR would
-/// repeat all of them, and then exchange the lanes one by one.
-struct RepeatRows : OpRewritePattern<vector::TransposeOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(vector::TransposeOp Op,
-                                PatternRewriter &B) const final {
-    auto Copy = Op.getVector().getDefiningOp<vector::BroadcastOp>();
-    VectorType To = Op.getResultVectorType();
-    if (!Copy || To.getRank() < 2 || To.isScalable())
-      return failure();
-    auto From = dyn_cast<VectorType>(Copy.getSourceType());
-    if (!From || !From.getRank())
-      return failure();
-
-    // The lanes of a row are either one number of the source, or a row of it.
-    ArrayRef<int64_t> Order = Op.getPermutation();
-    int64_t New = Copy.getResultVectorType().getRank() - From.getRank();
-    int64_t Lanes = Order.back() - New;
-    bool IsRow = Lanes == From.getRank() - 1 && From.getDimSize(Lanes) != 1;
-    if (!IsRow && Lanes >= 0 && From.getDimSize(Lanes) != 1)
-      return failure();
-
-    Location Loc = Op.getLoc();
-    auto RowTy = VectorType::get(To.getShape().back(), To.getElementType());
-    SmallVector<int64_t> Rows(To.getShape().drop_back());
-    Value Out = ub::PoisonOp::create(B, Loc, To);
-    for (int64_t I = 0; I < computeProduct(Rows); ++I) {
-      SmallVector<int64_t> At = delinearize(I, computeStrides(Rows));
-      SmallVector<int64_t> Place(From.getRank(), 0);
-      for (auto [Idx, Dim] : llvm::zip(At, Order)) {
-        if (Dim >= New && From.getDimSize(Dim - New) != 1)
-          Place[size_t(Dim - New)] = Idx;
-      }
-      if (IsRow)
-        Place.pop_back();
-      Value Row = Copy.getSource();
-      if (!Place.empty())
-        Row = vector::ExtractOp::create(B, Loc, Row, Place);
-      if (!IsRow)
-        Row = vector::BroadcastOp::create(B, Loc, RowTy, Row);
-      Out = vector::InsertOp::create(B, Loc, Row, Out, At);
-    }
-    B.replaceOp(Op, Out);
-    return success();
-  }
-};
-
 /// Read a number that all lanes have once.
 struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -230,7 +181,6 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
     func::FuncOp Func = getOperation();
     MLIRContext *C = &getContext();
     RewritePatternSet Products(C);
-    Products.add<RepeatRows>(C, /*benefit=*/10);
     vector::populateVectorContractLoweringPatterns(
         Products, vector::VectorContractLowering::OuterProduct);
     vector::populateVectorOuterProductLoweringPatterns(Products);

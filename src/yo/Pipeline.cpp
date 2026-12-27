@@ -273,8 +273,11 @@ findOrCompile(ModuleOp Mod, const TargetInfo &Target, const std::string &Key) {
 LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
   Device &Dev = *Ctx.Dev;
 
-  if (!P.Names.empty() && !(P.Code = Dev.load(P.Objects, P.Names)))
-    return failure();
+  if (!P.Names.empty()) {
+    P.Code = Dev.load(P.Objects, P.Names);
+    if (!P.Code)
+      return failure();
+  }
   P.Objects = {};
 
   if (P.Constants.empty())
