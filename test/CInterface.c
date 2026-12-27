@@ -20,7 +20,7 @@ static int Failures;
   do {                                                                         \
     if (!(X)) {                                                                \
       printf("%s:%d: failed: %s (%s)\n", __FILE__, __LINE__, #X,               \
-             YoGetLastError());                                              \
+             YoGetLastError());                                                \
       ++Failures;                                                              \
     }                                                                          \
   } while (0)
@@ -45,16 +45,13 @@ static void testProduct(YoContextRef C) {
   YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
   YoTensorRef At[] = {I, J};
 
-  YoTensorRef Product =
-      YoBuildMul(YoBuildAt(A, At, 2), YoBuildAt(X, &J, 1));
+  YoTensorRef Product = YoBuildMul(YoBuildAt(A, At, 2), YoBuildAt(X, &J, 1));
   Product = YoBuildCall(Twice, &Product, 1);
-  Product = YoBuildFMA(Product, YoBuildAt(One, &J, 1),
-                         YoConstInt(Product, 0));
+  Product = YoBuildFMA(Product, YoBuildAt(One, &J, 1), YoConstInt(Product, 0));
   YoBuildStore(V, YoConstInt(V, 1));
   CHECK(YoBeginLoop(K, 2));
   YoTensorRef Place = YoBuildAt(V, &I, 1);
-  YoBuildUpdate(YoAdd, Place,
-                  YoBuildReduce(YoAdd, Product, &J, 1));
+  YoBuildUpdate(YoAdd, Place, YoBuildReduce(YoAdd, Product, &J, 1));
   YoEndLoop(K);
   YoBuildStore(Y, V);
 
@@ -68,8 +65,8 @@ static void testProduct(YoContextRef C) {
     XData[E] = (float)(E - 3);
 
   YoBufferRef B[] = {YoCreateBuffer(C, YoF32Type(), Shape, 2),
-                       YoCreateBuffer(C, YoF32Type(), &Shape[1], 1),
-                       YoCreateBuffer(C, YoF32Type(), &Shape[0], 1)};
+                     YoCreateBuffer(C, YoF32Type(), &Shape[1], 1),
+                     YoCreateBuffer(C, YoF32Type(), &Shape[0], 1)};
   CHECK(!YoWriteBuffer(B[0], AData) && !YoWriteBuffer(B[1], XData));
   CHECK(YoGetBufferSize(B[0]) == sizeof(AData));
   CHECK(!YoLaunchKernel(K, B, 3));
@@ -107,7 +104,7 @@ static void testBuilders(YoContextRef C) {
   for (int E = 0; E < 9; ++E)
     Data[E] = E * 3 - 11;
   YoBufferRef B[] = {YoCreateBuffer(C, YoSignedType(32), &Size, 1),
-                       YoCreateBuffer(C, YoSignedType(32), &Size, 1)};
+                     YoCreateBuffer(C, YoSignedType(32), &Size, 1)};
   CHECK(!YoWriteBuffer(B[0], Data));
   CHECK(!YoLaunchKernel(K, B, 2));
   CHECK(!YoReadBuffer(B[1], Out));

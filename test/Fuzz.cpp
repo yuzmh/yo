@@ -863,14 +863,27 @@ static void part(int I) {
 }
 
 #define PART(n)                                                                \
-  static void part##n(void) { part(n); }
+  static void part##n() { part(n); }                                           \
+  static_assert(true)
 
-PART(0)
-PART(1)
-PART(2) PART(3) PART(4) PART(5) PART(6) PART(7) PART(8) PART(9) PART(10)
-    PART(11) PART(12) PART(13) PART(14) PART(15)
+PART(0);
+PART(1);
+PART(2);
+PART(3);
+PART(4);
+PART(5);
+PART(6);
+PART(7);
+PART(8);
+PART(9);
+PART(10);
+PART(11);
+PART(12);
+PART(13);
+PART(14);
+PART(15);
 
-        MAIN(TEST(part0), TEST(part1), TEST(part2), TEST(part3), TEST(part4),
-             TEST(part5), TEST(part6), TEST(part7), TEST(part8), TEST(part9),
-             TEST(part10), TEST(part11), TEST(part12), TEST(part13),
-             TEST(part14), TEST(part15))
+MAIN(TEST(part0), TEST(part1), TEST(part2), TEST(part3), TEST(part4),
+     TEST(part5), TEST(part6), TEST(part7), TEST(part8), TEST(part9),
+     TEST(part10), TEST(part11), TEST(part12), TEST(part13), TEST(part14),
+     TEST(part15))
