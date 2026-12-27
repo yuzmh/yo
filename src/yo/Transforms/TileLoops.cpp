@@ -179,6 +179,7 @@ private:
   LogicalResult runKernel(MicroKernel K);
   LogicalResult runSquares(int Row, int Column);
   LogicalResult runElements();
+  LogicalResult runRows(unsigned Rows);
 };
 
 /// Return the dimension that profits most from sharing loads, or -1.
@@ -742,6 +743,22 @@ LogicalResult Tiler::runElements() {
   return success();
 }
 
+/// Run all operations for one row after another.
+LogicalResult Tiler::runRows(unsigned Rows) {
+  LoopNest Loops(Root);
+  SmallVector<int64_t> Sizes(Loops.Sizes.size(), 0);
+  for (unsigned Dim = 0; Dim < Rows; ++Dim)
+    Sizes[Dim] = Loops.Sizes[Dim] > 1;
+
+  chooseSpread(Sizes);
+  if (failed(tileAll(IsRoot, Sizes,
+                     llvm::to_vector(llvm::seq<int64_t>(0, Sizes.size())),
+                     true)))
+    return failure();
+  cutSpread();
+  return clean();
+}
+
 LogicalResult Tiler::run() {
   Location Loc = Func.getLoc();
   unsigned Count = Func.getNumArguments();
@@ -770,7 +787,9 @@ LogicalResult Tiler::run() {
   int Row, Column;
   LogicalResult Done = success();
 
-  if (auto Micro = findKernel())
+  if (auto Rows = Func->getAttrOfType<IntegerAttr>(mark::Rows))
+    Done = runRows(unsigned(Rows.getInt()));
+  else if (auto Micro = findKernel())
     Done = runKernel(*Micro);
   else if (isTransposed(Row, Column))
     Done = runSquares(Row, Column);

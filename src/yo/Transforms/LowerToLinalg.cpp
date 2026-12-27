@@ -336,6 +336,9 @@ void relax(Value V) {
     return;
 
   auto Flags = arith::FastMathFlags::contract | arith::FastMathFlags::reassoc;
+  // The two zeros are equal for Yo.
+  if (isa<arith::MaximumFOp, arith::MinimumFOp>(Op))
+    Flags = Flags | arith::FastMathFlags::nsz;
   Op->setAttr(Op.getFastMathAttrName(),
               arith::FastMathFlagsAttr::get(V.getContext(), Flags));
 }
@@ -610,8 +613,52 @@ void KernelLowering::run(KernOp Kern) {
   Kern.erase();
 }
 
+/// Add the reductions and stores that compute \p V in their loops to \p Out.
+void addNests(Value V, llvm::SmallPtrSetImpl<Operation *> &Out) {
+  for (Operation *User : V.getUsers()) {
+    if (isa<Elementwise>(User))
+      addNests(User->getResult(0), Out);
+    else
+      Out.insert(User);
+  }
+}
+
+/// Give expensive numbers that a reduction and somebody else need a tensor, as
+/// the loops would compute them twice.
+void shareExpensive(KernOp Kern) {
+  SmallVector<Value> Shared;
+  Kern.walk([&](Elementwise Op) {
+    if (!isa<ExpOp, LogOp, SinOp, CosOp, TanhOp, PowOp, ErfOp>(Op) ||
+        getAxes(Op->getResult(0)).empty())
+      return;
+    llvm::SmallPtrSet<Operation *, 4> Nests;
+    addNests(Op->getResult(0), Nests);
+    if (Nests.size() > 1 && llvm::any_of(Nests, llvm::IsaPred<ReduceOp>))
+      Shared.push_back(Op->getResult(0));
+  });
+
+  for (Value V : Shared) {
+    OpBuilder B(V.getContext());
+    B.setInsertionPointAfterValue(V);
+    SmallVector<Value> Axes;
+    SmallVector<int64_t> Shape;
+    for (AxisOp Axis : getAxes(V)) {
+      Axes.push_back(Axis);
+      Shape.push_back(int64_t(Axis.getSize()));
+    }
+    auto All = BindOp::create(
+        B, V.getLoc(), RankedTensorType::get(Shape, V.getType()), V, Axes);
+    Value Load = LoadOp::create(B, V.getLoc(), V.getType(), All, Axes);
+    V.replaceAllUsesExcept(Load, All);
+  }
+}
+
 struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerToLinalg)
+
+  bool IsGPU;
+
+  explicit LowerToLinalg(bool IsGPU) : IsGPU(IsGPU) {}
 
   StringRef getArgument() const final { return "yo-lower"; }
   StringRef getDescription() const final { return "Turn axes into loops"; }
@@ -638,15 +685,19 @@ struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
       return signalPassFailure();
 
     OpBuilder B(&getContext());
-    for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>()))
+    for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>())) {
+      // The memory of a GPU is slower than its functions.
+      if (!IsGPU)
+        shareExpensive(Kern);
       KernelLowering(B).run(Kern);
+    }
   }
 };
 
 } // namespace
 
-std::unique_ptr<Pass> createLowerToLinalgPass() {
-  return std::make_unique<LowerToLinalg>();
+std::unique_ptr<Pass> createLowerToLinalgPass(const TargetInfo &Target) {
+  return std::make_unique<LowerToLinalg>(Target.IsGPU);
 }
 
 } // namespace yo

@@ -9,6 +9,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Conversion/ArithCommon/AttrToLLVMConverter.h"
 #include "mlir/Conversion/MathToLibm/MathToLibm.h"
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
@@ -127,6 +128,32 @@ void moveStack(ModuleOp Mod) {
   }
 }
 
+/// Let LLVM see the larger and the smaller of two numbers as one operation. It
+/// only makes vectors of reductions that it knows.
+void keepExtremes(ModuleOp Mod) {
+  Mod.walk([](Operation *Op) {
+    Type Ty = Op->getNumResults() ? Op->getResult(0).getType() : Type();
+    if (!isa<arith::MaximumFOp, arith::MinimumFOp>(Op) ||
+        !(getElementTypeOrSelf(Ty).isF32() || getElementTypeOrSelf(Ty).isF64()))
+      return;
+    // Vectors with several dimensions are cut later.
+    if (auto Vector = dyn_cast<VectorType>(Ty); Vector && Vector.getRank() != 1)
+      return;
+    OpBuilder B(Op);
+    LLVM::FastmathFlags Flags = arith::convertArithFastMathFlagsToLLVM(
+        cast<arith::ArithFastMathInterface>(Op)
+            .getFastMathFlagsAttr()
+            .getValue());
+    Value X = Op->getOperand(0), Y = Op->getOperand(1), Out;
+    if (isa<arith::MaximumFOp>(Op))
+      Out = LLVM::MaximumOp::create(B, Op->getLoc(), Ty, X, Y, Flags);
+    else
+      Out = LLVM::MinimumOp::create(B, Op->getLoc(), Ty, X, Y, Flags);
+    Op->getResult(0).replaceAllUsesWith(Out);
+    Op->erase();
+  });
+}
+
 /// Convert \p Mod to the dialect llvm.
 LogicalResult lowerToLLVM(ModuleOp Mod, const TargetInfo &Target) {
   PassManager PM(Mod.getContext());
@@ -134,6 +161,8 @@ LogicalResult lowerToLLVM(ModuleOp Mod, const TargetInfo &Target) {
 
   if (Target.IsGPU)
     moveStack(Mod);
+  else
+    keepExtremes(Mod);
 
   // Some accelerators convert small floats.
   if (StringRef(Target.CPU).starts_with("gfx9")) {

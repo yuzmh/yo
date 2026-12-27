@@ -63,6 +63,10 @@ constexpr llvm::StringLiteral Work = "yo.work";
 /// the step writes, without reading what was there.
 constexpr llvm::StringLiteral Box = "yo.box";
 
+/// On functions: the number of outer loops that all operations of the step
+/// share.
+constexpr llvm::StringLiteral Rows = "yo.rows";
+
 /// On arguments of a step: the argument is the memory of the output, so that
 /// the step works in place.
 constexpr llvm::StringLiteral Same = "yo.same";
@@ -80,7 +84,7 @@ const mlir::DialectRegistry &getDialects();
 
 /// The stages. Those with a target depend on the device.
 std::unique_ptr<mlir::Pass> createCheckTypesPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createLowerToLinalgPass();
+std::unique_ptr<mlir::Pass> createLowerToLinalgPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createFusePass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createCutStepsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createBufferizeKernelsPass();

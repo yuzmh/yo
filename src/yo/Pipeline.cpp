@@ -156,7 +156,7 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
     PM.addPass(createSymbolDCEPass());
     addCleanup(PM);
     PM.addPass(createCheckTypesPass(Target));
-    PM.addPass(createLowerToLinalgPass());
+    PM.addPass(createLowerToLinalgPass(Target));
     addCleanup(PM);
     PM.addNestedPass<func::FuncOp>(createFusePass(Target));
     addCleanup(PM);

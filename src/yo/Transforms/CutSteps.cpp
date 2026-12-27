@@ -52,6 +52,9 @@ struct StepGroup {
   llvm::SmallSetVector<Value, 8> Tensors;
   llvm::SmallSetVector<Value, 4> Scalars;
 
+  /// How many outer loops all operations share, or 0 if the root has them all.
+  unsigned Rows = 0;
+
   bool has(Operation *Op) const {
     return Op && (Members.contains(Op) || Op == Tail);
   }
@@ -104,6 +107,7 @@ private:
   void addCopies(Block &Blk);
   StepGroup find(Operation *Root);
   void pull(StepGroup &Group, Operation *Op);
+  bool findRows(StepGroup &Group);
   void addOutside(StepGroup &Group, Value V);
 
   int64_t getWork(StepGroup &Group);
@@ -184,6 +188,91 @@ void StepCutter::pull(StepGroup &Group, Operation *Op) {
   Group.Members.insert(Op);
 }
 
+/// Return whether the first results of \p Map are the first \p Rows loops, and
+/// no other result depends on these.
+bool startsWithRows(AffineMap Map, unsigned Rows) {
+  if (Map.getNumResults() < Rows)
+    return false;
+  for (auto [I, Expr] : llvm::enumerate(Map.getResults())) {
+    if (I < Rows ? Expr != getAffineDimExpr(unsigned(I), Map.getContext())
+                 : llvm::any_of(
+                       llvm::seq(Rows),
+                       [&, Expr = Expr](unsigned Dim) {
+                         return Expr.isFunctionOfDim(Dim);
+                       }))
+      return false;
+  }
+  return true;
+}
+
+/// Look for operations that compute a row from the same row of other tensors,
+/// as the parts of a softmax do. One after another, they would read the whole
+/// memory each time. So they share the loop over the rows, and what one of them
+/// leaves for the next stays in the first cache. Return whether there are any.
+bool StepCutter::findRows(StepGroup &Group) {
+  constexpr int64_t MostBytes = 16 << 10, LeastRows = 16;
+  auto Root = dyn_cast<linalg::GenericOp>(Group.Root);
+  if (!Root || Root.getNumDpsInits() != 1)
+    return false;
+
+  // Only the root tells how many loops there are, if it is a reduction.
+  auto IsRow = [](linalg::GenericOp Op, unsigned Rows) {
+    unsigned Parallel = Op.getNumParallelLoops();
+    return Rows && Rows <= Parallel && Op.getNumDpsInits() == 1 &&
+           Op.getMatchingIndexingMap(Op.getDpsInitOperand(0)) ==
+               AffineMap::getMultiDimIdentityMap(Op.getNumLoops(),
+                                                 Op.getContext())
+                   .getMajorSubMap(Parallel);
+  };
+  unsigned Rows = Root.getNumReductionLoops() ? Root.getNumParallelLoops() : 0;
+  if (isProduct(Root))
+    return false;
+
+  llvm::SmallSetVector<Operation *, 8> Found;
+  Found.insert(Root);
+  for (Operation *Op = Root->getPrevNode(); Op; Op = Op->getPrevNode()) {
+    auto Maker = dyn_cast<linalg::GenericOp>(Op);
+    if (!Maker || Maker->use_empty() || isProduct(Maker))
+      continue;
+    unsigned Shared = Rows;
+    if (!Shared && Maker.getNumReductionLoops() &&
+        Maker.getNumParallelLoops() < Root.getNumParallelLoops())
+      Shared = Maker.getNumParallelLoops();
+    if (!IsRow(Maker, Shared) || !IsRow(Root, Shared))
+      continue;
+
+    // More results than one need the loops of a matrix product.
+    if (Maker.getNumReductionLoops() && Maker.getNumParallelLoops() != Shared)
+      continue;
+
+    auto Ty = cast<RankedTensorType>(Maker->getResult(0).getType());
+    int64_t Bytes = Ty.getElementTypeBitWidth() / 8;
+    for (int64_t Size : Ty.getShape().drop_front(Shared))
+      Bytes *= Size;
+    int64_t NumRows = 1;
+    for (int64_t Size : Ty.getShape().take_front(Shared))
+      NumRows *= Size;
+    if (!Bytes || Bytes > MostBytes || NumRows < LeastRows)
+      continue;
+
+    if (llvm::all_of(Maker->getUses(), [&](OpOperand &Use) {
+          auto User = dyn_cast<linalg::GenericOp>(Use.getOwner());
+          return User && Found.contains(User) && User.isDpsInput(&Use) &&
+                 startsWithRows(User.getMatchingIndexingMap(&Use), Shared);
+        })) {
+      Found.insert(Maker);
+      Rows = Shared;
+    }
+  }
+  if (Found.size() < 2)
+    return false;
+
+  for (Operation *Op : llvm::reverse(Found))
+    pull(Group, Op);
+  Group.Rows = Rows;
+  return true;
+}
+
 StepGroup StepCutter::find(Operation *Root) {
   StepGroup Group;
   Group.Root = Root;
@@ -194,7 +283,10 @@ StepGroup StepCutter::find(Operation *Root) {
     Group.Tail = nullptr;
 
   // A reduction moves into the loops that use each of its results once.
-  if (auto Linalg = dyn_cast<linalg::LinalgOp>(Root)) {
+  auto Linalg = dyn_cast<linalg::LinalgOp>(Root);
+  if (!IsGPU && findRows(Group)) {
+    // The root is already in the group.
+  } else if (Linalg) {
     for (OpOperand *Operand : Linalg.getDpsInputOperands()) {
       auto Maker = Operand->get().getDefiningOp<linalg::GenericOp>();
 
@@ -398,6 +490,8 @@ void StepCutter::outline(StepGroup &Group) {
   Func.setPrivate();
   Func->setAttr(mark::Step, B.getUnitAttr());
   Func->setAttr(mark::Work, B.getI64IntegerAttr(getWork(Group)));
+  if (Group.Rows)
+    Func->setAttr(mark::Rows, B.getI64IntegerAttr(Group.Rows));
   if (auto Box = getBox(Group); !Box.empty())
     Func->setAttr(mark::Box, B.getDenseI64ArrayAttr(Box));
   Kern->getParentOfType<ModuleOp>().push_back(Func);
