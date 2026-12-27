@@ -345,6 +345,14 @@ StepOp::bufferize(RewriterBase &B,
   return success();
 }
 
+bool ScatterOp::hasOwnRows() {
+  Block &Body = getBody().front();
+  auto Ty = cast<ShapedType>(getDest().getType());
+  return Body.getNumArguments() && Ty.getRank() &&
+         Ty.getElementTypeBitWidth() >= 8 &&
+         Body.getTerminator()->getOperand(0) == Body.getArgument(0);
+}
+
 void ScatterOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
   if (isa<TensorType>(getDest().getType()))

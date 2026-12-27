@@ -432,6 +432,10 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
   let extraClassDeclaration = [{
     void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
                         ::mlir::MemoryEffects::Effect>> &effects);
+
+    /// Return whether each iteration of the outer loop writes a row of its own,
+    /// so that they can run at the same time.
+    bool hasOwnRows();
   }];
 }
 

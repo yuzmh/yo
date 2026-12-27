@@ -393,12 +393,14 @@ Value NestBuilder::build(Value V, Value Out,
 /// Lowers one kernel, operation by operation.
 class KernelLowering {
 public:
-  explicit KernelLowering(OpBuilder &B) : B(B) {}
+  KernelLowering(OpBuilder &B, const TargetInfo &Target)
+      : B(B), Target(Target) {}
 
   void run(KernOp Kern);
 
 private:
   OpBuilder &B;
+  const TargetInfo &Target;
   KnownValues Known;
 
   Value empty(Location Loc, ArrayRef<AxisOp> Dims, Type Element);
@@ -408,6 +410,9 @@ private:
   void visit(ReduceOp Op);
   void visit(StoreOp Op);
   void visit(UpdateOp Op);
+  Value scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest, int64_t First,
+                int64_t Count, int64_t Parts);
+  int64_t getParts(UpdateOp Op, ArrayRef<AxisOp> Axes, ShapedType Ty);
   void visit(ForOp Op);
 };
 
@@ -497,45 +502,130 @@ void KernelLowering::visit(StoreOp Op) {
   Known[Op] = Part;
 }
 
-void KernelLowering::visit(UpdateOp Op) {
+/// Return into how many parts to cut the outer loop of \p Op. Several threads
+/// may not change the same element, so each part gets a copy of the tensor,
+/// whose type is \p Ty. This pays if there are many more updates than elements.
+int64_t KernelLowering::getParts(UpdateOp Op, ArrayRef<AxisOp> Axes,
+                                 ShapedType Ty) {
+  constexpr int64_t LeastUpdates = 1 << 16, MostBytes = 256 << 10;
+  if (Target.IsGPU || !Op.getKind() || Axes.empty() ||
+      Ty.getElementTypeBitWidth() < 8)
+    return 1;
+
+  int64_t Updates = 1, Elements = Ty.getNumElements();
+  for (AxisOp Axis : Axes)
+    Updates *= int64_t(Axis.getSize());
+  int64_t Parts = Target.NumCores;
+  if (Updates < LeastUpdates || Updates < 8 * Parts * Elements ||
+      Elements * Ty.getElementTypeBitWidth() / 8 > MostBytes ||
+      int64_t(AxisOp(Axes[0]).getSize()) < Parts)
+    return 1;
+  return Parts;
+}
+
+/// Do the updates of \p Op for \p Count indices of the first of the \p Axes,
+/// from
+/// \p First on. With several \p Parts, \p Dest has one row for each of them.
+Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
+                              int64_t First, int64_t Count, int64_t Parts) {
   Location Loc = Op.getLoc();
-  Value Dest = Known.lookup(Op.getDest());
-  llvm::SmallSetVector<Operation *, 4> Axes;
-
-  auto Addaxes = [&](Value V) {
-    for (AxisOp Axis : getAxes(V))
-      Axes.insert(Axis);
-  };
-  for (Value Idx : Op.getIndices())
-    Addaxes(Idx);
-  Addaxes(Op.getValue());
-
-  SmallVector<int64_t> Sizes;
-  for (Operation *Axis : Axes)
-    Sizes.push_back(int64_t(cast<AxisOp>(Axis).getSize()));
-
   Type Ty = Op.getValue().getType();
+  SmallVector<int64_t> Sizes;
+  if (Parts > 1)
+    Sizes.push_back(Parts);
+  for (AxisOp Axis : Axes)
+    Sizes.push_back(int64_t(Axis.getSize()));
+  if (!Axes.empty())
+    Sizes[Parts > 1] = Count;
   auto Scatter = ScatterOp::create(B, Loc, Dest.getType(), Op.getKindAttr(), Ty,
                                    Sizes, Dest);
 
   OpBuilder::InsertionGuard Guard(B);
   Block &Body = Scatter.getBody().emplaceBlock();
   B.setInsertionPointToEnd(&Body);
+  SmallVector<Value> Out;
+  Value Offset;
+  if (Parts > 1) {
+    Out.push_back(Body.addArgument(B.getIndexType(), Loc));
+    Offset = arith::MulIOp::create(
+        B, Loc, Out[0], arith::ConstantIndexOp::create(B, Loc, Count));
+  } else if (First) {
+    Offset = arith::ConstantIndexOp::create(B, Loc, First);
+  }
 
   llvm::DenseMap<Operation *, Value> Indices;
-  for (Operation *Axis : Axes)
-    Indices[Axis] = Body.addArgument(B.getIndexType(), Loc);
+  for (AxisOp Axis : Axes) {
+    Value Idx = Body.addArgument(B.getIndexType(), Loc);
+    if (Offset && Indices.empty())
+      Idx = arith::AddIOp::create(B, Loc, Offset, Idx);
+    Indices[Axis] = Idx;
+  }
 
   auto Idx = [&](AxisOp Axis) { return Indices.lookup(Axis); };
   Cloner Cloner(B, Known, Idx);
-  SmallVector<Value> Out;
-
   for (Value V : Op.getIndices())
     Out.push_back(Cloner.clone(V));
   Out.push_back(convertToMemory(B, Cloner.clone(Op.getValue()), Ty));
   YieldOp::create(B, Loc, Out);
+  return Scatter->getResult(0);
+}
 
-  Known[Op] = Scatter->getResult(0);
+void KernelLowering::visit(UpdateOp Op) {
+  Location Loc = Op.getLoc();
+  Value Dest = Known.lookup(Op.getDest());
+  auto DestTy = cast<RankedTensorType>(Dest.getType());
+  llvm::SmallSetVector<Operation *, 4> All;
+  for (Value Idx : Op.getIndices())
+    All.insert_range(getAxes(Idx));
+  All.insert_range(getAxes(Op.getValue()));
+  auto Axes = llvm::map_to_vector(
+      All, [](Operation *Axis) { return cast<AxisOp>(Axis); });
+  int64_t Size = Axes.empty() ? 1 : int64_t(Axes[0].getSize());
+
+  int64_t Parts = getParts(Op, Axes, DestTy);
+  if (Parts == 1) {
+    Known[Op] = scatter(Op, Axes, Dest, 0, Size, 1);
+    return;
+  }
+
+  // Each part starts from nothing.
+  Type Ty = Op.getValue().getType();
+  auto Kind = getArithKind(*Op.getKind(), Ty);
+  SmallVector<int64_t> Shape = {Parts};
+  llvm::append_range(Shape, DestTy.getShape());
+  Value Start = convertToMemory(
+      B, arith::getIdentityValue(Kind, getSignlessType(Ty), B, Loc), Ty);
+  Value Copies =
+      tensor::EmptyOp::create(B, Loc, Shape, DestTy.getElementType());
+  Copies = linalg::FillOp::create(B, Loc, Start, Copies).getResult(0);
+  int64_t Count = Size / Parts;
+  Copies = scatter(Op, Axes, Copies, 0, Count, Parts);
+
+  // The sum of all parts comes on top of the old elements.
+  unsigned Rank = unsigned(DestTy.getRank());
+  SmallVector<AffineExpr> From = {B.getAffineDimExpr(Rank)}, To;
+  for (unsigned I = 0; I < Rank; ++I) {
+    From.push_back(B.getAffineDimExpr(I));
+    To.push_back(B.getAffineDimExpr(I));
+  }
+  AffineMap Maps[] = {AffineMap::get(Rank + 1, 0, From, B.getContext()),
+                      AffineMap::get(Rank + 1, 0, To, B.getContext())};
+  SmallVector<utils::IteratorType> Loops(Rank, utils::IteratorType::parallel);
+  Loops.push_back(utils::IteratorType::reduction);
+  Value Sum = linalg::GenericOp::create(
+                  B, Loc, DestTy, Copies, Dest, Maps, Loops,
+                  [&](OpBuilder &B, Location Loc, ValueRange Args) {
+                    Value V = arith::getReductionOp(
+                        Kind, B, Loc, convertFromMemory(B, Args[1], Ty),
+                        convertFromMemory(B, Args[0], Ty));
+                    relax(V);
+                    linalg::YieldOp::create(B, Loc, convertToMemory(B, V, Ty));
+                  })
+                  .getResult(0);
+
+  // What is left over continues it.
+  int64_t Done = Count * Parts;
+  Known[Op] = Done == Size ? Sum : scatter(Op, Axes, Sum, Done, Size - Done, 1);
 }
 
 void KernelLowering::visit(ForOp Op) {
@@ -656,9 +746,9 @@ void shareExpensive(KernOp Kern) {
 struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerToLinalg)
 
-  bool IsGPU;
+  TargetInfo Target;
 
-  explicit LowerToLinalg(bool IsGPU) : IsGPU(IsGPU) {}
+  explicit LowerToLinalg(const TargetInfo &Target) : Target(Target) {}
 
   StringRef getArgument() const final { return "yo-lower"; }
   StringRef getDescription() const final { return "Turn axes into loops"; }
@@ -687,9 +777,9 @@ struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
     OpBuilder B(&getContext());
     for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>())) {
       // The memory of a GPU is slower than its functions.
-      if (!IsGPU)
+      if (!Target.IsGPU)
         shareExpensive(Kern);
-      KernelLowering(B).run(Kern);
+      KernelLowering(B, Target).run(Kern);
     }
   }
 };
@@ -697,7 +787,7 @@ struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
 } // namespace
 
 std::unique_ptr<Pass> createLowerToLinalgPass(const TargetInfo &Target) {
-  return std::make_unique<LowerToLinalg>(Target.IsGPU);
+  return std::make_unique<LowerToLinalg>(Target);
 }
 
 } // namespace yo

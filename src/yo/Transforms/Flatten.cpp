@@ -190,8 +190,14 @@ void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
   } else {
     Value Zero = Number(0), One = Number(1);
 
-    for (int64_t N : Op.getSizes()) {
-      auto Loop = scf::ForOp::create(B, Loc, Zero, Number(N), One);
+    for (auto [I, N] : llvm::enumerate(Op.getSizes())) {
+      Value First = Zero, Last = Number(N);
+      if (!I && Op.hasOwnRows()) {
+        auto Args = Op->getParentOfType<func::FuncOp>().getArguments();
+        First = Args.drop_back().back();
+        Last = Args.back();
+      }
+      auto Loop = scf::ForOp::create(B, Loc, First, Last, One);
       Indices.push_back(Loop.getInductionVar());
       B.setInsertionPointToStart(Loop.getBody());
     }

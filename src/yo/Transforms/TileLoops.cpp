@@ -47,6 +47,9 @@ constexpr llvm::StringLiteral IsRoot = "yo.root";
 constexpr llvm::StringLiteral IsCore = "yo.core";
 constexpr llvm::StringLiteral IsSpread = "yo.spread";
 
+/// How many sums with a common operand are computed at once.
+constexpr int64_t RowsAtOnce = 4;
+
 /// The loops of an operation, as numbers of dimensions.
 struct LoopNest {
   SmallVector<int64_t> Sizes;
@@ -109,6 +112,15 @@ bool isDense(LinalgOp Op, AffineMap Map, int Dim) {
   return llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
     return X.isFunctionOfDim(unsigned(Dim));
   });
+}
+
+/// Return whether only the last position of \p Map depends on \p Dim, and is
+/// it.
+bool isDenseAlong(AffineMap Map, int Dim) {
+  return getLastDim(Map) == Dim &&
+         llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
+           return X.isFunctionOfDim(unsigned(Dim));
+         });
 }
 
 bool hasDim(AffineMap Map, int Dim) {
@@ -179,6 +191,8 @@ private:
   LogicalResult runKernel(MicroKernel K);
   LogicalResult runSquares(int Row, int Column);
   LogicalResult runElements();
+  int findSharedRow();
+  LogicalResult runSums(unsigned Row);
   LogicalResult runRows(unsigned Rows);
 };
 
@@ -523,7 +537,12 @@ LogicalResult Tiler::tileAll(StringRef Mark, ArrayRef<int64_t> Sizes,
 /// all tiles have a known size.
 LogicalResult Tiler::peelAll() {
   SmallVector<scf::ForOp> All;
-  Func.walk([&](scf::ForOp Loop) { All.push_back(Loop); });
+  // The distributed loop is already cut, and begins and ends between tiles.
+  Func.walk([&](scf::ForOp Loop) {
+    if (getConstantIntValue(Loop.getLowerBound()) &&
+        getConstantIntValue(Loop.getUpperBound()))
+      All.push_back(Loop);
+  });
 
   for (scf::ForOp Loop : All) {
     scf::ForOp Rest;
@@ -743,6 +762,74 @@ LogicalResult Tiler::runElements() {
   return success();
 }
 
+/// Return the dimension of the results if each is a sum along contiguous
+/// operands, and some of these are the same for all results. Return -1 for
+/// others.
+int Tiler::findSharedRow() {
+  constexpr int64_t LeastLength = 32;
+  LoopNest Loops(Root);
+  if (Core != Root || !isa<linalg::GenericOp>(Core.getOperation()) ||
+      !isPlain(Core) || Core.getNumDpsInits() != 1 || Loops.Parallel.empty() ||
+      Loops.Reduced.size() != 1 || Loops.Sizes[Loops.Reduced[0]] < LeastLength)
+    return -1;
+
+  int Row = int(Loops.Parallel.back()), Along = int(Loops.Reduced[0]);
+  bool IsShared = false;
+  for (OpOperand *X : Core.getDpsInputOperands()) {
+    AffineMap Map = Core.getMatchingIndexingMap(X);
+    if (hasDim(Map, Along) && !isDenseAlong(Map, Along))
+      return -1;
+    IsShared |= hasDim(Map, Along) && !hasDim(Map, Row);
+  }
+  return IsShared && Loops.Sizes[size_t(Row)] >= RowsAtOnce ? Row : -1;
+}
+
+/// Compute a few sums at once, which share what they read. The loop along the
+/// operands is the outer one, and LLVM makes vectors of it.
+LogicalResult Tiler::runSums(unsigned Row) {
+  LoopNest Loops(Root);
+  int64_t Lanes = Target.VectorBits / getBitWidth(Core.getDpsInits()[0]);
+  SmallVector<int64_t> Sizes(Loops.Sizes.size(), 0), Order;
+  for (unsigned Dim : Loops.Parallel) {
+    Sizes[Dim] = Dim == Row ? RowsAtOnce : Loops.Sizes[Dim] > 1;
+    Order.push_back(Dim);
+  }
+  Order.push_back(Loops.Reduced[0]);
+
+  chooseSpread(Sizes);
+  if (failed(tileAll(IsRoot, Sizes, Order, true)) || failed(peelAll()))
+    return failure();
+
+  // Each lane has a sum of its own, and these are added at the end.
+  Spread = -1;
+  unsigned Along = Loops.Reduced[0];
+  SmallVector<int64_t> Cut(Loops.Sizes.size(), 0);
+  Cut[Along] = 2 * Lanes;
+  scf::SCFTilingOptions Options;
+  Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Cut));
+  Options.setReductionTilingStrategy(
+      ReductionTilingStrategy::PartialReductionOuterReduction);
+  Options.setReductionDims({Along});
+
+  SmallVector<LinalgOp> All;
+  Func.walk([&](LinalgOp Op) {
+    if (Op->hasAttr(IsCore))
+      All.push_back(Op);
+  });
+  for (LinalgOp Op : All) {
+    B.setInsertionPoint(Op);
+    auto Done =
+        scf::tileUsingSCF(B, cast<TilingInterface>(Op.getOperation()), Options);
+    if (failed(Done))
+      return failure();
+    B.replaceOp(Op, Done->replacements);
+  }
+  if (failed(peelAll()))
+    return failure();
+  markSmall();
+  return success();
+}
+
 /// Run all operations for one row after another.
 LogicalResult Tiler::runRows(unsigned Rows) {
   LoopNest Loops(Root);
@@ -776,9 +863,16 @@ LogicalResult Tiler::run() {
       Core = Op;
   });
 
-  // All updates of a step run one after another.
-  if (!Root)
-    return setUnits(1), success();
+  // Updates run one after another, unless each unit has its own part.
+  if (!Root) {
+    int64_t Units = 1;
+    Func.walk([&](ScatterOp Op) {
+      if (Op.hasOwnRows())
+        Units = Op.getSizes()[0];
+    });
+    setUnits(Units);
+    return success();
+  }
 
   Root->setAttr(IsRoot, B.getUnitAttr());
   if (Core)
@@ -791,6 +885,8 @@ LogicalResult Tiler::run() {
     Done = runRows(unsigned(Rows.getInt()));
   else if (auto Micro = findKernel())
     Done = runKernel(*Micro);
+  else if (int Shared = findSharedRow(); Shared >= 0)
+    Done = runSums(unsigned(Shared));
   else if (isTransposed(Row, Column))
     Done = runSquares(Row, Column);
   else

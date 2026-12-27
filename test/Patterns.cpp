@@ -1,0 +1,226 @@
+//===- Patterns.cpp - What the compiler treats specially ------------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+//
+// The compiler has loops of its own for these. Sizes are chosen so that tiles
+// do not fit, and so that some kernels are too small for them.
+//
+//===----------------------------------------------------------------------===//
+
+#include "test.h"
+#include <vector>
+
+/// The softmax of M rows of N numbers, also into the memory of the input.
+static void softmax(int64_t M, int64_t N, bool InPlace) {
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F32, {M, N});
+  Tensor Y = InPlace ? X : K.addArgument(F32, {M, N});
+  Tensor I = K.createAxis(M), J = K.createAxis(N), V = X(I, J);
+  Tensor E = exp(sub(V, reduce(BinaryOp::Max, V, {J})));
+  float *A = some(F32, M * N), *Want = allocate(bytes(F32, M * N));
+  store(Y(I, J), div(E, reduce(BinaryOp::Add, E, {J})));
+
+  for (int64_t P = 0; P < M; ++P) {
+    double Most = -HUGE_VAL, Sum = 0;
+    for (int64_t Q = 0; Q < N; ++Q) {
+      A[P * N + Q] *= 0.01f;
+      Most = std::fmax(Most, A[P * N + Q]);
+    }
+    for (int64_t Q = 0; Q < N; ++Q)
+      Sum += std::exp(A[P * N + Q] - Most);
+    for (int64_t Q = 0; Q < N; ++Q)
+      Want[P * N + Q] = float(std::exp(A[P * N + Q] - Most) / Sum);
+  }
+
+  Buffer In = makeBuffer(F32, {M, N}, A);
+  Buffer Out = InPlace ? In : makeBuffer(F32, {M, N}, nullptr);
+  bool Good = InPlace ? RUN(K, In) : RUN(K, In, Out);
+  if (!Good || !NEAR(Out, F32, M * N, Want, 1e-5))
+    printf("  %lld x %lld, in place %d\n", (long long)M, (long long)N, InPlace);
+}
+
+static void softmaxes() {
+  for (bool InPlace : {false, true}) {
+    softmax(1, 100, InPlace);
+    softmax(15, 33, InPlace);
+    softmax(16, 1, InPlace);
+    softmax(67, 129, InPlace);
+    softmax(300, 1000, InPlace);
+    softmax(20, 5000, InPlace);
+  }
+}
+
+/// Rows of a tensor with three dimensions, less their mean and divided by their
+/// deviation, and the sum of the squares.
+static void normalize() {
+  enum { SizeL = 7, SizeM = 5, SizeN = 41, Size = SizeL * SizeM * SizeN };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F64, {SizeL, SizeM, SizeN});
+  Tensor Y = K.addArgument(F64, {SizeL, SizeM, SizeN});
+  Tensor Z = K.addArgument(F64, {SizeL, SizeM});
+  Tensor H = K.createAxis(SizeL), I = K.createAxis(SizeM);
+  Tensor J = K.createAxis(SizeN), V = X(H, I, J);
+  Tensor D = V - reduce(BinaryOp::Add, V, {J}) / double(SizeN);
+  Tensor Squares = reduce(BinaryOp::Add, D * D, {J});
+  store(Y(H, I, J), D / sqrt(Squares / double(SizeN) + 1.0));
+  store(Z(H, I), Squares);
+
+  double *A = some(F64, Size), *Want = allocate(bytes(F64, Size));
+  double Sums[SizeL * SizeM] = {};
+  for (int P = 0; P < SizeL * SizeM; ++P) {
+    double Mean = 0;
+    for (int Q = 0; Q < SizeN; ++Q)
+      Mean += A[P * SizeN + Q] / SizeN;
+    for (int Q = 0; Q < SizeN; ++Q)
+      Sums[P] += std::pow(A[P * SizeN + Q] - Mean, 2);
+    for (int Q = 0; Q < SizeN; ++Q)
+      Want[P * SizeN + Q] =
+          (A[P * SizeN + Q] - Mean) / std::sqrt(Sums[P] / SizeN + 1);
+  }
+
+  Buffer B = makeBuffer(F64, {SizeL, SizeM, SizeN}, nullptr);
+  Buffer C = makeBuffer(F64, {SizeL, SizeM}, nullptr);
+  if (RUN(K, makeBuffer(F64, {SizeL, SizeM, SizeN}, A), B, C)) {
+    NEAR(B, F64, Size, Want, 1e-9);
+    NEAR(C, F64, SizeL * SizeM, Sums, 1e-9);
+  }
+}
+
+/// A matrix times a vector.
+static void matVec(ElementType T, int64_t M, int64_t N) {
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(T, {M, N}), X = K.addArgument(T, {N});
+  Tensor Y = K.addArgument(T, {M});
+  Tensor I = K.createAxis(M), J = K.createAxis(N);
+  store(Y(I), sum(A(I, J) * X(J), {J}));
+
+  void *P = some(T, M * N), *Q = some(T, N), *Want = allocate(bytes(T, M));
+  for (int64_t R = 0; R < M; ++R) {
+    Num Sum = {0, 0};
+    for (int64_t C = 0; C < N; ++C)
+      Sum = computeBinary(BinaryOp::Add, T, Sum,
+                          computeBinary(BinaryOp::Mul, T, load(P, T, R * N + C),
+                                        load(Q, T, C)));
+    save(Want, T, R, Sum);
+  }
+
+  Buffer B = makeBuffer(T, {M}, nullptr);
+  if (!RUN(K, makeBuffer(T, {M, N}, P), makeBuffer(T, {N}, Q), B) ||
+      !NEAR(B, T, M, Want, isReal(T) ? 1e-3 : 0))
+    printf("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N,
+           T.getRaw());
+}
+
+static void matVecs() {
+  for (ElementType T : {F32, F64, I32, U8}) {
+    for (int64_t M : {1, 4, 7, 130}) {
+      for (int64_t N : {31, 32, 45, 300})
+        matVec(T, M, N);
+    }
+  }
+}
+
+/// A stencil in a box, so that only the border is copied in each iteration.
+static void border(int64_t Steps) {
+  enum { SizeL = 9, SizeM = 12, SizeN = 31, Size = SizeL * SizeM * SizeN };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeL, SizeM, SizeN});
+  K.loop(Steps, [&](Tensor) {
+    Tensor H = K.createAxis(SizeL - 3), I = K.createAxis(SizeM - 2);
+    Tensor J = K.createAxis(SizeN - 5);
+    store(X(H + 1, I + 2, J + 3), X(H, I, J) + X(H + 3, I + 1, J + 5) * 3);
+  });
+
+  std::vector<int32_t> Now(Size), Next;
+  void *A = some(I32, Size);
+  memcpy(Now.data(), A, sizeof(int32_t) * Size);
+  auto At = [&](std::vector<int32_t> &V, int H, int I, int J) -> int32_t & {
+    return V[size_t((H * SizeM + I) * SizeN + J)];
+  };
+  for (int64_t Step = 0; Step < Steps; ++Step) {
+    Next = Now;
+    for (int H = 0; H < SizeL - 3; ++H)
+      for (int I = 0; I < SizeM - 2; ++I)
+        for (int J = 0; J < SizeN - 5; ++J)
+          At(Next, H + 1, I + 2, J + 3) =
+              int32_t(uint32_t(At(Now, H, I, J)) +
+                      3 * uint32_t(At(Now, H + 3, I + 1, J + 5)));
+    Now = Next;
+  }
+
+  Buffer B = makeBuffer(I32, {SizeL, SizeM, SizeN}, A);
+  if (!RUN(K, B) || !EXPECT(B, I32, Size, Now.data()))
+    printf("  %lld steps\n", (long long)Steps);
+}
+
+static void borders() {
+  for (int64_t Steps : {1, 2, 5})
+    border(Steps);
+}
+
+/// Many updates of few elements, with two axes and something left over.
+static void manyUpdates(BinaryOp Op, ElementType T) {
+  enum { SizeM = 1003, SizeN = 101, Size = SizeM * SizeN, Bins = 13 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(T, {SizeM, SizeN}), Y = K.addArgument(T, {2, Bins});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+  update(Op, Y(rem(I, I.getInt(2)), rem(I + J, I.getInt(Bins))), X(I, J));
+
+  void *A = some(T, Size), *Want = some(T, 2 * Bins);
+  if (isReal(T))
+    for (int E = 0; E < Size; ++E)
+      save(A, T, E, Num{0, (long double)between(-50, 50)});
+  Buffer B = makeBuffer(T, {2, Bins}, Want);
+  for (int P = 0; P < SizeM; ++P) {
+    for (int Q = 0; Q < SizeN; ++Q) {
+      int At = P % 2 * Bins + (P + Q) % Bins;
+      save(Want, T, At,
+           computeBinary(Op, T, load(Want, T, At), load(A, T, P * SizeN + Q)));
+    }
+  }
+  if (!RUN(K, makeBuffer(T, {SizeM, SizeN}, A), B) ||
+      !NEAR(B, T, 2 * Bins, Want, isReal(T) ? 1e-3 : 0))
+    printf("  operation %d on type 0x%x\n", int(Op), T.getRaw());
+}
+
+static void updates() {
+  for (BinaryOp Op : {BinaryOp::Add, BinaryOp::Min, BinaryOp::Max}) {
+    for (ElementType T : {F32, F64, I32, U8, I64})
+      manyUpdates(Op, T);
+  }
+  manyUpdates(BinaryOp::Mul, I32);
+  manyUpdates(BinaryOp::Xor, U16);
+}
+
+/// The largest and smallest number of rows, which may have a NaN.
+static void extremes() {
+  enum { SizeM = 40, SizeN = 77 };
+  for (ElementType T : {F32, F64}) {
+    for (BinaryOp Op : {BinaryOp::Max, BinaryOp::Min}) {
+      Kernel K = Ctx->createKernel();
+      Tensor X = K.addArgument(T, {SizeM, SizeN});
+      Tensor Y = K.addArgument(T, {SizeM});
+      Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+      store(Y(I), reduce(Op, X(I, J), {J}));
+
+      void *A = some(T, SizeM * SizeN), *Want = allocate(bytes(T, SizeM));
+      for (int P = 0; P < SizeM; P += 3)
+        save(A, T, P * SizeN + between(0, SizeN - 1), Num{0, NAN});
+      for (int P = 0; P < SizeM; ++P) {
+        Num Best = load(A, T, P * SizeN);
+        for (int Q = 1; Q < SizeN; ++Q)
+          Best = computeBinary(Op, T, Best, load(A, T, P * SizeN + Q));
+        save(Want, T, P, Best);
+      }
+      Buffer B = makeBuffer(T, {SizeM}, nullptr);
+      if (RUN(K, makeBuffer(T, {SizeM, SizeN}, A), B))
+        EXPECT(B, T, SizeM, Want);
+    }
+  }
+}
+
+MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
+     TEST(updates), TEST(extremes))

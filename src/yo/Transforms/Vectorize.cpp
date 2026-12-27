@@ -122,6 +122,37 @@ struct VectorizeLoops
   }
 };
 
+/// Combine the lanes of each row on their own. MLIR would turn the rows into
+/// columns first, which takes longer than the sums.
+struct ReduceRows : OpRewritePattern<vector::MultiDimReductionOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::MultiDimReductionOp Op,
+                                PatternRewriter &B) const final {
+    VectorType Ty = Op.getSourceVectorType();
+    auto To = dyn_cast<VectorType>(Op.getDestType());
+    if (Ty.getRank() != 2 || !To || To.getRank() != 1 || Op.isReducedDim(0) ||
+        !Op.isReducedDim(1) || Ty.isScalable())
+      return failure();
+
+    Location Loc = Op.getLoc();
+    auto Flags = Op.getKind() == vector::CombiningKind::ADD ||
+                         Op.getKind() == vector::CombiningKind::MUL
+                     ? arith::FastMathFlags::reassoc
+                     : arith::FastMathFlags::none;
+    Value Out = ub::PoisonOp::create(B, Loc, To);
+    for (int64_t Row = 0; Row < Ty.getDimSize(0); ++Row) {
+      Value Lanes = vector::ExtractOp::create(B, Loc, Op.getSource(), Row);
+      Value Start = vector::ExtractOp::create(B, Loc, Op.getAcc(), Row);
+      Value Sum = vector::ReductionOp::create(B, Loc, Op.getKind(), Lanes,
+                                              Start, Flags);
+      Out = vector::InsertOp::create(B, Loc, Sum, Out, Row);
+    }
+    B.replaceOp(Op, Out);
+    return success();
+  }
+};
+
 struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectors)
 
@@ -145,6 +176,7 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
       return signalPassFailure();
 
     RewritePatternSet Sums(C);
+    Sums.add<ReduceRows>(C, /*benefit=*/10);
     auto Inner = vector::VectorMultiReductionLowering::InnerParallel;
     vector::populateVectorMultiReductionReorderPatterns(Sums, Inner);
     vector::populateVectorMultiReductionFlatteningPatterns(Sums, Inner);
