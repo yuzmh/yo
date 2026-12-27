@@ -1,5 +1,5 @@
 <!-- What changes, and why? -->
 
-- [ ] `make test` passes, and new behavior has a test
-- [ ] `make format` changes nothing
+- [ ] `ctest --test-dir build` passes, and new behavior has a test
+- [ ] `cmake --build build -t check-format` finds nothing
 - [ ] The documentation in `doc/` still says what the code does

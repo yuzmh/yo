@@ -6,14 +6,14 @@ body:
     id: what
     attributes:
       label: What happens, and what should happen?
-      description: Include the text of `yo_error`, if there is one.
+      description: Include the text of `getLastError()`, if there is one.
     validations:
       required: true
   - type: textarea
     id: code
     attributes:
       label: A small program that shows it
-      render: c
+      render: cpp
     validations:
       required: true
   - type: input
@@ -28,6 +28,6 @@ body:
     id: version
     attributes:
       label: Version of Yo and of LLVM
-      placeholder: 0.1.0, LLVM 23.1.7
+      placeholder: 0.2.0, LLVM 23.1.7
     validations:
       required: true

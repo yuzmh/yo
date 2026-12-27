@@ -11,5 +11,5 @@ body:
   - type: textarea
     id: how
     attributes:
-      label: How could it look in C?
-      render: c
+      label: How could it look in C++ or C?
+      render: cpp

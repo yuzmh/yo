@@ -1,3 +1,8 @@
+# What CMake writes, and the settings of one person for it.
 /build/
-/_build/
+/CMakeUserPresets.json
+
+# Editors
 /.cache/
+/.idea/
+/.vscode/
