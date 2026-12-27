@@ -118,9 +118,10 @@ std::vector<char> pack(const CompiledKernel &P) {
   W.number(P.Names.size());
   for (const std::string &Name : P.Names)
     W.list(Name.data(), Name.size());
+  for (const std::vector<char> &Object : P.Objects)
+    W.list(Object.data(), Object.size());
 
   W.list(P.Constants.data(), P.Constants.size());
-  W.list(P.Object.data(), P.Object.size());
 
   return std::move(W.Bytes);
 }
@@ -147,9 +148,10 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
 
   for (uint64_t Left = R.number(); Left && R.Good; Left--)
     R.list(P->Names.emplace_back());
+  for (size_t I = 0; I < P->Names.size() && R.Good; ++I)
+    R.list(P->Objects.emplace_back());
 
   R.list(P->Constants);
-  R.list(P->Object);
 
   return R.Good && R.Bytes.empty() && isValid(*P) ? std::move(P) : nullptr;
 }

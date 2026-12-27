@@ -17,9 +17,11 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Hoisting.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/Vector/Transforms/LoweringPatterns.h"
 #include "mlir/Dialect/Vector/Transforms/VectorRewritePatterns.h"
@@ -36,30 +38,20 @@ namespace yo {
 
 namespace {
 
-/// A sum of loops, of which all but one have a single iteration, is that loop.
-/// Without the others, MLIR can make vectors of \p Op.
-void dropUnitDims(linalg::LinalgOp Op) {
+/// Remove the loops of \p Op with one iteration, and return what is left. They
+/// would become lanes of their own, between those that belong together.
+linalg::LinalgOp dropUnitLoops(IRRewriter &B, linalg::LinalgOp Op) {
   auto Generic = dyn_cast<linalg::GenericOp>(Op.getOperation());
   if (!Generic)
-    return;
-
-  Builder B(Op.getContext());
-  SmallVector<AffineExpr> Dims;
-  for (auto [I, N] : llvm::enumerate(Op.getStaticLoopRanges()))
-    Dims.push_back(N == 1 ? B.getAffineConstantExpr(0)
-                          : B.getAffineDimExpr(unsigned(I)));
-
-  auto Maps =
-      llvm::map_to_vector(Op.getIndexingMapsArray(), [&](AffineMap Map) {
-        SmallVector<AffineExpr> Out;
-        for (AffineExpr X : Map.getResults()) {
-          AffineExpr Less = X.replaceDims(Dims);
-          Out.push_back(
-              !isa<AffineDimExpr>(X) && isa<AffineDimExpr>(Less) ? Less : X);
-        }
-        return AffineMap::get(Map.getNumDims(), 0, Out, Map.getContext());
-      });
-  Generic.setIndexingMapsAttr(B.getAffineMapArrayAttr(Maps));
+    return Op;
+  linalg::ControlDropUnitDims Options;
+  Options.rankReductionStrategy =
+      linalg::ControlDropUnitDims::RankReductionStrategy::ExtractInsertSlice;
+  auto Less = linalg::dropUnitDims(B, Generic, Options);
+  if (failed(Less) || Less->resultOp == Generic)
+    return Op;
+  B.replaceOp(Op, Less->replacements);
+  return cast<linalg::LinalgOp>(Less->resultOp.getOperation());
 }
 
 struct VectorizeLoops
@@ -91,11 +83,11 @@ struct VectorizeLoops
       Op->removeAttr(mark::Small);
       if (cast<linalg::LinalgOp>(Op).hasDynamicShape())
         continue;
-      dropUnitDims(cast<linalg::LinalgOp>(Op));
       B.setInsertionPoint(Op);
-      auto Done = linalg::vectorize(B, Op);
+      linalg::LinalgOp Less = dropUnitLoops(B, cast<linalg::LinalgOp>(Op));
+      auto Done = linalg::vectorize(B, Less);
       if (succeeded(Done))
-        B.replaceOp(Op, Done->replacements);
+        B.replaceOp(Less, Done->replacements);
     }
 
     RewritePatternSet Set(C);
@@ -153,6 +145,72 @@ struct ReduceRows : OpRewritePattern<vector::MultiDimReductionOp> {
   }
 };
 
+/// Repeat rows or numbers in each row of the result on their own. MLIR would
+/// repeat all of them, and then exchange the lanes one by one.
+struct RepeatRows : OpRewritePattern<vector::TransposeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::TransposeOp Op,
+                                PatternRewriter &B) const final {
+    auto Copy = Op.getVector().getDefiningOp<vector::BroadcastOp>();
+    VectorType To = Op.getResultVectorType();
+    if (!Copy || To.getRank() < 2 || To.isScalable())
+      return failure();
+    auto From = dyn_cast<VectorType>(Copy.getSourceType());
+    if (!From || !From.getRank())
+      return failure();
+
+    // The lanes of a row are either one number of the source, or a row of it.
+    ArrayRef<int64_t> Order = Op.getPermutation();
+    int64_t New = Copy.getResultVectorType().getRank() - From.getRank();
+    int64_t Lanes = Order.back() - New;
+    bool IsRow = Lanes == From.getRank() - 1 && From.getDimSize(Lanes) != 1;
+    if (!IsRow && Lanes >= 0 && From.getDimSize(Lanes) != 1)
+      return failure();
+
+    Location Loc = Op.getLoc();
+    auto RowTy = VectorType::get(To.getShape().back(), To.getElementType());
+    SmallVector<int64_t> Rows(To.getShape().drop_back());
+    Value Out = ub::PoisonOp::create(B, Loc, To);
+    for (int64_t I = 0; I < computeProduct(Rows); ++I) {
+      SmallVector<int64_t> At = delinearize(I, computeStrides(Rows));
+      SmallVector<int64_t> Place(From.getRank(), 0);
+      for (auto [Idx, Dim] : llvm::zip(At, Order)) {
+        if (Dim >= New && From.getDimSize(Dim - New) != 1)
+          Place[size_t(Dim - New)] = Idx;
+      }
+      if (IsRow)
+        Place.pop_back();
+      Value Row = Copy.getSource();
+      if (!Place.empty())
+        Row = vector::ExtractOp::create(B, Loc, Row, Place);
+      if (!IsRow)
+        Row = vector::BroadcastOp::create(B, Loc, RowTy, Row);
+      Out = vector::InsertOp::create(B, Loc, Row, Out, At);
+    }
+    B.replaceOp(Op, Out);
+    return success();
+  }
+};
+
+/// Read a number that all lanes have once.
+struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::TransferReadOp Op,
+                                PatternRewriter &B) const final {
+    AffineMap Map = Op.getPermutationMap();
+    if (Map.getNumResults() != 1 ||
+        !isa<AffineConstantExpr>(Map.getResult(0)) || Op.getMask() ||
+        Op.hasOutOfBoundsDim() || !isa<MemRefType>(Op.getBase().getType()))
+      return failure();
+    Value One =
+        memref::LoadOp::create(B, Op.getLoc(), Op.getBase(), Op.getIndices());
+    B.replaceOpWithNewOp<vector::BroadcastOp>(Op, Op.getVectorType(), One);
+    return success();
+  }
+};
+
 struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectors)
 
@@ -167,8 +225,8 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   void runOnOperation() final {
     func::FuncOp Func = getOperation();
     MLIRContext *C = &getContext();
-
     RewritePatternSet Products(C);
+    Products.add<RepeatRows>(C, /*benefit=*/10);
     vector::populateVectorContractLoweringPatterns(
         Products, vector::VectorContractLowering::OuterProduct);
     vector::populateVectorOuterProductLoweringPatterns(Products);
@@ -186,6 +244,7 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
       return signalPassFailure();
 
     RewritePatternSet Set(C);
+    Set.add<ReadOnce>(C, /*benefit=*/10);
     VectorTransferToSCFOptions Options;
     Options.enableFullUnroll();
     populateVectorToSCFConversionPatterns(Set, Options);

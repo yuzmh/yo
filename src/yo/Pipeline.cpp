@@ -39,7 +39,9 @@
 #include "yo/Stamp.h"
 #include "yo/Support/Cache.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Host.h"
 #include "llvm-c/Core.h"
+#include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/xxhash.h"
 #include <cstdlib>
 #include <map>
@@ -146,6 +148,21 @@ void addCleanup(OpPassManager &PM) {
   PM.addPass(createCSEPass());
 }
 
+/// Threads for the passes of MLIR, which run on several steps at once. They
+/// only exist while a kernel is compiled.
+class PassThreads {
+public:
+  PassThreads(MLIRContext &C, unsigned Count)
+      : C(C), Pool(llvm::hardware_concurrency(Count)) {
+    C.setThreadPool(Pool);
+  }
+  ~PassThreads() { C.disableMultithreading(); }
+
+private:
+  MLIRContext &C;
+  llvm::DefaultThreadPool Pool;
+};
+
 /// Compile \p Mod to \p P.
 LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
                       CompiledKernel &P) {
@@ -198,11 +215,19 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
   }
   for (auto Data : llvm::to_vector(Mod.getOps<memref::GlobalOp>()))
     Data.erase();
+  if (P.Names.empty())
+    return success();
+
+  constexpr size_t LeastSteps = 3;
+  std::optional<PassThreads> Threads;
+  unsigned Count = getNumCores();
+  if (P.Names.size() >= LeastSteps && Count > 1)
+    Threads.emplace(*Mod.getContext(), Count);
 
   if (failed(runPasses(Mod, "loop", Low)))
     return failure();
 
-  return P.Names.empty() ? success() : emitObject(Mod, Target, P);
+  return emitObjects(Mod, Target, P);
 }
 
 /// Compile \p Mod, and report problems as the last error.
@@ -246,9 +271,9 @@ findOrCompile(ModuleOp Mod, const TargetInfo &Target, const std::string &Key) {
 LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
   Device &Dev = *Ctx.Dev;
 
-  if (!P.Names.empty() && !(P.Code = Dev.load(P.Object, P.Names)))
+  if (!P.Names.empty() && !(P.Code = Dev.load(P.Objects, P.Names)))
     return failure();
-  P.Object = {};
+  P.Objects = {};
 
   if (P.Constants.empty())
     return success();

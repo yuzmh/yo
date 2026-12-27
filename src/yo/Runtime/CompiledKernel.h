@@ -63,10 +63,12 @@ struct CompiledKernel {
   std::vector<Command> Commands;
   std::vector<std::string> Names;
   std::vector<char> Constants;
-  std::vector<char> Object;
+
+  /// The object file of each name.
+  std::vector<std::vector<char>> Objects;
   uint64_t ArenaSize = 0;
 
-  /// What the device made of the object and of the constants.
+  /// What the device made of the objects and of the constants.
   std::unique_ptr<LoadedCode> Code;
   void *Data = nullptr;
 

@@ -238,7 +238,7 @@ struct ROCmDevice : Device {
   LogicalResult copy(void *To, const void *From, size_t Size) final;
   LogicalResult wait() final;
 
-  std::unique_ptr<LoadedCode> load(ArrayRef<char> Object,
+  std::unique_ptr<LoadedCode> load(ArrayRef<std::vector<char>> Objects,
                                    ArrayRef<std::string> Names) final;
 
   LogicalResult run(LoadedCode &Code, unsigned Step, ArrayRef<void *> Pointers,
@@ -421,12 +421,13 @@ LogicalResult ROCmDevice::wait() {
   return HIP.check(HIP.GetDevice(&Now), "finish a launch");
 }
 
-std::unique_ptr<LoadedCode> ROCmDevice::load(ArrayRef<char> Object,
-                                             ArrayRef<std::string> Names) {
+std::unique_ptr<LoadedCode>
+ROCmDevice::load(ArrayRef<std::vector<char>> Objects,
+                 ArrayRef<std::string> Names) {
   CurrentDevice Current(HIP, Idx);
   auto Code = std::make_unique<ROCmCode>(*this);
 
-  if (failed(linkObject(Object, Chip, Code->Image)) ||
+  if (failed(linkObjects(Objects, Chip, Code->Image)) ||
       failed(HIP.check(HIP.LoadModule(&Code->Mod, Code->Image.data()),
                        "load a kernel")))
     return nullptr;

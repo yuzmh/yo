@@ -75,10 +75,11 @@ struct Device {
   /// Wait for all work. Return 0, or -1 if some of it failed.
   virtual llvm::LogicalResult wait() = 0;
 
-  /// Load the object file \p Object with the functions \p Names. Return NULL on
+  /// Load the files \p Objects with the functions \p Names. Return NULL on
   /// errors.
   virtual std::unique_ptr<LoadedCode>
-  load(llvm::ArrayRef<char> Object, llvm::ArrayRef<std::string> Names) = 0;
+  load(llvm::ArrayRef<std::vector<char>> Objects,
+       llvm::ArrayRef<std::string> Names) = 0;
 
   /// Run function number \p Step of \p Code with the pointers and numbers.
   virtual llvm::LogicalResult run(LoadedCode &Code, unsigned Step,

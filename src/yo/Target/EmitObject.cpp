@@ -22,8 +22,10 @@
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "yo/Context.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Runtime/ThreadPool.h"
 #include "yo/Support/Error.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -160,10 +162,11 @@ void keepExtremes(ModuleOp Mod) {
   });
 }
 
-/// Convert \p Mod to the dialect llvm.
+/// Convert the modules in \p Mod to the dialect llvm.
 LogicalResult lowerToLLVM(ModuleOp Mod, const TargetInfo &Target) {
-  PassManager PM(Mod.getContext());
-  PM.enableVerifier(isFlagSet("YO_VERIFY"));
+  PassManager All(Mod.getContext());
+  All.enableVerifier(isFlagSet("YO_VERIFY"));
+  OpPassManager &PM = All.nest<ModuleOp>();
 
   if (Target.IsGPU)
     moveStack(Mod);
@@ -205,12 +208,11 @@ LogicalResult lowerToLLVM(ModuleOp Mod, const TargetInfo &Target) {
   PM.addPass(createConvertFuncToLLVMPass(Options));
   PM.addPass(createReconcileUnrealizedCastsPass());
 
-  return PM.run(Mod);
+  return All.run(Mod);
 }
 
-/// Start the parts of LLVM for \p Target, and return a machine for it.
-std::unique_ptr<llvm::TargetMachine>
-createTargetMachine(const TargetInfo &Target) {
+/// Start the parts of LLVM for \p Target. Only one thread may do that.
+void startLLVM(const TargetInfo &Target) {
   if (Target.IsGPU) {
     LLVMInitializeAMDGPUTargetInfo();
     LLVMInitializeAMDGPUTarget();
@@ -221,7 +223,11 @@ createTargetMachine(const TargetInfo &Target) {
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
   }
+}
 
+/// Return a machine for \p Target, or NULL on errors.
+std::unique_ptr<llvm::TargetMachine>
+createTargetMachine(const TargetInfo &Target) {
   std::string Error;
   llvm::Triple Triple(Target.Triple);
   const auto *Found = llvm::TargetRegistry::lookupTarget(Triple, Error);
@@ -349,48 +355,51 @@ LogicalResult write(llvm::Module &Mod, llvm::TargetMachine &Machine,
   return success();
 }
 
-} // namespace
+/// A step on its way from MLIR to an object file. No two of them share
+/// anything of LLVM, so that threads can compile them at the same time.
+struct StepCompiler {
+  const TargetInfo &Target;
+  const std::string &Name;
+  std::vector<char> &Object;
+  std::unique_ptr<llvm::TargetMachine> Machine;
+  llvm::LLVMContext Context;
+  std::unique_ptr<llvm::Module> Code;
+  std::string Error;
 
-LogicalResult emitObject(ModuleOp Mod, const TargetInfo &Target,
-                         CompiledKernel &P) {
-  llvm::StringMap<int64_t> Units;
-  for (auto Func : Mod.getOps<func::FuncOp>()) {
-    Units[Func.getName()] =
-        Func->getAttrOfType<IntegerAttr>(mark::Units).getInt();
-    addHints(Func);
-    for (StringRef Name : {mark::Step, mark::Units, mark::Work})
-      Func->removeAttr(Name);
-  }
+  StepCompiler(const TargetInfo &Target, const std::string &Name,
+               std::vector<char> &Object)
+      : Target(Target), Name(Name), Object(Object) {}
 
-  if ((!Target.IsGPU && failed(useLibrary(Mod))) ||
-      failed(lowerToLLVM(Mod, Target)))
-    return failure();
-  dump(Mod, "llvm");
+  LogicalResult translate(ModuleOp Mod, int64_t Units);
+  LogicalResult compile();
+};
 
-  auto Machine = createTargetMachine(Target);
+/// Translate \p Mod, which has the step in the dialect llvm.
+LogicalResult StepCompiler::translate(ModuleOp Mod, int64_t Units) {
+  Machine = createTargetMachine(Target);
   if (!Machine)
     return failure();
-
-  llvm::LLVMContext Context;
-  auto Code = translateModuleToLLVMIR(Mod, Context);
+  Code = translateModuleToLLVMIR(Mod, Context);
   if (!Code)
     return reportError("internal: MLIR cannot translate a step to LLVM");
   Code->setTargetTriple(llvm::Triple(Target.Triple));
   Code->setDataLayout(Machine->createDataLayout());
 
-  for (const std::string &Name : P.Names) {
-    llvm::Function *Body = Code->getFunction(Name);
-    Body->setName(Name + ".body");
-    Body->setLinkage(llvm::Function::InternalLinkage);
-    if (Target.IsGPU)
-      wrapForGPU(*Body, Name, Units[Name]);
-    else
-      wrapForCPU(*Body, Name);
-  }
+  llvm::Function *Body = Code->getFunction(Name);
+  Body->setName(Name + ".body");
+  Body->setLinkage(llvm::Function::InternalLinkage);
+  if (Target.IsGPU)
+    wrapForGPU(*Body, Name, Units);
+  else
+    wrapForCPU(*Body, Name);
   addAttributes(*Code, Target);
+  return success();
+}
+
+/// Optimize the step, and write its object file.
+LogicalResult StepCompiler::compile() {
   if (!Target.IsGPU)
     widenSums(*Code, *Machine);
-
   if (llvm::verifyModule(*Code, &llvm::errs()))
     return reportError("internal: a step is not valid for LLVM");
 
@@ -408,8 +417,67 @@ LogicalResult emitObject(ModuleOp Mod, const TargetInfo &Target,
   llvm::SmallVector<char, 0> Bytes;
   if (failed(write(*Code, *Machine, llvm::CodeGenFileType::ObjectFile, Bytes)))
     return failure();
-  P.Object.assign(Bytes.begin(), Bytes.end());
+  Object.assign(Bytes.begin(), Bytes.end());
+  return success();
+}
 
+/// Compile the steps \p First to \p Last of the only slot.
+void compileSteps(void *const *Slots, const int64_t *, int64_t First,
+                  int64_t Last) {
+  auto *Steps = static_cast<std::unique_ptr<StepCompiler> *>(Slots[0]);
+  for (int64_t I = First; I < Last; ++I) {
+    // Each thread has a last error of its own.
+    if (failed(Steps[I]->compile()))
+      Steps[I]->Error = getLastError();
+  }
+}
+
+} // namespace
+
+LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
+                          CompiledKernel &P) {
+  // Each step gets a module of its own, and the passes run on all of them at
+  // the same time.
+  llvm::StringMap<std::pair<ModuleOp, int64_t>> Parts;
+  for (auto Func : llvm::to_vector(Mod.getOps<func::FuncOp>())) {
+    int64_t Units = Func->getAttrOfType<IntegerAttr>(mark::Units).getInt();
+    addHints(Func);
+    for (StringRef Name : {mark::Step, mark::Units, mark::Work})
+      Func->removeAttr(Name);
+
+    auto Part = ModuleOp::create(Func.getLoc());
+    Mod.push_back(Part);
+    Func->remove();
+    Part.push_back(Func);
+    if (!Target.IsGPU && failed(useLibrary(Part)))
+      return failure();
+    Parts[Func.getName()] = {Part, Units};
+  }
+  if (failed(lowerToLLVM(Mod, Target)))
+    return failure();
+  dump(Mod, "llvm");
+
+  startLLVM(Target);
+  P.Objects.resize(P.Names.size());
+  std::vector<std::unique_ptr<StepCompiler>> Steps;
+  for (auto [Name, Object] : llvm::zip(P.Names, P.Objects)) {
+    auto [Part, Units] = Parts.at(Name);
+    Steps.push_back(std::make_unique<StepCompiler>(Target, Name, Object));
+    if (failed(Steps.back()->translate(Part, Units)))
+      return failure();
+  }
+
+  void *Slot = Steps.data();
+  int64_t Count = int64_t(Steps.size());
+  if (shouldDump("ir") || shouldDump("asm"))
+    compileSteps(&Slot, nullptr, 0, Count);
+  else
+    runInParallel(compileSteps, &Slot, nullptr, Count, Count * 5'000'000);
+
+  for (const auto &Step : Steps) {
+    if (!Step->Error.empty())
+      return reportError("%s", Step->Error.c_str());
+  }
   return success();
 }
 

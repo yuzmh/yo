@@ -168,8 +168,8 @@ LogicalResult reportLinkError(const Comgr &C, const OwnedHandle &Output,
 
 } // namespace
 
-LogicalResult linkObject(ArrayRef<char> Object, const std::string &Chip,
-                         std::vector<char> &Image) {
+LogicalResult linkObjects(ArrayRef<std::vector<char>> Objects,
+                          const std::string &Chip, std::vector<char> &Image) {
   static const Comgr C;
 
   if (!C.Error.empty())
@@ -177,18 +177,26 @@ LogicalResult linkObject(ArrayRef<char> Object, const std::string &Chip,
 
   std::string Name = "amdgcn-amd-amdhsa--" + Chip;
   OwnedHandle Input(C.FreeSet), Output(C.FreeSet);
-  OwnedHandle Data(C.FreeData), Action(C.FreeAction);
+  OwnedHandle Action(C.FreeAction);
 
   if (failed(C.check(C.NewSet(&Input.Raw))) ||
       failed(C.check(C.NewSet(&Output.Raw))) ||
-      failed(C.check(C.NewData(Relocatable, &Data.Raw))) ||
       failed(C.check(C.NewAction(&Action.Raw))))
     return failure();
 
-  if (failed(C.check(C.SetData(Data.Raw, Object.size(), Object.data()))) ||
-      failed(C.check(C.SetName(Data.Raw, "kernel.o"))) ||
-      failed(C.check(C.AddToSet(Input.Raw, Data.Raw))) ||
-      failed(C.check(C.SetChip(Action.Raw, Name.c_str()))) ||
+  for (size_t I = 0; I < Objects.size(); ++I) {
+    // The set keeps the data.
+    OwnedHandle Data(C.FreeData);
+    std::string File = "step" + std::to_string(I) + ".o";
+    if (failed(C.check(C.NewData(Relocatable, &Data.Raw))) ||
+        failed(C.check(
+            C.SetData(Data.Raw, Objects[I].size(), Objects[I].data()))) ||
+        failed(C.check(C.SetName(Data.Raw, File.c_str()))) ||
+        failed(C.check(C.AddToSet(Input.Raw, Data.Raw))))
+      return failure();
+  }
+
+  if (failed(C.check(C.SetChip(Action.Raw, Name.c_str()))) ||
       failed(C.check(C.SetLogging(Action.Raw, true))))
     return failure();
 

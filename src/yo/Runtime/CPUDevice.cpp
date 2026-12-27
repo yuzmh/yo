@@ -82,7 +82,7 @@ struct CPUDevice : Device {
 
   LogicalResult wait() final { return success(); }
 
-  std::unique_ptr<LoadedCode> load(ArrayRef<char> Object,
+  std::unique_ptr<LoadedCode> load(ArrayRef<std::vector<char>> Objects,
                                    ArrayRef<std::string> Names) final;
 
   LogicalResult run(LoadedCode &Code, unsigned Step, ArrayRef<void *> Pointers,
@@ -139,7 +139,7 @@ CPUDevice::CPUDevice() {
   Target.NumCores = unsigned(getNumCores());
 }
 
-std::unique_ptr<LoadedCode> CPUDevice::load(ArrayRef<char> Object,
+std::unique_ptr<LoadedCode> CPUDevice::load(ArrayRef<std::vector<char>> Objects,
                                             ArrayRef<std::string> Names) {
   if (!Loader) {
     InitializeNativeTarget();
@@ -161,10 +161,12 @@ std::unique_ptr<LoadedCode> CPUDevice::load(ArrayRef<char> Object,
     return reportLLVMError(Process.takeError()), nullptr;
   Library->addGenerator(std::move(*Process));
 
-  auto Bytes =
-      MemoryBuffer::getMemBufferCopy(StringRef(Object.data(), Object.size()));
-  if (auto Error = Loader->addObjectFile(*Library, std::move(Bytes)))
-    return reportLLVMError(std::move(Error)), nullptr;
+  for (const std::vector<char> &Object : Objects) {
+    auto Bytes =
+        MemoryBuffer::getMemBufferCopy(StringRef(Object.data(), Object.size()));
+    if (auto Error = Loader->addObjectFile(*Library, std::move(Bytes)))
+      return reportLLVMError(std::move(Error)), nullptr;
+  }
 
   auto Code = std::make_unique<CPUCode>();
   for (const std::string &Name : Names) {

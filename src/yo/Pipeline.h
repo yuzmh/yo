@@ -20,7 +20,7 @@
 //   Prefetch.cpp         loads the next rows early
 //   LowerMath.cpp        computes functions like exp in place
 //   PackBits.cpp         packs elements that are smaller than a byte
-//   EmitObject.cpp       translates the steps to LLVM and to an object file
+//   EmitObject.cpp       translates the steps to LLVM and to object files
 //   WrapSteps.cpp        adds the functions that the device calls
 //   Pipeline.cpp         runs all of them, with the caches around
 //
@@ -103,10 +103,10 @@ std::unique_ptr<mlir::Pass> createSplitVectorsPass();
 llvm::LogicalResult writeCommands(mlir::func::FuncOp Func,
                                   const TargetInfo &Target, CompiledKernel &P);
 
-/// Compile the steps in \p Mod, which work on memory, to an object file in \p
-/// P. This can fail.
-llvm::LogicalResult emitObject(mlir::ModuleOp Mod, const TargetInfo &Target,
-                               CompiledKernel &P);
+/// Compile the steps in \p Mod, which work on memory, to object files in \p P.
+/// This can fail.
+llvm::LogicalResult emitObjects(mlir::ModuleOp Mod, const TargetInfo &Target,
+                                CompiledKernel &P);
 
 /// Add the function \p Name, which runs the step \p Body. On a GPU, the step
 /// has Units units of work.
