@@ -74,7 +74,18 @@ bool shouldFuse(OpOperand *Operand) {
   int64_t Again =
       std::max(getNumIterations(Reader) / getNumIterations(Maker), int64_t(1));
 
-  return Uses * Again == 1 || getCost(Maker) <= Memory;
+  if (Uses * Again == 1)
+    return true;
+
+  // A product that reads each element many times would compute it as often in
+  // its innermost loop, where only conversions are free.
+  constexpr int64_t Many = 16;
+  if (Again >= Many && Reader.getNumReductionLoops() &&
+      llvm::any_of(Maker.getBlock()->without_terminator(), [](Operation &X) {
+        return !isa<CastOpInterface, arith::ConstantOp>(X);
+      }))
+    return false;
+  return getCost(Maker) <= Memory;
 }
 
 /// Splits reductions that would leave threads without work.
@@ -410,10 +421,38 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
   return success();
 }
 
+/// Sums over several axes of a product, which all operands have next to each
+/// other, are one longer sum.
+struct JoinSums : OpRewritePattern<linalg::GenericOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(linalg::GenericOp Op,
+                                PatternRewriter &B) const final {
+    if (Op.getNumReductionLoops() < 2 || Op.getNumDpsInputs() < 2 ||
+        Op.getNumDpsInits() != 1 || !Op.getNumParallelLoops() ||
+        !Op.hasPureTensorSemantics() || !isPlain(Op))
+      return failure();
+    SmallVector<unsigned> Reduced;
+    Op.getReductionDims(Reduced);
+    for (size_t I = 0; I + 1 < Reduced.size(); ++I) {
+      ReassociationIndices Pair = {int64_t(Reduced[I]),
+                                   int64_t(Reduced[I + 1])};
+      if (Pair[1] != Pair[0] + 1 ||
+          !linalg::areDimSequencesPreserved(Op.getIndexingMapsArray(), Pair))
+        continue;
+      auto Done = linalg::collapseOpIterationDims(Op, Pair, B);
+      if (failed(Done))
+        return failure();
+      B.replaceOp(Op, Done->results);
+      return success();
+    }
+    return failure();
+  }
+};
+
 /// Large products read one operand again for each block of rows. This one is
-/// copied once, to panels as wide as the registers: a new first dimension
-/// counts them, and the last one is that of the vectors. All threads share the
-/// copy.
+/// copied once, to panels as wide as the registers: its first dimensions count
+/// them, and the last one is that of the vectors. All threads share the copy.
 struct MakePanels : OpRewritePattern<linalg::GenericOp> {
   const TargetInfo &Target;
 
@@ -429,15 +468,20 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
   // The least length of the sums and of the columns.
   constexpr int64_t Least = 256;
 
-  if (Op.getNumLoops() != 3 || Op.getNumReductionLoops() != 1 ||
+  if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
       Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
       !Op.hasPureTensorSemantics() || !isPlain(Op))
     return failure();
   AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
-  if (!Out.isProjectedPermutation() || Out.getNumResults() != 2)
+  if (!Out.isProjectedPermutation() ||
+      Out.getNumResults() != Op.getNumParallelLoops())
     return failure();
-  unsigned Tall = Out.getDimPosition(0), Wide = Out.getDimPosition(1);
-  unsigned Deep = 3 - Tall - Wide;
+
+  // The results have the rows first, and the vectors last.
+  SmallVector<unsigned> Reduced;
+  Op.getReductionDims(Reduced);
+  unsigned Rank = Out.getNumResults(), Deep = Reduced[0];
+  unsigned Tall = Out.getDimPosition(0), Wide = Out.getDimPosition(Rank - 1);
   SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
   int64_t Width =
       2 * Target.VectorBits /
@@ -446,18 +490,19 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
       Sizes[Wide] % Width || Sizes[Wide] < 2 * Width)
     return failure();
 
-  // One operand has the rows, and the other one the vectors.
+  // One operand has the rows, and the other one all the rest.
   OpOperand *Shared = nullptr;
   for (OpOperand *X : Op.getDpsInputOperands()) {
     AffineMap Map = Op.getMatchingIndexingMap(X);
-    if (!Map.isProjectedPermutation() || Map.getNumResults() != 2 ||
-        !Map.isFunctionOfDim(Deep))
+    bool HasRows = Map.isFunctionOfDim(Tall);
+    if (!Map.isProjectedPermutation() || !Map.isFunctionOfDim(Deep) ||
+        Map.getNumResults() != (HasRows ? 2 : Rank))
       return failure();
-    if (Map.isFunctionOfDim(Wide)) {
-      if (Shared)
-        return failure();
-      Shared = X;
-    }
+    if (HasRows)
+      continue;
+    if (Shared)
+      return failure();
+    Shared = X;
   }
   if (!Shared)
     return failure();
@@ -466,48 +511,74 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
   if (Bits < 8 || Ty.getNumElements() * Bits / 8 < 2 * int64_t(Target.L2Bytes))
     return failure();
 
-  // Cut the dimension of the vectors in two, and put the first one in front.
+  // The new loops: rows, what counts panels, vectors, and the sum. The last
+  // of the panels and the vectors were one dimension.
   Location Loc = Op.getLoc();
-  bool Turned = Op.getMatchingIndexingMap(Shared).getDimPosition(0) == Wide;
-  int64_t Count = Sizes[Wide] / Width, Depth = Sizes[Deep];
+  MLIRContext *C = B.getContext();
+  unsigned NumLoops = Rank + 2;
+  AffineExpr Panel = B.getAffineDimExpr(Rank - 1);
+  AffineExpr Lane = B.getAffineDimExpr(Rank),
+             Sum = B.getAffineDimExpr(Rank + 1);
+  SmallVector<AffineExpr> Dims(Rank + 1);
+  for (unsigned I = 0; I + 1 < Rank; ++I)
+    Dims[Out.getDimPosition(I)] = B.getAffineDimExpr(I);
+  Dims[Wide] = Panel * Width + Lane;
+  Dims[Deep] = Sum;
+
+  // The copy has the same loops without the rows, and the sum before the
+  // vectors.
+  SmallVector<int64_t> Shape;
+  SmallVector<AffineExpr> To;
+  for (unsigned I = 1; I + 1 < Rank; ++I) {
+    Shape.push_back(Sizes[Out.getDimPosition(I)]);
+    To.push_back(B.getAffineDimExpr(I));
+  }
+  Shape.append({Sizes[Wide] / Width, Sizes[Deep], Width});
+  To.append({Panel, Sum, Lane});
+  auto GetPlace = [&](AffineExpr Loop) {
+    return B.getAffineDimExpr(unsigned(llvm::find(To, Loop) - To.begin()));
+  };
+
+  AffineMap Old = Op.getMatchingIndexingMap(Shared);
+  SmallVector<int64_t> Cut;
+  SmallVector<ReassociationIndices> Groups;
+  SmallVector<AffineExpr> From;
+  for (unsigned I = 0; I < Rank; ++I) {
+    unsigned Dim = Old.getDimPosition(I);
+    Groups.push_back({int64_t(Cut.size())});
+    if (Dim == Wide) {
+      Groups.back().push_back(int64_t(Cut.size()) + 1);
+      Cut.append({Sizes[Wide] / Width, Width});
+      From.append({GetPlace(Panel), GetPlace(Lane)});
+      continue;
+    }
+    Cut.push_back(Sizes[Dim]);
+    From.push_back(GetPlace(Dims[Dim]));
+  }
   Type Element = Ty.getElementType();
-  SmallVector<int64_t> Cut = Turned ? SmallVector<int64_t>{Count, Width, Depth}
-                                    : SmallVector<int64_t>{Depth, Count, Width};
-  SmallVector<ReassociationIndices> Groups =
-      Turned ? SmallVector<ReassociationIndices>{{0, 1}, {2}}
-             : SmallVector<ReassociationIndices>{{0}, {1, 2}};
   Value Parts = tensor::ExpandShapeOp::create(
       B, Loc, RankedTensorType::get(Cut, Element), Shared->get(), Groups);
-  AffineExpr D0 = B.getAffineDimExpr(0), D1 = B.getAffineDimExpr(1);
-  AffineExpr D2 = B.getAffineDimExpr(2), D3 = B.getAffineDimExpr(3);
-  MLIRContext *C = B.getContext();
-  AffineMap From = Turned ? AffineMap::get(3, 0, {D0, D2, D1}, C)
-                          : AffineMap::get(3, 0, {D1, D0, D2}, C);
-  Value Empty = tensor::EmptyOp::create(
-      B, Loc, ArrayRef<int64_t>{Count, Depth, Width}, Element);
-  Value Panels =
-      linalg::GenericOp::create(
-          B, Loc, Empty.getType(), Parts, Empty,
-          ArrayRef<AffineMap>{From, B.getMultiDimIdentityMap(3)},
-          SmallVector<utils::IteratorType>(3, utils::IteratorType::parallel),
-          [](OpBuilder &B, Location Loc, ValueRange Args) {
-            linalg::YieldOp::create(B, Loc, Args[0]);
-          })
-          .getResult(0);
+  Value Empty = tensor::EmptyOp::create(B, Loc, Shape, Element);
+  Value Panels = linalg::GenericOp::create(
+                     B, Loc, Empty.getType(), Parts, Empty,
+                     ArrayRef<AffineMap>{AffineMap::get(Rank + 1, 0, From, C),
+                                         B.getMultiDimIdentityMap(Rank + 1)},
+                     SmallVector<utils::IteratorType>(
+                         Rank + 1, utils::IteratorType::parallel),
+                     [](OpBuilder &B, Location Loc, ValueRange Args) {
+                       linalg::YieldOp::create(B, Loc, Args[0]);
+                     })
+                     .getResult(0);
 
-  // The loops are now those of rows, panels, vectors and the sum.
-  SmallVector<AffineExpr> Dims(3);
-  Dims[Tall] = D0;
-  Dims[Wide] = D1 * Width + D2;
-  Dims[Deep] = D3;
   SmallVector<Value> Inputs(Op.getDpsInputs());
   SmallVector<AffineMap> Maps;
   for (AffineMap Map : Op.getIndexingMapsArray())
-    Maps.push_back(Map.replaceDimsAndSymbols(Dims, {}, 4, 0));
+    Maps.push_back(Map.replaceDimsAndSymbols(Dims, {}, NumLoops, 0));
   Inputs[Shared->getOperandNumber()] = Panels;
-  Maps[Shared->getOperandNumber()] = AffineMap::get(4, 0, {D1, D3, D2}, C);
-  SmallVector<utils::IteratorType> Loops(4, utils::IteratorType::parallel);
-  Loops[3] = utils::IteratorType::reduction;
+  Maps[Shared->getOperandNumber()] = AffineMap::get(NumLoops, 0, To, C);
+  SmallVector<utils::IteratorType> Loops(NumLoops,
+                                         utils::IteratorType::parallel);
+  Loops.back() = utils::IteratorType::reduction;
   auto New = linalg::GenericOp::create(B, Loc, Op->getResultTypes(), Inputs,
                                        Op.getDpsInits(), Maps, Loops);
   B.inlineRegionBefore(Op.getRegion(), New.getRegion(),
@@ -639,6 +710,7 @@ struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
 
     RewritePatternSet Split(C);
     if (!Target.IsGPU) {
+      Split.add<JoinSums>(C, /*benefit=*/5);
       Split.add<CountWords>(C, /*benefit=*/4);
       Split.add<MakePanels>(C, Target);
       Split.add<PrepareOperand, WidenCounts>(C);

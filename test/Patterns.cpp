@@ -363,6 +363,54 @@ static void largeProducts() {
   largeProduct(F32, F32, 1001, 1100, 272, false, false);
 }
 
+/// The products of an attention: the weights have two dimensions for the
+/// results, or for the sum.
+static void headProducts() {
+  enum { M = 260, D = 512, H = 4, E = 128, Size = D * H * E };
+  for (bool Joins : {false, true}) {
+    Kernel K = Ctx->createKernel();
+    Tensor A =
+        Joins ? K.addArgument(F32, {M, H, E}) : K.addArgument(F32, {M, D});
+    Tensor W =
+        Joins ? K.addArgument(F32, {H, E, D}) : K.addArgument(F32, {D, H, E});
+    Tensor C =
+        Joins ? K.addArgument(F32, {M, D}) : K.addArgument(F32, {M, H, E});
+    Tensor I = K.createAxis(M), J = K.createAxis(D);
+    Tensor G = K.createAxis(H), F = K.createAxis(E);
+    if (Joins)
+      store(C(I, J), sum(max(A(I, G, F), A.getInt(0)) * W(G, F, J), {G, F}));
+    else
+      store(C(I, G, F), sum(A(I, J) * W(J, G, F), {J}));
+
+    // Both are the product of an M x D and a D x D matrix.
+    static_assert(H * E == D);
+    float *X = static_cast<float *>(allocate(bytes(F32, M * D)));
+    float *Y = static_cast<float *>(allocate(bytes(F32, Size)));
+    float *Want = static_cast<float *>(allocate(bytes(F32, M * D)));
+    for (int64_t P = 0; P < M * D; ++P)
+      X[P] = float(between(-9, 9));
+    for (int64_t P = 0; P < Size; ++P)
+      Y[P] = float(between(-9, 9));
+    for (int64_t P = 0; P < M; ++P) {
+      for (int64_t Q = 0; Q < D; ++Q) {
+        float V = X[P * D + Q];
+        if (Joins && V < 0)
+          continue;
+        for (int64_t R = 0; R < D; ++R)
+          Want[P * D + R] += V * Y[Q * D + R];
+      }
+    }
+    Buffer Out = Joins ? makeBuffer(F32, {M, D}, nullptr)
+                       : makeBuffer(F32, {M, H, E}, nullptr);
+    Buffer In =
+        Joins ? makeBuffer(F32, {M, H, E}, X) : makeBuffer(F32, {M, D}, X);
+    Buffer Weights =
+        Joins ? makeBuffer(F32, {H, E, D}, Y) : makeBuffer(F32, {D, H, E}, Y);
+    if (RUN(K, In, Weights, Out))
+      EXPECT(Out, F32, M * D, Want);
+  }
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
      TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
-     TEST(largeProducts))
+     TEST(largeProducts), TEST(headProducts))

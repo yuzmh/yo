@@ -71,8 +71,8 @@ struct MicroKernel {
   int Wide = -1;
   int64_t Width = 0;
 
-  /// The dimension that counts panels of an operand that is copied already.
-  int Panel = -1;
+  /// The dimensions that count panels of an operand that is copied already.
+  SmallVector<int> Panels;
 
   /// The dimension that shares what it reads, its elements at once, and those
   /// for which the data stays in the cache.
@@ -173,7 +173,7 @@ private:
 
   LogicalResult splitPanels();
   std::optional<MicroKernel> findKernel();
-  int findPanel(int Wide);
+  SmallVector<int> findPanels(const MicroKernel &K);
   int findTall(int Wide);
   bool hasFarRows(const MicroKernel &K);
   void setDepth(MicroKernel &K);
@@ -214,7 +214,9 @@ LogicalResult Tiler::splitPanels() {
   if (!Op || Root != Core)
     return success();
   AffineMap Map = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
-  if (Map.getNumResults() != 2 || Map.isProjectedPermutation())
+  unsigned Loops = Op.getNumLoops();
+  if (!Map.getNumResults() || Map.isProjectedPermutation() ||
+      Map.getNumResults() + 2 != Loops)
     return success();
 
   SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
@@ -224,9 +226,12 @@ LogicalResult Tiler::splitPanels() {
   if (Fill)
     Out = Fill.getOutputs()[0];
   auto Ty = cast<RankedTensorType>(Out.getType());
-  auto Cut = RankedTensorType::get({Sizes[0], Sizes[1], Sizes[2]},
-                                   Ty.getElementType());
-  SmallVector<ReassociationIndices> Groups = {{0}, {1, 2}};
+  auto Cut =
+      RankedTensorType::get(ArrayRef(Sizes).drop_back(), Ty.getElementType());
+  SmallVector<ReassociationIndices> Groups;
+  for (int64_t I = 0; I < int64_t(Loops) - 2; ++I)
+    Groups.push_back({I});
+  Groups.back().push_back(int64_t(Loops) - 2);
   B.setInsertionPoint(Op);
   Value Parts = tensor::ExpandShapeOp::create(B, Loc, Cut, Out, Groups);
   if (Fill)
@@ -234,8 +239,7 @@ LogicalResult Tiler::splitPanels() {
         linalg::FillOp::create(B, Loc, Fill.getInputs(), Parts).getResult(0);
 
   SmallVector<AffineMap> Maps = Op.getIndexingMapsArray();
-  Maps.back() =
-      AffineMap::getMultiDimIdentityMap(4, B.getContext()).getMajorSubMap(3);
+  Maps.back() = B.getMultiDimIdentityMap(Loops).getMajorSubMap(Loops - 1);
   auto New = linalg::GenericOp::create(B, Loc, Cut, Op.getDpsInputs(), Parts,
                                        Maps, Op.getIteratorTypesArray());
   New.getRegion().takeBody(Op.getRegion());
@@ -249,22 +253,30 @@ LogicalResult Tiler::splitPanels() {
   return success();
 }
 
-/// Return the dimension that all operands with \p Wide have too, in front of
-/// the others, and that no other operand has. Return -1 if there is none.
-int Tiler::findPanel(int Wide) {
+/// Return the dimensions that all operands with vectors have too, in front of
+/// the sum, and that no other operand has.
+SmallVector<int> Tiler::findPanels(const MicroKernel &K) {
   LoopNest Loops(Core);
+  SmallVector<int> Out;
+  if (Core != Root || Loops.Reduced.size() != 1)
+    return Out;
+  AffineExpr Deep = getAffineDimExpr(Loops.Reduced[0], B.getContext());
   for (unsigned Dim : Loops.Parallel) {
-    if (int(Dim) == Wide)
+    if (int(Dim) == K.Wide || int(Dim) == K.Tall)
       continue;
-    bool Same = llvm::all_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
-      AffineMap Map = Core.getMatchingIndexingMap(X);
-      return hasDim(Map, Wide) == hasDim(Map, int(Dim)) &&
-             (!hasDim(Map, Wide) || getDimOf(Map.getResult(0)) == int(Dim));
-    });
-    if (Same && Core == Root)
-      return int(Dim);
+    AffineExpr Expr = getAffineDimExpr(Dim, B.getContext());
+    if (!llvm::all_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
+          AffineMap Map = Core.getMatchingIndexingMap(X);
+          if (hasDim(Map, K.Wide) != hasDim(Map, int(Dim)))
+            return false;
+          auto At = Map.getResultPosition(Expr),
+               Sum = Map.getResultPosition(Deep);
+          return !hasDim(Map, K.Wide) || (At && Sum && *At < *Sum);
+        }))
+      return {};
+    Out.push_back(int(Dim));
   }
-  return -1;
+  return Out;
 }
 
 /// Return the dimension that profits most from sharing loads, or -1.
@@ -341,8 +353,8 @@ void Tiler::setDepth(MicroKernel &K) {
 
   // Panels are read in their order, so that a part may come from the second
   // cache.
-  int64_t PanelBytes =
-      K.Panel >= 0 ? int64_t(Target.L1Bytes) : int64_t(Target.L1Bytes) * 3 / 4;
+  int64_t PanelBytes = !K.Panels.empty() ? int64_t(Target.L1Bytes)
+                                         : int64_t(Target.L1Bytes) * 3 / 4;
   int64_t Most = std::max<int64_t>(PanelBytes / Bytes / K.Width, 32);
 
   // Pieces of about the same length.
@@ -368,7 +380,7 @@ void Tiler::setMany(MicroKernel &K) {
   Most = std::max(Most - Most % K.Height, K.Height);
   int64_t Units = int64_t(llvm::divideCeil(Rows, Most));
   // Without copies of their own, short units cost nothing.
-  if (K.Panel >= 0)
+  if (!K.Panels.empty())
     Units = std::max(Units, std::min<int64_t>(Rows / 24, 3 * Target.NumCores));
   Units = llvm::alignTo(Units, Target.NumCores);
 
@@ -416,7 +428,7 @@ std::optional<MicroKernel> Tiler::findKernel() {
   }
 
   if (K.Tall >= 0 && K.Width == Size)
-    K.Panel = findPanel(K.Wide);
+    K.Panels = findPanels(K);
   setDepth(K);
   setMany(K);
 
@@ -670,7 +682,8 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
   auto Part = X->get().getDefiningOp<tensor::ExtractSliceOp>();
 
   if (!Part || !Part.getType().hasStaticShape() || !hasDim(Map, K.Deep) ||
-      Map.getNumResults() < 2 || hasDim(Map, K.Panel))
+      Map.getNumResults() < 2 ||
+      llvm::any_of(K.Panels, [&](int Dim) { return hasDim(Map, Dim); }))
     return false;
 
   int64_t Bytes = Part.getSourceType().getNumElements() * getBitWidth(Part) / 8;
@@ -735,8 +748,8 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
   // The dimensions of the core are those of the root, as the root reads it
   // element by element.
   for (unsigned Dim : Outer.Parallel) {
-    bool Special =
-        int(Dim) == K.Wide || int(Dim) == K.Tall || int(Dim) == K.Panel;
+    bool Special = int(Dim) == K.Wide || int(Dim) == K.Tall ||
+                   llvm::is_contained(K.Panels, int(Dim));
     Sizes[Dim] = !Special && Outer.Sizes[Dim] > 1;
     if (!Special)
       Order.push_back(Dim);
@@ -745,9 +758,7 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
     Sizes[size_t(K.Tall)] = K.Many;
     Order.push_back(K.Tall);
   }
-  if (K.Panel >= 0) {
-    Order.push_back(K.Panel);
-  }
+  llvm::append_range(Order, K.Panels);
   Order.push_back(K.Wide);
   for (unsigned Dim : Outer.Reduced)
     Order.push_back(Dim);
@@ -761,8 +772,8 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
 
   chooseSpread(Sizes);
   // Threads share the rows, and each goes through all panels.
-  if (K.Panel >= 0 && !K.Pieces)
-    Sizes[size_t(K.Panel)] = 1;
+  for (int Dim : K.Panels)
+    Sizes[size_t(Dim)] = !K.Pieces;
 
   if (failed(tileAll(IsRoot, Sizes, Order, true)) || failed(peelAll()))
     return failure();
@@ -770,9 +781,9 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
 
   if (K.Pieces) {
     SmallVector<int64_t> Cut(Rank, 0), First = {K.Deep};
-    if (K.Panel >= 0) {
-      Cut[size_t(K.Panel)] = 1;
-      First.push_back(K.Panel);
+    for (int Dim : K.Panels) {
+      Cut[size_t(Dim)] = 1;
+      First.push_back(Dim);
     }
     First.push_back(K.Wide);
     Cut[size_t(K.Deep)] = K.Depth;
