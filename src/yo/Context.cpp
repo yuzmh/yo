@@ -123,6 +123,7 @@ void Buffer::release() {
 
   ContextImpl &Ctx = Impl->Ctx;
   Ctx.Dev->release(Impl->Memory, Impl->Size);
+  ++Ctx.Epoch;
 
   auto It =
       llvm::find_if(Ctx.Buffers, [&](auto &B) { return B.get() == Impl; });

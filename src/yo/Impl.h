@@ -59,6 +59,8 @@ struct OpenLoop {
   size_t NumPlaces;
 };
 
+struct BufferImpl;
+
 struct FunctionImpl {
   ContextImpl &Ctx;
   bool IsKernel;
@@ -84,6 +86,12 @@ struct FunctionImpl {
 
   /// The compiled kernel, which the context owns.
   CompiledKernel *Program = nullptr;
+
+  /// The buffers of the last launch, which passed all checks, the memory of the
+  /// slots for them, and the epoch of the context at that time.
+  llvm::SmallVector<BufferImpl *, 8> LastArgs;
+  llvm::SmallVector<void *, 16> LastSlots;
+  uint64_t LastEpoch = 0;
 
   FunctionImpl(ContextImpl &Ctx, bool IsKernel);
 
@@ -134,6 +142,9 @@ struct ContextImpl {
   /// run one after another.
   void *Arena = nullptr;
   size_t ArenaSize = 0;
+
+  /// This grows when memory goes away that a kernel may have used.
+  uint64_t Epoch = 1;
 
   /// The number of axes so far, which is the identity of the next.
   uint64_t NumAxes = 0;

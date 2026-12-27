@@ -37,6 +37,8 @@
 #include "yo/Pipeline.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <numeric>
+
 using namespace mlir;
 
 namespace yo {
@@ -546,6 +548,13 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
   if (!isWholeBytes(Grain * getOutputGap(Spread)))
     Grain = llvm::alignTo(Size, Sizes[size_t(Spread)]);
 
+  // Units along a row begin at a cache line: their vectors do not cross lines,
+  // and two cores do not write the same one.
+  unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
+  int64_t Line = Bits ? 512 / Bits : 1;
+  if (getOutputGap(Spread) == 1 && Grain > Line)
+    Grain = llvm::alignTo(Grain, std::lcm(Line, Sizes[size_t(Spread)]));
+
   setUnits(int64_t(llvm::divideCeil(Size, Grain)));
 }
 
@@ -832,9 +841,23 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
   }
   Order.push_back(Row);
   Order.push_back(Column);
-  Sizes[size_t(Row)] = Sizes[size_t(Column)] = 8;
 
-  chooseSpread(Sizes);
+  // Squares of whole cache lines come first if the lines of a column do not
+  // stay in a cache: then each line is read once.
+  int64_t Line = 512 / std::max(getBitWidth(Root.getDpsInits()[0]), 8u);
+  if (Line > 8 && Loops.Sizes[size_t(Row)] >= 2 * Line &&
+      Loops.Sizes[size_t(Column)] * 64 > int64_t(Target.L1Bytes)) {
+    Sizes[size_t(Row)] = Sizes[size_t(Column)] = Line;
+    chooseSpread(Sizes);
+    if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
+      return failure();
+    Spread = -1;
+    llvm::fill(Sizes, 0);
+  }
+
+  Sizes[size_t(Row)] = Sizes[size_t(Column)] = 8;
+  if (!Func->hasAttr(mark::Units))
+    chooseSpread(Sizes);
   if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
     return failure();
 

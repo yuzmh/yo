@@ -411,6 +411,71 @@ static void headProducts() {
   }
 }
 
+/// Transpositions in squares, whose sizes are no multiples of a cache line.
+template <class T> static void turn(ElementType Ty, int64_t M, int64_t N) {
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(Ty, {M, N}), C = K.addArgument(Ty, {N, M});
+  Tensor I = K.createAxis(M), J = K.createAxis(N);
+  store(C(J, I), A(I, J));
+  T *X = static_cast<T *>(allocate(bytes(Ty, M * N)));
+  T *Want = static_cast<T *>(allocate(bytes(Ty, M * N)));
+  for (int64_t P = 0; P < M; ++P) {
+    for (int64_t Q = 0; Q < N; ++Q)
+      Want[Q * M + P] = X[P * N + Q] = T((P * 31 + Q * 7) % 251);
+  }
+  Buffer Out = makeBuffer(Ty, {N, M}, nullptr);
+  if (!RUN(K, makeBuffer(Ty, {M, N}, X), Out) || !EXPECT(Out, Ty, M * N, Want))
+    printf("  %lld x %lld\n", (long long)M, (long long)N);
+}
+
+static void turns() {
+  turn<float>(F32, 1003, 1201);
+  turn<float>(F32, 1024, 33);
+  turn<float>(F32, 40, 1027);
+  turn<double>(F64, 777, 600);
+  turn<uint8_t>(U8, 1001, 131);
+  turn<uint8_t>(U8, 640, 1000);
+  turn<uint16_t>(U16, 517, 523);
+}
+
+/// A launch with the buffers of the last one skips the checks. It must not use
+/// memory that is gone, or miss that a buffer changed.
+static void launchAgain() {
+  enum { N = 5000 };
+  Kernel K = Ctx->createKernel(), Big = Ctx->createKernel();
+  Tensor A = K.addArgument(I32, {N}), C = K.addArgument(I32, {N});
+  Tensor I = K.createAxis(N);
+  store(C(I), A(I) + A.getInt(1));
+  // Its temporary values need more memory than those before.
+  Tensor D = Big.addArgument(I32, {N}), E = Big.addArgument(I32, {N});
+  Tensor J = Big.createAxis(N), L = Big.createAxis(N);
+  Tensor T = bind(D(J) * D.getInt(3), {J});
+  store(E(L), T(L) + T(L.getInt(N - 1) - L));
+
+  std::vector<int32_t> X(N), Want(N), Twice(N);
+  for (int Round = 0; Round < 4; ++Round) {
+    for (int P = 0; P < N; ++P)
+      X[size_t(P)] = P * (Round + 1), Want[size_t(P)] = P * (Round + 1) + 1;
+    for (int P = 0; P < N; ++P)
+      Twice[size_t(P)] = 3 * (X[size_t(P)] + X[size_t(N - 1 - P)]);
+    Buffer In = makeBuffer(I32, {N}, X.data());
+    Buffer Out = makeBuffer(I32, {N}, nullptr);
+    Buffer Other = makeBuffer(I32, {N}, nullptr);
+    for (int Time = 0; Time < 3; ++Time) {
+      if (RUN(K, In, Out))
+        EXPECT(Out, I32, N, Want.data());
+      if (RUN(Big, In, Other))
+        EXPECT(Other, I32, N, Twice.data());
+    }
+    // These are errors, also right after a launch that worked.
+    CHECK(!K.launch({In, In}));
+    CHECK(!K.launch({In}));
+    if (RUN(K, In, Out))
+      EXPECT(Out, I32, N, Want.data());
+    In.release(), Out.release(), Other.release();
+  }
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
      TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
-     TEST(largeProducts), TEST(headProducts))
+     TEST(largeProducts), TEST(headProducts), TEST(turns), TEST(launchAgain))

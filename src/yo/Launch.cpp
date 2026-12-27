@@ -111,6 +111,7 @@ static LogicalResult reserveArena(ContextImpl &Ctx, size_t Size) {
   if (Ctx.Arena)
     Ctx.Dev->release(Ctx.Arena, Ctx.ArenaSize);
 
+  ++Ctx.Epoch;
   Ctx.Arena = Ctx.Dev->allocate(Size);
   Ctx.ArenaSize = Ctx.Arena ? Size : 0;
   if (!Ctx.Arena)
@@ -161,32 +162,61 @@ bool Kernel::compile() {
   return compileKernel(*Impl) != nullptr;
 }
 
-bool Kernel::launch(ListRef<Buffer> Args) {
-  if (!compile())
-    return false;
-
-  ContextImpl &Ctx = Impl->Ctx;
-  CompiledKernel &Program = *Impl->Program;
-  if (failed(checkArguments(*Impl, Args)) ||
-      failed(checkShared(Program, Args)) ||
+/// Check the buffers \p Args for the compiled kernel \p K, and find the memory
+/// of its slots.
+static LogicalResult prepare(FunctionImpl &K, ListRef<Buffer> Args) {
+  ContextImpl &Ctx = K.Ctx;
+  CompiledKernel &Program = *K.Program;
+  K.LastEpoch = 0;
+  if (failed(checkArguments(K, Args)) || failed(checkShared(Program, Args)) ||
       failed(reserveArena(Ctx, Program.ArenaSize)))
-    return false;
+    return failure();
 
-  Launcher L{*Ctx.Dev, Program, {}, {}};
+  K.LastSlots.clear();
   for (const MemorySlot &Slot : Program.Slots) {
+    void *Memory = nullptr;
     switch (Slot.Origin) {
     case SlotOrigin::Argument:
-      L.Slots.push_back(Args[Slot.Value].getImpl()->Memory);
+      Memory = Args[Slot.Value].getImpl()->Memory;
       break;
     case SlotOrigin::Arena:
-      L.Slots.push_back(static_cast<char *>(Ctx.Arena) + Slot.Value);
+      Memory = static_cast<char *>(Ctx.Arena) + Slot.Value;
       break;
     case SlotOrigin::Constant:
-      L.Slots.push_back(static_cast<char *>(Program.Data) + Slot.Value);
+      Memory = static_cast<char *>(Program.Data) + Slot.Value;
       break;
     }
+    K.LastSlots.push_back(Memory);
   }
 
+  K.LastArgs.clear();
+  for (Buffer B : Args)
+    K.LastArgs.push_back(B.getImpl());
+  K.LastEpoch = Ctx.Epoch;
+  return success();
+}
+
+/// Return whether \p K was launched with the buffers \p Args just before, and
+/// all of its memory is still there.
+static bool isRepeated(const FunctionImpl &K, ListRef<Buffer> Args) {
+  if (K.LastEpoch != K.Ctx.Epoch || Args.size() != K.LastArgs.size())
+    return false;
+  for (size_t I = 0; I < Args.size(); ++I) {
+    if (Args[I].getImpl() != K.LastArgs[I])
+      return false;
+  }
+  return true;
+}
+
+bool Kernel::launch(ListRef<Buffer> Args) {
+  if (!Impl || !Impl->Program) {
+    if (!compile())
+      return false;
+  }
+  if (!isRepeated(*Impl, Args) && failed(prepare(*Impl, Args)))
+    return false;
+
+  Launcher L{*Impl->Ctx.Dev, *Impl->Program, Impl->LastSlots, {}};
   size_t At = 0;
   return succeeded(L.run(At));
 }
