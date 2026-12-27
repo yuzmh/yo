@@ -13,6 +13,10 @@
 
 #include "llvm-c/Core.h"
 #include "llvm/Support/xxhash.h"
+#include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
+#include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
+#include "mlir/Conversion/MemRefToLLVM/MemRefToLLVM.h"
+#include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Conversion/ConvertToLLVM/ToLLVMInterface.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
@@ -287,6 +291,10 @@ const DialectRegistry &dialects()
         tensor::registerTilingInterfaceExternalModels(r);
         vector::registerBufferizableOpInterfaceExternalModels(r);
         vector::registerSubsetOpInterfaceExternalModels(r);
+        arith::registerConvertArithToLLVMInterface(r);
+        cf::registerConvertControlFlowToLLVMInterface(r);
+        registerConvertMemRefToLLVMInterface(r);
+        ub::registerConvertUBToLLVMInterface(r);
         registerBuiltinDialectTranslation(r);
         registerLLVMDialectTranslation(r);
 

@@ -44,6 +44,20 @@ bool isoutside(Value v)
     return isa<BlockArgument>(v);
 }
 
+/* Return whether the place of the memory V is the same for each unit of
+   work.  */
+bool isfixed(Value v)
+{
+    while (auto part = v.getDefiningOp<ViewLikeOpInterface>()) {
+        auto offsets = dyn_cast<OffsetSizeAndStrideOpInterface>(*part);
+        if (offsets && !offsets.getOffsets().empty())
+            return false;
+        v = part.getViewSource();
+    }
+
+    return true;
+}
+
 /* Return whether FUNC runs more than once, for a part of the work each.  */
 bool isshared(func::FuncOp func)
 {
@@ -80,7 +94,7 @@ struct Flat : PassWrapper<Flat, OperationPass<func::FuncOp>> {
 
             /* Each unit of work would do this copy again.  */
             if (op->getParentOp() == func && isshared(func) &&
-                isoutside(op.getTarget())) {
+                isoutside(op.getTarget()) && isfixed(op.getTarget())) {
                 op.emitError("a step copies its whole result");
                 return signalPassFailure();
             }
@@ -115,29 +129,49 @@ struct Flat : PassWrapper<Flat, OperationPass<func::FuncOp>> {
     void update(OpBuilder &b, ScatterOp op, ValueRange at, Value v);
 };
 
+/* Return whether a GPU has an instruction that combines a number of OP with
+   its memory.  */
+bool isdirect(ScatterOp op)
+{
+    Type memory = cast<MemRefType>(op.getDest().getType()).getElementType();
+    unsigned bits = memory.getIntOrFloatBitWidth();
+
+    return bits >= 8 && bits == op.getType().getIntOrFloatBitWidth() &&
+           *op.getKind() != Kind::Mul;
+}
+
 /* Combine V with the place AT of the memory of OP.  */
 void Flat::update(OpBuilder &b, ScatterOp op, ValueRange at, Value v)
 {
     Location loc = op.getLoc();
     Value memory = op.getDest();
-
-    if (!op.getKind()) {
-        memref::StoreOp::create(b, loc, v, memory, at);
-        return;
-    }
-
-    if (target.isgpu) {
-        memref::AtomicRMWOp::create(b, loc, memorykind(op), v, memory, at);
-        return;
-    }
+    Type type = op.getType();
+    bool packed = v.getType().getIntOrFloatBitWidth() < 8;
 
     /* The value may have fewer bits than its memory.  */
-    Type type = op.getType();
-    Value old = memref::LoadOp::create(b, loc, memory, at);
-    Value now = arith::getReductionOp(kindof(*op.getKind(), type), b, loc,
-                                      frommemory(b, old, type),
-                                      frommemory(b, v, type));
-    memref::StoreOp::create(b, loc, tomemory(b, now, type), memory, at);
+    auto combine = [&](OpBuilder &b, Value old) {
+        if (!op.getKind())
+            return v;
+        Value now = arith::getReductionOp(kindof(*op.getKind(), type), b, loc,
+                                          frommemory(b, old, type),
+                                          frommemory(b, v, type));
+        return tomemory(b, now, type);
+    };
+
+    if (!op.getKind() && !(target.isgpu && packed)) {
+        memref::StoreOp::create(b, loc, v, memory, at);
+    } else if (!target.isgpu) {
+        Value old = memref::LoadOp::create(b, loc, memory, at);
+        memref::StoreOp::create(b, loc, combine(b, old), memory, at);
+    } else if (op.getKind() && isdirect(op)) {
+        memref::AtomicRMWOp::create(b, loc, memorykind(op), v, memory, at);
+    } else {
+        /* Other work items may change the same byte.  */
+        auto all = memref::GenericAtomicRMWOp::create(b, loc, memory, at);
+        OpBuilder inner = OpBuilder::atBlockEnd(all.getBody());
+        Value now = combine(inner, all.getCurrentValue());
+        memref::AtomicYieldOp::create(inner, loc, now);
+    }
 }
 
 /* Turn OP into loops, or into the one iteration that a work item runs.  */

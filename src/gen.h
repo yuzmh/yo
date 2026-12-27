@@ -53,9 +53,6 @@ constexpr llvm::StringLiteral step = "yo.step";
 constexpr llvm::StringLiteral units = "yo.units";
 constexpr llvm::StringLiteral work = "yo.work";
 
-/* On steps of a GPU: units may write different elements of the same byte.  */
-constexpr llvm::StringLiteral shared = "yo.shared";
-
 /* On arguments of a step: the argument is the memory of the output, so that
    the step works in place.  */
 constexpr llvm::StringLiteral same = "yo.same";

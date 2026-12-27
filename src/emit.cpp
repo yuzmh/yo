@@ -22,6 +22,7 @@
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
@@ -106,11 +107,35 @@ LogicalResult uselibrary(ModuleOp module)
     return applyOpPatternsGreedily(all, std::move(set));
 }
 
+/* The stack of a work item is in an address space of its own.  */
+void movestack(ModuleOp module)
+{
+    constexpr int space = 5;
+    SmallVector<memref::AllocaOp> all;
+    module.walk([&](memref::AllocaOp op) { all.push_back(op); });
+
+    for (memref::AllocaOp op : all) {
+        OpBuilder b(op);
+        MemRefType type = op.getType();
+        auto own = MemRefType::get(type.getShape(), type.getElementType(),
+                                   type.getLayout(), b.getI64IntegerAttr(space));
+        Value memory = memref::AllocaOp::create(b, op.getLoc(), own,
+                                                op.getAlignmentAttr());
+        op.replaceAllUsesWith(
+            memref::MemorySpaceCastOp::create(b, op.getLoc(), type, memory)
+                .getResult());
+        op.erase();
+    }
+}
+
 /* Convert MODULE to the dialect llvm.  */
 LogicalResult tollvm(ModuleOp module, const Target &target)
 {
     PassManager pm(module.getContext());
     pm.enableVerifier(yo_flag("YOPI_VERIFY"));
+
+    if (target.isgpu)
+        movestack(module);
 
     /* Some accelerators convert small floats.  */
     if (StringRef(target.cpu).starts_with("gfx9")) {
@@ -136,15 +161,15 @@ LogicalResult tollvm(ModuleOp module, const Target &target)
     pm.addPass(createSCFToControlFlowPass());
     pm.addPass(memref::createExpandStridedMetadataPass());
     pm.addPass(createLowerAffinePass());
-    pm.addPass(createFinalizeMemRefToLLVMConversionPass());
     pm.addPass(createConvertMathToLLVMPass());
     if (!target.isgpu)
         pm.addPass(createConvertMathToLibmPass());
-    pm.addPass(createArithToLLVMConversionPass());
-    pm.addPass(createConvertIndexToLLVMPass());
+
+    /* Conversions of atomic operations need those of the branches.  */
+    ConvertToLLVMPassOptions rest;
+    rest.filterDialects = {"arith", "cf", "memref", "ub"};
+    pm.addPass(createConvertToLLVMPass(rest));
     pm.addPass(createConvertFuncToLLVMPass(options));
-    pm.addPass(createConvertControlFlowToLLVMPass());
-    pm.addPass(createUBToLLVMConversionPass());
     pm.addPass(createReconcileUnrealizedCastsPass());
 
     return pm.run(module);

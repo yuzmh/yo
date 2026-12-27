@@ -14,6 +14,8 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 using namespace mlir;
 
@@ -164,7 +166,15 @@ struct Item : PassWrapper<Item, OperationPass<func::FuncOp>> {
     void runOnOperation() final
     {
         func::FuncOp func = getOperation();
-        if (func->hasAttr(mark::step) && failed(run(func)))
+        if (!func->hasAttr(mark::step))
+            return;
+        if (failed(run(func)))
+            return signalPassFailure();
+
+        /* An item only needs its own part of a temporary tensor.  */
+        RewritePatternSet set(&getContext());
+        tensor::populateFoldTensorEmptyPatterns(set);
+        if (failed(applyPatternsGreedily(func, std::move(set))))
             signalPassFailure();
     }
 

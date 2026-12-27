@@ -5,9 +5,8 @@
    first element has the lowest bits.  Loops over such elements run a byte at a
    time, so that LLVM can join the accesses to its parts.
 
-   On a GPU, work items may write different parts of the same byte.  Such steps
-   have the attribute yo.shared, and change words of 32 bits with atomic
-   operations.  */
+   On a GPU, work items may write different parts of the same byte.  These writes
+   are atomic operations on the byte.  */
 
 #include "gen.h"
 
@@ -17,6 +16,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Utils/Utils.h"
+#include "mlir/IR/IRMapping.h"
 
 using namespace mlir;
 
@@ -29,7 +29,7 @@ unsigned bitsof(Value memory)
     return cast<MemRefType>(memory.getType()).getElementTypeBitWidth();
 }
 
-/* The place of a small element: the number of its byte or word, and the bits
+/* The place of a small element: the number of its byte, and the bits
    before it.  */
 struct Part {
     Value unit;
@@ -69,12 +69,11 @@ struct Bits : PassWrapper<Bits, OperationPass<func::FuncOp>> {
     }
 
     void unroll(func::FuncOp func);
-    Part find(OpBuilder &b, Location loc, MemRefType type, ValueRange at,
-              unsigned width);
+    Part find(OpBuilder &b, Location loc, MemRefType type, ValueRange at);
     LogicalResult convert(Value memory);
     void load(memref::LoadOp op, MemRefType type);
     void store(memref::StoreOp op, MemRefType type);
-    void storeshared(memref::StoreOp op, MemRefType type);
+    void update(memref::GenericAtomicRMWOp op, MemRefType type);
 };
 
 /* Let each iteration of the innermost loops handle all parts of a byte.  */
@@ -103,10 +102,8 @@ void Bits::unroll(func::FuncOp func)
         (void)loopUnrollByFactor(loop, count);
 }
 
-/* Return where the element AT of memory with TYPE is, in units of WIDTH
-   bits.  */
-Part Bits::find(OpBuilder &b, Location loc, MemRefType type, ValueRange at,
-                unsigned width)
+/* Return where the element AT of memory with TYPE is, in bytes.  */
+Part Bits::find(OpBuilder &b, Location loc, MemRefType type, ValueRange at)
 {
     auto number = [&](int64_t n) -> Value {
         return arith::ConstantIndexOp::create(b, loc, n);
@@ -122,33 +119,27 @@ Part Bits::find(OpBuilder &b, Location loc, MemRefType type, ValueRange at,
 
     unsigned bits = type.getElementTypeBitWidth();
     Value unit = arith::ShRUIOp::create(b, loc, sum,
-                                        number(llvm::Log2_32(width / bits)));
-    Value rest = arith::AndIOp::create(b, loc, sum, number(width / bits - 1));
+                                        number(llvm::Log2_32(8 / bits)));
+    Value rest = arith::AndIOp::create(b, loc, sum, number(8 / bits - 1));
     Value shift = arith::MulIOp::create(b, loc, rest, number(bits), flags);
 
     return {unit, arith::IndexCastUIOp::create(
-                      b, loc, b.getIntegerType(width), shift)};
+                      b, loc, b.getI8Type(), shift)};
 }
 
-void Bits::load(memref::LoadOp op, MemRefType type)
+/* Return the element PART of BYTE.  */
+Value extract(OpBuilder &b, Location loc, Value byte, Part part,
+              MemRefType type)
 {
-    OpBuilder b(op);
-    Location loc = op.getLoc();
-    Part part = find(b, loc, type, op.getIndices(), 8);
+    Value v = arith::ShRUIOp::create(b, loc, byte, part.shift);
 
-    Value v = memref::LoadOp::create(b, loc, op.getMemRef(), part.unit);
-    v = arith::ShRUIOp::create(b, loc, v, part.shift);
-    v = arith::TruncIOp::create(b, loc, type.getElementType(), v);
-
-    op.replaceAllUsesWith(v);
-    op.erase();
+    return arith::TruncIOp::create(b, loc, type.getElementType(), v);
 }
 
-void Bits::store(memref::StoreOp op, MemRefType type)
+/* Return BYTE with V as its element PART.  */
+Value insert(OpBuilder &b, Location loc, Value byte, Value v, Part part,
+             MemRefType type)
 {
-    OpBuilder b(op);
-    Location loc = op.getLoc();
-    Part part = find(b, loc, type, op.getIndices(), 8);
     unsigned bits = type.getElementTypeBitWidth();
 
     Value mask = arith::ConstantIntOp::create(b, loc, (1 << bits) - 1, 8);
@@ -156,45 +147,56 @@ void Bits::store(memref::StoreOp op, MemRefType type)
     mask = arith::ShLIOp::create(b, loc, mask, part.shift);
     mask = arith::XOrIOp::create(b, loc, mask, ones);
 
-    Value v = arith::ExtUIOp::create(b, loc, b.getI8Type(), op.getValue());
+    v = arith::ExtUIOp::create(b, loc, b.getI8Type(), v);
     v = arith::ShLIOp::create(b, loc, v, part.shift);
+    byte = arith::AndIOp::create(b, loc, byte, mask);
 
-    Value old = memref::LoadOp::create(b, loc, op.getMemRef(), part.unit);
-    old = arith::AndIOp::create(b, loc, old, mask);
-    v = arith::OrIOp::create(b, loc, old, v);
+    return arith::OrIOp::create(b, loc, byte, v);
+}
 
-    memref::StoreOp::create(b, loc, v, op.getMemRef(), part.unit);
+void Bits::load(memref::LoadOp op, MemRefType type)
+{
+    OpBuilder b(op);
+    Part part = find(b, op.getLoc(), type, op.getIndices());
+    Value byte =
+        memref::LoadOp::create(b, op.getLoc(), op.getMemRef(), part.unit);
+
+    op.replaceAllUsesWith(extract(b, op.getLoc(), byte, part, type));
     op.erase();
 }
 
-/* The same if other work items write to the same byte: clear the bits of the
-   element, and set those of the value.  */
-void Bits::storeshared(memref::StoreOp op, MemRefType type)
+void Bits::store(memref::StoreOp op, MemRefType type)
 {
     OpBuilder b(op);
     Location loc = op.getLoc();
-    Part part = find(b, loc, type, op.getIndices(), 32);
-    unsigned bits = type.getElementTypeBitWidth();
-    Type word = b.getI32Type();
+    Part part = find(b, loc, type, op.getIndices());
+    Value byte = memref::LoadOp::create(b, loc, op.getMemRef(), part.unit);
 
-    Value four = arith::ConstantIndexOp::create(b, loc, 4);
-    Value byte = arith::MulIOp::create(b, loc, part.unit, four);
-    Value place =
-        memref::ViewOp::create(b, loc, MemRefType::get({1}, word),
-                               op.getMemRef(), byte, ValueRange());
-    Value zero = arith::ConstantIndexOp::create(b, loc, 0);
+    memref::StoreOp::create(b, loc,
+                            insert(b, loc, byte, op.getValue(), part, type),
+                            op.getMemRef(), part.unit);
+    op.erase();
+}
 
-    Value mask = arith::ConstantIntOp::create(b, loc, (1 << bits) - 1, 32);
-    Value ones = arith::ConstantIntOp::create(b, loc, -1, 32);
-    mask = arith::ShLIOp::create(b, loc, mask, part.shift);
-    mask = arith::XOrIOp::create(b, loc, mask, ones);
+/* The same for an operation that nothing comes between.  */
+void Bits::update(memref::GenericAtomicRMWOp op, MemRefType type)
+{
+    OpBuilder b(op);
+    Location loc = op.getLoc();
+    Part part = find(b, loc, type, op.getIndices());
+    Value memory = op.getMemref();
 
-    Value v = arith::ExtUIOp::create(b, loc, word, op.getValue());
-    v = arith::ShLIOp::create(b, loc, v, part.shift);
+    auto all = memref::GenericAtomicRMWOp::create(b, loc, memory, part.unit);
+    b.setInsertionPointToEnd(all.getBody());
 
-    using arith::AtomicRMWKind;
-    memref::AtomicRMWOp::create(b, loc, AtomicRMWKind::andi, mask, place, zero);
-    memref::AtomicRMWOp::create(b, loc, AtomicRMWKind::ori, v, place, zero);
+    Value old = all.getCurrentValue();
+    IRMapping map;
+    map.map(op.getCurrentValue(), extract(b, loc, old, part, type));
+    for (Operation &x : op.getBody()->without_terminator())
+        b.clone(x, map);
+    Value v = map.lookupOrDefault(op.getBody()->getTerminator()->getOperand(0));
+    memref::AtomicYieldOp::create(b, loc, insert(b, loc, old, v, part, type));
+
     op.erase();
 }
 
@@ -202,7 +204,6 @@ void Bits::storeshared(memref::StoreOp op, MemRefType type)
 LogicalResult Bits::convert(Value memory)
 {
     auto type = cast<MemRefType>(memory.getType());
-    bool shared = getOperation()->hasAttr(mark::shared);
     int64_t bytes = llvm::divideCeil(
         type.getNumElements() * type.getElementTypeBitWidth(), 8);
 
@@ -212,7 +213,9 @@ LogicalResult Bits::convert(Value memory)
         if (auto op = dyn_cast<memref::LoadOp>(user))
             load(op, type);
         else if (auto op = dyn_cast<memref::StoreOp>(user))
-            shared ? storeshared(op, type) : store(op, type);
+            store(op, type);
+        else if (auto op = dyn_cast<memref::GenericAtomicRMWOp>(user))
+            update(op, type);
         else
             return user->emitError("cannot access elements smaller than a byte"
                                    " this way");
