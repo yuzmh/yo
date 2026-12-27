@@ -200,7 +200,8 @@ struct Prepare : OpRewritePattern<linalg::GenericOp> {
                           PatternRewriter &b) const;
 };
 
-/* Return the only kind of conversion that uses V, or null.  */
+/* Return the only kind of conversion that uses V, or null.  It has to make whole
+   bytes at least.  */
 Operation *extension(Value v)
 {
     if (v.use_empty())
@@ -209,7 +210,10 @@ Operation *extension(Value v)
 
     return isa<arith::ExtSIOp, arith::ExtUIOp>(first) &&
                    llvm::all_of(v.getUsers(), [&](Operation *user) {
-                       return user->getName() == first->getName();
+                       return user->getName() == first->getName() &&
+                              user->getResult(0)
+                                      .getType()
+                                      .getIntOrFloatBitWidth() >= 8;
                    })
                ? first
                : nullptr;
