@@ -23,7 +23,7 @@ jobs:
           - { os: ubuntu-24.04, name: linux-x86_64 }
           - { os: macos-15, name: macos-arm64 }
     env:
-      NAME: yopi-${{ github.ref_name }}-${{ matrix.name }}
+      NAME: yo-${{ github.ref_name }}-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,7 +48,7 @@ jobs:
       run:
         shell: msys2 {0}
     env:
-      NAME: yopi-${{ github.ref_name }}-windows-x86_64
+      NAME: yo-${{ github.ref_name }}-windows-x86_64
     steps:
       - uses: actions/checkout@v7
         with:

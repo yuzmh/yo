@@ -1,6 +1,6 @@
 /*===-- CInterface.c - The C interface ----------------------------*- C -*-===*\
 |*                                                                            *|
-|* Part of the YoPi project, under the MIT License.                           *|
+|* Part of the Yo project, under the MIT License.                           *|
 |* SPDX-License-Identifier: MIT                                               *|
 |*                                                                            *|
 |*===----------------------------------------------------------------------===*|
@@ -10,7 +10,7 @@
 |*                                                                            *|
 \*===----------------------------------------------------------------------===*/
 
-#include "yopi-c/Core.h"
+#include "yo-c/Core.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -20,61 +20,61 @@ static int Failures;
   do {                                                                         \
     if (!(X)) {                                                                \
       printf("%s:%d: failed: %s (%s)\n", __FILE__, __LINE__, #X,               \
-             YopiGetLastError());                                              \
+             YoGetLastError());                                              \
       ++Failures;                                                              \
     }                                                                          \
   } while (0)
 
 /* Y[I] = the sum over J of 2 * A[I][J] * X[J] + 1, repeated in a loop. */
-static void testProduct(YopiContextRef C) {
+static void testProduct(YoContextRef C) {
   enum { M = 5, N = 7 };
   const int64_t Shape[] = {M, N};
   const float Ones[N] = {1, 1, 1, 1, 1, 1, 1};
   float AData[M * N], XData[N], YData[M];
 
-  YopiFunctionRef Twice = YopiCreateFunction(C);
-  YopiTensorRef Arg = YopiAddArgument(Twice, YopiF32Type(), NULL, 0);
-  YopiSetResult(Twice, YopiBuildMul(Arg, YopiConstReal(Arg, 2)));
+  YoFunctionRef Twice = YoCreateFunction(C);
+  YoTensorRef Arg = YoAddArgument(Twice, YoF32Type(), NULL, 0);
+  YoSetResult(Twice, YoBuildMul(Arg, YoConstReal(Arg, 2)));
 
-  YopiFunctionRef K = YopiCreateKernel(C);
-  YopiTensorRef A = YopiAddArgument(K, YopiF32Type(), Shape, 2);
-  YopiTensorRef X = YopiAddArgument(K, YopiF32Type(), &Shape[1], 1);
-  YopiTensorRef Y = YopiAddArgument(K, YopiF32Type(), &Shape[0], 1);
-  YopiTensorRef V = YopiCreateVariable(K, YopiF32Type(), &Shape[0], 1);
-  YopiTensorRef One = YopiCreateConstant(K, YopiF32Type(), &Shape[1], 1, Ones);
-  YopiTensorRef I = YopiCreateAxis(K, M), J = YopiCreateAxis(K, N);
-  YopiTensorRef At[] = {I, J};
+  YoFunctionRef K = YoCreateKernel(C);
+  YoTensorRef A = YoAddArgument(K, YoF32Type(), Shape, 2);
+  YoTensorRef X = YoAddArgument(K, YoF32Type(), &Shape[1], 1);
+  YoTensorRef Y = YoAddArgument(K, YoF32Type(), &Shape[0], 1);
+  YoTensorRef V = YoCreateVariable(K, YoF32Type(), &Shape[0], 1);
+  YoTensorRef One = YoCreateConstant(K, YoF32Type(), &Shape[1], 1, Ones);
+  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+  YoTensorRef At[] = {I, J};
 
-  YopiTensorRef Product =
-      YopiBuildMul(YopiBuildAt(A, At, 2), YopiBuildAt(X, &J, 1));
-  Product = YopiBuildCall(Twice, &Product, 1);
-  Product = YopiBuildFMA(Product, YopiBuildAt(One, &J, 1),
-                         YopiConstInt(Product, 0));
-  YopiBuildStore(V, YopiConstInt(V, 1));
-  CHECK(YopiBeginLoop(K, 2));
-  YopiTensorRef Place = YopiBuildAt(V, &I, 1);
-  YopiBuildUpdate(YopiAdd, Place,
-                  YopiBuildReduce(YopiAdd, Product, &J, 1));
-  YopiEndLoop(K);
-  YopiBuildStore(Y, V);
+  YoTensorRef Product =
+      YoBuildMul(YoBuildAt(A, At, 2), YoBuildAt(X, &J, 1));
+  Product = YoBuildCall(Twice, &Product, 1);
+  Product = YoBuildFMA(Product, YoBuildAt(One, &J, 1),
+                         YoConstInt(Product, 0));
+  YoBuildStore(V, YoConstInt(V, 1));
+  CHECK(YoBeginLoop(K, 2));
+  YoTensorRef Place = YoBuildAt(V, &I, 1);
+  YoBuildUpdate(YoAdd, Place,
+                  YoBuildReduce(YoAdd, Product, &J, 1));
+  YoEndLoop(K);
+  YoBuildStore(Y, V);
 
-  CHECK(YopiTypeOf(A) == YopiF32Type());
-  CHECK(YopiGetRank(A) == 2 && YopiGetDim(A, 1) == N);
-  CHECK(!YopiCompileKernel(K));
+  CHECK(YoTypeOf(A) == YoF32Type());
+  CHECK(YoGetRank(A) == 2 && YoGetDim(A, 1) == N);
+  CHECK(!YoCompileKernel(K));
 
   for (int E = 0; E < M * N; ++E)
     AData[E] = (float)(E % 5 - 2);
   for (int E = 0; E < N; ++E)
     XData[E] = (float)(E - 3);
 
-  YopiBufferRef B[] = {YopiCreateBuffer(C, YopiF32Type(), Shape, 2),
-                       YopiCreateBuffer(C, YopiF32Type(), &Shape[1], 1),
-                       YopiCreateBuffer(C, YopiF32Type(), &Shape[0], 1)};
-  CHECK(!YopiWriteBuffer(B[0], AData) && !YopiWriteBuffer(B[1], XData));
-  CHECK(YopiGetBufferSize(B[0]) == sizeof(AData));
-  CHECK(!YopiLaunchKernel(K, B, 3));
-  CHECK(!YopiContextWait(C));
-  CHECK(!YopiReadBuffer(B[2], YData));
+  YoBufferRef B[] = {YoCreateBuffer(C, YoF32Type(), Shape, 2),
+                       YoCreateBuffer(C, YoF32Type(), &Shape[1], 1),
+                       YoCreateBuffer(C, YoF32Type(), &Shape[0], 1)};
+  CHECK(!YoWriteBuffer(B[0], AData) && !YoWriteBuffer(B[1], XData));
+  CHECK(YoGetBufferSize(B[0]) == sizeof(AData));
+  CHECK(!YoLaunchKernel(K, B, 3));
+  CHECK(!YoContextWait(C));
+  CHECK(!YoReadBuffer(B[2], YData));
 
   for (int P = 0; P < M; ++P) {
     float Sum = 1;
@@ -82,54 +82,54 @@ static void testProduct(YopiContextRef C) {
       Sum += 2 * 2 * AData[P * N + Q] * XData[Q];
     CHECK(YData[P] == Sum);
   }
-  if (YopiGetBufferData(B[2]))
-    CHECK(!memcmp(YopiGetBufferData(B[2]), YData, sizeof(YData)));
+  if (YoGetBufferData(B[2]))
+    CHECK(!memcmp(YoGetBufferData(B[2]), YData, sizeof(YData)));
   for (int E = 0; E < 3; ++E)
-    YopiDisposeBuffer(B[E]);
+    YoDisposeBuffer(B[E]);
 }
 
 /* The other builders, on integers. */
-static void testBuilders(YopiContextRef C) {
+static void testBuilders(YoContextRef C) {
   const int64_t Size = 9;
   int32_t Data[9], Out[9];
 
-  YopiFunctionRef K = YopiCreateKernel(C);
-  YopiTensorRef X = YopiAddArgument(K, YopiSignedType(32), &Size, 1);
-  YopiTensorRef Y = YopiAddArgument(K, YopiSignedType(32), &Size, 1);
-  YopiTensorRef I = YopiCreateAxis(K, Size);
-  YopiTensorRef V = YopiBuildAt(X, &I, 1);
+  YoFunctionRef K = YoCreateKernel(C);
+  YoTensorRef X = YoAddArgument(K, YoSignedType(32), &Size, 1);
+  YoTensorRef Y = YoAddArgument(K, YoSignedType(32), &Size, 1);
+  YoTensorRef I = YoCreateAxis(K, Size);
+  YoTensorRef V = YoBuildAt(X, &I, 1);
 
-  V = YopiBuildSelect(YopiBuildLt(V, YopiConstInt(V, 0)), YopiBuildNeg(V), V);
-  V = YopiBuildBitCast(V, YopiUnsignedType(32));
-  V = YopiBuildCast(V, YopiSignedType(32));
-  YopiBuildStore(Y, YopiBuildBind(V, &I, 1));
+  V = YoBuildSelect(YoBuildLt(V, YoConstInt(V, 0)), YoBuildNeg(V), V);
+  V = YoBuildBitCast(V, YoUnsignedType(32));
+  V = YoBuildCast(V, YoSignedType(32));
+  YoBuildStore(Y, YoBuildBind(V, &I, 1));
 
   for (int E = 0; E < 9; ++E)
     Data[E] = E * 3 - 11;
-  YopiBufferRef B[] = {YopiCreateBuffer(C, YopiSignedType(32), &Size, 1),
-                       YopiCreateBuffer(C, YopiSignedType(32), &Size, 1)};
-  CHECK(!YopiWriteBuffer(B[0], Data));
-  CHECK(!YopiLaunchKernel(K, B, 2));
-  CHECK(!YopiReadBuffer(B[1], Out));
+  YoBufferRef B[] = {YoCreateBuffer(C, YoSignedType(32), &Size, 1),
+                       YoCreateBuffer(C, YoSignedType(32), &Size, 1)};
+  CHECK(!YoWriteBuffer(B[0], Data));
+  CHECK(!YoLaunchKernel(K, B, 2));
+  CHECK(!YoReadBuffer(B[1], Out));
   for (int E = 0; E < 9; ++E)
     CHECK(Out[E] == (Data[E] < 0 ? -Data[E] : Data[E]));
 
   /* Mistakes return NULL or a value other than 0. */
-  K = YopiCreateKernel(C);
-  X = YopiAddArgument(K, YopiBoolType(), &Size, 1);
-  CHECK(!YopiBuildAdd(X, YopiCreateAxis(K, Size)));
-  CHECK(YopiCompileKernel(K));
-  CHECK(strstr(YopiGetLastError(), "different types"));
+  K = YoCreateKernel(C);
+  X = YoAddArgument(K, YoBoolType(), &Size, 1);
+  CHECK(!YoBuildAdd(X, YoCreateAxis(K, Size)));
+  CHECK(YoCompileKernel(K));
+  CHECK(strstr(YoGetLastError(), "different types"));
 }
 
 int main(int Argc, char **Argv) {
-  YopiContextRef C = YopiContextCreate(Argc > 1 ? Argv[1] : "cpu");
+  YoContextRef C = YoContextCreate(Argc > 1 ? Argv[1] : "cpu");
   CHECK(C);
   if (C) {
     testProduct(C);
     testBuilders(C);
-    YopiContextDispose(C);
+    YoContextDispose(C);
   }
-  CHECK(!YopiContextCreate("toaster"));
+  CHECK(!YoContextCreate("toaster"));
   return Failures != 0;
 }

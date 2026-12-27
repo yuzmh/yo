@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/yuzmh/yopi/main/doc/assets/logo.svg" alt="The logo of YoPi" width="112">
+<img src="https://raw.githubusercontent.com/yuzmh/yopi/main/doc/assets/logo.svg" alt="The logo of Yo" width="112">
 
-# YoPi
+# Yo
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![C17](https://img.shields.io/badge/C-17-blue)](https://yuzmh.github.io/yopi/reference/)
@@ -10,13 +10,13 @@
 
 </div>
 
-YoPi is a small C interface to build, compile and run compute kernels. A program describes a
-kernel with calls of C functions. YoPi compiles it while the program runs, for the processor or
+Yo is a small C interface to build, compile and run compute kernels. A program describes a
+kernel with calls of C functions. Yo compiles it while the program runs, for the processor or
 for a GPU of AMD. MLIR and LLVM do the hard part.
 
 ```c
 #include <stdio.h>
-#include <yopi.h>
+#include <yo.h>
 
 int main(void)
 {
@@ -49,7 +49,7 @@ int main(void)
 A kernel is made of *axes*, which stand for all their indices at once, and of operations on
 single elements. The compiler decides about the order, threads, vectors and memory.
 
-YoPi is young, and its interface still changes.
+Yo is young, and its interface still changes.
 
 [Installation](#installation) | [Quick start](https://yuzmh.github.io/yopi/start/) | [Documentation](https://yuzmh.github.io/yopi/)
 
@@ -85,21 +85,21 @@ yo_store(yo_at(out, i), yo_call(square, yo_at(x, i)));
 | Integers      | 1 to 128 bits, with and without a sign                                                |
 | Floats        | `YO_F16`, `YO_BF16`, `YO_F32`, `YO_F64`                                               |
 | Small numbers | integers of 1, 2 or 4 bits are packed in memory, and `YO_I(3)` takes 4 bits           |
-| Cache         | compiled kernels stay in `$HOME/.yopi`, so that the next process does not compile them |
+| Cache         | compiled kernels stay in `$HOME/.yo`, so that the next process does not compile them |
 
 Shapes are fixed when a kernel is built, and accesses are not checked while it runs. See
 [Limits](https://yuzmh.github.io/yopi/limits/).
 
 ## Installation
 
-YoPi is built from its source, on Linux. This takes LLVM 23 with MLIR, GNU Make, and GCC or Clang:
+Yo is built from its source, on Linux. This takes LLVM 23 with MLIR, GNU Make, and GCC or Clang:
 
 ```sh
 git clone https://github.com/yuzmh/yopi
-cd yopi
+cd yo
 make -j
 sudo make install
-cc program.c $(pkg-config --cflags --libs yopi) -o program
+cc program.c $(pkg-config --cflags --libs yo) -o program
 ```
 
 See [Install](https://yuzmh.github.io/yopi/install/) if LLVM is not in `/usr`, and to find out

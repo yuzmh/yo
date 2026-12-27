@@ -41,7 +41,7 @@ debugger or with `assert`.
 
 ## What is not an error
 
-YoPi cannot see these mistakes:
+Yo cannot see these mistakes:
 
 - a position that is out of bounds, if it depends on data;
 - a division of integers by zero, and the other cases in [Operations](types.md#operations);

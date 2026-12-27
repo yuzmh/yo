@@ -11,7 +11,7 @@
   iteration. This is meant for passes over whole tensors. There is no loop whose length depends on
   data, and no early exit.
 - **No conditions around stores.** `yo_select` chooses between two values, and both are computed.
-- **Positions are not checked** when the kernel runs. YoPi only finds mistakes in positions whose
+- **Positions are not checked** when the kernel runs. Yo only finds mistakes in positions whose
   range it knows when the kernel is built. All others that are out of bounds read or write other
   memory.
 - **Some results are not defined**, such as a division of integers by zero. See
@@ -32,4 +32,4 @@
 - Kernels are compiled while the program runs. The first launch of a new kernel takes much longer
   than the next ones, unless the kernel is in [the cache](how/cache.md).
 - Definitions and kernels cannot be freed one by one. They live as long as their context.
-- The compiler that built YoPi has to [fit the library of MLIR](install.md#which-compiler).
+- The compiler that built Yo has to [fit the library of MLIR](install.md#which-compiler).

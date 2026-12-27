@@ -1,0 +1,96 @@
+//===- Device.h - Memory and launches of steps ------------------*- C++ -*-===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef YO_RUNTIME_DEVICE_H
+#define YO_RUNTIME_DEVICE_H
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/LogicalResult.h"
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace yo {
+
+/// What the compiler has to know about a device.
+struct TargetInfo {
+  bool IsGPU;
+
+  std::string Triple;
+  std::string CPU;
+  std::string Features;
+
+  /// The width of a vector in bits, and the number of vector registers.
+  unsigned VectorBits;
+  unsigned NumRegisters;
+
+  /// Whether kernels can call the functions of libmvec, which are those of the
+  /// C library for vectors.
+  bool HasVectorMath;
+
+  /// The bytes of the first two caches of a core.
+  size_t L1Bytes;
+  size_t L2Bytes;
+
+  /// The cores that share the work of a step.
+  unsigned NumCores;
+};
+
+/// The shape of a launch. A step has Units units of work, and unit Units - 1
+/// may be smaller than the others. Work is about how many nanoseconds all of
+/// them take on one thread.
+struct StepExtent {
+  int64_t Units;
+  int64_t Work;
+};
+
+/// Loaded machine code.
+struct LoadedCode {
+  virtual ~LoadedCode() = default;
+};
+
+struct Device {
+  TargetInfo Target;
+
+  virtual ~Device() = default;
+
+  /// Return \p Size bytes of memory, aligned to 64 bytes, or NULL.
+  virtual void *allocate(size_t Size) = 0;
+  virtual void release(void *Memory, size_t Size) = 0;
+
+  /// Copy between the host and the device, or within the device. Copies and
+  /// launches take effect in their order. This can fail.
+  virtual llvm::LogicalResult write(void *To, const void *From,
+                                    size_t Size) = 0;
+  virtual llvm::LogicalResult read(void *To, const void *From, size_t Size) = 0;
+  virtual llvm::LogicalResult copy(void *To, const void *From, size_t Size) = 0;
+
+  /// Wait for all work. Return 0, or -1 if some of it failed.
+  virtual llvm::LogicalResult wait() = 0;
+
+  /// Load the object file \p Object with the functions \p Names. Return NULL on
+  /// errors.
+  virtual std::unique_ptr<LoadedCode>
+  load(llvm::ArrayRef<char> Object, llvm::ArrayRef<std::string> Names) = 0;
+
+  /// Run function number \p Step of \p Code with the pointers and numbers.
+  virtual llvm::LogicalResult run(LoadedCode &Code, unsigned Step,
+                                  llvm::ArrayRef<void *> Pointers,
+                                  llvm::ArrayRef<int64_t> Scalars,
+                                  StepExtent Extent) = 0;
+};
+
+/// Open the processor, or GPU number Idx. Return NULL on errors.
+std::unique_ptr<Device> openCPU();
+std::unique_ptr<Device> openROCm(int Idx);
+
+} // namespace yo
+
+#endif // YO_RUNTIME_DEVICE_H

@@ -4,7 +4,7 @@ description: Installs LLVM and MLIR 23, Clang and ccache on Linux and macOS
 runs:
   using: composite
   steps:
-    # The packages of apt.llvm.org are built by Clang, so YoPi is too.
+    # The packages of apt.llvm.org are built by Clang, so Yo is too.
     - if: runner.os == 'Linux'
       shell: bash
       run: |

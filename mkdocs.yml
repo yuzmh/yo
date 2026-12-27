@@ -1,10 +1,10 @@
-site_name: YoPi
+site_name: Yo
 site_description: A small C interface to build, compile and run compute kernels, built on MLIR and LLVM
 docs_dir: doc
 site_dir: _build/doc
 site_url: https://yuzmh.github.io/yopi/
 repo_url: https://github.com/yuzmh/yopi
-repo_name: yuzmh/yopi
+repo_name: yuzmh/yo
 edit_uri: edit/main/doc/
 strict: true
 

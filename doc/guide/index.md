@@ -20,7 +20,7 @@ open context `c`:
 
 ```c
 #include <assert.h>
-#include <yopi.h>
+#include <yo.h>
 ```
 
 They use `assert` to say what holds. A real program checks for errors in a way that also works with

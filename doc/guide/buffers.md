@@ -62,7 +62,7 @@ choose when this happens, and to find mistakes early.
 ## No shared buffers
 
 A buffer that the kernel stores into must not be passed for another argument of the same launch.
-YoPi checks this, and the launch fails:
+Yo checks this, and the launch fails:
 
 ```c
 yo_kern *k = yo_newkern(c);
@@ -81,4 +81,4 @@ read may be passed more than once.
 
 A launch on the processor uses one thread for each core that the process may use. The calling
 thread is one of them. Short steps, below about 10 microseconds by an estimate of the compiler, run
-on the calling thread alone. [`YOPI_THREADS`](../how/environment.md) sets another number.
+on the calling thread alone. [`YO_THREADS`](../how/environment.md) sets another number.

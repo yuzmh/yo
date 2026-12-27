@@ -3,7 +3,7 @@
 Each example is a whole program. Compile it with
 
 ```sh
-cc example.c $(pkg-config --cflags --libs yopi) -o example
+cc example.c $(pkg-config --cflags --libs yo) -o example
 ```
 
 ## Matrix product
@@ -14,7 +14,7 @@ computes it in blocks.
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <yopi.h>
+#include <yo.h>
 
 enum { M = 2, N = 3, P = 4 };
 
@@ -70,7 +70,7 @@ needed in the kernel.
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <yopi.h>
+#include <yo.h>
 
 enum { N = 9, STEPS = 1000 };
 
@@ -123,7 +123,7 @@ not `yo_store`.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <yopi.h>
+#include <yo.h>
 
 enum { N = 1024 };
 
@@ -171,7 +171,7 @@ as four numbers of 64 bits. `yo_xor` leaves the bits that differ, and `yo_popcnt
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <yopi.h>
+#include <yo.h>
 
 enum { ROWS = 3, WORDS = 4 };
 
@@ -221,7 +221,7 @@ the cosine of the angle between two of them.
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <yopi.h>
+#include <yo.h>
 
 enum { N = 4 };
 

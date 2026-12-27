@@ -13,7 +13,7 @@ calls of C
   -> LLVM              machine code
 ```
 
-[`YOPI_DUMP`](environment.md#look-at-a-kernel) prints a kernel after each stage.
+[`YO_DUMP`](environment.md#look-at-a-kernel) prints a kernel after each stage.
 
 ## 1. The dialect yo
 

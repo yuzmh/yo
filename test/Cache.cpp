@@ -1,5 +1,9 @@
-/* The cache on disk.
-   SPDX-License-Identifier: MIT  */
+//===- Cache.cpp - The files of compiled kernels --------------------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
 
 #include "test.h"
 
@@ -7,211 +11,199 @@
 #include <limits.h>
 #include <sys/stat.h>
 
-/* The folder of a test, and the only file in it.  */
-static char home[64], file[PATH_MAX];
+/// The folder of a test, and the only file in it.
+static char Home[64], File[PATH_MAX];
 
-/* Use a new folder for the cache.  */
-static void enter(void)
-{
-    strcpy(home, "/tmp/yopi-cache.XXXXXX");
+/// Use a new folder for the cache.
+static void enter() {
+  strcpy(Home, "/tmp/yo-cache.XXXXXX");
 
-    if (!mkdtemp(home)) {
-        perror("mkdtemp");
-        exit(1);
-    }
+  if (!mkdtemp(Home)) {
+    perror("mkdtemp");
+    exit(1);
+  }
 
-    setenv("YOPI_HOME", home, 1);
-    unsetenv("YOPI_CACHE");
+  setenv("YO_HOME", Home, 1);
+  unsetenv("YO_CACHE");
 }
 
-/* Return the number of files in the folder, and note the name of the last.  */
-static int files(void)
-{
-    DIR *dir = opendir(home);
-    struct dirent *item;
-    int count = 0;
+/// Return the number of files in the folder, and note the name of the last.
+static int files() {
+  DIR *Dir = opendir(Home);
+  struct dirent *Item;
+  int Count = 0;
 
-    while (dir && (item = readdir(dir))) {
-        if (item->d_name[0] == '.')
-            continue;
-        snprintf(file, sizeof file, "%s/%s", home, item->d_name);
-        count++;
-    }
+  while (Dir && (Item = readdir(Dir))) {
+    if (Item->d_name[0] == '.')
+      continue;
+    snprintf(File, sizeof File, "%s/%s", Home, Item->d_name);
+    Count++;
+  }
 
-    if (dir)
-        closedir(dir);
+  if (Dir)
+    closedir(Dir);
 
-    return count;
+  return Count;
 }
 
-/* Remove the folder.  */
-static void leave(void)
-{
-    while (files())
-        unlink(file);
-    rmdir(home);
+/// Remove the folder.
+static void leave() {
+  while (files())
+    unlink(File);
+  rmdir(Home);
 }
 
-/* Compute 3 x + PLUS in a new context.  Return whether it is right.  */
-static bool works(int32_t plus)
-{
-    enum { N = 9 };
-    std::unique_ptr<Context> c = Context::create(device);
-    Kernel k = c->createKernel();
-    Tensor x = k.addArgument(I32, {N});
-    Buffer b = c->createBuffer(I32, {N});
-    int32_t a[N];
-    bool good;
+/// Compute 3 x + PLUS in a new context. Return whether it is right.
+static bool works(int32_t Plus) {
+  enum { SizeN = 9 };
+  std::unique_ptr<Context> C = Context::create(Device);
+  Kernel K = C->createKernel();
+  Tensor X = K.addArgument(I32, {SizeN});
+  Buffer B = C->createBuffer(I32, {SizeN});
+  int32_t A[SizeN];
+  bool Good;
 
-    for (int i = 0; i < N; i++)
-        a[i] = i;
-    store(x, add(mul(x, x.getInt(3)), x.getInt(plus)));
+  for (int I = 0; I < SizeN; I++)
+    A[I] = I;
+  store(X, add(mul(X, X.getInt(3)), X.getInt(Plus)));
 
-    good = b && b.write(a) && k.launch({b}) && b.read(a);
-    if (!good)
-        printf("cannot run: %s\n", getLastError());
-    for (int i = 0; i < N; i++)
-        good = good && a[i] == 3 * i + plus;
-    return good;
+  Good = B && B.write(A) && K.launch({B}) && B.read(A);
+  if (!Good)
+    printf("cannot run: %s\n", getLastError());
+  for (int I = 0; I < SizeN; I++)
+    Good = Good && A[I] == 3 * I + Plus;
+  return Good;
 }
 
-/* Two contexts share a file, which is written once.  */
-static void shared(void)
-{
-    struct stat first, second;
+/// Two contexts share a file, which is written once.
+static void shared() {
+  struct stat First, Second;
 
-    enter();
-    CHECK(works(1));
-    CHECK(files() == 1);
-    CHECK(!stat(file, &first));
-    CHECK(works(1));
-    CHECK(files() == 1);
-    CHECK(!stat(file, &second));
-    CHECK(first.st_ino == second.st_ino && first.st_size == second.st_size);
+  enter();
+  CHECK(works(1));
+  CHECK(files() == 1);
+  CHECK(!stat(File, &First));
+  CHECK(works(1));
+  CHECK(files() == 1);
+  CHECK(!stat(File, &Second));
+  CHECK(First.st_ino == Second.st_ino && First.st_size == Second.st_size);
 
-    /* A small difference makes another kernel.  */
-    CHECK(works(2));
-    CHECK(files() == 2);
-    CHECK(works(1));
-    leave();
+  // A small difference makes another kernel.
+  CHECK(works(2));
+  CHECK(files() == 2);
+  CHECK(works(1));
+  leave();
 }
 
-/* Equal kernels of one context are compiled once, whatever came before.  */
-static void again(void)
-{
-    enter();
+/// Equal kernels of one context are compiled once, whatever came before.
+static void again() {
+  enter();
 
-    for (int i = 0; i < 3; i++) {
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(F32, {5});
+  for (int I = 0; I < 3; I++) {
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(F32, {5});
 
-        store(x, neg(x));
-        CHECK(k.compile());
-    }
+    store(X, neg(X));
+    CHECK(K.compile());
+  }
 
-    CHECK(files() == 1);
-    leave();
+  CHECK(files() == 1);
+  leave();
 }
 
-/* Read the file into P, or write it from there.  */
-static void transfer(char *p, size_t size, bool iswrite)
-{
-    FILE *f = fopen(file, iswrite ? "wb" : "rb");
+/// Read the file into P, or write it from there.
+static void transfer(char *P, size_t Size, bool IsWrite) {
+  FILE *F = fopen(File, IsWrite ? "wb" : "rb");
 
-    CHECK(f &&
-          size == (iswrite ? fwrite(p, 1, size, f) : fread(p, 1, size, f)));
-    if (f)
-        fclose(f);
+  CHECK(F && Size == (IsWrite ? fwrite(P, 1, Size, F) : fread(P, 1, Size, F)));
+  if (F)
+    fclose(F);
 }
 
-/* A file with any damage is as good as none, and is replaced.  */
-static void damaged(void)
-{
-    struct stat info;
-    size_t size;
-    char *p, *q;
+/// A file with any damage is as good as none, and is replaced.
+static void damaged() {
+  struct stat Info;
+  size_t Size;
+  char *P, *Q;
 
-    enter();
-    CHECK(works(1));
-    CHECK(files() == 1 && !stat(file, &info));
-    size = (size_t)info.st_size;
-    p = mem(size + 9);
-    q = mem(size + 9);
-    transfer(p, size, false);
+  enter();
+  CHECK(works(1));
+  CHECK(files() == 1 && !stat(File, &Info));
+  Size = (size_t)Info.st_size;
+  P = allocate(Size + 9);
+  Q = allocate(Size + 9);
+  transfer(P, Size, false);
 
-    for (int i = 0; i < 24; i++) {
-        size_t now = i < 4 ? size * (size_t)i / 4 : i == 4 ? size + 9 : size;
+  for (int I = 0; I < 24; I++) {
+    size_t Now = I < 4 ? Size * (size_t)I / 4 : I == 4 ? Size + 9 : Size;
 
-        memcpy(q, p, size);
-        if (i > 4 && i < 14)
-            q[i * 3 - 15] ^= 0x10;
-        if (i >= 14)
-            q[rnd() % size] ^= 1;
-        transfer(q, now, true);
+    memcpy(Q, P, Size);
+    if (I > 4 && I < 14)
+      Q[I * 3 - 15] ^= 0x10;
+    if (I >= 14)
+      Q[getRandom() % Size] ^= 1;
+    transfer(Q, Now, true);
 
-        if (!CHECK(works(1)) || !CHECK(files() == 1) ||
-            !CHECK(!stat(file, &info) && (size_t)info.st_size == size))
-            printf("  damage %d\n", i);
-    }
+    if (!CHECK(works(1)) || !CHECK(files() == 1) ||
+        !CHECK(!stat(File, &Info) && (size_t)Info.st_size == Size))
+      printf("  damage %d\n", I);
+  }
 
-    leave();
+  leave();
 }
 
-static void off(void)
-{
-    enter();
-    setenv("YOPI_CACHE", "0", 1);
-    CHECK(works(1));
-    CHECK(works(1));
-    CHECK(files() == 0);
-    leave();
+static void off() {
+  enter();
+  setenv("YO_CACHE", "0", 1);
+  CHECK(works(1));
+  CHECK(works(1));
+  CHECK(files() == 0);
+  leave();
 }
 
-/* The cache is not necessary: the folder may be missing or closed.  */
-static void unusable(void)
-{
-    enter();
-    setenv("YOPI_HOME", "/dev/null/none", 1);
-    CHECK(works(1));
+/// The cache is not necessary: the folder may be missing or closed.
+static void unusable() {
+  enter();
+  setenv("YO_HOME", "/dev/null/none", 1);
+  CHECK(works(1));
 
-    setenv("YOPI_HOME", home, 1);
-    CHECK(!chmod(home, 0500));
-    CHECK(works(1));
+  setenv("YO_HOME", Home, 1);
+  CHECK(!chmod(Home, 0500));
+  CHECK(works(1));
 
-    /* What others can write is not safe to run.  */
-    CHECK(!chmod(home, 0777));
-    CHECK(works(1));
-    CHECK(files() == 0);
-    CHECK(!chmod(home, 0700));
-    leave();
+  // What others can write is not safe to run.
+  CHECK(!chmod(Home, 0777));
+  CHECK(works(1));
+  CHECK(files() == 0);
+  CHECK(!chmod(Home, 0700));
+  leave();
 }
 
-/* Several processes fill the cache at once.  */
-static void parallel(void)
-{
-    if (isgpu()) {
-        skip("processes that are copies of one with an open GPU");
-        return;
-    }
+/// Several processes fill the cache at once.
+static void parallel() {
+  if (isGPU()) {
+    skip("processes that are copies of one with an open GPU");
+    return;
+  }
 
-    enter();
+  enter();
 
-    for (int i = 0; i < 4; i++) {
-        pid_t child = fork();
+  for (int I = 0; I < 4; I++) {
+    pid_t Child = fork();
 
-        CHECK(child >= 0);
-        if (!child)
-            _exit(!works(1) || !works(2));
-    }
+    CHECK(Child >= 0);
+    if (!Child)
+      _exit(!works(1) || !works(2));
+  }
 
-    for (int i = 0; i < 4; i++) {
-        int status;
+  for (int I = 0; I < 4; I++) {
+    int Status;
 
-        CHECK(wait(&status) > 0 && status == 0);
-    }
+    CHECK(wait(&Status) > 0 && Status == 0);
+  }
 
-    CHECK(files() == 2);
-    leave();
+  CHECK(files() == 2);
+  leave();
 }
 
 MAIN(TEST(shared), TEST(again), TEST(damaged), TEST(off), TEST(unusable),

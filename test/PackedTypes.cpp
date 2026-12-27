@@ -1,245 +1,243 @@
-/* Packed types with less than 8 bits.
-   SPDX-License-Identifier: MIT  */
+//===- PackedTypes.cpp - Types that are smaller than a byte ---------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
 
 #include "test.h"
 
-static const ElementType types[] = {Bool, getSigned(1), getUnsigned(2), getSigned(2), getUnsigned(3),
-                                 getSigned(3), getUnsigned(4), getSigned(4)};
-static const int64_t sizes[] = {1, 2, 3, 5, 7, 8, 9, 15, 17, 31, 33, 63, 65,
-                                127, 130, 1001};
+static const ElementType Types[] = {
+    Bool,           getSigned(1), getUnsigned(2), getSigned(2),
+    getUnsigned(3), getSigned(3), getUnsigned(4), getSigned(4)};
+static const int64_t Sizes[] = {1,  2,  3,  5,  7,  8,   9,   15,
+                                17, 31, 33, 63, 65, 127, 130, 1001};
 
-/* Return N random elements, and random bits behind them up to the end of the
-   last byte.  */
-static void *anybits(ElementType t, int64_t n)
-{
-    unsigned char *p = mem(bytes(t, n));
+/// Return N random elements, and random bits behind them up to the end of
+/// the last byte.
+static void *anyBits(ElementType T, int64_t N) {
+  unsigned char *P = allocate(bytes(T, N));
 
-    for (size_t i = 0; i < bytes(t, n); i++)
-        p[i] = (unsigned char)rnd();
+  for (size_t I = 0; I < bytes(T, N); I++)
+    P[I] = (unsigned char)getRandom();
 
-    return p;
+  return P;
 }
 
-/* z = x + y for all types and many sizes.  */
-static void sums(void)
-{
-    for (size_t i = 0; i < std::size(types) * std::size(sizes); i++) {
-        ElementType t = types[i % std::size(types)];
-        int64_t n = sizes[i / std::size(types)];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {n}), y = k.addArgument(t, {n});
-        Tensor z = k.addArgument(t, {n});
-        void *a = some(t, n), *b = some(t, n), *want = mem(bytes(t, n));
-        Buffer c = mkbuf(t, {n}, nullptr);
+/// z = x + y for all types and many sizes.
+static void sums() {
+  for (size_t I = 0; I < std::size(Types) * std::size(Sizes); I++) {
+    ElementType T = Types[I % std::size(Types)];
+    int64_t N = Sizes[I / std::size(Types)];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {N}), Y = K.addArgument(T, {N});
+    Tensor Z = K.addArgument(T, {N});
+    void *A = some(T, N), *B = some(T, N), *Want = allocate(bytes(T, N));
+    Buffer C = makeBuffer(T, {N}, nullptr);
 
-        store(z, add(x, y));
-        for (int64_t j = 0; j < n; j++)
-            save(want, t, j, refbin(BinaryOp::Add, t, load(a, t, j), load(b, t, j)));
+    store(Z, add(X, Y));
+    for (int64_t J = 0; J < N; J++)
+      save(Want, T, J,
+           computeBinary(BinaryOp::Add, T, load(A, T, J), load(B, T, J)));
 
-        if (!RUN(k, mkbuf(t, {n}, a), mkbuf(t, {n}, b), c) ||
-            !EXPECT(c, t, n, want))
-            printf("  %lld elements of type 0x%x\n", (long long)n, t.getRaw());
+    if (!RUN(K, makeBuffer(T, {N}, A), makeBuffer(T, {N}, B), C) ||
+        !EXPECT(C, T, N, Want))
+      printf("  %lld elements of type 0x%x\n", (long long)N, T.getRaw());
+  }
+}
+
+/// From packed to wide elements, and back.
+static void widen() {
+  for (size_t I = 0; I < std::size(Types); I++) {
+    enum { SizeN = 133 };
+    ElementType T = Types[I];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {SizeN}), N = K.createAxis(SizeN);
+    Tensor Y = K.addArgument(I32, {SizeN});
+    Tensor Z = K.addArgument(T, {SizeN});
+    void *A = some(T, SizeN), *Wide = allocate(4 * SizeN),
+         *Want = allocate(bytes(T, SizeN));
+    Buffer B = makeBuffer(I32, {SizeN}, nullptr);
+    Buffer C = makeBuffer(T, {SizeN}, nullptr);
+
+    store(Y(N), cast(X(N), I32));
+    store(Z, cast(mul(Y, Y.getInt(3)), T));
+
+    for (int64_t J = 0; J < SizeN; J++) {
+      Num V = computeCast(T, I32, load(A, T, J));
+
+      save(Wide, I32, J, V);
+      V.I *= 3;
+      save(Want, T, J, computeCast(I32, T, V));
     }
+
+    if (!RUN(K, makeBuffer(T, {SizeN}, A), B, C) ||
+        !EXPECT(B, I32, SizeN, Wide) || !EXPECT(C, T, SizeN, Want))
+      printf("  type 0x%x\n", T.getRaw());
+  }
 }
 
-/* From packed to wide elements, and back.  */
-static void widen(void)
-{
-    for (size_t i = 0; i < std::size(types); i++) {
-        enum { N = 133 };
-        ElementType t = types[i];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {N}), n = k.createAxis(N);
-        Tensor y = k.addArgument(I32, {N});
-        Tensor z = k.addArgument(t, {N});
-        void *a = some(t, N), *wide = mem(4 * N), *want = mem(bytes(t, N));
-        Buffer b = mkbuf(I32, {N}, nullptr);
-        Buffer c = mkbuf(t, {N}, nullptr);
+/// Store N numbers from position FIRST on in a row of SIZE, and check that
+/// nothing around them changes.
+static void part(ElementType T, int64_t First, int64_t N, int64_t Size) {
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(T, {Size}), Y = K.addArgument(T, {N});
+  Tensor I = K.createAxis(N);
+  void *A = anyBits(T, Size), *B = some(T, N);
+  Buffer C = makeBuffer(T, {Size}, A);
 
-        store(y(n), cast(x(n), I32));
-        store(z, cast(mul(y, y.getInt(3)), t));
+  store(X(add(I, I.getInt(First))), Y(I));
+  for (int64_t J = 0; J < N; J++)
+    save(A, T, First + J, load(B, T, J));
 
-        for (int64_t j = 0; j < N; j++) {
-            num v = refcast(t, I32, load(a, t, j));
+  if (!RUN(K, C, makeBuffer(T, {N}, B)) || !EXPECT(C, T, Size, A))
+    printf("  type 0x%x, %lld elements from %lld of %lld\n", T.getRaw(),
+           (long long)N, (long long)First, (long long)Size);
+}
 
-            save(wide, I32, j, v);
-            v.i *= 3;
-            save(want, t, j, refcast(I32, t, v));
-        }
+static void parts() {
+  static const int64_t Where[][3] = {{0, 1, 9},   {1, 1, 9},   {8, 1, 9},
+                                     {3, 5, 11},  {1, 7, 8},   {5, 64, 77},
+                                     {8, 64, 80}, {7, 65, 90}, {0, 100, 101}};
 
-        if (!RUN(k, mkbuf(t, {N}, a), b, c) ||
-            !EXPECT(b, I32, N, wide) || !EXPECT(c, t, N, want))
-            printf("  type 0x%x\n", t.getRaw());
+  for (size_t I = 0; I < std::size(Where); I++) {
+    for (size_t J = 0; J < std::size(Types); J += 2)
+      part(Types[J], Where[I][0], Where[I][1], Where[I][2]);
+  }
+}
+
+/// A column of a matrix shares its bytes with the columns beside it.
+static void column() {
+  enum { SizeR = 301, SizeC = 7 };
+
+  for (size_t I = 0; I < std::size(Types); I++) {
+    ElementType T = Types[I];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {SizeR, SizeC}), N = K.createAxis(SizeR);
+    Tensor At = X(N, N.getInt(3));
+    void *A = some(T, SizeR * SizeC);
+    Buffer B = makeBuffer(T, {SizeR, SizeC}, A);
+
+    store(At, bitNot(At));
+    for (int64_t J = 3; J < SizeR * SizeC; J += SizeC)
+      save(A, T, J, computeUnary(UnaryOp::Not, T, load(A, T, J)));
+
+    if (!RUN(K, B) || !EXPECT(B, T, SizeR * SizeC, A))
+      printf("  type 0x%x\n", T.getRaw());
+  }
+}
+
+/// Threads that write to neighbors must not lose anything.
+static void large() {
+  enum { SizeN = 1000003 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeN}), N = K.createAxis(SizeN);
+  Tensor Y = K.addArgument(Bool, {SizeN + 5});
+  Tensor At = Y(add(N, N.getInt(3)));
+  int32_t *A = some(I32, SizeN);
+  void *Want = anyBits(Bool, SizeN + 5);
+  Buffer B = makeBuffer(Bool, {SizeN + 5}, Want);
+
+  store(At, lt(X(N), X.getInt(0)));
+  for (int64_t I = 0; I < SizeN; I++)
+    save(Want, Bool, I + 3, Num{A[I] < 0, 0});
+
+  if (RUN(K, makeBuffer(I32, {SizeN}, A), B))
+    EXPECT(B, Bool, SizeN + 5, Want);
+}
+
+/// Single bits at positions from memory.
+static void dynamic() {
+  enum { SizeN = 77, SizeM = 203 };
+
+  for (size_t I = 0; I < std::size(Types); I++) {
+    ElementType T = Types[I];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {SizeM}), Y = K.addArgument(T, {SizeN});
+    Tensor Z = K.addArgument(T, {SizeM}), N = K.createAxis(SizeN);
+    Tensor P = K.addArgument(U8, {SizeN});
+    Tensor At = cast(P(N), Index);
+    void *A = some(T, SizeM), *Read = allocate(bytes(T, SizeN)),
+         *Put = some(T, SizeM);
+    uint8_t Place[SizeN];
+    Buffer B[] = {makeBuffer(T, {SizeM}, A), makeBuffer(T, {SizeN}, nullptr),
+                  makeBuffer(T, {SizeM}, Put), Buffer()};
+
+    store(Y(N), X(At));
+    store(Z(At), X(N));
+
+    // Places of their own, as 5 and 203 have no common factor.
+    for (int J = 0; J < SizeN; J++) {
+      Place[J] = (uint8_t)(J * 5 % SizeM);
+      save(Read, T, J, load(A, T, Place[J]));
+      save(Put, T, Place[J], load(A, T, J));
     }
+
+    B[3] = makeBuffer(U8, {SizeN}, Place);
+    if (!RUN(K, B[0], B[1], B[2], B[3]) || !EXPECT(B[1], T, SizeN, Read) ||
+        !EXPECT(B[2], T, SizeM, Put))
+      printf("  type 0x%x\n", T.getRaw());
+  }
 }
 
-/* Store N numbers from position FIRST on in a row of SIZE, and check that
-   nothing around them changes.  */
-static void part(ElementType t, int64_t first, int64_t n, int64_t size)
-{
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(t, {size}), y = k.addArgument(t, {n});
-    Tensor i = k.createAxis(n);
-    void *a = anybits(t, size), *b = some(t, n);
-    Buffer c = mkbuf(t, {size}, a);
+/// Constants and variables are packed too.
+static void constant() {
+  static const unsigned char Data[2] = {0xa6, 0x05};
+  static const int32_t Want[11] = {0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1};
+  static const int32_t Pairs[8] = {2, 1, -2, -2, 1, 1, 0, 0};
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {11});
+  Tensor Y = K.addArgument(I32, {8});
+  Tensor V = K.createVariable(getUnsigned(3), {11});
+  Tensor C = K.createConstant(Bool, {11}, Data);
+  Tensor D = K.createConstant(getSigned(2), {8}, Data);
+  Buffer A = makeBuffer(I32, {11}, nullptr);
+  Buffer B = makeBuffer(I32, {8}, nullptr);
+  int32_t Signs[8];
 
-    store(x(add(i, i.getInt(first))), y(i));
-    for (int64_t j = 0; j < n; j++)
-        save(a, t, first + j, load(b, t, j));
+  store(V, cast(C, getUnsigned(3)));
+  store(X, cast(V, I32));
+  store(Y, cast(D, I32));
 
-    if (!RUN(k, c, mkbuf(t, {n}, b)) || !EXPECT(c, t, size, a))
-        printf("  type 0x%x, %lld elements from %lld of %lld\n", t.getRaw(),
-               (long long)n, (long long)first, (long long)size);
+  // 0xa6 is 2, 1, 2, 2 from the lowest bits, and 2 is -2 with a sign.
+  memcpy(Signs, Pairs, sizeof Signs);
+  Signs[0] = -2;
+
+  if (RUN(K, A, B)) {
+    EXPECT(A, I32, 11, Want);
+    EXPECT(B, I32, 8, Signs);
+  }
 }
 
-static void parts(void)
-{
-    static const int64_t where[][3] = {
-        {0, 1, 9},   {1, 1, 9},   {8, 1, 9},   {3, 5, 11},   {1, 7, 8},
-        {5, 64, 77}, {8, 64, 80}, {7, 65, 90}, {0, 100, 101}};
+/// The sum of many small numbers in a wide type.
+static void counts() {
+  enum { SizeN = 4099 };
 
-    for (size_t i = 0; i < std::size(where); i++) {
-        for (size_t j = 0; j < std::size(types); j += 2)
-            part(types[j], where[i][0], where[i][1], where[i][2]);
+  for (size_t I = 0; I < std::size(Types); I++) {
+    ElementType T = Types[I];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {SizeN}), N = K.createAxis(SizeN);
+    Tensor Y = K.addArgument(I32, {});
+    Tensor Z = K.addArgument(T, {});
+    void *A = some(T, SizeN), *Most = allocate(1);
+    int32_t Sum = 0;
+    Num Best = load(A, T, 0);
+    Buffer B = makeBuffer(I32, {}, nullptr);
+    Buffer C = makeBuffer(T, {}, nullptr);
+
+    store(Y, reduce(BinaryOp::Add, cast(X(N), I32), {N}));
+    store(Z, reduce(BinaryOp::Max, X(N), {N}));
+
+    for (int64_t J = 0; J < SizeN; J++) {
+      Sum += (int32_t)load(A, T, J).I;
+      Best = computeBinary(BinaryOp::Max, T, Best, load(A, T, J));
     }
-}
+    save(Most, T, 0, Best);
 
-/* A column of a matrix shares its bytes with the columns beside it.  */
-static void column(void)
-{
-    enum { R = 301, C = 7 };
-
-    for (size_t i = 0; i < std::size(types); i++) {
-        ElementType t = types[i];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {R, C}), n = k.createAxis(R);
-        Tensor at = x(n, n.getInt(3));
-        void *a = some(t, R * C);
-        Buffer b = mkbuf(t, {R, C}, a);
-
-        store(at, bitNot(at));
-        for (int64_t j = 3; j < R * C; j += C)
-            save(a, t, j, refun(UnaryOp::Not, t, load(a, t, j)));
-
-        if (!RUN(k, b) || !EXPECT(b, t, R * C, a))
-            printf("  type 0x%x\n", t.getRaw());
-    }
-}
-
-/* Threads that write to neighbors must not lose anything.  */
-static void large(void)
-{
-    enum { N = 1000003 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {N}), n = k.createAxis(N);
-    Tensor y = k.addArgument(Bool, {N + 5});
-    Tensor at = y(add(n, n.getInt(3)));
-    int32_t *a = some(I32, N);
-    void *want = anybits(Bool, N + 5);
-    Buffer b = mkbuf(Bool, {N + 5}, want);
-
-    store(at, lt(x(n), x.getInt(0)));
-    for (int64_t i = 0; i < N; i++)
-        save(want, Bool, i + 3, num{a[i] < 0, 0});
-
-    if (RUN(k, mkbuf(I32, {N}, a), b))
-        EXPECT(b, Bool, N + 5, want);
-}
-
-/* Single bits at positions from memory.  */
-static void dynamic(void)
-{
-    enum { N = 77, M = 203 };
-
-    for (size_t i = 0; i < std::size(types); i++) {
-        ElementType t = types[i];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {M}), y = k.addArgument(t, {N});
-        Tensor z = k.addArgument(t, {M}), n = k.createAxis(N);
-        Tensor p = k.addArgument(U8, {N});
-        Tensor at = cast(p(n), Index);
-        void *a = some(t, M), *read = mem(bytes(t, N)), *put = some(t, M);
-        uint8_t place[N];
-        Buffer b[] = {mkbuf(t, {M}, a), mkbuf(t, {N}, nullptr),
-                       mkbuf(t, {M}, put), Buffer()};
-
-        store(y(n), x(at));
-        store(z(at), x(n));
-
-        /* Places of their own, as 5 and 203 have no common factor.  */
-        for (int j = 0; j < N; j++) {
-            place[j] = (uint8_t)(j * 5 % M);
-            save(read, t, j, load(a, t, place[j]));
-            save(put, t, place[j], load(a, t, j));
-        }
-
-        b[3] = mkbuf(U8, {N}, place);
-        if (!RUN(k, b[0], b[1], b[2], b[3]) || !EXPECT(b[1], t, N, read) ||
-            !EXPECT(b[2], t, M, put))
-            printf("  type 0x%x\n", t.getRaw());
-    }
-}
-
-/* Constants and variables are packed too.  */
-static void constant(void)
-{
-    static const unsigned char data[2] = {0xa6, 0x05};
-    static const int32_t want[11] = {0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1};
-    static const int32_t pairs[8] = {2, 1, -2, -2, 1, 1, 0, 0};
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {11});
-    Tensor y = k.addArgument(I32, {8});
-    Tensor v = k.createVariable(getUnsigned(3), {11});
-    Tensor c = k.createConstant(Bool, {11}, data);
-    Tensor d = k.createConstant(getSigned(2), {8}, data);
-    Buffer a = mkbuf(I32, {11}, nullptr);
-    Buffer b = mkbuf(I32, {8}, nullptr);
-    int32_t signs[8];
-
-    store(v, cast(c, getUnsigned(3)));
-    store(x, cast(v, I32));
-    store(y, cast(d, I32));
-
-    /* 0xa6 is 2, 1, 2, 2 from the lowest bits, and 2 is -2 with a sign.  */
-    memcpy(signs, pairs, sizeof signs);
-    signs[0] = -2;
-
-    if (RUN(k, a, b)) {
-        EXPECT(a, I32, 11, want);
-        EXPECT(b, I32, 8, signs);
-    }
-}
-
-/* The sum of many small numbers in a wide type.  */
-static void counts(void)
-{
-    enum { N = 4099 };
-
-    for (size_t i = 0; i < std::size(types); i++) {
-        ElementType t = types[i];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {N}), n = k.createAxis(N);
-        Tensor y = k.addArgument(I32, {});
-        Tensor z = k.addArgument(t, {});
-        void *a = some(t, N), *most = mem(1);
-        int32_t sum = 0;
-        num best = load(a, t, 0);
-        Buffer b = mkbuf(I32, {}, nullptr);
-        Buffer c = mkbuf(t, {}, nullptr);
-
-        store(y, reduce(BinaryOp::Add, cast(x(n), I32), {n}));
-        store(z, reduce(BinaryOp::Max, x(n), {n}));
-
-        for (int64_t j = 0; j < N; j++) {
-            sum += (int32_t)load(a, t, j).i;
-            best = refbin(BinaryOp::Max, t, best, load(a, t, j));
-        }
-        save(most, t, 0, best);
-
-        if (!RUN(k, mkbuf(t, {N}, a), b, c) ||
-            !EXPECT(b, I32, 1, &sum) || !EXPECT(c, t, 1, most))
-            printf("  type 0x%x\n", t.getRaw());
-    }
+    if (!RUN(K, makeBuffer(T, {SizeN}, A), B, C) || !EXPECT(B, I32, 1, &Sum) ||
+        !EXPECT(C, T, 1, Most))
+      printf("  type 0x%x\n", T.getRaw());
+  }
 }
 
 MAIN(TEST(sums), TEST(widen), TEST(parts), TEST(column), TEST(large),

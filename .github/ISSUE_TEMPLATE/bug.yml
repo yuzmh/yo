@@ -27,7 +27,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version of YoPi and of LLVM
+      label: Version of Yo and of LLVM
       placeholder: 0.1.0, LLVM 23.1.7
     validations:
       required: true

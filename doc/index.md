@@ -1,12 +1,12 @@
-# YoPi
+# Yo
 
-YoPi is a small C interface to build, compile and run compute kernels. A program describes a kernel
-with calls of C functions. YoPi compiles it while the program runs, for the processor or for a GPU
+Yo is a small C interface to build, compile and run compute kernels. A program describes a kernel
+with calls of C functions. Yo compiles it while the program runs, for the processor or for a GPU
 of AMD. MLIR and LLVM do the hard part.
 
 ```c
 #include <stdio.h>
-#include <yopi.h>
+#include <yo.h>
 
 int main(void)
 {
@@ -38,16 +38,16 @@ int main(void)
 
 The [quick start](start.md) explains this program line by line.
 
-YoPi is young, and its interface still changes.
+Yo is young, and its interface still changes.
 
 ## Where to go next
 
 | You want to                       | Read                                                                  |
 | --------------------------------- | --------------------------------------------------------------------- |
-| build YoPi                        | [Install](install.md)                                                 |
+| build Yo                        | [Install](install.md)                                                 |
 | understand the first kernel       | [Quick start](start.md)                                               |
 | learn all parts of the interface  | [Guide](guide/index.md)                                               |
 | see whole programs                | [Examples](examples.md)                                               |
 | look up a function                | [Reference](reference.md)                                             |
 | know what happens to a kernel     | [The compiler](how/compiler.md), and [the cache](how/cache.md)        |
-| know what YoPi cannot do          | [Limits](limits.md)                                                   |
+| know what Yo cannot do          | [Limits](limits.md)                                                   |

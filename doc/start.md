@@ -6,7 +6,7 @@ Save this as `first.c`:
 
 ```c
 #include <stdio.h>
-#include <yopi.h>
+#include <yo.h>
 
 int main(void)
 {
@@ -39,7 +39,7 @@ int main(void)
 Compile and run it:
 
 ```sh
-cc first.c $(pkg-config --cflags --libs yopi) -o first
+cc first.c $(pkg-config --cflags --libs yo) -o first
 ./first
 ```
 

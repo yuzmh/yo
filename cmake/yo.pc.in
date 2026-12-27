@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@YO_PC_PREFIX@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+
+Name: Yo
+Description: @PROJECT_DESCRIPTION@
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lyo
+Libs.private: -L@LLVM_LIBRARY_DIRS@ -lMLIR -lLLVM-@YO_LLVM_VERSION@

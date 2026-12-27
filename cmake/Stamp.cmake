@@ -1,0 +1,11 @@
+# Write a header with a hash of all sources under ROOT to OUTPUT.
+file(GLOB_RECURSE FILES "${ROOT}/src/*" "${ROOT}/include/*")
+list(SORT FILES)
+set(SUMS)
+foreach(FILE ${FILES})
+  file(SHA256 "${FILE}" SUM)
+  string(APPEND SUMS "${SUM}")
+endforeach()
+string(SHA256 SUM "${SUMS}")
+string(SUBSTRING "${SUM}" 0 16 SUM)
+file(WRITE "${OUTPUT}" "#define YO_STAMP \"${VERSION}-${SUM}\"\n")

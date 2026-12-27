@@ -16,7 +16,7 @@ A type is a kind and a number of bits:
 
 `YO_KINDOF(t)` and `YO_BITSOF(t)` take a type apart, and `yo_typeof(v)` is the type of a value.
 
-Both operands of an operation have the same type. YoPi never converts by itself.
+Both operands of an operation have the same type. Yo never converts by itself.
 
 ## Packed elements
 

@@ -51,7 +51,7 @@ assert(!yo_compile(k));
 
 !!! warning
 
-    Positions have to be inside of the shape. YoPi checks this when the kernel is built, for positions
+    Positions have to be inside of the shape. Yo checks this when the kernel is built, for positions
     whose range it knows then. It never checks while the kernel runs. A position that is
     out of bounds then reads or writes other memory.
 

@@ -1,6 +1,6 @@
 # Reference
 
-`#include <yopi.h>` includes the whole interface. The parts are grouped like the headers, whose
+`#include <yo.h>` includes the whole interface. The parts are grouped like the headers, whose
 comments are the exact description.
 
 - Functions that return `int` return 0, or -1 on errors.
@@ -176,7 +176,7 @@ Header `yo-run.h`. See [Launches](guide/buffers.md#launches).
 
 ## Version and attributes
 
-`yopi.h` has the version of the interface in `YO_MAJOR` and `YO_MINOR`.
+`yo.h` has the version of the interface in `YO_MAJOR` and `YO_MINOR`.
 
 `yo-attr.h` has macros for attributes of compilers. They expand to nothing if the compiler lacks
 the attribute. Programs do not need them.

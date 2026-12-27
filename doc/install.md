@@ -1,6 +1,6 @@
 # Install
 
-YoPi is built from its source. The Makefile is made for Linux.
+Yo is built from its source. The Makefile is made for Linux.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ YoPi is built from its source. The Makefile is made for Linux.
 LLVM needs the targets of your processor and `AMDGPU`, also if you have no GPU. The packages of
 most Linux distributions have them.
 
-Nothing of ROCm is needed to build YoPi. It is looked up when a program opens the first GPU: first
+Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first
 in `$ROCM_PATH`, then where the system has its libraries, and then in `/opt/rocm`. Without it,
 `yo_open("rocm")` fails and `yo_error()` says what is missing.
 
@@ -21,12 +21,12 @@ in `$ROCM_PATH`, then where the system has its libraries, and then in `/opt/rocm
 
 ```sh
 git clone https://github.com/yuzmh/yopi
-cd yopi
+cd yo
 make -j
 ```
 
-The results are in `_build/lib`: the shared library `libyopi.so`, the static library `libyopi.a`,
-and `yopi.pc` for pkg-config.
+The results are in `_build/lib`: the shared library `libyo.so`, the static library `libyo.a`,
+and `yo.pc` for pkg-config.
 
 These settings go behind `make`:
 
@@ -43,7 +43,7 @@ These settings go behind `make`:
 
 ### Which compiler
 
-Compile YoPi with the same compiler family as your `libMLIR.so`. Libraries of MLIR from GCC and
+Compile Yo with the same compiler family as your `libMLIR.so`. Libraries of MLIR from GCC and
 from Clang do not agree on the identity of some types. A wrong pair builds without an error, but
 kernels then fail while they are compiled, with a message about the trait `SymbolTable`.
 
@@ -57,7 +57,7 @@ If the output names `GCC`, use `make TOOL=gcc`, which is the default. If it name
 `make TOOL=clang`. A line about the linker, such as `Linker: LLD`, does not matter. If you change
 `TOOL`, run `make clean` first.
 
-This is only about YoPi itself. Your own programs use its C interface, and any compiler for C17 is
+This is only about Yo itself. Your own programs use its C interface, and any compiler for C17 is
 good for them.
 
 ## Install
@@ -66,7 +66,7 @@ good for them.
 sudo make install
 ```
 
-This copies the headers to `/usr/local/include/yopi`, and the libraries and `yopi.pc` to
+This copies the headers to `/usr/local/include/yo`, and the libraries and `yo.pc` to
 `/usr/local/lib`. `make uninstall` removes them. For another place, give `PREFIX` to both commands:
 
 ```sh
@@ -75,7 +75,7 @@ make -j PREFIX=$HOME/.local
 make install PREFIX=$HOME/.local
 ```
 
-If a program does not find `libyopi.so` after that, run `sudo ldconfig`, or add the folder to
+If a program does not find `libyo.so` after that, run `sudo ldconfig`, or add the folder to
 `LD_LIBRARY_PATH`.
 
 ## Compile a program
@@ -83,10 +83,10 @@ If a program does not find `libyopi.so` after that, run `sudo ldconfig`, or add 
 pkg-config knows the flags:
 
 ```sh
-cc program.c $(pkg-config --cflags --libs yopi) -o program
+cc program.c $(pkg-config --cflags --libs yo) -o program
 ```
 
-If it does not find `yopi`, add the folder of `yopi.pc` to its path:
+If it does not find `yo`, add the folder of `yo.pc` to its path:
 
 ```sh
 export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
@@ -95,7 +95,7 @@ export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 You can also use the library without installing it:
 
 ```sh
-cc -Iinclude program.c -L_build/lib -lyopi -Wl,-rpath,$PWD/_build/lib -o program
+cc -Iinclude program.c -L_build/lib -lyo -Wl,-rpath,$PWD/_build/lib -o program
 ```
 
 The headers also work from C++. The macros that take lists of values, such as `YO_SHAPE` and

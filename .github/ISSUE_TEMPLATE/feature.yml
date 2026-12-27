@@ -1,5 +1,5 @@
 name: Idea
-description: Something that YoPi should be able to do
+description: Something that Yo should be able to do
 labels: [enhancement]
 body:
   - type: textarea

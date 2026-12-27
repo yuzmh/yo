@@ -1,4 +1,4 @@
-# Builds YoPi and runs its tests on the processor.  Only the compiler that built
+# Builds Yo and runs its tests on the processor.  Only the compiler that built
 # MLIR can be used: Clang for the packages of apt.llvm.org, Homebrew and MSYS2,
 # and GCC for those of Arch Linux.
 name: CI
@@ -99,7 +99,7 @@ jobs:
         run: |
           cat > run.c <<'EOF'
           #include <stdio.h>
-          #include <yopi.h>
+          #include <yo.h>
           int main(void)
           {
               yo_ctx *c = yo_open("cpu");
@@ -114,5 +114,5 @@ jobs:
               return 0;
           }
           EOF
-          clang -std=c17 -Iinclude run.c -L_build/lib -lyopi -o _build/bin/run
+          clang -std=c17 -Iinclude run.c -L_build/lib -lyo -o _build/bin/run
           _build/bin/run

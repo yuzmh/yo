@@ -1,384 +1,375 @@
-/* Positions: transposition, shifts, broadcasts, and positions from memory.
-   SPDX-License-Identifier: MIT  */
+//===- Indexing.cpp - Positions, broadcasts and views ---------------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
 
 #include "test.h"
 
-/* Return the axis I plus X.  */
-static Tensor plus(Tensor i, int64_t x)
-{
-    return add(i, i.getInt(x));
+/// Return the axis I plus X.
+static Tensor plus(Tensor I, int64_t X) { return add(I, I.getInt(X)); }
+
+/// Transpose matrices of type T.
+static void transpose(ElementType T, int64_t M, int64_t N) {
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(T, {M, N}), Y = K.addArgument(T, {N, M});
+  Tensor I = K.createAxis(M), J = K.createAxis(N);
+  void *A = some(T, M * N), *Want = allocate(bytes(T, M * N));
+  Buffer B = makeBuffer(T, {N, M}, nullptr);
+
+  store(Y(J, I), X(I, J));
+  for (int64_t P = 0; P < M * N; P++)
+    save(Want, T, P % N * M + P / N, load(A, T, P));
+
+  if (!RUN(K, makeBuffer(T, {M, N}, A), B) || !EXPECT(B, T, M * N, Want))
+    printf("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N,
+           T.getRaw());
 }
 
-/* Transpose matrices of type T.  */
-static void transpose(ElementType t, int64_t m, int64_t n)
-{
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(t, {m, n}), y = k.addArgument(t, {n, m});
-    Tensor i = k.createAxis(m), j = k.createAxis(n);
-    void *a = some(t, m * n), *want = mem(bytes(t, m * n));
-    Buffer b = mkbuf(t, {n, m}, nullptr);
+static void transposes() {
+  static const ElementType Types[] = {U8, F16, F32, F64, getUnsigned(4)};
+  static const int64_t Shapes[][2] = {{1, 1},  {1, 9},   {8, 8},
+                                      {17, 3}, {33, 70}, {300, 301}};
 
-    store(y(j, i), x(i, j));
-    for (int64_t p = 0; p < m * n; p++)
-        save(want, t, p % n * m + p / n, load(a, t, p));
-
-    if (!RUN(k, mkbuf(t, {m, n}, a), b) || !EXPECT(b, t, m * n, want))
-        printf("  %lld x %lld of type 0x%x\n", (long long)m, (long long)n, t.getRaw());
+  for (size_t I = 0; I < std::size(Types); I++) {
+    for (size_t J = 0; J < std::size(Shapes); J++)
+      transpose(Types[I], Shapes[J][0], Shapes[J][1]);
+  }
 }
 
-static void transposes(void)
-{
-    static const ElementType types[] = {U8, F16, F32, F64, getUnsigned(4)};
-    static const int64_t shapes[][2] = {{1, 1}, {1, 9}, {8, 8}, {17, 3},
-                                        {33, 70}, {300, 301}};
+/// All orders of three dimensions.
+static void permute() {
+  static const int Orders[][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                                  {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+  static const int64_t Dims[3] = {5, 9, 18};
+  enum { SizeN = 5 * 9 * 18 };
 
-    for (size_t i = 0; i < std::size(types); i++) {
-        for (size_t j = 0; j < std::size(shapes); j++)
-            transpose(types[i], shapes[j][0], shapes[j][1]);
+  for (size_t O = 0; O < std::size(Orders); O++) {
+    const int *P = Orders[O];
+    const int64_t To[3] = {Dims[P[0]], Dims[P[1]], Dims[P[2]]};
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(F32, Dims), Y = K.addArgument(F32, To);
+    Tensor I[3];
+    float *A = some(F32, SizeN), Want[SizeN];
+    Buffer B = makeBuffer(F32, To, nullptr);
+
+    for (int D = 0; D < 3; D++)
+      I[D] = K.createAxis(Dims[D]);
+    store(Y(I[P[0]], I[P[1]], I[P[2]]), X(I[0], I[1], I[2]));
+
+    for (int64_t E = 0; E < SizeN; E++) {
+      int64_t At[3] = {E / 162, E / 18 % 9, E % 18};
+
+      Want[(At[P[0]] * To[1] + At[P[1]]) * To[2] + At[P[2]]] = A[E];
     }
+
+    if (!RUN(K, makeBuffer(F32, Dims, A), B) || !EXPECT(B, F32, SizeN, Want))
+      printf("  order %d %d %d\n", P[0], P[1], P[2]);
+  }
 }
 
-/* All orders of three dimensions.  */
-static void permute(void)
-{
-    static const int orders[][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
-                                    {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-    static const int64_t dims[3] = {5, 9, 18};
-    enum { N = 5 * 9 * 18 };
+/// Sums of neighbors inside of the edge, which keeps its elements.
+static void shifts() {
+  enum { SizeM = 21, SizeN = 50 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeM, SizeN});
+  Tensor Y = K.addArgument(I32, {SizeM, SizeN});
+  Tensor I = plus(K.createAxis(SizeM - 2), 1),
+         J = plus(K.createAxis(SizeN - 2), 1);
+  Tensor Up = X(sub(I, I.getInt(1)), J);
+  Tensor Down = X(plus(I, 1), J);
+  Tensor Left = X(I, plus(J, -1)), Right = X(I, plus(J, 1));
+  int32_t (*A)[SizeN] = some(I32, SizeM * SizeN),
+          (*B)[SizeN] = some(I32, SizeM * SizeN);
+  Buffer C = makeBuffer(I32, {SizeM, SizeN}, B);
 
-    for (size_t o = 0; o < std::size(orders); o++) {
-        const int *p = orders[o];
-        const int64_t to[3] = {dims[p[0]], dims[p[1]], dims[p[2]]};
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(F32, dims), y = k.addArgument(F32, to);
-        Tensor i[3];
-        float *a = some(F32, N), want[N];
-        Buffer b = mkbuf(F32, to, nullptr);
+  store(Y(I, J), add(add(Up, Down), sub(Left, Right)));
+  for (int P = 1; P < SizeM - 1; P++) {
+    for (int Q = 1; Q < SizeN - 1; Q++)
+      B[P][Q] = (int32_t)((uint32_t)A[P - 1][Q] + (uint32_t)A[P + 1][Q] +
+                          (uint32_t)A[P][Q - 1] - (uint32_t)A[P][Q + 1]);
+  }
 
-        for (int d = 0; d < 3; d++)
-            i[d] = k.createAxis(dims[d]);
-        store(y(i[p[0]], i[p[1]], i[p[2]]), x(i[0], i[1], i[2]));
-
-        for (int64_t e = 0; e < N; e++) {
-            int64_t at[3] = {e / 162, e / 18 % 9, e % 18};
-
-            want[(at[p[0]] * to[1] + at[p[1]]) * to[2] + at[p[2]]] = a[e];
-        }
-
-        if (!RUN(k, mkbuf(F32, dims, a), b) ||
-            !EXPECT(b, F32, N, want))
-            printf("  order %d %d %d\n", p[0], p[1], p[2]);
-    }
+  if (RUN(K, makeBuffer(I32, {SizeM, SizeN}, A), C))
+    EXPECT(C, I32, SizeM * SizeN, B);
 }
 
-/* Sums of neighbors inside of the edge, which keeps its elements.  */
-static void shifts(void)
-{
-    enum { M = 21, N = 50 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {M, N});
-    Tensor y = k.addArgument(I32, {M, N});
-    Tensor i = plus(k.createAxis(M - 2), 1), j = plus(k.createAxis(N - 2), 1);
-    Tensor up = x(sub(i, i.getInt(1)), j);
-    Tensor down = x(plus(i, 1), j);
-    Tensor left = x(i, plus(j, -1)), right = x(i, plus(j, 1));
-    int32_t(*a)[N] = some(I32, M * N), (*b)[N] = some(I32, M * N);
-    Buffer c = mkbuf(I32, {M, N}, b);
+/// Rows, columns, scalars and constants in the shape of a matrix.
+static void broadcast() {
+  enum { SizeM = 19, SizeN = 35 };
+  static const float Three[3] = {10, 20, 30};
+  Kernel K = Ctx->createKernel();
+  Tensor Row = K.addArgument(F32, {SizeN});
+  Tensor Column = K.addArgument(F32, {SizeM});
+  Tensor One = K.addArgument(F32, {});
+  Tensor Y = K.addArgument(F32, {SizeM, SizeN, 3});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN), L = K.createAxis(3);
+  Tensor C = K.createConstant(F32, {3}, Three);
+  Tensor Sum = add(Row(J), mul(Column(I), One));
+  float *A = some(F32, SizeN), *B = some(F32, SizeM), S = 4;
+  float Want[SizeM][SizeN][3];
+  Buffer D = makeBuffer(F32, {SizeM, SizeN, 3}, nullptr);
 
-    store(y(i, j), add(add(up, down), sub(left, right)));
-    for (int p = 1; p < M - 1; p++) {
-        for (int q = 1; q < N - 1; q++)
-            b[p][q] = (int32_t)((uint32_t)a[p - 1][q] + (uint32_t)a[p + 1][q] +
-                                (uint32_t)a[p][q - 1] - (uint32_t)a[p][q + 1]);
-    }
+  store(Y(I, J, L), add(Sum, C(L)));
+  for (int P = 0; P < SizeM * SizeN * 3; P++)
+    (&Want[0][0][0])[P] =
+        A[P / 3 % SizeN] + B[P / 3 / SizeN] * S + Three[P % 3];
 
-    if (RUN(k, mkbuf(I32, {M, N}, a), c))
-        EXPECT(c, I32, M * N, b);
+  if (RUN(K, makeBuffer(F32, {SizeN}, A), makeBuffer(F32, {SizeM}, B),
+          makeBuffer(F32, {}, &S), D))
+    EXPECT(D, F32, SizeM * SizeN * 3, Want);
 }
 
-/* Rows, columns, scalars and constants in the shape of a matrix.  */
-static void broadcast(void)
-{
-    enum { M = 19, N = 35 };
-    static const float three[3] = {10, 20, 30};
-    Kernel k = ctx->createKernel();
-    Tensor row = k.addArgument(F32, {N});
-    Tensor column = k.addArgument(F32, {M});
-    Tensor one = k.addArgument(F32, {});
-    Tensor y = k.addArgument(F32, {M, N, 3});
-    Tensor i = k.createAxis(M), j = k.createAxis(N), l = k.createAxis(3);
-    Tensor c = k.createConstant(F32, {3}, three);
-    Tensor sum = add(row(j), mul(column(i), one));
-    float *a = some(F32, N), *b = some(F32, M), s = 4;
-    float want[M][N][3];
-    Buffer d = mkbuf(F32, {M, N, 3}, nullptr);
+/// One number in all elements, from memory and from a constant.
+static void fill() {
+  enum { SizeN = 71 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I16, {});
+  Tensor Y = K.addArgument(I16, {SizeN});
+  Tensor Z = K.addArgument(I16, {SizeN, 2});
+  int16_t Five = 5, A[SizeN], B[2 * SizeN];
+  Buffer C = makeBuffer(I16, {SizeN}, nullptr);
+  Buffer D = makeBuffer(I16, {SizeN, 2}, nullptr);
 
-    store(y(i, j, l), add(sum, c(l)));
-    for (int p = 0; p < M * N * 3; p++)
-        (&want[0][0][0])[p] = a[p / 3 % N] + b[p / 3 / N] * s + three[p % 3];
+  store(Y, X);
+  store(Z, X.getInt(-7));
+  for (int I = 0; I < 2 * SizeN; I++)
+    A[I / 2] = 5, B[I] = -7;
 
-    if (RUN(k, mkbuf(F32, {N}, a), mkbuf(F32, {M}, b),
-            mkbuf(F32, {}, &s), d))
-        EXPECT(d, F32, M * N * 3, want);
+  if (RUN(K, makeBuffer(I16, {}, &Five), C, D)) {
+    EXPECT(C, I16, SizeN, A);
+    EXPECT(D, I16, 2 * SizeN, B);
+  }
 }
 
-/* One number in all elements, from memory and from a constant.  */
-static void fill(void)
-{
-    enum { N = 71 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I16, {});
-    Tensor y = k.addArgument(I16, {N});
-    Tensor z = k.addArgument(I16, {N, 2});
-    int16_t five = 5, a[N], b[2 * N];
-    Buffer c = mkbuf(I16, {N}, nullptr);
-    Buffer d = mkbuf(I16, {N, 2}, nullptr);
+/// y[i][j] = x[p[i]][j], and y[i] = x[i][q[i]].
+static void gather() {
+  enum { SizeM = 40, SizeN = 33 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F32, {SizeM, SizeN});
+  Tensor P = K.addArgument(I32, {SizeM});
+  Tensor Q = K.addArgument(U8, {SizeM});
+  Tensor Y = K.addArgument(F32, {SizeM, SizeN});
+  Tensor Z = K.addArgument(F32, {SizeM});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+  float (*A)[SizeN] = some(F32, SizeM * SizeN), Rows[SizeM][SizeN], Ones[SizeM];
+  int32_t R[SizeM];
+  uint8_t C[SizeM];
+  Buffer B = makeBuffer(F32, {SizeM, SizeN}, nullptr);
+  Buffer D = makeBuffer(F32, {SizeM}, nullptr);
 
-    store(y, x);
-    store(z, x.getInt(-7));
-    for (int i = 0; i < 2 * N; i++)
-        a[i / 2] = 5, b[i] = -7;
+  store(Y(I, J), X(cast(P(I), Index), J));
+  store(Z(I), X(I, cast(Q(I), Index)));
 
-    if (RUN(k, mkbuf(I16, {}, &five), c, d)) {
-        EXPECT(c, I16, N, a);
-        EXPECT(d, I16, 2 * N, b);
-    }
+  for (int E = 0; E < SizeM; E++) {
+    R[E] = (int32_t)between(0, SizeM - 1);
+    C[E] = (uint8_t)between(0, SizeN - 1);
+    memcpy(Rows[E], A[R[E]], sizeof Rows[E]);
+    Ones[E] = A[E][C[E]];
+  }
+
+  if (RUN(K, makeBuffer(F32, {SizeM, SizeN}, A), makeBuffer(I32, {SizeM}, R),
+          makeBuffer(U8, {SizeM}, C), B, D)) {
+    EXPECT(B, F32, SizeM * SizeN, Rows);
+    EXPECT(D, F32, SizeM, Ones);
+  }
 }
 
-/* y[i][j] = x[p[i]][j], and y[i] = x[i][q[i]].  */
-static void gather(void)
-{
-    enum { M = 40, N = 33 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(F32, {M, N});
-    Tensor p = k.addArgument(I32, {M});
-    Tensor q = k.addArgument(U8, {M});
-    Tensor y = k.addArgument(F32, {M, N});
-    Tensor z = k.addArgument(F32, {M});
-    Tensor i = k.createAxis(M), j = k.createAxis(N);
-    float(*a)[N] = some(F32, M * N), rows[M][N], ones[M];
-    int32_t r[M];
-    uint8_t c[M];
-    Buffer b = mkbuf(F32, {M, N}, nullptr);
-    Buffer d = mkbuf(F32, {M}, nullptr);
+/// Products and remainders of axes as positions: a reversed row, each
+/// second element, a turned row, a diagonal, and a flat view.
+static void computed() {
+  enum { SizeN = 48 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeN, SizeN}), Y[5], At[5][2];
+  Tensor I = K.createAxis(SizeN), Zero = I.getInt(0), N = I.getInt(SizeN);
+  Tensor Two = I.getInt(2);
+  int32_t (*A)[SizeN] = some(I32, SizeN * SizeN), Want[5][SizeN];
+  Buffer B[6] = {makeBuffer(I32, {SizeN, SizeN}, A)};
 
-    store(y(i, j), x(cast(p(i), Index), j));
-    store(z(i), x(i, cast(q(i), Index)));
+  for (int E = 0; E < 5; E++) {
+    Y[E] = K.addArgument(I32, {SizeN});
+    B[E + 1] = makeBuffer(I32, {SizeN}, nullptr);
+    At[E][0] = Zero;
+  }
+  At[0][1] = sub(I.getInt(SizeN - 1), I);
+  At[1][1] = rem(mul(I, Two), N);
+  At[2][1] = rem(plus(I, 7), N);
+  At[3][0] = At[3][1] = I;
+  At[4][0] = div(I, Two);
+  At[4][1] = rem(I, Two);
 
-    for (int e = 0; e < M; e++) {
-        r[e] = (int32_t)between(0, M - 1);
-        c[e] = (uint8_t)between(0, N - 1);
-        memcpy(rows[e], a[r[e]], sizeof rows[e]);
-        ones[e] = a[e][c[e]];
+  for (int E = 0; E < 5; E++)
+    store(Y[E](I), X(At[E][0], At[E][1]));
+
+  for (int E = 0; E < SizeN; E++) {
+    Want[0][E] = A[0][SizeN - 1 - E];
+    Want[1][E] = A[0][2 * E % SizeN];
+    Want[2][E] = A[0][(E + 7) % SizeN];
+    Want[3][E] = A[E][E];
+    Want[4][E] = A[E / 2][E % 2];
+  }
+
+  if (run(__FILE__, __LINE__, K, B)) {
+    for (int E = 0; E < 5; E++) {
+      if (!EXPECT(B[E + 1], I32, SizeN, Want[E]))
+        printf("  position %d\n", E);
     }
-
-    if (RUN(k, mkbuf(F32, {M, N}, a), mkbuf(I32, {M}, r),
-            mkbuf(U8, {M}, c), b, d)) {
-        EXPECT(b, F32, M * N, rows);
-        EXPECT(d, F32, M, ones);
-    }
+  }
 }
 
-/* Products and remainders of axes as positions: a reversed row, each second
-   element, a turned row, a diagonal, and a flat view.  */
-static void computed(void)
-{
-    enum { N = 48 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {N, N}), y[5], at[5][2];
-    Tensor i = k.createAxis(N), zero = i.getInt(0), n = i.getInt(N);
-    Tensor two = i.getInt(2);
-    int32_t(*a)[N] = some(I32, N * N), want[5][N];
-    Buffer b[6] = {mkbuf(I32, {N, N}, a)};
+/// Stores into a row, a column, a block, one element, and each third.
+static void parts() {
+  enum { SizeM = 23, SizeN = 37 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F64, {SizeM, SizeN});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN), L = K.createAxis(11);
+  Tensor Three = I.getInt(3);
+  double (*A)[SizeN] = some(F64, SizeM * SizeN);
+  Buffer B = makeBuffer(F64, {SizeM, SizeN}, A);
 
-    for (int e = 0; e < 5; e++) {
-        y[e] = k.addArgument(I32, {N});
-        b[e + 1] = mkbuf(I32, {N}, nullptr);
-        at[e][0] = zero;
-    }
-    at[0][1] = sub(i.getInt(N - 1), i);
-    at[1][1] = rem(mul(i, two), n);
-    at[2][1] = rem(plus(i, 7), n);
-    at[3][0] = at[3][1] = i;
-    at[4][0] = div(i, two);
-    at[4][1] = rem(i, two);
+  store(X(Three, J), X.getInt(100));
+  store(X(I, Three), cast(I, F64));
+  store(X(plus(L, 5), plus(J, 0)), cast(J, F64));
+  store(X(I.getInt(SizeM - 1), I.getInt(SizeN - 1)), X.getInt(-1));
+  store(X(I.getInt(0), mul(L, Three)), X.getInt(9));
 
-    for (int e = 0; e < 5; e++)
-        store(y[e](i), x(at[e][0], at[e][1]));
+  for (int E = 0; E < SizeN; E++)
+    A[3][E] = 100;
+  for (int E = 0; E < SizeM; E++)
+    A[E][3] = E;
+  for (int E = 0; E < 11 * SizeN; E++)
+    A[5 + E / SizeN][E % SizeN] = E % SizeN;
+  A[SizeM - 1][SizeN - 1] = -1;
+  for (int E = 0; E < 11; E++)
+    A[0][3 * E] = 9;
 
-    for (int e = 0; e < N; e++) {
-        want[0][e] = a[0][N - 1 - e];
-        want[1][e] = a[0][2 * e % N];
-        want[2][e] = a[0][(e + 7) % N];
-        want[3][e] = a[e][e];
-        want[4][e] = a[e / 2][e % 2];
-    }
-
-    if (run(__FILE__, __LINE__, k, b)) {
-        for (int e = 0; e < 5; e++) {
-            if (!EXPECT(b[e + 1], I32, N, want[e]))
-                printf("  position %d\n", e);
-        }
-    }
+  if (RUN(K, B))
+    EXPECT(B, F64, SizeM * SizeN, A);
 }
 
-/* Stores into a row, a column, a block, one element, and each third.  */
-static void parts(void)
-{
-    enum { M = 23, N = 37 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(F64, {M, N});
-    Tensor i = k.createAxis(M), j = k.createAxis(N), l = k.createAxis(11);
-    Tensor three = i.getInt(3);
-    double(*a)[N] = some(F64, M * N);
-    Buffer b = mkbuf(F64, {M, N}, a);
+/// A part of one matrix fills another, of which a part changes after that.
+static void partCopy() {
+  enum { SizeM = 40, SizeN = 9 };
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(I32, {SizeM, SizeN});
+  Tensor X = K.addArgument(I32, {SizeN, SizeN}), At;
+  Tensor I = K.createAxis(SizeN), J = K.createAxis(SizeN);
+  int32_t (*B)[SizeN] = some(I32, SizeM * SizeN), C[SizeN][SizeN];
+  Buffer D = makeBuffer(I32, {SizeN, SizeN}, nullptr);
 
-    store(x(three, j), x.getInt(100));
-    store(x(i, three), cast(i, F64));
-    store(x(plus(l, 5), plus(j, 0)), cast(j, F64));
-    store(x(i.getInt(M - 1), i.getInt(N - 1)), x.getInt(-1));
-    store(x(i.getInt(0), mul(l, three)), x.getInt(9));
+  store(X(I, J), A(plus(I, 21), J));
+  At = X(K.createAxis(5), plus(K.createAxis(6), 3));
+  store(At, bitNot(At));
 
-    for (int e = 0; e < N; e++)
-        a[3][e] = 100;
-    for (int e = 0; e < M; e++)
-        a[e][3] = e;
-    for (int e = 0; e < 11 * N; e++)
-        a[5 + e / N][e % N] = e % N;
-    a[M - 1][N - 1] = -1;
-    for (int e = 0; e < 11; e++)
-        a[0][3 * e] = 9;
+  for (int P = 0; P < SizeN; P++) {
+    for (int Q = 0; Q < SizeN; Q++)
+      C[P][Q] = P < 5 && Q >= 3 ? ~B[P + 21][Q] : B[P + 21][Q];
+  }
 
-    if (RUN(k, b))
-        EXPECT(b, F64, M * N, a);
+  if (RUN(K, makeBuffer(I32, {SizeM, SizeN}, B), D))
+    EXPECT(D, I32, SizeN * SizeN, C);
 }
 
-/* A part of one matrix fills another, of which a part changes after that.  */
-static void partcopy(void)
-{
-    enum { M = 40, N = 9 };
-    Kernel k = ctx->createKernel();
-    Tensor a = k.addArgument(I32, {M, N});
-    Tensor x = k.addArgument(I32, {N, N}), at;
-    Tensor i = k.createAxis(N), j = k.createAxis(N);
-    int32_t(*b)[N] = some(I32, M * N), c[N][N];
-    Buffer d = mkbuf(I32, {N, N}, nullptr);
+/// Axes as numbers in several types.
+static void value() {
+  enum { SizeM = 9, SizeN = 300 };
+  static const ElementType Types[] = {U8, I32, U64, F32, F16, Bool, Index};
 
-    store(x(i, j), a(plus(i, 21), j));
-    at = x(k.createAxis(5), plus(k.createAxis(6), 3));
-    store(at, bitNot(at));
+  for (size_t E = 0; E < std::size(Types); E++) {
+    ElementType T = Types[E];
+    Kernel K = Ctx->createKernel();
+    Tensor X = K.addArgument(T, {SizeM, SizeN});
+    Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+    Tensor Sum = add(mul(I, I.getInt(7)), J);
+    void *Want = allocate(bytes(T, SizeM * SizeN));
+    Buffer B = makeBuffer(T, {SizeM, SizeN}, nullptr);
 
-    for (int p = 0; p < N; p++) {
-        for (int q = 0; q < N; q++)
-            c[p][q] = p < 5 && q >= 3 ? ~b[p + 21][q] : b[p + 21][q];
+    store(X(I, J), cast(Sum, T));
+    for (int64_t P = 0; P < SizeM * SizeN; P++) {
+      Num V = {(uint64_t)(P / SizeN * 7 + P % SizeN), 0};
+
+      save(Want, T, P, computeCast(Index, T, V));
     }
 
-    if (RUN(k, mkbuf(I32, {M, N}, b), d))
-        EXPECT(d, I32, N * N, c);
+    if (!RUN(K, B) || !EXPECT(B, T, SizeM * SizeN, Want))
+      printf("  type 0x%x\n", T.getRaw());
+  }
 }
 
-/* Axes as numbers in several types.  */
-static void value(void)
-{
-    enum { M = 9, N = 300 };
-    static const ElementType types[] = {U8, I32, U64, F32, F16,
-                                     Bool, Index};
+/// yo_bind makes a tensor, which can be used in several ways.
+static void bind() {
+  enum { SizeM = 12, SizeN = 26 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeM, SizeN});
+  Tensor Y = K.addArgument(I32, {SizeN, SizeM});
+  Tensor Z = K.addArgument(I32, {SizeN});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+  Tensor Turned = bind(mul(X(I, J), X.getInt(3)), {J, I});
+  int32_t (*A)[SizeN] = some(I32, SizeM * SizeN), First[SizeN][SizeM],
+          Last[SizeN];
+  Buffer B = makeBuffer(I32, {SizeN, SizeM}, nullptr);
+  Buffer C = makeBuffer(I32, {SizeN}, nullptr);
 
-    for (size_t e = 0; e < std::size(types); e++) {
-        ElementType t = types[e];
-        Kernel k = ctx->createKernel();
-        Tensor x = k.addArgument(t, {M, N});
-        Tensor i = k.createAxis(M), j = k.createAxis(N);
-        Tensor sum = add(mul(i, i.getInt(7)), j);
-        void *want = mem(bytes(t, M * N));
-        Buffer b = mkbuf(t, {M, N}, nullptr);
+  store(Y, add(Turned, X.getInt(1)));
+  store(Z(J), Turned(J, I.getInt(5)));
 
-        store(x(i, j), cast(sum, t));
-        for (int64_t p = 0; p < M * N; p++) {
-            num v = {(uint64_t)(p / N * 7 + p % N), 0};
+  for (int P = 0; P < SizeN * SizeM; P++)
+    First[P / SizeM][P % SizeM] =
+        (int32_t)((uint32_t)A[P % SizeM][P / SizeM] * 3 + 1);
+  for (int P = 0; P < SizeN; P++)
+    Last[P] = (int32_t)((uint32_t)A[5][P] * 3);
 
-            save(want, t, p, refcast(Index, t, v));
-        }
-
-        if (!RUN(k, b) || !EXPECT(b, t, M * N, want))
-            printf("  type 0x%x\n", t.getRaw());
-    }
+  if (RUN(K, makeBuffer(I32, {SizeM, SizeN}, A), B, C)) {
+    EXPECT(B, I32, SizeN * SizeM, First);
+    EXPECT(C, I32, SizeN, Last);
+  }
 }
 
-/* yo_bind makes a tensor, which can be used in several ways.  */
-static void bind(void)
-{
-    enum { M = 12, N = 26 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {M, N});
-    Tensor y = k.addArgument(I32, {N, M});
-    Tensor z = k.addArgument(I32, {N});
-    Tensor i = k.createAxis(M), j = k.createAxis(N);
-    Tensor turned = bind(mul(x(i, j), x.getInt(3)), {j, i});
-    int32_t(*a)[N] = some(I32, M * N), first[N][M], last[N];
-    Buffer b = mkbuf(I32, {N, M}, nullptr);
-    Buffer c = mkbuf(I32, {N}, nullptr);
+/// The most dimensions, some of length 1.
+static void rankEight() {
+  static const int64_t Shape[8] = {2, 1, 3, 2, 1, 2, 3, 5};
+  enum { SizeN = 360 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F32, Shape), Y = K.addArgument(F32, Shape);
+  Tensor I[8];
+  float *A = some(F32, SizeN), Want[SizeN];
+  Buffer B = makeBuffer(F32, Shape, nullptr);
 
-    store(y, add(turned, x.getInt(1)));
-    store(z(j), turned(j, i.getInt(5)));
+  for (int D = 0; D < 8; D++)
+    I[D] = K.createAxis(Shape[D]);
+  store(Y.at({I, size_t(8)}), neg(X.at({I, size_t(8)})));
+  for (int E = 0; E < SizeN; E++)
+    Want[E] = -A[E];
 
-    for (int p = 0; p < N * M; p++)
-        first[p / M][p % M] = (int32_t)((uint32_t)a[p % M][p / M] * 3 + 1);
-    for (int p = 0; p < N; p++)
-        last[p] = (int32_t)((uint32_t)a[5][p] * 3);
-
-    if (RUN(k, mkbuf(I32, {M, N}, a), b, c)) {
-        EXPECT(b, I32, N * M, first);
-        EXPECT(c, I32, N, last);
-    }
+  if (RUN(K, makeBuffer(F32, Shape, A), B))
+    EXPECT(B, F32, SizeN, Want);
 }
 
-/* The most dimensions, some of length 1.  */
-static void rank8(void)
-{
-    static const int64_t shape[8] = {2, 1, 3, 2, 1, 2, 3, 5};
-    enum { N = 360 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(F32, shape), y = k.addArgument(F32, shape);
-    Tensor i[8];
-    float *a = some(F32, N), want[N];
-    Buffer b = mkbuf(F32, shape, nullptr);
+/// A value that was read before a store keeps the old elements.
+static void before() {
+  enum { SizeN = 100 };
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(I32, {SizeN});
+  Tensor Y = K.addArgument(I32, {SizeN});
+  Tensor I = K.createAxis(SizeN), Old = X(I);
+  int32_t *A = some(I32, SizeN), First[SizeN], Last[SizeN];
+  Buffer B = makeBuffer(I32, {SizeN}, A);
+  Buffer C = makeBuffer(I32, {SizeN}, nullptr);
 
-    for (int d = 0; d < 8; d++)
-        i[d] = k.createAxis(shape[d]);
-    store(y.at({i, size_t(8)}), neg(x.at({i, size_t(8)})));
-    for (int e = 0; e < N; e++)
-        want[e] = -a[e];
+  store(Old, X.getInt(6));
+  store(Y(I), sub(X(I), Old));
+  for (int E = 0; E < SizeN; E++) {
+    First[E] = 6;
+    Last[E] = (int32_t)(6 - (uint32_t)A[E]);
+  }
 
-    if (RUN(k, mkbuf(F32, shape, a), b))
-        EXPECT(b, F32, N, want);
-}
-
-/* A value that was read before a store keeps the old elements.  */
-static void before(void)
-{
-    enum { N = 100 };
-    Kernel k = ctx->createKernel();
-    Tensor x = k.addArgument(I32, {N});
-    Tensor y = k.addArgument(I32, {N});
-    Tensor i = k.createAxis(N), old = x(i);
-    int32_t *a = some(I32, N), first[N], last[N];
-    Buffer b = mkbuf(I32, {N}, a);
-    Buffer c = mkbuf(I32, {N}, nullptr);
-
-    store(old, x.getInt(6));
-    store(y(i), sub(x(i), old));
-    for (int e = 0; e < N; e++) {
-        first[e] = 6;
-        last[e] = (int32_t)(6 - (uint32_t)a[e]);
-    }
-
-    if (RUN(k, b, c)) {
-        EXPECT(b, I32, N, first);
-        EXPECT(c, I32, N, last);
-    }
+  if (RUN(K, B, C)) {
+    EXPECT(B, I32, SizeN, First);
+    EXPECT(C, I32, SizeN, Last);
+  }
 }
 
 MAIN(TEST(transposes), TEST(permute), TEST(shifts), TEST(broadcast), TEST(fill),
-     TEST(gather), TEST(computed), TEST(parts), TEST(partcopy), TEST(value),
-     TEST(bind), TEST(rank8), TEST(before))
+     TEST(gather), TEST(computed), TEST(parts), TEST(partCopy), TEST(value),
+     TEST(bind), TEST(rankEight), TEST(before))

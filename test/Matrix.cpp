@@ -1,224 +1,213 @@
-/* Matrix products.
-   SPDX-License-Identifier: MIT  */
+//===- Matrix.cpp - Matrix products ---------------------------------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
 
 #include "test.h"
 
-/* A product of an M x K and a K x N matrix, or of BATCH of them.  */
-struct shape {
-    int64_t batch, m, k, n;
-    bool turna, turnb;
+/// A product of an M x K and a K x N matrix, or of BATCH of them.
+struct Shape {
+  int64_t Batch, M, K, N;
+  bool TurnA, TurnB;
 };
 
-/* Return the matrix X, whose rows I and columns J may be swapped by TURN.  */
-static Tensor at(Tensor x, Tensor b, Tensor i, Tensor j, bool turn)
-{
-    return turn ? x(b, j, i) : x(b, i, j);
+/// Return the matrix X, whose rows I and columns J may be swapped by TURN.
+static Tensor at(Tensor X, Tensor B, Tensor I, Tensor J, bool Turn) {
+  return Turn ? X(B, J, I) : X(B, I, J);
 }
 
-static Tensor mkarg(Kernel k, ElementType t, int64_t b, int64_t m, int64_t n,
-                     bool turn)
-{
-    return turn ? k.addArgument(t, {b, n, m})
-                : k.addArgument(t, {b, m, n});
+static Tensor makeArgument(Kernel K, ElementType T, int64_t B, int64_t M,
+                           int64_t N, bool Turn) {
+  return Turn ? K.addArgument(T, {B, N, M}) : K.addArgument(T, {B, M, N});
 }
 
-/* Return the M x N matrix number C of X without a turn.  */
-static num *straight(ElementType t, const void *x, int64_t c, int64_t m, int64_t n,
-                     bool turn)
-{
-    num *y = mem(sizeof *y * (size_t)(m * n));
+/// Return the M x N matrix number C of X without a turn.
+static Num *straight(ElementType T, const void *X, int64_t C, int64_t M,
+                     int64_t N, bool Turn) {
+  Num *Y = allocate(sizeof *Y * (size_t)(M * N));
 
-    for (int64_t e = 0; e < m * n; e++)
-        y[e] = load(x, t, c * m * n + (turn ? e % n * m + e / n : e));
+  for (int64_t E = 0; E < M * N; E++)
+    Y[E] = load(X, T, C * M * N + (Turn ? E % N * M + E / N : E));
 
-    return y;
+  return Y;
 }
 
-/* Compute the product WANT of A and B in the type TO.  Integers wrap
-   around.  */
-static void reference(const struct shape *s, ElementType t, ElementType to,
-                      const void *a, const void *b, void *want)
-{
-    for (int64_t c = 0; c < s->batch; c++) {
-        num *x = straight(t, a, c, s->m, s->k, s->turna);
-        num *y = straight(t, b, c, s->k, s->n, s->turnb);
+/// Compute the product WANT of A and B in the type TO. Integers wrap
+/// around.
+static void reference(const Shape *S, ElementType T, ElementType To,
+                      const void *A, const void *B, void *Want) {
+  for (int64_t C = 0; C < S->Batch; C++) {
+    Num *X = straight(T, A, C, S->M, S->K, S->TurnA);
+    Num *Y = straight(T, B, C, S->K, S->N, S->TurnB);
 
-        for (int64_t e = 0; e < s->m * s->n; e++) {
-            const num *p = x + e / s->n * s->k, *q = y + e % s->n;
-            double sum = 0;
-            uint64_t bits = 0;
+    for (int64_t E = 0; E < S->M * S->N; E++) {
+      const Num *P = X + E / S->N * S->K, *Q = Y + E % S->N;
+      double Sum = 0;
+      uint64_t Bits = 0;
 
-            for (int64_t k = 0; k < s->k && isreal(t); k++)
-                sum += (double)p[k].f * (double)q[k * s->n].f;
-            for (int64_t k = 0; k < s->k && !isreal(t); k++)
-                bits += p[k].i * q[k * s->n].i;
-            save(want, to, c * s->m * s->n + e, num{wrap(to, bits), sum});
-        }
+      for (int64_t K = 0; K < S->K && isReal(T); K++)
+        Sum += (double)P[K].F * (double)Q[K * S->N].F;
+      for (int64_t K = 0; K < S->K && !isReal(T); K++)
+        Bits += P[K].I * Q[K * S->N].I;
+      save(Want, To, C * S->M * S->N + E, Num{wrap(To, Bits), Sum});
     }
+  }
 }
 
-/* Multiply matrices of type T, with the sum in the type TO.  */
-static void multiply(shape s, ElementType t, ElementType to)
-{
-    int64_t na = s.batch * s.m * s.k, nb = s.batch * s.k * s.n;
-    int64_t nc = s.batch * s.m * s.n;
-    Kernel k = ctx->createKernel();
-    Tensor x = mkarg(k, t, s.batch, s.m, s.k, s.turna);
-    Tensor y = mkarg(k, t, s.batch, s.k, s.n, s.turnb);
-    Tensor z = k.addArgument(to, {s.batch, s.m, s.n});
-    Tensor b = k.createAxis(s.batch), i = k.createAxis(s.m);
-    Tensor j = k.createAxis(s.n), l = k.createAxis(s.k);
-    Tensor p = cast(at(x, b, i, l, s.turna), to);
-    Tensor q = cast(at(y, b, l, j, s.turnb), to);
-    void *da = some(t, na), *db = some(t, nb), *want = mem(bytes(to, nc));
-    const int64_t sa[3] = {s.batch, x.getDim(1), x.getDim(2)};
-    const int64_t sb[3] = {s.batch, y.getDim(1), y.getDim(2)};
-    Buffer c[3] = {mkbuf(t, sa, da), mkbuf(t, sb, db),
-                    mkbuf(to, {s.batch, s.m, s.n}, nullptr)};
+/// Multiply matrices of type T, with the sum in the type TO.
+static void multiply(Shape S, ElementType T, ElementType To) {
+  int64_t Na = S.Batch * S.M * S.K, Nb = S.Batch * S.K * S.N;
+  int64_t Nc = S.Batch * S.M * S.N;
+  Kernel K = Ctx->createKernel();
+  Tensor X = makeArgument(K, T, S.Batch, S.M, S.K, S.TurnA);
+  Tensor Y = makeArgument(K, T, S.Batch, S.K, S.N, S.TurnB);
+  Tensor Z = K.addArgument(To, {S.Batch, S.M, S.N});
+  Tensor B = K.createAxis(S.Batch), I = K.createAxis(S.M);
+  Tensor J = K.createAxis(S.N), L = K.createAxis(S.K);
+  Tensor P = cast(at(X, B, I, L, S.TurnA), To);
+  Tensor Q = cast(at(Y, B, L, J, S.TurnB), To);
+  void *Da = some(T, Na), *Db = some(T, Nb), *Want = allocate(bytes(To, Nc));
+  const int64_t Sa[3] = {S.Batch, X.getDim(1), X.getDim(2)};
+  const int64_t Sb[3] = {S.Batch, Y.getDim(1), Y.getDim(2)};
+  Buffer C[3] = {makeBuffer(T, Sa, Da), makeBuffer(T, Sb, Db),
+                 makeBuffer(To, {S.Batch, S.M, S.N}, nullptr)};
 
-    store(z(b, i, j), reduce(BinaryOp::Add, mul(p, q), {l}));
-    reference(&s, t, to, da, db, want);
+  store(Z(B, I, J), reduce(BinaryOp::Add, mul(P, Q), {L}));
+  reference(&S, T, To, Da, Db, Want);
 
-    if (!RUN(k, c[0], c[1], c[2]) || !NEAR(c[2], to, nc, want, 1e-300))
-        printf("  %lld times %lld x %lld x %lld, turned %d %d, 0x%x to 0x%x\n",
-               (long long)s.batch, (long long)s.m, (long long)s.k,
-               (long long)s.n, s.turna, s.turnb, t.getRaw(), to.getRaw());
-    for (int e = 0; e < 3; e++)
-        c[e].release();
+  if (!RUN(K, C[0], C[1], C[2]) || !NEAR(C[2], To, Nc, Want, 1e-300))
+    printf("  %lld times %lld x %lld x %lld, turned %d %d, 0x%x to 0x%x\n",
+           (long long)S.Batch, (long long)S.M, (long long)S.K, (long long)S.N,
+           S.TurnA, S.TurnB, T.getRaw(), To.getRaw());
+  for (int E = 0; E < 3; E++)
+    C[E].release();
 }
 
-static void squares(void)
-{
-    for (int64_t n = 1; n <= 20; n++)
-        multiply(shape{1, n, n, n, false, false}, F32, F32);
-    multiply(shape{1, 31, 31, 31, false, false}, F32, F32);
-    multiply(shape{1, 64, 64, 64, false, false}, F32, F32);
-    multiply(shape{1, 100, 100, 100, false, false}, F32, F32);
+static void squares() {
+  for (int64_t N = 1; N <= 20; N++)
+    multiply(Shape{1, N, N, N, false, false}, F32, F32);
+  multiply(Shape{1, 31, 31, 31, false, false}, F32, F32);
+  multiply(Shape{1, 64, 64, 64, false, false}, F32, F32);
+  multiply(Shape{1, 100, 100, 100, false, false}, F32, F32);
 }
 
-static void oblong(void)
-{
-    static const struct shape shapes[] = {
-        {1, 257, 129, 77, false, false}, {1, 1, 100, 1, false, false},
-        {1, 1, 33, 65, false, false},    {1, 65, 33, 1, false, false},
-        {1, 40, 1, 40, false, false},    {1, 3, 500, 7, false, false},
-        {1, 6, 9, 300, false, false},    {1, 300, 9, 6, false, false}};
+static void oblong() {
+  static const Shape Shapes[] = {
+      {1, 257, 129, 77, false, false}, {1, 1, 100, 1, false, false},
+      {1, 1, 33, 65, false, false},    {1, 65, 33, 1, false, false},
+      {1, 40, 1, 40, false, false},    {1, 3, 500, 7, false, false},
+      {1, 6, 9, 300, false, false},    {1, 300, 9, 6, false, false}};
 
-    for (size_t i = 0; i < std::size(shapes); i++)
-        multiply(shapes[i], F32, F32);
+  for (size_t I = 0; I < std::size(Shapes); I++)
+    multiply(Shapes[I], F32, F32);
 }
 
-/* Large enough for all levels of the cache, and for threads.  */
-static void large(void)
-{
-    multiply(shape{1, 390, 410, 371, false, false}, F32, F32);
+/// Large enough for all levels of the cache, and for threads.
+static void large() {
+  multiply(Shape{1, 390, 410, 371, false, false}, F32, F32);
 }
 
-static void turned(void)
-{
-    for (int i = 1; i < 4; i++) {
-        multiply(shape{1, 9, 13, 21, (i & 1) != 0, (i & 2) != 0}, F32, F32);
-        multiply(shape{1, 70, 90, 50, (i & 1) != 0, (i & 2) != 0}, F32, F32);
-    }
+static void turned() {
+  for (int I = 1; I < 4; I++) {
+    multiply(Shape{1, 9, 13, 21, (I & 1) != 0, (I & 2) != 0}, F32, F32);
+    multiply(Shape{1, 70, 90, 50, (I & 1) != 0, (I & 2) != 0}, F32, F32);
+  }
 }
 
-static void batches(void)
-{
-    multiply(shape{5, 7, 11, 13, false, false}, F32, F32);
-    multiply(shape{3, 50, 60, 70, false, true}, F32, F32);
-    multiply(shape{200, 4, 4, 4, false, false}, F32, F32);
+static void batches() {
+  multiply(Shape{5, 7, 11, 13, false, false}, F32, F32);
+  multiply(Shape{3, 50, 60, 70, false, true}, F32, F32);
+  multiply(Shape{200, 4, 4, 4, false, false}, F32, F32);
 }
 
-static void types(void)
-{
-    static const ElementType pairs[][2] = {
-        {F64, F64}, {U8, I32},  {I8, I32},
-        {I32, I32}, {F16, F32}, {BF16, F32},
-        {F16, F16}, {I16, I64}};
+static void types() {
+  static const ElementType Pairs[][2] = {{F64, F64}, {U8, I32},  {I8, I32},
+                                         {I32, I32}, {F16, F32}, {BF16, F32},
+                                         {F16, F16}, {I16, I64}};
 
-    for (size_t i = 0; i < std::size(pairs); i++) {
-        multiply(shape{1, 5, 6, 7, false, false}, pairs[i][0],
-                 pairs[i][1]);
-        multiply(shape{1, 45, 38, 51, false, false}, pairs[i][0],
-                 pairs[i][1]);
-    }
+  for (size_t I = 0; I < std::size(Pairs); I++) {
+    multiply(Shape{1, 5, 6, 7, false, false}, Pairs[I][0], Pairs[I][1]);
+    multiply(Shape{1, 45, 38, 51, false, false}, Pairs[I][0], Pairs[I][1]);
+  }
 }
 
-/* z = max (a b + bias, 0) + z, with a view of a larger matrix as a.  */
-static void joined(void)
-{
-    enum { M = 37, K = 24, N = 53 };
-    Kernel k = ctx->createKernel();
-    Tensor a = k.addArgument(F32, {M + 2, K + 3});
-    Tensor b = k.addArgument(F32, {K, N});
-    Tensor bias = k.addArgument(F32, {N});
-    Tensor z = k.addArgument(F32, {M, N});
-    Tensor i = k.createAxis(M), j = k.createAxis(N), l = k.createAxis(K);
-    Tensor part = a(add(i, i.getInt(2)), add(l, l.getInt(1)));
-    Tensor sum = reduce(BinaryOp::Add, mul(part, b(l, j)), {l});
-    float(*x)[K + 3] = some(F32, (M + 2) * (K + 3));
-    float(*y)[N] = some(F32, K * N), *w = some(F32, N);
-    float(*c)[N] = some(F32, M * N);
-    Buffer out = mkbuf(F32, {M, N}, c);
+/// z = max (a b + bias, 0) + z, with a view of a larger matrix as a.
+static void joined() {
+  enum { SizeM = 37, SizeK = 24, SizeN = 53 };
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(F32, {SizeM + 2, SizeK + 3});
+  Tensor B = K.addArgument(F32, {SizeK, SizeN});
+  Tensor Bias = K.addArgument(F32, {SizeN});
+  Tensor Z = K.addArgument(F32, {SizeM, SizeN});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN),
+         L = K.createAxis(SizeK);
+  Tensor Part = A(add(I, I.getInt(2)), add(L, L.getInt(1)));
+  Tensor Sum = reduce(BinaryOp::Add, mul(Part, B(L, J)), {L});
+  float (*X)[SizeK + 3] = some(F32, (SizeM + 2) * (SizeK + 3));
+  float (*Y)[SizeN] = some(F32, SizeK * SizeN), *W = some(F32, SizeN);
+  float (*C)[SizeN] = some(F32, SizeM * SizeN);
+  Buffer Out = makeBuffer(F32, {SizeM, SizeN}, C);
 
-    sum = max(add(sum, bias(j)), sum.getInt(0));
-    store(z(i, j), add(sum, z(i, j)));
+  Sum = max(add(Sum, Bias(J)), Sum.getInt(0));
+  store(Z(I, J), add(Sum, Z(I, J)));
 
-    for (int e = 0; e < M * N; e++) {
-        float s = w[e % N];
+  for (int E = 0; E < SizeM * SizeN; E++) {
+    float S = W[E % SizeN];
 
-        for (int p = 0; p < K; p++)
-            s += x[e / N + 2][p + 1] * y[p][e % N];
-        c[e / N][e % N] += s > 0 ? s : 0;
-    }
+    for (int P = 0; P < SizeK; P++)
+      S += X[E / SizeN + 2][P + 1] * Y[P][E % SizeN];
+    C[E / SizeN][E % SizeN] += S > 0 ? S : 0;
+  }
 
-    if (RUN(k, mkbuf(F32, {M + 2, K + 3}, x),
-            mkbuf(F32, {K, N}, y), mkbuf(F32, {N}, w),
-            out))
-        NEAR(out, F32, M * N, c, 1e-300);
+  if (RUN(K, makeBuffer(F32, {SizeM + 2, SizeK + 3}, X),
+          makeBuffer(F32, {SizeK, SizeN}, Y), makeBuffer(F32, {SizeN}, W), Out))
+    NEAR(Out, F32, SizeM * SizeN, C, 1e-300);
 }
 
-/* a b c, with the first product only inside of the kernel, and a square, whose
-   operands are the same memory.  */
-static void chain(void)
-{
-    enum { N = 34 };
-    Kernel k = ctx->createKernel();
-    Tensor a = k.addArgument(F64, {N, N});
-    Tensor z = k.addArgument(F64, {N, N});
-    Tensor i = k.createAxis(N), j = k.createAxis(N), l = k.createAxis(N);
-    Tensor two = bind(reduce(BinaryOp::Add, mul(a(i, l), a(l, j)), {l}), {i, j});
-    struct shape s = {1, N, N, N, false, false};
-    void *x = some(F64, N * N), *y = mem(8 * N * N), *w = mem(8 * N * N);
-    Buffer out = mkbuf(F64, {N, N}, nullptr);
+/// a b c, with the first product only inside of the kernel, and a square,
+/// whose operands are the same memory.
+static void chain() {
+  enum { SizeN = 34 };
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(F64, {SizeN, SizeN});
+  Tensor Z = K.addArgument(F64, {SizeN, SizeN});
+  Tensor I = K.createAxis(SizeN), J = K.createAxis(SizeN),
+         L = K.createAxis(SizeN);
+  Tensor Two = bind(reduce(BinaryOp::Add, mul(A(I, L), A(L, J)), {L}), {I, J});
+  Shape S = {1, SizeN, SizeN, SizeN, false, false};
+  void *X = some(F64, SizeN * SizeN), *Y = allocate(8 * SizeN * SizeN),
+       *W = allocate(8 * SizeN * SizeN);
+  Buffer Out = makeBuffer(F64, {SizeN, SizeN}, nullptr);
 
-    store(z(i, j), reduce(BinaryOp::Add, mul(two(i, l), a(l, j)), {l}));
-    reference(&s, F64, F64, x, x, y);
-    reference(&s, F64, F64, y, x, w);
+  store(Z(I, J), reduce(BinaryOp::Add, mul(Two(I, L), A(L, J)), {L}));
+  reference(&S, F64, F64, X, X, Y);
+  reference(&S, F64, F64, Y, X, W);
 
-    if (RUN(k, mkbuf(F64, {N, N}, x), out))
-        NEAR(out, F64, N * N, w, 1e-300);
+  if (RUN(K, makeBuffer(F64, {SizeN, SizeN}, X), Out))
+    NEAR(Out, F64, SizeN * SizeN, W, 1e-300);
 }
 
-/* A matrix and a vector.  */
-static void vector(void)
-{
-    enum { M = 129, N = 67 };
-    Kernel k = ctx->createKernel();
-    Tensor a = k.addArgument(F32, {M, N});
-    Tensor x = k.addArgument(F32, {N});
-    Tensor y = k.addArgument(F32, {M});
-    Tensor i = k.createAxis(M), j = k.createAxis(N);
-    float(*p)[N] = some(F32, M * N), *q = some(F32, N), want[M] = {0};
-    Buffer out = mkbuf(F32, {M}, nullptr);
+/// A matrix and a vector.
+static void vector() {
+  enum { SizeM = 129, SizeN = 67 };
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(F32, {SizeM, SizeN});
+  Tensor X = K.addArgument(F32, {SizeN});
+  Tensor Y = K.addArgument(F32, {SizeM});
+  Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
+  float (*P)[SizeN] = some(F32, SizeM * SizeN), *Q = some(F32, SizeN),
+        Want[SizeM] = {0};
+  Buffer Out = makeBuffer(F32, {SizeM}, nullptr);
 
-    store(y(i), reduce(BinaryOp::Add, mul(a(i, j), x(j)), {j}));
-    for (int e = 0; e < M * N; e++)
-        want[e / N] += p[e / N][e % N] * q[e % N];
+  store(Y(I), reduce(BinaryOp::Add, mul(A(I, J), X(J)), {J}));
+  for (int E = 0; E < SizeM * SizeN; E++)
+    Want[E / SizeN] += P[E / SizeN][E % SizeN] * Q[E % SizeN];
 
-    if (RUN(k, mkbuf(F32, {M, N}, p), mkbuf(F32, {N}, q),
-            out))
-        NEAR(out, F32, M, want, 1e-300);
+  if (RUN(K, makeBuffer(F32, {SizeM, SizeN}, P), makeBuffer(F32, {SizeN}, Q),
+          Out))
+    NEAR(Out, F32, SizeM, Want, 1e-300);
 }
 
 MAIN(TEST(squares), TEST(oblong), TEST(large), TEST(turned), TEST(batches),
