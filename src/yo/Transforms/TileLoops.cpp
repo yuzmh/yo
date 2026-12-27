@@ -11,6 +11,9 @@
 //     once that fills the registers, and copies what it reads most often
 //     to memory without gaps.
 //   - A transposition goes through squares as large as a vector.
+//   - Loops that read or write single bits, next to larger elements, take a
+//   word
+//     of bits at once.
 //   - All others run element by element, and LLVM makes vectors of them.
 //
 // One of the parallel loops is distributed: the step only runs the units of
@@ -137,7 +140,7 @@ bool isPlain(LinalgOp Op) {
   for (Operation &X : *Op.getBlock()) {
     if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
         (isa<math::MathDialect>(X.getDialect()) &&
-         !isa<math::AbsFOp, math::SqrtOp>(X)))
+         !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X)))
       return false;
   }
 
@@ -190,8 +193,11 @@ private:
   void markSmall();
   LogicalResult runKernel(MicroKernel K);
   LogicalResult runSquares(int Row, int Column);
+  int64_t findBits();
+  LogicalResult runBits(int64_t Width);
   LogicalResult runElements();
   int findSharedRow();
+  int64_t getRowsInCache(unsigned Row);
   LogicalResult runSums(unsigned Row);
   LogicalResult runRows(unsigned Rows);
 };
@@ -740,6 +746,61 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
   return success();
 }
 
+/// Return how many elements to compute at once if the step computes contiguous
+/// bits from larger elements, or the other way round. LLVM would join and split
+/// the bits one by one. Return 0 for other steps.
+int64_t Tiler::findBits() {
+  auto Op = dyn_cast<linalg::GenericOp>(Root.getOperation());
+  if (!Op || Core || Op.getNumDpsInits() != 1 || !Op.getNumLoops())
+    return 0;
+  for (Operation &X : *Op.getBlock()) {
+    if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
+        isa<math::MathDialect>(X.getDialect()))
+      return 0;
+  }
+
+  int Last = int(Op.getNumLoops()) - 1;
+  unsigned Widest = 1;
+  bool Some = false;
+  for (OpOperand &X : Op->getOpOperands()) {
+    AffineMap Map = Op.getMatchingIndexingMap(&X);
+    unsigned Bits = getBitWidth(X.get());
+    if (hasDim(Map, Last) && !isDenseAlong(Map, Last))
+      return 0;
+    Widest = std::max(Widest, Bits);
+    if (Bits >= 8)
+      continue;
+    // Each row begins with a byte.
+    auto Ty = dyn_cast<RankedTensorType>(X.get().getType());
+    if (Bits != 1 || !Ty || !isa<BlockArgument>(X.get()) ||
+        !hasDim(Map, Last) ||
+        (Ty.getRank() > 1 && Ty.getShape().back() % 8 != 0))
+      return 0;
+    Some = true;
+  }
+  int64_t Width = Widest <= 32 ? 64 : 32;
+  return Some && Widest >= 8 && Widest <= 64 &&
+                 Op.getStaticLoopRanges()[size_t(Last)] >= Width
+             ? Width
+             : 0;
+}
+
+LogicalResult Tiler::runBits(int64_t Width) {
+  LoopNest Loops(Root);
+  SmallVector<int64_t> Sizes(Loops.Sizes.size(), 0), Order;
+  for (unsigned Dim : Loops.Parallel) {
+    Sizes[Dim] = Loops.Sizes[Dim] > 1;
+    Order.push_back(Dim);
+  }
+  Sizes.back() = Width;
+
+  chooseSpread(Sizes);
+  if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
+    return failure();
+  Func.walk([&](LinalgOp Op) { Op->setAttr(mark::Small, B.getUnitAttr()); });
+  return success();
+}
+
 /// Run element by element.
 LogicalResult Tiler::runElements() {
   LoopNest Loops(Root);
@@ -767,13 +828,19 @@ LogicalResult Tiler::runElements() {
 /// others.
 int Tiler::findSharedRow() {
   constexpr int64_t LeastLength = 32;
-  LoopNest Loops(Root);
-  if (Core != Root || !isa<linalg::GenericOp>(Core.getOperation()) ||
-      !isPlain(Core) || Core.getNumDpsInits() != 1 || Loops.Parallel.empty() ||
+  if (!Core)
+    return -1;
+  LoopNest Loops(Core);
+  // The root may take each sum once.
+  if ((Core != Root && Root.getNumLoops() != Loops.Parallel.size()) ||
+      !isa<linalg::GenericOp>(Core.getOperation()) || !isPlain(Core) ||
+      Core.getNumDpsInits() != 1 || Loops.Parallel.empty() ||
       Loops.Reduced.size() != 1 || Loops.Sizes[Loops.Reduced[0]] < LeastLength)
     return -1;
 
   int Row = int(Loops.Parallel.back()), Along = int(Loops.Reduced[0]);
+  if (Core != Root && Along != int(Loops.Sizes.size()) - 1)
+    return -1;
   bool IsShared = false;
   for (OpOperand *X : Core.getDpsInputOperands()) {
     AffineMap Map = Core.getMatchingIndexingMap(X);
@@ -784,19 +851,60 @@ int Tiler::findSharedRow() {
   return IsShared && Loops.Sizes[size_t(Row)] >= RowsAtOnce ? Row : -1;
 }
 
+/// Return how many results along \p Row to compute before the next index of the
+/// other loops, so that what these read again is still in a cache. Return 0 if
+/// all of it fits, or if nothing is read again.
+int64_t Tiler::getRowsInCache(unsigned Row) {
+  LoopNest Loops(Core);
+  int64_t Bytes = 0, Again = 1;
+  for (unsigned Dim : Loops.Parallel)
+    Again *= Dim == Row ? 1 : Loops.Sizes[Dim];
+  for (OpOperand *X : Core.getDpsInputOperands()) {
+    AffineMap Map = Core.getMatchingIndexingMap(X);
+    if (!hasDim(Map, int(Row)))
+      continue;
+    if (llvm::any_of(Loops.Parallel, [&](unsigned Dim) {
+          return Dim != Row && hasDim(Map, int(Dim));
+        }))
+      return 0;
+    Bytes += Loops.Sizes[Loops.Reduced[0]] * getBitWidth(X->get()) / 8;
+  }
+  int64_t Size = Loops.Sizes[Row];
+  if (!Bytes || Again < 8 || Spread == int(Row) ||
+      Size * Bytes <= int64_t(Target.L1Bytes) / 2)
+    return 0;
+
+  // Long rows only fit into the second cache.
+  int64_t Room = Target.L1Bytes / 2;
+  if (Room / Bytes < 2 * RowsAtOnce)
+    Room = Target.L2Bytes / 2;
+  int64_t Block = std::max(Room / Bytes / RowsAtOnce, int64_t(1)) * RowsAtOnce;
+  return Block < Size ? Block : 0;
+}
+
 /// Compute a few sums at once, which share what they read. The loop along the
 /// operands is the outer one, and LLVM makes vectors of it.
 LogicalResult Tiler::runSums(unsigned Row) {
-  LoopNest Loops(Root);
+  LoopNest Loops(Core);
   int64_t Lanes = Target.VectorBits / getBitWidth(Core.getDpsInits()[0]);
-  SmallVector<int64_t> Sizes(Loops.Sizes.size(), 0), Order;
+  size_t Rank = Root.getNumLoops();
+  SmallVector<int64_t> Sizes(Rank, 0), Order;
   for (unsigned Dim : Loops.Parallel) {
     Sizes[Dim] = Dim == Row ? RowsAtOnce : Loops.Sizes[Dim] > 1;
     Order.push_back(Dim);
   }
-  Order.push_back(Loops.Reduced[0]);
+  if (Core == Root)
+    Order.push_back(Loops.Reduced[0]);
 
   chooseSpread(Sizes);
+  if (int64_t Block = getRowsInCache(Row)) {
+    SmallVector<int64_t> Outer(Rank, 0);
+    Outer[Row] = Block;
+    int Shared = std::exchange(Spread, -1);
+    if (failed(tileAll(IsRoot, Outer, Order, true)) || failed(peelAll()))
+      return failure();
+    Spread = Shared;
+  }
   if (failed(tileAll(IsRoot, Sizes, Order, true)) || failed(peelAll()))
     return failure();
 
@@ -870,6 +978,7 @@ LogicalResult Tiler::run() {
       if (Op.hasOwnRows())
         Units = Op.getSizes()[0];
     });
+    Func.walk([&](WordsOp Op) { Units = Op.getNumParts(); });
     setUnits(Units);
     return success();
   }
@@ -887,6 +996,8 @@ LogicalResult Tiler::run() {
     Done = runKernel(*Micro);
   else if (int Shared = findSharedRow(); Shared >= 0)
     Done = runSums(unsigned(Shared));
+  else if (int64_t Width = findBits())
+    Done = runBits(Width);
   else if (isTransposed(Row, Column))
     Done = runSquares(Row, Column);
   else

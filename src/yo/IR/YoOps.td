@@ -439,6 +439,33 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
   }];
 }
 
+def Yo_WordsOp : Yo_Op<"words", [
+    MemoryEffectsOpInterface,
+    DeclareOpInterfaceMethods<BufferizableOpInterface, [
+      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
+      "getAliasingValues", "bufferize"]>]> {
+  let summary = "Bits along one dimension, as words";
+  let description = [{
+    The last dimension of `dest` has the bits of the dimension `dim` of
+    `source`, 64 in each word and the first one in the lowest bit. The other
+    dimensions keep their order. Bits after the end are 0. The last dimension of
+    `source` divides by 64. With buffers, there is no result.
+  }];
+
+  let arguments = (ins AnyShaped:$source, AnyShaped:$dest, I64Attr:$dim);
+  let results = (outs Optional<AnyRankedTensor>:$result);
+  let assemblyFormat = "$source `into` $dest attr-dict `:` type($source) `,` "
+                       "type($dest) (`->` type($result)^)?";
+
+  let extraClassDeclaration = [{
+    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
+                        ::mlir::MemoryEffects::Effect>> &effects);
+
+    /// Return how many parts of the operation can run at the same time.
+    int64_t getNumParts();
+  }];
+}
+
 def Yo_StepOp : Yo_Op<"step", [
     AttrSizedOperandSegments, MemoryEffectsOpInterface,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,

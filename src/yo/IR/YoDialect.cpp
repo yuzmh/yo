@@ -394,4 +394,51 @@ ScatterOp::bufferize(RewriterBase &B,
   return success();
 }
 
+int64_t WordsOp::getNumParts() {
+  auto Ty = cast<ShapedType>(getSource().getType());
+  int64_t Last = Ty.getRank() - 1;
+  if (int64_t(getDim()) == Last)
+    return Last ? Ty.getDimSize(0) : 1;
+  return Ty.getDimSize(Last) / 64;
+}
+
+void WordsOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
+  if (isa<TensorType>(getDest().getType()))
+    return;
+  Out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
+  Out.emplace_back(MemoryEffects::Write::get(), &getDestMutable());
+}
+
+bool WordsOp::bufferizesToMemoryRead(OpOperand &Operand,
+                                     const bufferization::AnalysisState &) {
+  return &Operand == &getSourceMutable();
+}
+
+bool WordsOp::bufferizesToMemoryWrite(OpOperand &Operand,
+                                      const bufferization::AnalysisState &) {
+  return &Operand == &getDestMutable();
+}
+
+bufferization::AliasingValueList
+WordsOp::getAliasingValues(OpOperand &Operand,
+                           const bufferization::AnalysisState &) {
+  if (&Operand != &getDestMutable())
+    return {};
+  return {{getResult(), bufferization::BufferRelation::Equivalent}};
+}
+
+LogicalResult
+WordsOp::bufferize(RewriterBase &B,
+                   const bufferization::BufferizationOptions &Options,
+                   bufferization::BufferizationState &State) {
+  auto From = bufferization::getBuffer(B, getSource(), Options, State);
+  auto To = bufferization::getBuffer(B, getDest(), Options, State);
+  if (failed(From) || failed(To))
+    return failure();
+  WordsOp::create(B, getLoc(), TypeRange{}, *From, *To, getDim());
+  bufferization::replaceOpWithBufferizedValues(B, *this, *To);
+  return success();
+}
+
 } // namespace yo

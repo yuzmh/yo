@@ -143,7 +143,7 @@ void StepCutter::addCopies(Block &Blk) {
   for (Operation &Op : llvm::make_early_inc_range(Blk)) {
     auto Tail = dyn_cast<tensor::InsertSliceOp>(Op);
 
-    if (!Tail && !isa<scf::ForOp, ScatterOp>(Op) &&
+    if (!Tail && !isa<scf::ForOp, ScatterOp, WordsOp>(Op) &&
         !Op.hasTrait<OpTrait::IsTerminator>())
       continue;
 
@@ -315,6 +315,8 @@ int64_t StepCutter::getWork(StepGroup &Group) {
       for (int64_t N : Scatter.getSizes())
         Runs *= N;
       Cost = 16;
+    } else if (auto Words = dyn_cast<WordsOp>(Op)) {
+      Runs = cast<ShapedType>(Words.getSource().getType()).getNumElements();
     } else if (auto Linalg = dyn_cast<linalg::LinalgOp>(Op)) {
       for (int64_t N : Linalg.getStaticLoopRanges())
         Runs *= N;
@@ -338,7 +340,9 @@ Value StepCutter::getOutput(OpBuilder &B, StepGroup &Group) {
   if (auto Scatter = dyn_cast<ScatterOp>(Group.Root))
     return Scatter.getDest();
 
-  Value Init = cast<linalg::LinalgOp>(Group.Root).getDpsInits()[0];
+  auto Words = dyn_cast<WordsOp>(Group.Root);
+  Value Init = Words ? Words.getDest()
+                     : cast<linalg::LinalgOp>(Group.Root).getDpsInits()[0];
   Operation *Maker = Init.getDefiningOp();
 
   if (Maker && !isa<tensor::EmptyOp, linalg::FillOp>(Maker))
@@ -413,6 +417,8 @@ Value StepCutter::fill(OpBuilder &B, StepGroup &Group, IRMapping &Map,
 
   if (auto Scatter = dyn_cast<ScatterOp>(Root)) {
     Init = &Scatter.getDestMutable();
+  } else if (auto Words = dyn_cast<WordsOp>(Root)) {
+    Init = &Words.getDestMutable();
   } else {
     Init = &cast<linalg::LinalgOp>(Root).getDpsInitsMutable()[0];
     if (auto Start = Init->get().getDefiningOp<linalg::FillOp>()) {
@@ -532,7 +538,7 @@ void StepCutter::cutBlock(Block &Blk) {
 
   // From the end, each operation that is left over is the last of a step.
   for (Operation *Op = Blk.empty() ? nullptr : &Blk.back(); Op;) {
-    if (isa<linalg::LinalgOp, ScatterOp>(Op) && !Op->use_empty()) {
+    if (isa<linalg::LinalgOp, ScatterOp, WordsOp>(Op) && !Op->use_empty()) {
       StepGroup Group = find(Op);
 
       Operation *Last = Group.Tail ? Group.Tail.getOperation() : Op;

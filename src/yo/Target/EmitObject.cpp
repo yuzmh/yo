@@ -25,7 +25,13 @@
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
 #include "yo/Support/Error.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -236,6 +242,53 @@ createTargetMachine(const TargetInfo &Target) {
   return Machine;
 }
 
+/// Ask for eight sums at once in long loops that add floats. An addition takes
+/// up to four cycles, and two begin in each, but LLVM only makes four sums.
+void widenSums(llvm::Module &Mod, llvm::TargetMachine &Machine) {
+  constexpr unsigned Sums = 8, LeastTrips = 256, MostOps = 16;
+  llvm::LLVMContext &C = Mod.getContext();
+  llvm::TargetLibraryInfoImpl Library(Mod.getTargetTriple());
+
+  for (llvm::Function &F : Mod) {
+    if (F.isDeclaration())
+      continue;
+    llvm::DominatorTree Tree(F);
+    llvm::LoopInfo Loops(Tree);
+    llvm::AssumptionCache Cache(F);
+    llvm::TargetLibraryInfo Info(Library, &F);
+    llvm::ScalarEvolution Trips(F, Info, Cache, Tree, Loops);
+
+    for (llvm::Loop *Loop : Loops.getLoopsInPreorder()) {
+      if (!Loop->isInnermost() ||
+          Trips.getSmallConstantTripCount(Loop) < LeastTrips)
+        continue;
+      bool HasSum = false, IsPlain = true;
+      unsigned Ops = 0;
+      for (llvm::BasicBlock *Block : Loop->blocks()) {
+        for (llvm::Instruction &X : *Block) {
+          IsPlain &= !isa<llvm::CallInst>(X);
+          if (isa<llvm::FPMathOperator>(X)) {
+            // Only reductions may change their order.
+            HasSum |=
+                X.getOpcode() == llvm::Instruction::FAdd && X.hasAllowReassoc();
+            ++Ops;
+          }
+        }
+      }
+      if (!HasSum || !IsPlain || Ops > MostOps)
+        continue;
+      llvm::Metadata *Count[] = {
+          llvm::MDString::get(C, "llvm.loop.interleave.count"),
+          llvm::ConstantAsMetadata::get(
+              llvm::ConstantInt::get(llvm::Type::getInt32Ty(C), Sums))};
+      llvm::Metadata *All[] = {nullptr, llvm::MDNode::get(C, Count)};
+      auto *Id = llvm::MDNode::getDistinct(C, All);
+      Id->replaceOperandWith(0, Id);
+      Loop->setLoopID(Id);
+    }
+  }
+}
+
 /// Optimize \p Mod for \p Target and its \p Machine.
 void optimize(llvm::Module &Mod, llvm::TargetMachine &Machine,
               const TargetInfo &Target) {
@@ -335,6 +388,8 @@ LogicalResult emitObject(ModuleOp Mod, const TargetInfo &Target,
       wrapForCPU(*Body, Name);
   }
   addAttributes(*Code, Target);
+  if (!Target.IsGPU)
+    widenSums(*Code, *Machine);
 
   if (llvm::verifyModule(*Code, &llvm::errs()))
     return reportError("internal: a step is not valid for LLVM");

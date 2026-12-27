@@ -222,5 +222,88 @@ static void extremes() {
   }
 }
 
+/// Products of matrices with single bits. \p Turned says whether the sum runs
+/// along the rows of B, and \p Flip counts equal bits.
+static void bitProduct(ElementType To, int64_t M, int64_t Z, int64_t N,
+                       bool Turned, bool Flip) {
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(Bool, {M, Z});
+  Tensor B = K.addArgument(Bool, {Turned ? N : Z, Turned ? Z : N});
+  Tensor C = K.addArgument(To, {M, N});
+  Tensor I = K.createAxis(M), J = K.createAxis(N), L = K.createAxis(Z);
+  Tensor X = A(I, L), Y = Turned ? B(J, L) : B(L, J);
+  Tensor V = Flip ? cast(bitNot(bitXor(X, Y)), To) : cast(X, To) * cast(Y, To);
+  store(C(I, J), sum(V, {L}));
+
+  void *P = some(Bool, M * Z), *Q = some(Bool, N * Z);
+  void *Want = allocate(bytes(To, M * N));
+  for (int64_t R = 0; R < M; ++R) {
+    for (int64_t S = 0; S < N; ++S) {
+      uint64_t Sum = 0;
+      for (int64_t T = 0; T < Z; ++T) {
+        bool E = load(P, Bool, R * Z + T).I & 1;
+        bool F = load(Q, Bool, Turned ? S * Z + T : T * N + S).I & 1;
+        Sum += Flip ? E == F : E && F;
+      }
+      save(Want, To, R * N + S, Num{Sum, 0});
+    }
+  }
+  Buffer Out = makeBuffer(To, {M, N}, nullptr);
+  if (!RUN(K, makeBuffer(Bool, {M, Z}, P),
+           makeBuffer(Bool, {Turned ? N : Z, Turned ? Z : N}, Q), Out) ||
+      !EXPECT(Out, To, M * N, Want))
+    printf("  %lld x %lld x %lld, turned %d, flip %d, type 0x%x\n",
+           (long long)M, (long long)Z, (long long)N, Turned, Flip, To.getRaw());
+}
+
+static void bitProducts() {
+  for (bool Turned : {false, true}) {
+    for (bool Flip : {false, true}) {
+      bitProduct(U32, 17, 128, 64, Turned, Flip);
+      bitProduct(U32, 40, 2048, 128, Turned, Flip);
+      bitProduct(U8, 9, 64, 192, Turned, Flip);
+      bitProduct(U64, 12, 192, 65, Turned, Flip);
+      bitProduct(U32, 64, 100, 64, Turned, Flip);
+      bitProduct(U32, 33, 50, 128, Turned, Flip);
+    }
+  }
+}
+
+/// Bits that come from numbers, and choose between numbers.
+static void masks(ElementType T, int64_t M, int64_t N) {
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(T, {M, N}), Y = K.addArgument(T, {M, N});
+  Tensor Less = K.addArgument(Bool, {M, N}), Z = K.addArgument(T, {M, N});
+  Tensor I = K.createAxis(M), J = K.createAxis(N);
+  Tensor Old = Less(I, J);
+  store(Z(I, J), select(Old, X(I, J), Y(I, J)));
+  store(Less(I, J), lt(X(I, J), Y(I, J)));
+
+  int64_t Size = M * N;
+  void *A = some(T, Size), *B = some(T, Size), *C = some(Bool, Size);
+  void *WantLess = allocate(bytes(Bool, Size)),
+       *WantZ = allocate(bytes(T, Size));
+  for (int64_t E = 0; E < Size; ++E) {
+    save(WantZ, T, E, load((load(C, Bool, E).I & 1) ? A : B, T, E));
+    save(WantLess, Bool, E,
+         computeBinary(BinaryOp::Lt, T, load(A, T, E), load(B, T, E)));
+  }
+  Buffer Bits = makeBuffer(Bool, {M, N}, C),
+         Out = makeBuffer(T, {M, N}, nullptr);
+  if (!RUN(K, makeBuffer(T, {M, N}, A), makeBuffer(T, {M, N}, B), Bits, Out) ||
+      !EXPECT(Bits, Bool, Size, WantLess) || !EXPECT(Out, T, Size, WantZ))
+    printf("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N,
+           T.getRaw());
+}
+
+static void allMasks() {
+  for (ElementType T : {F32, F64, I8, U16, I64}) {
+    for (int64_t N : {40, 64, 77, 200, 1000, 70001})
+      masks(T, 1, N);
+    for (int64_t N : {64, 72, 77, 136})
+      masks(T, 5, N);
+  }
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
-     TEST(updates), TEST(extremes))
+     TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks))

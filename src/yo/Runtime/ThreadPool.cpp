@@ -6,8 +6,8 @@
 //===----------------------------------------------------------------------===//
 //
 // There is one thread for each core, and the caller is one of them. A thread
-// takes the next unit of work from a common counter, so that a slow one gets
-// less. Between steps, threads wait actively for a moment, and then sleep.
+// begins with units of its own and then helps the others, so that a slow one
+// gets less. Between steps, threads wait actively for a moment, and then sleep.
 //
 // The caller only waits for units, and not for threads: one that is still
 // asleep when all units are taken does not matter.
@@ -35,8 +35,23 @@ namespace yo {
 
 namespace {
 
-/// How long a thread looks for new work before it sleeps.
-constexpr std::chrono::microseconds Patience(100);
+/// How many microseconds a thread looks for new work before it sleeps.
+constexpr uint64_t Patience = 100;
+
+/// Return a time in ticks, of which TicksPerMicrosecond is about the number in
+/// a microsecond. The clocks of some systems take longer to read than a small
+/// step runs, so this is the counter of the processor.
+#if defined(__x86_64__) || defined(_M_X64)
+constexpr uint64_t TicksPerMicrosecond = 3000;
+uint64_t getTicks() { return __rdtsc(); }
+#else
+constexpr uint64_t TicksPerMicrosecond = 1000;
+uint64_t getTicks() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+}
+#endif
 
 /// Steps have temporary memory on the stack, for which the threads of some
 /// systems have too little.
@@ -88,6 +103,7 @@ private:
   std::mutex Lock;
   std::condition_variable Wake;
 
+  bool waitForOthers(uint32_t Job) const;
   void help(uint32_t Job, unsigned Me);
   void work(unsigned Me);
 };
@@ -106,21 +122,14 @@ void relax() {
 /// Wait actively until \p Done returns true, but not for long. Return whether
 /// it did.
 template <class Test> bool watch(Test Done) {
-  // Most of the time it does not take long enough to look at the clock.
-  for (int I = 0; I < 64; ++I) {
-    if (Done())
-      return true;
-    relax();
-  }
-
-  auto End = std::chrono::steady_clock::now() + Patience;
+  uint64_t Start = getTicks();
   do {
-    for (int I = 0; I < 64; ++I) {
+    for (int I = 0; I < 16; ++I) {
       if (Done())
         return true;
       relax();
     }
-  } while (std::chrono::steady_clock::now() < End);
+  } while (getTicks() - Start < Patience * TicksPerMicrosecond);
   return false;
 }
 
@@ -129,6 +138,23 @@ ThreadPool::ThreadPool()
   // Nobody waits for the threads at the end of the process.
   for (unsigned I = 1; I < NumThreads; ++I)
     llvm::thread(StackSize, [this, I] { work(I); }).detach();
+}
+
+/// Wait for about a microsecond, or until all units of \p Job are taken. Return
+/// whether they are.
+bool ThreadPool::waitForOthers(uint32_t Job) const {
+  constexpr int Rounds = 48;
+  for (int Round = 0; Round < Rounds; ++Round) {
+    bool Some = false;
+    for (unsigned I = 0; I < NumThreads && !Some; ++I) {
+      UnitRange Now = Shares[I].Units.load(std::memory_order_relaxed);
+      Some = Now.Number == Job && Now.First < Now.Last;
+    }
+    if (!Some)
+      return true;
+    relax();
+  }
+  return false;
 }
 
 /// Take units of the job \p Job and run them until none is left.
@@ -141,6 +167,10 @@ void ThreadPool::help(uint32_t Job, unsigned Me) {
   uint32_t Done = 0;
 
   for (unsigned I = 0; I < NumThreads; ++I) {
+    // The others are likely to begin in a moment, and have their memory in
+    // their caches.
+    if (I == 1 && waitForOthers(Job))
+      break;
     std::atomic<UnitRange> &Units = Shares[(Me + I) % NumThreads].Units;
     UnitRange Now = Units.load(std::memory_order_acquire);
 
@@ -220,15 +250,14 @@ bool isWorthThreads(int64_t Work) {
   // Waking them takes about 10 microseconds.
   if (Work >= 10000)
     return true;
-  if (Work < 5000)
+  if (Work < 2000)
     return false;
 
   // Several such steps in a row keep them awake.
-  using Clock = std::chrono::steady_clock;
-  thread_local Clock::time_point Before;
+  thread_local uint64_t Before = 0;
   thread_local unsigned InRow = 0;
-  Clock::time_point Now = Clock::now();
-  InRow = Now - Before < Patience / 2 ? InRow + 1 : 0;
+  uint64_t Now = getTicks();
+  InRow = Now - Before < Patience / 2 * TicksPerMicrosecond ? InRow + 1 : 0;
   Before = Now;
   return InRow >= 4;
 }

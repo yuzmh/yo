@@ -104,7 +104,10 @@ static void norm(int64_t M, int64_t N) {
   Tensor D = sub(V, div(reduce(BinaryOp::Add, V, {B}), Count));
   Tensor Var = div(reduce(BinaryOp::Add, mul(D, D), {B}), Count);
 
-  store(Y(A, B), div(D, sqrt(add(Var, V.getFloat(1e-5)))));
+  // As the loops in C do: one division for each row.
+  Tensor Scale = div(V.getFloat(1), sqrt(add(Var, V.getFloat(1e-5))));
+
+  store(Y(A, B), mul(D, Scale));
 
   J.N[0] = M, J.N[1] = N;
   J.NumBytes = 8.0 * (double)(M * N);
