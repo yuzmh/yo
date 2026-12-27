@@ -15,7 +15,10 @@ calls of the interface
 2. **Loops.** Each bound tensor, reduction and store becomes a `linalg.generic`. If a tensor is only
    read once, or costs less than memory would, its computation moves into its reader. Something
    expensive that a long reduction and others need, like the `exp` of a softmax, is kept instead.
-   Long reductions and large updates are split, so that threads can share them.
+   So is all that a product would compute again and again in its innermost loop. Long reductions and
+   large updates are split, so that threads can share them. Sums of bits count whole words of 64, and
+   the operand that all rows of a large product read is copied once, to panels as wide as the
+   registers.
 3. **Steps.** The kernel is cut into functions that write one tensor each. Operations on the same
    rows become one step, so that a row stays in the first cache until it is done.
 4. **Memory.** MLIR decides which tensors share memory. Those inside of the kernel are in one block,
@@ -24,12 +27,15 @@ calls of the interface
    the step does not replace.
 5. **Tiles.** On the processor, a matrix product computes a block of results that fills the registers,
    and copies what it reads most often to memory without gaps. A few sums with a common operand, as in
-   a matrix times a vector, run at once. A transposition goes through squares. All else runs element
-   by element, and LLVM makes vectors of it.
+   a matrix times a vector, run at once. A transposition goes through squares of whole cache lines.
+   Comparisons and choices between bits and larger elements use vectors of 32 or 64 elements. All else
+   runs element by element, and LLVM makes vectors of it.
 6. **Threads.** One loop is divided into units of work. Each thread begins with the same units in each
-   launch, whose memory is still in its caches, and then helps the others. Short steps run on the
+   launch, whose memory is still in its caches, and then helps the others. Units along a row begin at a
+   cache line. Short steps run on the
    calling thread alone. On a GPU, each work item does one unit.
 7. **Machine code.** LLVM writes an object file. A launch goes through the commands and runs the steps.
+   With the same buffers as the last time, it does not check them again.
 
 The folders of the source follow this: `src/yo/IR` has the dialect, `Transforms` one file for each
 pass, `Target` the way to machine code, and `Runtime` the devices. `src/yo/Pipeline.h` lists the
