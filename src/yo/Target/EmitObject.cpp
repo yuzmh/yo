@@ -248,11 +248,42 @@ createTargetMachine(const TargetInfo &Target) {
   return Machine;
 }
 
-/// Ask for eight sums at once in long loops that add floats. An addition takes
-/// up to four cycles, and two begin in each, but LLVM only makes four sums.
-void widenSums(llvm::Module &Mod, llvm::TargetMachine &Machine) {
-  constexpr unsigned Sums = 8, LeastTrips = 256, MostOps = 16;
-  llvm::LLVMContext &C = Mod.getContext();
+/// Give \p Loop the property \p Name, with \p Number if it needs one.
+void setProperty(llvm::Loop &Loop, StringRef Name,
+                 std::optional<unsigned> Number = std::nullopt) {
+  llvm::LLVMContext &C = Loop.getHeader()->getContext();
+  SmallVector<llvm::Metadata *, 2> Property = {llvm::MDString::get(C, Name)};
+  if (Number)
+    Property.push_back(llvm::ConstantAsMetadata::get(
+        llvm::ConstantInt::get(llvm::Type::getInt32Ty(C), *Number)));
+  llvm::Metadata *All[] = {nullptr, llvm::MDNode::get(C, Property)};
+  auto *Id = llvm::MDNode::getDistinct(C, All);
+  Id->replaceOperandWith(0, Id);
+  Loop.setLoopID(Id);
+}
+
+/// Return whether \p Loop is short, adds floats and calls nothing.
+bool isPlainSum(const llvm::Loop &Loop) {
+  constexpr unsigned MostOps = 16;
+  bool HasSum = false;
+  unsigned Ops = 0;
+  for (llvm::BasicBlock *Block : Loop.blocks()) {
+    for (llvm::Instruction &X : *Block) {
+      if (isa<llvm::CallInst>(X))
+        return false;
+      if (!isa<llvm::FPMathOperator>(X))
+        continue;
+      // Only reductions may change their order.
+      HasSum |= X.getOpcode() == llvm::Instruction::FAdd && X.hasAllowReassoc();
+      ++Ops;
+    }
+  }
+  return HasSum && Ops <= MostOps;
+}
+
+/// Tell LLVM what it cannot know about the loops of \p Mod.
+void adviseLoops(llvm::Module &Mod) {
+  constexpr unsigned Sums = 8, LongSum = 256, Long = 32;
   llvm::TargetLibraryInfoImpl Library(Mod.getTargetTriple());
 
   for (llvm::Function &F : Mod) {
@@ -265,32 +296,17 @@ void widenSums(llvm::Module &Mod, llvm::TargetMachine &Machine) {
     llvm::ScalarEvolution Trips(F, Info, Cache, Tree, Loops);
 
     for (llvm::Loop *Loop : Loops.getLoopsInPreorder()) {
-      if (!Loop->isInnermost() ||
-          Trips.getSmallConstantTripCount(Loop) < LeastTrips)
-        continue;
-      bool HasSum = false, IsPlain = true;
-      unsigned Ops = 0;
-      for (llvm::BasicBlock *Block : Loop->blocks()) {
-        for (llvm::Instruction &X : *Block) {
-          IsPlain &= !isa<llvm::CallInst>(X);
-          if (isa<llvm::FPMathOperator>(X)) {
-            // Only reductions may change their order.
-            HasSum |=
-                X.getOpcode() == llvm::Instruction::FAdd && X.hasAllowReassoc();
-            ++Ops;
-          }
-        }
-      }
-      if (!HasSum || !IsPlain || Ops > MostOps)
-        continue;
-      llvm::Metadata *Count[] = {
-          llvm::MDString::get(C, "llvm.loop.interleave.count"),
-          llvm::ConstantAsMetadata::get(
-              llvm::ConstantInt::get(llvm::Type::getInt32Ty(C), Sums))};
-      llvm::Metadata *All[] = {nullptr, llvm::MDNode::get(C, Count)};
-      auto *Id = llvm::MDNode::getDistinct(C, All);
-      Id->replaceOperandWith(0, Id);
-      Loop->setLoopID(Id);
+      unsigned Count = Trips.getSmallConstantTripCount(Loop);
+      // An addition takes up to four cycles, and two begin in each, but LLVM
+      // only makes four sums at once.
+      if (Loop->isInnermost() && Count >= LongSum && isPlainSum(*Loop))
+        setProperty(*Loop, "llvm.loop.interleave.count", Sums);
+
+      // Copies of a loop around a long one only make the code longer. Those
+      // with an unknown length are distributed, and long.
+      llvm::Loop *Outer = Loop->getParentLoop();
+      if ((!Count || Count >= Long) && Outer)
+        setProperty(*Outer, "llvm.loop.unroll.disable");
     }
   }
 }
@@ -399,7 +415,7 @@ LogicalResult StepCompiler::translate(ModuleOp Mod, int64_t Units) {
 /// Optimize the step, and write its object file.
 LogicalResult StepCompiler::compile() {
   if (!Target.IsGPU)
-    widenSums(*Code, *Machine);
+    adviseLoops(*Code);
   if (llvm::verifyModule(*Code, &llvm::errs()))
     return reportError("internal: a step is not valid for LLVM");
 

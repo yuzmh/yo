@@ -466,7 +466,7 @@ struct MakePanels : OpRewritePattern<linalg::GenericOp> {
 LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
                                           PatternRewriter &B) const {
   // The least length of the sums and of the columns.
-  constexpr int64_t Least = 256;
+  constexpr int64_t Least = 192;
 
   if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
       Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
@@ -508,7 +508,7 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
     return failure();
   auto Ty = cast<RankedTensorType>(Shared->get().getType());
   int64_t Bits = Ty.getElementTypeBitWidth();
-  if (Bits < 8 || Ty.getNumElements() * Bits / 8 < 2 * int64_t(Target.L2Bytes))
+  if (Bits < 8 || Ty.getNumElements() * Bits / 8 < int64_t(Target.L2Bytes) / 2)
     return failure();
 
   // The new loops: rows, what counts panels, vectors, and the sum. The last

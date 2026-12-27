@@ -11,6 +11,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "test.h"
+#include <array>
+#include <limits>
 #include <vector>
 
 /// The softmax of M rows of N numbers, also into the memory of the input.
@@ -476,6 +478,62 @@ static void launchAgain() {
   }
 }
 
+/// The product of an M x Z matrix of S and a Z x N matrix of T, whose sums
+/// have 32 bits. The numbers are often the largest and the smallest ones.
+template <class S, class T>
+static void smallProduct(ElementType A, ElementType B, int64_t M, int64_t Z,
+                         int64_t N) {
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(A, {M, Z}), Y = K.addArgument(B, {Z, N});
+  Tensor C = K.addArgument(I32, {M, N});
+  Tensor I = K.createAxis(M), J = K.createAxis(N), L = K.createAxis(Z);
+  store(C(I, J), sum(cast(X(I, L), I32) * cast(Y(L, J), I32), {L}));
+
+  std::vector<S> P(size_t(M * Z));
+  std::vector<T> Q(size_t(Z * N));
+  std::vector<uint32_t> Want(size_t(M * N));
+  auto Fill = [](auto &All) {
+    using E = std::numeric_limits<std::decay_t<decltype(All[0])>>;
+    for (auto &V : All) {
+      int Kind = int(between(0, 3));
+      V = Kind == 0   ? E::min()
+          : Kind == 1 ? E::max()
+                      : std::decay_t<decltype(V)>(between(-128, 255));
+    }
+  };
+  Fill(P), Fill(Q);
+  for (int64_t R = 0; R < M; ++R) {
+    for (int64_t E = 0; E < Z; ++E) {
+      for (int64_t F = 0; F < N; ++F)
+        Want[size_t(R * N + F)] += uint32_t(int32_t(P[size_t(R * Z + E)])) *
+                                   uint32_t(int32_t(Q[size_t(E * N + F)]));
+    }
+  }
+  Buffer Out = makeBuffer(I32, {M, N}, nullptr);
+  if (!RUN(K, makeBuffer(A, {M, Z}, P.data()), makeBuffer(B, {Z, N}, Q.data()),
+           Out) ||
+      !EXPECT(Out, I32, M * N, Want.data()))
+    printf("  %lld x %lld x %lld, 0x%x and 0x%x\n", (long long)M, (long long)Z,
+           (long long)N, A.getRaw(), B.getRaw());
+}
+
+static void smallProducts() {
+  for (auto [M, Z, N] : {std::array<int64_t, 3>{6, 2, 16},
+                         {13, 65, 48},
+                         {64, 64, 64},
+                         {49, 33, 41},
+                         {200, 515, 64},
+                         {200, 1301, 272}}) {
+    smallProduct<int8_t, int8_t>(I8, I8, M, Z, N);
+    smallProduct<uint8_t, int8_t>(U8, I8, M, Z, N);
+    smallProduct<uint8_t, uint8_t>(U8, U8, M, Z, N);
+    smallProduct<int16_t, int16_t>(I16, I16, M, Z, N);
+    smallProduct<uint16_t, int16_t>(U16, I16, M, Z, N);
+    smallProduct<int16_t, int8_t>(I16, I8, M, Z, N);
+  }
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
      TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
-     TEST(largeProducts), TEST(headProducts), TEST(turns), TEST(launchAgain))
+     TEST(largeProducts), TEST(headProducts), TEST(turns), TEST(launchAgain),
+     TEST(smallProducts))

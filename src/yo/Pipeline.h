@@ -20,12 +20,13 @@
 //   Prefetch.cpp         loads the next rows early
 //   LowerMath.cpp        computes functions like exp in place
 //   PackBits.cpp         packs elements that are smaller than a byte
+//   PairProducts.cpp     adds products of small integers in pairs
 //   EmitObject.cpp       translates the steps to LLVM and to object files
 //   WrapSteps.cpp        adds the functions that the device calls
 //   Pipeline.cpp         runs all of them, with the caches around
 //
-// After TileLoops.cpp        or item.cpp, a step has two more arguments, the
-// first unit of work to do and the one after the last.
+// After TileLoops.cpp or DistributeItems.cpp, a step has two more arguments,
+// the first unit of work to do and the one after the last.
 //
 //===----------------------------------------------------------------------===//
 
@@ -96,6 +97,7 @@ std::unique_ptr<mlir::Pass> createFlattenPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createPrefetchPass();
 std::unique_ptr<mlir::Pass> createLowerMathPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createPackBitsPass();
+std::unique_ptr<mlir::Pass> createPairProductsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createSplitVectorsPass();
 
 /// Write the commands of the kernel \p Func to \p P, and mark the steps that

@@ -199,6 +199,8 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
     if (!Target.IsGPU)
       F.addPass(createPrefetchPass());
     F.addPass(createPackBitsPass());
+    if (!Target.IsGPU)
+      F.addPass(createPairProductsPass(Target));
     F.addPass(createSplitVectorsPass());
   };
 
@@ -218,7 +220,7 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
   if (P.Names.empty())
     return success();
 
-  constexpr size_t LeastSteps = 3;
+  constexpr size_t LeastSteps = 2;
   std::optional<PassThreads> Threads;
   unsigned Count = getNumCores();
   if (P.Names.size() >= LeastSteps && Count > 1)

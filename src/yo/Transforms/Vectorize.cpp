@@ -90,27 +90,31 @@ struct VectorizeLoops
         B.replaceOp(Less, Done->replacements);
     }
 
-    RewritePatternSet Set(C);
-    tensor::populateFoldTensorSubsetIntoVectorTransferPatterns(Set);
-    vector::TransferReadOp::getCanonicalizationPatterns(Set, C);
-    vector::TransferWriteOp::getCanonicalizationPatterns(Set, C);
-    vector::MultiDimReductionOp::getCanonicalizationPatterns(Set, C);
-    // Conversions move before the copies of a number to all lanes, so that what
-    // is left are products.
-    vector::populateVectorTransferPermutationMapLoweringPatterns(Set);
-    vector::populateSinkVectorOpsPatterns(Set);
-    vector::populateVectorReductionToContractPatterns(Set);
-    if (failed(applyPatternsGreedily(Func, std::move(Set))))
+    RewritePatternSet Parts(C);
+    tensor::populateFoldTensorSubsetIntoVectorTransferPatterns(Parts);
+    vector::TransferReadOp::getCanonicalizationPatterns(Parts, C);
+    vector::TransferWriteOp::getCanonicalizationPatterns(Parts, C);
+    if (failed(applyPatternsGreedily(Func, std::move(Parts))))
       return signalPassFailure();
 
-    // A distributed loop may have no iteration in this call. Then it must not
-    // write, so that results stay inside.
+    // Keep sums in registers. A distributed loop may have no iteration in this
+    // call. Then it must not write, so that results stay inside.
     Func.walk([&](scf::ForOp Loop) {
       moveLoopInvariantCode(Loop);
       if (getConstantIntValue(Loop.getLowerBound()) &&
           getConstantIntValue(Loop.getUpperBound()))
         hoistLoopInvariantSubsets(B, Loop);
     });
+
+    // Conversions move before the copies of a number to all lanes, so that what
+    // is left are products.
+    RewritePatternSet Set(C);
+    vector::MultiDimReductionOp::getCanonicalizationPatterns(Set, C);
+    vector::populateVectorTransferPermutationMapLoweringPatterns(Set);
+    vector::populateSinkVectorOpsPatterns(Set);
+    vector::populateVectorReductionToContractPatterns(Set);
+    if (failed(applyPatternsGreedily(Func, std::move(Set))))
+      signalPassFailure();
   }
 };
 
