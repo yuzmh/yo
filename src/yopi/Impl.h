@@ -1,0 +1,162 @@
+//===- Impl.h - What is behind the handles ----------------------*- C++ -*-===//
+//
+// Part of the YoPi project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef YOPI_IMPL_H
+#define YOPI_IMPL_H
+
+#include "yopi/Function.h"
+#include "yopi/IR/YopiDialect.h"
+#include "yopi/Runtime/CompiledKernel.h"
+#include "yopi/Runtime/Device.h"
+#include "mlir/IR/BuiltinOps.h"
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace yopi {
+namespace detail {
+
+/// A value of a function.
+struct TensorImpl {
+  FunctionImpl *Fn;
+  ElementType Ty;
+
+  /// The value, unless this is the whole of a place. Then it is the present
+  /// value of that place.
+  mlir::Value Val;
+
+  /// The number of the place that this is, or is an element of, or -1.
+  int Place = -1;
+
+  /// The position in the place, for elements.
+  bool IsElement = false;
+  llvm::SmallVector<mlir::Value> Positions;
+
+  /// Return the value without the conversion of tensors with one element.
+  mlir::Value getWhole() const;
+
+  /// Return the present value as it is used by operations.
+  mlir::Value getValue() const;
+
+  llvm::ArrayRef<int64_t> getShape() const;
+};
+
+/// Memory of a kernel: an argument or a variable. Its elements are a tensor
+/// that each store replaces by a new one.
+struct MemoryPlace {
+  ElementType Ty;
+  mlir::Value Now;
+};
+
+/// A loop that has not ended yet.
+struct OpenLoop {
+  ForOp Op;
+  size_t NumPlaces;
+};
+
+struct FunctionImpl {
+  ContextImpl &Ctx;
+  bool IsKernel;
+
+  /// The yopi.def or yopi.kern, its first block, and the end of the block that
+  /// grows.
+  mlir::FunctionOpInterface Func;
+  mlir::Block *Body;
+  mlir::OpBuilder Builder;
+
+  /// Whether nothing can be added any more.
+  bool IsClosed = false;
+
+  /// The first mistake, or an empty text.
+  std::string Fault;
+
+  ElementType ResultTy;
+  std::vector<ElementType> ArgTys;
+  std::vector<MemoryPlace> Places;
+  std::vector<OpenLoop> Loops;
+  std::deque<TensorImpl> Values;
+
+  /// The compiled kernel, which the context owns.
+  CompiledKernel *Program = nullptr;
+
+  FunctionImpl(ContextImpl &Ctx, bool IsKernel);
+
+  mlir::Location getLoc() { return Func.getLoc(); }
+
+  /// Record a mistake, and return a null value.
+  Tensor setFault(const char *Format, ...)
+      __attribute__((cold, format(printf, 2, 3)));
+
+  /// Return a new value.
+  Tensor createTensor(ElementType Ty, mlir::Value V);
+
+  /// Return a new place whose elements are \p V at first.
+  Tensor createPlace(ElementType Ty, mlir::Value V);
+
+  /// Return a new value with the type \p Ty, unless the operation of \p V is
+  /// not valid.
+  Tensor createChecked(ElementType Ty, mlir::Value V);
+
+  /// Return whether operations can be added.
+  bool isOpen();
+
+  /// End the function. This fails if it has a mistake.
+  llvm::LogicalResult close();
+
+  /// Add the terminator with the results \p Results.
+  void finish(mlir::ValueRange Results);
+};
+
+struct BufferImpl {
+  ContextImpl &Ctx;
+  ElementType Ty;
+  llvm::SmallVector<int64_t, 4> Shape;
+  size_t Size;
+  void *Memory;
+};
+
+struct ContextImpl {
+  mlir::MLIRContext MLIRCtx;
+  mlir::OwningOpRef<mlir::ModuleOp> Module;
+  std::unique_ptr<Device> Dev;
+
+  std::deque<FunctionImpl> Functions;
+  std::vector<std::unique_ptr<BufferImpl>> Buffers;
+  std::vector<std::unique_ptr<CompiledKernel>> Programs;
+
+  /// Memory for the temporary values of launches. All kernels share it, as they
+  /// run one after another.
+  void *Arena = nullptr;
+  size_t ArenaSize = 0;
+
+  /// The number of axes so far, which is the identity of the next.
+  uint64_t NumAxes = 0;
+
+  explicit ContextImpl(std::unique_ptr<Device> Dev);
+  ~ContextImpl();
+};
+
+} // namespace detail
+
+/// Return the type of the dialect for \p Ty, or null if it is not valid.
+mlir::Type convertType(mlir::MLIRContext *Ctx, ElementType Ty);
+
+/// Return the bits that an element of type \p Ty takes in memory, or 0 if the
+/// type is not valid.
+unsigned getStorageBits(ElementType Ty);
+
+/// Return the bytes of a tensor in memory, or 0 if there are too many.
+size_t getNumBytes(ElementType Ty, llvm::ArrayRef<int64_t> Shape);
+
+/// Return the function that the values \p In belong to, or null if one of them
+/// is null or cannot be used now.
+detail::FunctionImpl *getCommonFunction(ListRef<Tensor> In);
+
+} // namespace yopi
+
+#endif // YOPI_IMPL_H

@@ -12,20 +12,15 @@
 #ifndef TEST_H
 #define TEST_H
 
-/* POSIX, which -std=c17 leaves out.  */
-#define _DEFAULT_SOURCE
-
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "num.h"
-#include "yopi.h"
-
-#define COUNT(a) (sizeof(a) / sizeof *(a))
+#include "yopi/Yopi.h"
 
 /* A function of a test program.  TEST names it once.  */
 struct test {
@@ -40,7 +35,7 @@ struct test {
 
 /* The device, its context, and the number of failed checks.  */
 static const char *device = "cpu";
-static yo_ctx *ctx;
+static std::unique_ptr<Context> ctx;
 static int failures;
 
 /* Memory of the function that runs.  */
@@ -48,7 +43,7 @@ static void *blocks[4096];
 static size_t blockcount;
 
 /* Count and print a failure unless GOOD.  Return GOOD.  */
-#define CHECK(x) check((x), #x, __FILE__, __LINE__)
+#define CHECK(x) check(bool(x), #x, __FILE__, __LINE__)
 
 static inline bool check(bool good, const char *what, const char *file,
                          int line)
@@ -72,17 +67,28 @@ static inline bool isgpu(void)
     return strcmp(device, "cpu") != 0;
 }
 
+/* Memory that becomes a pointer to any type.  */
+struct memory {
+    void *data;
+
+    template <typename T> operator T *() const
+    {
+        return static_cast<T *>(data);
+    }
+};
+
 /* Return SIZE bytes of zeros, which are freed after the function.  */
-static inline void *mem(size_t size)
+static inline memory mem(size_t size)
 {
     void *p = calloc(1, size ? size : 1);
 
-    if (!p || blockcount == COUNT(blocks)) {
+    if (!p || blockcount == std::size(blocks)) {
         printf("no memory for a test\n");
         exit(1);
     }
 
-    return blocks[blockcount++] = p;
+    blocks[blockcount++] = p;
+    return {p};
 }
 
 /* Random numbers, which are the same in each run.  */
@@ -106,13 +112,13 @@ static inline int64_t between(int64_t lo, int64_t hi)
 
 /* Return N elements of type T, with small numbers that floats can add and
    multiply without rounding.  */
-static inline void *some(yo_dtype t, int64_t n)
+static inline memory some(ElementType t, int64_t n)
 {
-    void *p = mem(bytes(t, n));
+    memory p = mem(bytes(t, n));
 
     for (int64_t i = 0; i < n; i++) {
         int64_t x = between(-8, 8);
-        num v = {.i = wrap(t, rnd()), .f = x};
+        num v = {wrap(t, rnd()), (long double)x};
 
         save(p, t, i, v);
     }
@@ -120,24 +126,24 @@ static inline void *some(yo_dtype t, int64_t n)
     return p;
 }
 
-static inline int64_t product(int rank, const int64_t *shape)
+static inline int64_t product(ListRef<int64_t> shape)
 {
     int64_t n = 1;
 
-    for (int i = 0; i < rank; i++)
-        n *= shape[i];
+    for (int64_t x : shape)
+        n *= x;
 
     return n;
 }
 
-/* Return a new buffer with the elements DATA, or without values for NULL.  */
-static inline yo_buf *mkbuf(yo_dtype t, int rank, const int64_t *shape,
-                            const void *data)
+/* Return a new buffer with the elements DATA, or without values for nullptr.  */
+static inline Buffer mkbuf(ElementType t, ListRef<int64_t> shape,
+                           const void *data)
 {
-    yo_buf *b = yo_newbuf(ctx, t, rank, shape);
+    Buffer b = ctx->createBuffer(t, shape);
 
-    if (!b || (data && yo_write(b, data))) {
-        printf("no buffer: %s\n", yo_error());
+    if (!b || (data && !b.write(data))) {
+        printf("no buffer: %s\n", getLastError());
         exit(1);
     }
 
@@ -145,15 +151,15 @@ static inline yo_buf *mkbuf(yo_dtype t, int rank, const int64_t *shape,
 }
 
 /* Run K, and count a failure if this is not possible.  */
-#define RUN(k, ...) run(__FILE__, __LINE__, k, YO_BUFS(__VA_ARGS__))
+#define RUN(k, ...) run(__FILE__, __LINE__, k, {__VA_ARGS__})
 
-static inline bool run(const char *file, int line, yo_kern *k, int n,
-                       yo_buf *const *b)
+static inline bool run(const char *file, int line, Kernel k,
+                       ListRef<Buffer> b)
 {
-    if (!yo_launchn(k, n, b))
+    if (k.launch(b))
         return true;
 
-    printf("%s:%d: cannot run: %s\n", file, line, yo_error());
+    printf("%s:%d: cannot run: %s\n", file, line, getLastError());
     failures++;
 
     return false;
@@ -162,7 +168,7 @@ static inline bool run(const char *file, int line, yo_kern *k, int n,
 /* Compare the N elements HAVE and WANT of type T.  Numbers may differ by TOL
    times their size, or times 1 for smaller ones.  Zero is an exact
    comparison.  */
-static inline bool compare(const char *file, int line, yo_dtype t, int64_t n,
+static inline bool compare(const char *file, int line, ElementType t, int64_t n,
                            const void *have, const void *want, double tol)
 {
     int64_t wrong = 0;
@@ -192,14 +198,14 @@ static inline bool compare(const char *file, int line, yo_dtype t, int64_t n,
 #define EXPECT(b, t, n, want) expect(__FILE__, __LINE__, b, t, n, want, 0)
 #define NEAR(b, t, n, want, tol) expect(__FILE__, __LINE__, b, t, n, want, tol)
 
-static inline bool expect(const char *file, int line, yo_buf *b, yo_dtype t,
+static inline bool expect(const char *file, int line, Buffer b, ElementType t,
                           int64_t n, const void *want, double tol)
 {
-    void *have = malloc(yo_size(b));
+    void *have = malloc(b.getSize());
     bool good;
 
-    if (!have || yo_size(b) != bytes(t, n) || yo_read(b, have)) {
-        printf("%s:%d: cannot read: %s\n", file, line, yo_error());
+    if (!have || b.getSize() != bytes(t, n) || !b.read(have)) {
+        printf("%s:%d: cannot read: %s\n", file, line, getLastError());
         failures++;
         free(have);
         return false;
@@ -215,15 +221,15 @@ static inline bool expect(const char *file, int line, yo_buf *b, yo_dtype t,
 static inline bool runhere(const struct test *t)
 {
     failures = 0;
-    ctx = yo_open(device);
+    ctx = Context::create(device);
 
     if (!ctx) {
-        printf("cannot open %s: %s\n", device, yo_error());
+        printf("cannot open %s: %s\n", device, getLastError());
         return true;
     }
 
     t->run();
-    yo_close(ctx);
+    ctx.reset();
 
     while (blockcount)
         free(blocks[--blockcount]);
@@ -258,14 +264,14 @@ static inline bool runaway(const struct test *t)
 static inline int runall(int argc, char **argv, const struct test *all,
                          size_t n)
 {
-    const char *only = argc > 2 ? argv[2] : NULL;
+    const char *only = argc > 2 ? argv[2] : nullptr;
     int wrong = 0, count = 0;
 
     if (argc > 1)
         device = argv[1];
 
     /* Nothing is lost in a crash.  */
-    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stdout, nullptr, _IONBF, 0);
 
     for (size_t i = 0; i < n; i++) {
         if (only && strcmp(only, all[i].name))
@@ -288,7 +294,7 @@ static inline int runall(int argc, char **argv, const struct test *all,
     {                                                                          \
         static const struct test all[] = {__VA_ARGS__};                        \
                                                                                \
-        return runall(argc, argv, all, COUNT(all));                            \
+        return runall(argc, argv, all, std::size(all));                            \
     }
 
 #endif /* TEST_H */

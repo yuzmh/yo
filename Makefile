@@ -130,6 +130,7 @@ override LDFLAGS += $(LLD) $(LDOPT) -L$(LLVMLIB) \
 override LDLIBS += -lMLIR -lLLVM-$(WANT) -pthread \
            $(if $(filter linux,$(SYS)),-lm -ldl)
 
+USERFLAGS = -std=c++17 $(COMMON)
 CXXLIB   := $(if $(filter linux,$(SYS)),-lstdc++,-lc++)
 
 # Names of the libraries.
@@ -138,7 +139,7 @@ ifeq ($(SYS),mac)
 REAL   := libyopi.$(VERSION).dylib
 MAJOR  := libyopi.$(SOMAJOR).dylib
 SO     := $(LIB)/libyopi.dylib
-LDSO   := -Wl,-install_name,@rpath/$(MAJOR),-exported_symbol,_yo_*
+LDSO   := -Wl,-install_name,@rpath/$(MAJOR),-exported_symbol,_Yopi*,-exported_symbol,__ZN*4yopi*
 RPATH  := -Wl,-rpath,@executable_path/../lib
 else ifeq ($(SYS),win)
 SO     := $(BIN)/libyopi.dll
@@ -153,40 +154,43 @@ RPATH  := -Wl,-rpath,'$$ORIGIN/../lib'
 endif
 
 # Files.
-CSRC   := $(wildcard src/*.c)
-CXXSRC := $(wildcard src/*.cpp)
-OBJS   := $(CSRC:src/%.c=$(OBJ)/%.o) $(CXXSRC:src/%.cpp=$(OBJ)/%.o)
-TESTS  := $(patsubst test/%.c,$(BIN)/test-%$(EXE),$(wildcard test/*.c))
-BENCH  := $(patsubst bench/%.c,$(BIN)/bench-%$(EXE),$(wildcard bench/*.c))
-STYLED := $(wildcard include/*.h src/*.h src/*.c src/*.cpp test/*.[ch] bench/*.[ch])
+SRC    := $(wildcard src/*/*.cpp src/*/*/*.cpp)
+OBJS   := $(SRC:src/%.cpp=$(OBJ)/%.o)
+TESTS  := $(patsubst test/%.cpp,$(BIN)/test-%$(EXE),$(wildcard test/*.cpp)) \
+          $(BIN)/test-CInterface$(EXE)
+BENCH  := $(patsubst bench/%.cpp,$(BIN)/bench-%$(EXE),$(wildcard bench/*.cpp))
+HDR    := $(wildcard include/*/*.h src/*/*.h src/*/*/*.h)
+STYLED := $(HDR) $(SRC) $(wildcard test/*.h test/*.c test/*.cpp bench/*.h bench/*.cpp \
+            bench/ref/*.cpp)
 
 # What mlir-tblgen writes.
-GENS := $(addprefix $(GEN)/ir-,ops.h.inc ops.cpp.inc dialect.h.inc \
-          dialect.cpp.inc enums.h.inc enums.cpp.inc iface.h.inc iface.cpp.inc)
+IR   := $(GEN)/yopi/IR/Yopi
+GENS := $(addprefix $(IR),Ops.h.inc Ops.cpp.inc Dialect.h.inc Dialect.cpp.inc \
+          Enums.h.inc Enums.cpp.inc Interfaces.h.inc Interfaces.cpp.inc)
 
 .PHONY: all test bench format lint install uninstall doc clean help FORCE
 .DELETE_ON_ERROR:
 
 all: $(SO) $(LIB)/libyopi.a $(LIB)/yopi.pc
 
-$(GEN)/ir-ops.h.inc:       FLAG := -gen-op-decls -dialect=yo
-$(GEN)/ir-ops.cpp.inc:     FLAG := -gen-op-defs -dialect=yo
-$(GEN)/ir-dialect.h.inc:   FLAG := -gen-dialect-decls -dialect=yo
-$(GEN)/ir-dialect.cpp.inc: FLAG := -gen-dialect-defs -dialect=yo
-$(GEN)/ir-enums.h.inc:     FLAG := -gen-enum-decls
-$(GEN)/ir-enums.cpp.inc:   FLAG := -gen-enum-defs
-$(GEN)/ir-iface.h.inc:     FLAG := -gen-op-interface-decls
-$(GEN)/ir-iface.cpp.inc:   FLAG := -gen-op-interface-defs
+$(IR)Ops.h.inc: FLAG := -gen-op-decls -dialect=yopi
+$(IR)Ops.cpp.inc: FLAG := -gen-op-defs -dialect=yopi
+$(IR)Dialect.h.inc: FLAG := -gen-dialect-decls -dialect=yopi
+$(IR)Dialect.cpp.inc: FLAG := -gen-dialect-defs -dialect=yopi
+$(IR)Enums.h.inc: FLAG := -gen-enum-decls
+$(IR)Enums.cpp.inc: FLAG := -gen-enum-defs
+$(IR)Interfaces.h.inc: FLAG := -gen-op-interface-decls
+$(IR)Interfaces.cpp.inc: FLAG := -gen-op-interface-defs
 
-$(GENS): src/ir.td
+$(GENS): src/yopi/IR/YopiOps.td
 	@mkdir -p $(@D)
 	$(TBLGEN) $(FLAG) -I $(INCDIR) $< -o $@
 
 # Kernels in the cache are only valid for the compiler that made them.
-$(GEN)/stamp.h: $(CSRC) $(CXXSRC) $(wildcard src/*.h src/*.td include/*.h)
+$(GEN)/yopi/Stamp.h: $(SRC) $(HDR) src/yopi/IR/YopiOps.td
 	@mkdir -p $(@D)
 	@sum=$$(cat $^ | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16); \
-	  echo "#define YO_STAMP \"$(VERSION)-$$sum\"" > $@
+	  echo "#define YOPI_STAMP \"$(VERSION)-$$sum\"" > $@
 
 # These files hold the last commands, and change only with them.  So objects and
 # libraries are built again when a flag, the compiler or the mode is another.
@@ -197,17 +201,17 @@ $(OBJ)/flags $(LIB)/flags: FORCE
 	@echo "$(TEXT)" | cmp -s - $@ || echo "$(TEXT)" > $@
 
 # Most of the time goes into the headers of MLIR, so without optimization the
-# files that include ir.h share them compiled.  ir.cpp itself gains nothing.
+# files that include the dialect share them compiled.
 ifeq ($(MODE),quick)
 SUFFIX := $(if $(filter clang,$(TOOL)),pch,gch)
 PCH    := $(OBJ)/pch.h.$(SUFFIX)
-USERS  := $(filter-out src/ir.cpp,$(shell grep -l '"ir\.h"' $(CXXSRC)))
+USERS  := $(shell grep -l 'YopiDialect\.h"' $(SRC))
 $(USERS:src/%.cpp=$(OBJ)/%.o): $(PCH)
 $(USERS:src/%.cpp=$(OBJ)/%.o): PRE := -include $(OBJ)/pch.h
 endif
 
 $(OBJ)/pch.h: $(OBJ)/flags
-	@printf '#include "%s"\n' gen.h ir.h \
+	@printf '#include "%s"\n' yopi/Pipeline.h yopi/IR/YopiDialect.h \
 	  mlir/Dialect/Linalg/IR/Linalg.h \
 	  mlir/Dialect/Linalg/Transforms/Transforms.h \
 	  mlir/Dialect/Math/IR/Math.h mlir/Dialect/MemRef/IR/MemRef.h \
@@ -218,15 +222,13 @@ $(OBJ)/pch.h.%: $(OBJ)/pch.h | $(GENS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -MF $(DEP)/pch.d -MT $@ \
 	  -x c++-header $< -o $@
 
-$(OBJ)/%.o: src/%.c $(OBJ)/flags
-	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -MF $(DEP)/$*.d -c $< -o $@
-
-$(OBJ)/%.o: src/%.cpp $(OBJ)/flags | $(GENS) $(GEN)/stamp.h
+$(OBJ)/%.o: src/%.cpp $(OBJ)/flags | $(GENS) $(GEN)/yopi/Stamp.h
+	@mkdir -p $(@D) $(DEP)/$(*D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(PRE) -MMD -MP -MF $(DEP)/$*.d -c $< -o $@
 
 # The templates of the C++ library are visible without this.
-$(LIB)/exports: $(LIB)/flags
-	@echo '{ global: yo_*; local: *; };' > $@
+$(LIB)/exports: Makefile $(LIB)/flags
+	@echo '{ global: Yopi*; _ZN4yopi*; _ZNK4yopi*; local: *; };' > $@
 
 $(SO): $(OBJS) $(LIB)/flags $(LIB)/exports
 	$(LINK) $(LDSO) $(OBJS) $(LDLIBS) -o $(if $(REAL),$(LIB)/$(REAL),$@)
@@ -241,14 +243,17 @@ $(LIB)/yopi.pc: etc/yopi.pc.in $(LIB)/flags
 	    -e 's|@PRIVATE@|-L$(LLVMLIB) $(LDLIBS) $(CXXLIB)|' $< > $@
 
 # Tests and measurements only use the public interface.
-USE = $(CC) -Iinclude $(CFLAGS) -MMD -MP -MF $(DEP)/$(@F).d $< -o $@ \
-      -L$(LIB) -lyopi $(if $(filter win,$(SYS)),,-lm) $(RPATH)
+USE = -Iinclude -MMD -MP -MF $(DEP)/$(@F).d $< -o $@ -L$(LIB) -lyopi \
+      $(if $(filter win,$(SYS)),,-lm) $(RPATH)
+
+$(BIN)/test-%$(EXE): test/%.cpp $(SO)
+	$(CXX) $(USERFLAGS) $(USE)
 
 $(BIN)/test-%$(EXE): test/%.c $(SO)
-	$(USE)
+	$(CC) $(CFLAGS) $(USE)
 
-$(BIN)/bench-%$(EXE): bench/%.c $(SO)
-	$(USE)
+$(BIN)/bench-%$(EXE): bench/%.cpp $(SO)
+	$(CXX) $(USERFLAGS) $(USE)
 
 test: $(TESTS)
 	@YOPI_HOME=$(abspath $(OUT))/cache sh test/run.sh $(DEVICE) $(TESTS)
@@ -260,9 +265,8 @@ bench: $(BENCH)
 format:
 	$(FORMAT) -i $(STYLED)
 
-lint: $(GENS) $(GEN)/stamp.h
-	$(TIDY) --quiet $(CSRC) -- $(CPPFLAGS) -std=c17
-	$(TIDY) --quiet $(CXXSRC) -- $(CPPFLAGS) -std=c++17 -fno-exceptions
+lint: $(GENS) $(GEN)/yopi/Stamp.h
+	$(TIDY) --quiet $(SRC) -- $(CPPFLAGS) -std=c++17 -fno-exceptions
 
 doc:
 	mkdocs build --strict -d $(abspath $(OUT))/doc
@@ -270,8 +274,9 @@ doc:
 TO := $(DESTDIR)$(PREFIX)
 
 install: all
-	install -d $(TO)/include/yopi $(TO)/lib/pkgconfig
-	install -m 644 include/*.h $(TO)/include/yopi
+	install -d $(TO)/include/yopi $(TO)/include/yopi-c $(TO)/lib/pkgconfig
+	install -m 644 include/yopi/*.h $(TO)/include/yopi
+	install -m 644 include/yopi-c/*.h $(TO)/include/yopi-c
 	install -m 644 $(LIB)/libyopi.a $(TO)/lib
 	install -m 644 $(LIB)/yopi.pc $(TO)/lib/pkgconfig
 ifeq ($(SYS),win)
@@ -285,7 +290,7 @@ else
 endif
 
 uninstall:
-	rm -rf $(TO)/include/yopi
+	rm -rf $(TO)/include/yopi $(TO)/include/yopi-c
 	rm -f $(TO)/lib/libyopi.* $(TO)/bin/libyopi.dll $(TO)/lib/pkgconfig/yopi.pc
 
 clean:
@@ -294,4 +299,4 @@ clean:
 help:
 	@sed -n '4,22s/^# \{0,1\}//p' $(firstword $(MAKEFILE_LIST))
 
--include $(wildcard $(DEP)/*.d)
+-include $(wildcard $(DEP)/*.d $(DEP)/*/*.d $(DEP)/*/*/*.d)

@@ -1,0 +1,116 @@
+//===- Pipeline.h - The stages of the compiler ------------------*- C++ -*-===//
+//
+// Part of the YoPi project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+//
+// A kernel passes through these stages, each of which is a file:
+//
+//   CheckTypes.cpp       refuses types that the device cannot compute with
+//   LowerToLinalg.cpp    axes become loops of linalg.generic on tensors
+//   Fuse.cpp             joins computations, and splits long reductions
+//   CutSteps.cpp         cuts the kernel into steps, each a function of its own
+//   Bufferize.cpp        gives tensors memory
+//   TileLoops.cpp        cuts the loops of a step for a processor
+//   DistributeItems.cpp  cuts them for the work items of a GPU
+//   Vectorize.cpp        turns the innermost loops into vectors
+//   WriteCommands.cpp    writes the commands, and places memory in the arena
+//   Flatten.cpp          turns what is left of linalg into loops
+//   Prefetch.cpp         loads the next rows early
+//   LowerMath.cpp        computes functions like exp in place
+//   PackBits.cpp         packs elements that are smaller than a byte
+//   EmitObject.cpp       translates the steps to LLVM and to an object file
+//   WrapSteps.cpp        adds the functions that the device calls
+//   Pipeline.cpp         runs all of them, with the caches around
+//
+// After TileLoops.cpp        or item.cpp, a step has two more arguments, the first unit of
+// work to do and the one after the last.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef YOPI_PIPELINE_H
+#define YOPI_PIPELINE_H
+
+#include <memory>
+#include "llvm/IR/Function.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Pass/Pass.h"
+#include "yopi/Runtime/Device.h"
+#include "yopi/Runtime/CompiledKernel.h"
+
+
+namespace yopi {
+
+namespace detail {
+struct FunctionImpl;
+} // namespace detail
+
+// Names of attributes that one stage leaves for a later one.
+namespace mark {
+
+/// On functions: the function is a step, and not a kernel.
+constexpr llvm::StringLiteral Step = "yopi.step";
+
+/// On functions: the number of units of work, and the nanoseconds of the whole
+/// step.
+constexpr llvm::StringLiteral Units = "yopi.units";
+constexpr llvm::StringLiteral Work = "yopi.work";
+
+/// On arguments of a step: the argument is the memory of the output, so that
+/// the step works in place.
+constexpr llvm::StringLiteral Same = "yopi.same";
+
+/// On operations of linalg: they were cut to the size of registers.
+constexpr llvm::StringLiteral Small = "yopi.small";
+
+} // namespace mark
+
+/// The most bytes of a temporary copy, which is on the stack of a thread.
+constexpr int64_t MaxStackBytes = 256 << 10;
+
+/// Return all dialects and interfaces that the compiler uses.
+const mlir::DialectRegistry &getDialects();
+
+/// The stages. Those with a target depend on the device.
+std::unique_ptr<mlir::Pass> createCheckTypesPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createLowerToLinalgPass();
+std::unique_ptr<mlir::Pass> createFusePass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createCutStepsPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createBufferizeKernelsPass();
+std::unique_ptr<mlir::Pass> createTileLoopsPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createDistributeItemsPass();
+std::unique_ptr<mlir::Pass> createVectorizePass();
+std::unique_ptr<mlir::Pass> createBufferizeStepsPass();
+std::unique_ptr<mlir::Pass> createFlattenPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createPrefetchPass();
+std::unique_ptr<mlir::Pass> createLowerMathPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createPackBitsPass();
+std::unique_ptr<mlir::Pass> createSplitVectorsPass();
+
+/// Write the commands of the kernel \p Func to \p P, and mark the steps that
+/// work in place. This can fail.
+llvm::LogicalResult writeCommands(mlir::func::FuncOp Func, CompiledKernel &P);
+
+/// Compile the steps in \p Mod, which work on memory, to an object file in \p
+/// P. This can fail.
+llvm::LogicalResult emitObject(mlir::ModuleOp Mod, const TargetInfo &Target, CompiledKernel &P);
+
+/// Add the function \p Name, which runs the step \p Body. On a GPU, the step
+/// has Units units of work.
+void wrapForCPU(llvm::Function &Body, const std::string &Name);
+void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units);
+
+/// Return the compiled kernel \p D, or NULL on errors.
+CompiledKernel *compileKernel(detail::FunctionImpl &K);
+
+/// Print \p Op to stderr if YOPI_DUMP contains the word \p Stage or is "all".
+void dump(mlir::Operation *Op, llvm::StringRef Stage);
+bool shouldDump(llvm::StringRef Stage);
+
+} // namespace yopi
+
+#endif // YOPI_PIPELINE_H
