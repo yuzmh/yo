@@ -242,14 +242,13 @@ BlockArgument Settle::takestep(func::FuncOp func)
 /* Move temporary memory of FUNC to the stack.  */
 LogicalResult Settle::tostack(func::FuncOp func)
 {
-    constexpr int64_t most = 256 << 10;
     SmallVector<memref::AllocOp> all;
     func.walk([&](memref::AllocOp op) { all.push_back(op); });
 
     for (memref::AllocOp op : all) {
         MemRefType type = op.getType();
         if (!type.hasStaticShape() ||
-            type.getNumElements() * type.getElementTypeBitWidth() > 8 * most)
+            type.getNumElements() * type.getElementTypeBitWidth() > 8 * moststack)
             return op.emitError("a step needs too much memory of its own");
 
         OpBuilder b = OpBuilder::atBlockBegin(&func.getBody().front());

@@ -2,8 +2,9 @@
    SPDX-License-Identifier: MIT
 
    Each yo.bind, yo.reduce and yo.store becomes one linalg.generic, whose loops
-   are the axes of its value.  Elements at positions like "axis + shift" become
-   operands, so that MLIR knows all about their access.  Other positions become
+   are the axes of its value.  Elements at positions that are sums of axes, like
+   "2 * axis + other + shift", become operands, so that MLIR knows all about
+   their access.  Other positions become
    tensor.extract in the body.
 
    Scalars have no place of their own in the result: each linalg.generic
@@ -191,6 +192,7 @@ private:
     llvm::SmallPtrSet<Operation *, 16> seen;
 
     std::optional<unsigned> numberof(AxisOp axis) const;
+    std::optional<AffineExpr> exprof(Value v) const;
     void collect(Value v);
     bool addload(Value v, Value source, ValueRange positions);
     void addshape(unsigned rank);
@@ -205,6 +207,46 @@ std::optional<unsigned> Nest::numberof(AxisOp axis) const
         return std::nullopt;
 
     return unsigned(it - loops.begin());
+}
+
+/* Return the position V as a sum of loops that starts at 0, without its constant
+   part.  There is none if V falls while a loop grows, or has another form.  */
+std::optional<AffineExpr> Nest::exprof(Value v) const
+{
+    if (auto spot = spotof(v)) {
+        if (!spot->axis)
+            return b.getAffineConstantExpr(0);
+        if (auto number = numberof(spot->axis))
+            return b.getAffineDimExpr(*number);
+        return std::nullopt;
+    }
+
+    Operation *op = v.getDefiningOp();
+    if (!isa_and_nonnull<AddOp, SubOp, MulOp>(op))
+        return std::nullopt;
+
+    Value left = op->getOperand(0), right = op->getOperand(1);
+    auto x = exprof(left), y = exprof(right);
+    if (!x || !y)
+        return std::nullopt;
+    if (isa<AddOp>(op))
+        return *x + *y;
+
+    auto fixed = [](Value v) -> std::optional<int64_t> {
+        auto span = spanof(v);
+        return span && span->lo == span->hi ? std::optional(span->lo)
+                                            : std::nullopt;
+    };
+    if (isa<SubOp>(op))
+        return fixed(right) ? x : std::nullopt;
+
+    /* The constant part of the other factor is left out, too.  */
+    if (auto times = fixed(right); times && *times > 0)
+        return *x * *times;
+    if (auto times = fixed(left); times && *times > 0)
+        return *y * *times;
+
+    return std::nullopt;
 }
 
 /* Find the elements that V is computed from.  */
@@ -239,17 +281,18 @@ bool Nest::addload(Value v, Value source, ValueRange positions)
     SmallVector<AffineExpr> exprs;
 
     for (Value position : positions) {
-        auto spot = spotof(position);
-        if (!spot || (spot->axis && !numberof(spot->axis)))
+        auto expr = exprof(position);
+        auto span = spanof(position);
+        if (!expr || !span)
             return false;
 
-        int64_t size = spot->axis ? int64_t(spot->axis.getSize()) : 1;
-        offsets.push_back(b.getIndexAttr(spot->shift));
+        int64_t size = span->hi - span->lo + 1;
+        offsets.push_back(b.getIndexAttr(span->lo));
         sizes.push_back(b.getIndexAttr(size));
 
-        if (spot->axis) {
+        if (!isa<AffineConstantExpr>(*expr)) {
             kept.push_back(size);
-            exprs.push_back(b.getAffineDimExpr(*numberof(spot->axis)));
+            exprs.push_back(*expr);
         }
     }
 
@@ -274,8 +317,10 @@ void Nest::addshape(unsigned rank)
     have.set(0, rank);
 
     for (AffineMap map : maps) {
-        for (AffineExpr expr : map.getResults())
-            have.set(cast<AffineDimExpr>(expr).getPosition());
+        for (AffineExpr expr : map.getResults()) {
+            if (auto dim = dyn_cast<AffineDimExpr>(expr))
+                have.set(dim.getPosition());
+        }
     }
 
     SmallVector<int64_t> shape;

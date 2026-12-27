@@ -65,6 +65,9 @@ constexpr llvm::StringLiteral small = "yo.small";
 
 } // namespace mark
 
+/* The most bytes of a temporary copy, which is on the stack of a thread.  */
+constexpr int64_t moststack = 256 << 10;
+
 /* Return all dialects and interfaces that the compiler uses.  */
 const mlir::DialectRegistry &dialects();
 
@@ -72,7 +75,7 @@ const mlir::DialectRegistry &dialects();
 std::unique_ptr<mlir::Pass> newable(const Target &target);
 std::unique_ptr<mlir::Pass> newlower();
 std::unique_ptr<mlir::Pass> newfuse(const Target &target);
-std::unique_ptr<mlir::Pass> newcut();
+std::unique_ptr<mlir::Pass> newcut(const Target &target);
 std::unique_ptr<mlir::Pass> newplace();
 std::unique_ptr<mlir::Pass> newtile(const Target &target);
 std::unique_ptr<mlir::Pass> newitem();

@@ -71,6 +71,10 @@ struct Kernel {
     /* The largest reduction, and the length of its pieces.  */
     int deep = -1;
     int64_t depth = 0;
+
+    /* Whether the pieces of the reduction run one after another, each for all
+       vectors.  */
+    bool pieces = false;
 };
 
 /* Return the number of the only dimension in EXPR, or -1.  */
@@ -85,6 +89,25 @@ int dimof(AffineExpr expr)
 int lastof(AffineMap map)
 {
     return map.getNumResults() ? dimof(map.getResults().back()) : -1;
+}
+
+/* Return whether neighbors in the dimension DIM are neighbors in an operand of
+   OP with MAP, at least while the reductions stand still.  */
+bool isdense(LinalgOp op, AffineMap map, int dim)
+{
+    SmallVector<unsigned> reduced;
+    op.getReductionDims(reduced);
+    AffineExpr zero = getAffineConstantExpr(0, map.getContext());
+    llvm::DenseMap<AffineExpr, AffineExpr> still;
+    for (unsigned x : reduced)
+        still[getAffineDimExpr(x, map.getContext())] = zero;
+
+    if (!map.getNumResults() || dimof(map.getResults().back().replace(still)) != dim)
+        return false;
+
+    return llvm::none_of(map.getResults().drop_back(), [&](AffineExpr x) {
+        return x.isFunctionOfDim(unsigned(dim));
+    });
 }
 
 bool hasdim(AffineMap map, int dim)
@@ -137,6 +160,7 @@ private:
 
     std::optional<Kernel> findkernel();
     int findtall(int wide);
+    bool hasfarrows(const Kernel &k);
     void setdepth(Kernel &k);
     void setmany(Kernel &k);
     bool istransposed(int &row, int &column);
@@ -183,11 +207,29 @@ int Tiler::findtall(int wide)
     return best;
 }
 
+/* Return whether the core walks down the long rows of a matrix, and reads each
+   element once.  */
+bool Tiler::hasfarrows(const Kernel &k)
+{
+    /* Closer rows are in the same lines, or found by the processor.  */
+    constexpr int64_t farbytes = 256;
+
+    return llvm::any_of(core.getDpsInputOperands(), [&](OpOperand *x) {
+        AffineMap map = core.getMatchingIndexingMap(x);
+        auto shape = cast<ShapedType>(x->get().getType()).getShape();
+
+        return hasdim(map, k.wide) && hasdim(map, k.deep) &&
+               !map.getResults().back().isFunctionOfDim(unsigned(k.deep)) &&
+               shape.back() * bitsof(x->get()) / 8 >= farbytes;
+    });
+}
+
 /* Choose how much of the reduction runs at once, so that the shared data stays
    in the first cache.  */
 void Tiler::setdepth(Kernel &k)
 {
     Loops loops(core);
+    int64_t lanes = target.vectorbits / bitsof(core.getDpsInits()[0]);
     int64_t bytes = 1;
 
     for (OpOperand *x : core.getDpsInputOperands()) {
@@ -200,11 +242,31 @@ void Tiler::setdepth(Kernel &k)
     }));
 
     int64_t size = loops.sizes[size_t(k.deep)];
+    k.depth = size;
+    if (root != core)
+        return;
+
+    /* Without shared data, some rows at once keep the results in registers
+       while the memory is read in its order.  */
+    if (k.tall < 0) {
+        int64_t rows = target.registers / 2;
+        if (!hasfarrows(k) || size < 2 * rows)
+            return;
+        k.depth = rows;
+        k.width = std::min(k.width, 2 * lanes);
+        k.many = llvm::divideCeil(loops.sizes[size_t(k.wide)], target.cores);
+        k.many = llvm::alignTo(std::min(k.many, int64_t(target.cache1) / 2 / bytes),
+                               k.width);
+        k.pieces = true;
+        return;
+    }
+
     int64_t most =
         std::max<int64_t>(int64_t(target.cache1) * 3 / 4 / bytes / k.width, 32);
 
     /* Pieces of about the same length.  */
     k.depth = size <= most ? size : llvm::divideCeil(size, llvm::divideCeil(size, most));
+    k.pieces = k.depth < size;
 }
 
 /* Choose how many rows a unit of work has.  Their data fills half of the second
@@ -243,7 +305,7 @@ std::optional<Kernel> Tiler::findkernel()
     bool some = false;
     for (OpOperand *x : core.getDpsInputOperands()) {
         AffineMap map = core.getMatchingIndexingMap(x);
-        if (hasdim(map, k.wide) && lastof(map) != k.wide)
+        if (hasdim(map, k.wide) && !isdense(core, map, k.wide))
             return std::nullopt;
         some |= hasdim(map, k.wide);
     }
@@ -255,9 +317,11 @@ std::optional<Kernel> Tiler::findkernel()
 
     k.tall = findtall(k.wide);
 
-    /* Results, a row of shared data for each vector, and one broadcast.  */
-    int64_t vectors = k.tall < 0 ? 6 : 2;
-    vectors = std::min(vectors, size / lanes);
+    /* Results, a row of shared data for each vector, and one broadcast.  Without
+       shared data, eight sums keep two units busy that take four cycles.  LLVM
+       only keeps vectors in registers whose length is a power of two.  */
+    int64_t vectors = k.tall < 0 ? 8 : 2;
+    vectors = llvm::bit_floor(uint64_t(std::min(vectors, size / lanes)));
     k.width = vectors * lanes;
 
     if (k.tall >= 0) {
@@ -531,6 +595,10 @@ bool Tiler::ispacked(LinalgOp op, OpOperand *x, const Kernel &k)
     if (bytes < int64_t(target.cache1) * 2)
         return false;
 
+    /* The copy is on the stack.  */
+    if (part.getType().getNumElements() * bitsof(part) / 8 > moststack)
+        return false;
+
     /* Either all rows of the tile share it, or all vectors do.  */
     bool rows = !hasdim(map, k.tall) && lastof(map) == k.wide;
     bool vectors = hasdim(map, k.tall) && !hasdim(map, k.wide);
@@ -585,8 +653,6 @@ LogicalResult Tiler::runkernel(Kernel k)
     Loops outer(root), inner(core);
     size_t rank = outer.sizes.size();
     SmallVector<int64_t> sizes(rank, 0), order;
-    bool pieces = root == core && k.tall >= 0 &&
-                  k.depth < inner.sizes[size_t(k.deep)];
 
     /* The dimensions of the core are those of the root, as the root reads it
        element by element.  */
@@ -604,10 +670,12 @@ LogicalResult Tiler::runkernel(Kernel k)
     for (unsigned dim : outer.reduced)
         order.push_back(dim);
 
-    /* With pieces, the loop over them surrounds that of the vectors, which so
-       cannot be distributed.  */
-    if (!pieces)
+    /* With pieces, the loop over them surrounds that of the vectors.  Then only
+       larger parts of the vectors are distributed, or rows.  */
+    if (!k.pieces)
         sizes[size_t(k.wide)] = k.width;
+    else if (k.tall < 0)
+        sizes[size_t(k.wide)] = k.many;
 
     choosespread(sizes);
 
@@ -615,7 +683,7 @@ LogicalResult Tiler::runkernel(Kernel k)
         return failure();
     spread = -1;
 
-    if (pieces) {
+    if (k.pieces) {
         SmallVector<int64_t> cut(rank, 0), first = {k.deep, k.wide};
         cut[size_t(k.deep)] = k.depth;
         cut[size_t(k.wide)] = k.width;
@@ -632,7 +700,7 @@ LogicalResult Tiler::runkernel(Kernel k)
     if (k.tall >= 0 && k.many > k.height) {
         SmallVector<int64_t> cut(rank, 0);
         cut[size_t(k.tall)] = k.height;
-        if (failed(tileall(pieces ? iscore : isroot, cut, order, !pieces)) ||
+        if (failed(tileall(k.pieces ? iscore : isroot, cut, order, !k.pieces)) ||
             failed(peelall()))
             return failure();
     }

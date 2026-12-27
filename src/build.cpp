@@ -166,7 +166,7 @@ LogicalResult compile(ModuleOp module, const Target &target, Program &p)
         tidy(pm);
     };
     auto steps = [&](OpPassManager &pm) {
-        pm.addPass(newcut());
+        pm.addPass(newcut(target));
         pm.addPass(newplace());
         pm.addPass(createCSEPass());
         pm.addNestedPass<func::FuncOp>(target.isgpu ? newitem()

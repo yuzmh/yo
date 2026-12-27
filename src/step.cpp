@@ -62,15 +62,39 @@ bool isaligned(linalg::LinalgOp root, OpOperand *operand)
            root.getMatchingIndexingMap(operand).isIdentity();
 }
 
+/* Return whether OP reads some of its operands for many results, as a matrix
+   product does.  A processor needs loops of their own for these, which keep
+   parts of the operands in its caches.  */
+bool isproduct(linalg::GenericOp op)
+{
+    constexpr int64_t least = 256;
+    SmallVector<int64_t> sizes = op.getStaticLoopRanges();
+    SmallVector<unsigned> parallel, reduced;
+    int64_t length = 1;
+
+    op.getParallelDims(parallel);
+    op.getReductionDims(reduced);
+    for (unsigned dim : reduced)
+        length *= sizes[dim];
+
+    return length >= least && llvm::any_of(op.getDpsInputOperands(), [&](auto *x) {
+        AffineMap map = op.getMatchingIndexingMap(x);
+        return map.getNumResults() && llvm::any_of(parallel, [&](unsigned dim) {
+            return sizes[dim] > 1 && !map.isFunctionOfDim(dim);
+        });
+    });
+}
+
 /* Finds the group of a root, and moves it into a function.  */
 class Cutter {
 public:
-    explicit Cutter(func::FuncOp kern) : kern(kern) {}
+    Cutter(func::FuncOp kern, bool isgpu) : kern(kern), isgpu(isgpu) {}
 
     void run();
 
 private:
     func::FuncOp kern;
+    bool isgpu;
     unsigned count = 0;
 
     void cutblock(Block &block);
@@ -177,7 +201,8 @@ Group Cutter::find(Operation *root)
             auto maker = operand->get().getDefiningOp<linalg::GenericOp>();
 
             if (maker && maker->hasOneUse() && isaligned(linalg, operand) &&
-                maker->getBlock() == root->getBlock())
+                maker->getBlock() == root->getBlock() &&
+                (isgpu || !isproduct(maker)))
                 pull(group, maker);
         }
     }
@@ -432,6 +457,10 @@ void Cutter::run()
 struct Cut : PassWrapper<Cut, OperationPass<ModuleOp>> {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(Cut)
 
+    bool isgpu;
+
+    explicit Cut(bool isgpu) : isgpu(isgpu) {}
+
     StringRef getArgument() const final { return "yo-cut"; }
     StringRef getDescription() const final { return "Cut kernels into steps"; }
 
@@ -443,15 +472,15 @@ struct Cut : PassWrapper<Cut, OperationPass<ModuleOp>> {
     void runOnOperation() final
     {
         for (auto kern : llvm::to_vector(getOperation().getOps<func::FuncOp>()))
-            Cutter(kern).run();
+            Cutter(kern, isgpu).run();
     }
 };
 
 } // namespace
 
-std::unique_ptr<Pass> newcut()
+std::unique_ptr<Pass> newcut(const Target &target)
 {
-    return std::make_unique<Cut>();
+    return std::make_unique<Cut>(target.isgpu);
 }
 
 } // namespace yo

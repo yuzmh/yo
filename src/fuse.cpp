@@ -159,6 +159,137 @@ struct SplitLong : RewritePattern {
     }
 };
 
+/* Return whether MLIR can make vectors of the body of OP.  */
+bool isplain(linalg::GenericOp op)
+{
+    return llvm::none_of(*op.getBlock(), [](Operation &x) {
+        return isa<tensor::ExtractOp, linalg::IndexOp>(x) ||
+               (isa<math::MathDialect>(x.getDialect()) &&
+                !isa<math::AbsFOp, math::SqrtOp>(x));
+    });
+}
+
+/* A product reads its operands many times.  So those that are packed get whole
+   bytes first, and those that are not contiguous for vectors are turned.  */
+struct Prepare : OpRewritePattern<linalg::GenericOp> {
+    using OpRewritePattern::OpRewritePattern;
+
+    LogicalResult matchAndRewrite(linalg::GenericOp op,
+                                  PatternRewriter &b) const final
+    {
+        if (!op.getNumReductionLoops() || op.getNumDpsInits() != 1 ||
+            !op.hasPureTensorSemantics() || !isplain(op))
+            return failure();
+
+        AffineMap out = op.getMatchingIndexingMap(op.getDpsInitOperand(0));
+        if (!out.getNumResults())
+            return failure();
+        unsigned wide = out.getDimPosition(out.getNumResults() - 1);
+        if (op.getStaticLoopRanges()[wide] < 8)
+            return failure();
+
+        for (OpOperand *x : op.getDpsInputOperands()) {
+            if (succeeded(prepare(op, x, wide, b)))
+                return success();
+        }
+
+        return failure();
+    }
+
+    LogicalResult prepare(linalg::GenericOp op, OpOperand *x, unsigned wide,
+                          PatternRewriter &b) const;
+};
+
+/* Return the only kind of conversion that uses V, or null.  */
+Operation *extension(Value v)
+{
+    if (v.use_empty())
+        return nullptr;
+    Operation *first = *v.user_begin();
+
+    return isa<arith::ExtSIOp, arith::ExtUIOp>(first) &&
+                   llvm::all_of(v.getUsers(), [&](Operation *user) {
+                       return user->getName() == first->getName();
+                   })
+               ? first
+               : nullptr;
+}
+
+LogicalResult Prepare::prepare(linalg::GenericOp op, OpOperand *x,
+                               unsigned wide, PatternRewriter &b) const
+{
+    /* Each element has to be read so many times.  */
+    constexpr int64_t least = 8;
+
+    AffineMap map = op.getMatchingIndexingMap(x);
+    auto type = cast<RankedTensorType>(x->get().getType());
+    if (!map.isProjectedPermutation() || !map.getNumResults() ||
+        runsof(op) / type.getNumElements() < least)
+        return failure();
+
+    bool turned = map.isFunctionOfDim(wide) &&
+                  map.getDimPosition(map.getNumResults() - 1) != wide;
+    BlockArgument arg = op.getMatchingBlockArgument(x);
+    Operation *extend = extension(arg);
+    bool packed = type.getElementTypeBitWidth() < 8 && extend;
+    if (!turned && !packed)
+        return failure();
+    if (type.getElementTypeBitWidth() < 8 && !packed)
+        return failure();
+
+    /* The dimensions of the new tensor, as numbers of the old ones.  */
+    SmallVector<unsigned> order;
+    for (unsigned i = 0; i < map.getNumResults(); i++) {
+        if (!turned || map.getDimPosition(i) != wide)
+            order.push_back(i);
+    }
+    if (turned)
+        order.push_back(*map.getResultPosition(b.getAffineDimExpr(wide)));
+
+    Type element = packed ? b.getI8Type() : type.getElementType();
+    SmallVector<int64_t> shape;
+    SmallVector<AffineExpr> from(order.size()), exprs;
+    for (auto [i, dim] : llvm::enumerate(order)) {
+        shape.push_back(type.getDimSize(dim));
+        from[dim] = b.getAffineDimExpr(unsigned(i));
+        exprs.push_back(map.getResult(dim));
+    }
+
+    Location loc = op.getLoc();
+    unsigned rank = unsigned(order.size());
+    Value empty = tensor::EmptyOp::create(b, loc, shape, element);
+    AffineMap maps[] = {AffineMap::get(rank, 0, from, b.getContext()),
+                        b.getMultiDimIdentityMap(rank)};
+    SmallVector<utils::IteratorType> loops(rank, utils::IteratorType::parallel);
+    auto copy = linalg::GenericOp::create(
+        b, loc, empty.getType(), x->get(), empty, maps, loops,
+        [&](OpBuilder &b, Location loc, ValueRange args) {
+            Value v = args[0];
+            if (packed && isa<arith::ExtSIOp>(extend))
+                v = arith::ExtSIOp::create(b, loc, element, v);
+            else if (packed)
+                v = arith::ExtUIOp::create(b, loc, element, v);
+            linalg::YieldOp::create(b, loc, v);
+        });
+
+    unsigned number = x->getOperandNumber();
+    SmallVector<AffineMap> all = op.getIndexingMapsArray();
+    all[number] = AffineMap::get(map.getNumDims(), 0, exprs, b.getContext());
+    b.modifyOpInPlace(op, [&] {
+        x->set(copy.getResult(0));
+        arg.setType(element);
+        op.setIndexingMapsAttr(b.getAffineMapArrayAttr(all));
+    });
+
+    /* A number that has its size already needs no conversion.  */
+    for (Operation *user : llvm::to_vector(arg.getUsers())) {
+        if (packed && user->getResult(0).getType() == element)
+            b.replaceOp(user, arg);
+    }
+
+    return success();
+}
+
 struct Fuse : PassWrapper<Fuse, OperationPass<func::FuncOp>> {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(Fuse)
 
@@ -185,6 +316,8 @@ struct Fuse : PassWrapper<Fuse, OperationPass<func::FuncOp>> {
             return signalPassFailure();
 
         RewritePatternSet split(c);
+        if (!target.isgpu)
+            split.add<Prepare>(c);
         split.add<SplitLong>(c, target);
 
         if (failed(applyPatternsGreedily(getOperation(), std::move(split))))

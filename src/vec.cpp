@@ -32,6 +32,32 @@ namespace yo {
 
 namespace {
 
+/* A sum of loops, of which all but one have a single iteration, is that loop.
+   Without the others, MLIR can make vectors of OP.  */
+void dropunits(linalg::LinalgOp op)
+{
+    auto generic = dyn_cast<linalg::GenericOp>(op.getOperation());
+    if (!generic)
+        return;
+
+    Builder b(op.getContext());
+    SmallVector<AffineExpr> dims;
+    for (auto [i, n] : llvm::enumerate(op.getStaticLoopRanges()))
+        dims.push_back(n == 1 ? b.getAffineConstantExpr(0)
+                              : b.getAffineDimExpr(unsigned(i)));
+
+    auto maps = llvm::map_to_vector(op.getIndexingMapsArray(), [&](AffineMap map) {
+        SmallVector<AffineExpr> out;
+        for (AffineExpr x : map.getResults()) {
+            AffineExpr less = x.replaceDims(dims);
+            out.push_back(!isa<AffineDimExpr>(x) && isa<AffineDimExpr>(less)
+                              ? less : x);
+        }
+        return AffineMap::get(map.getNumDims(), 0, out, map.getContext());
+    });
+    generic.setIndexingMapsAttr(b.getAffineMapArrayAttr(maps));
+}
+
 struct Vectorize : PassWrapper<Vectorize, OperationPass<func::FuncOp>> {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(Vectorize)
 
@@ -62,6 +88,7 @@ struct Vectorize : PassWrapper<Vectorize, OperationPass<func::FuncOp>> {
             op->removeAttr(mark::small);
             if (cast<linalg::LinalgOp>(op).hasDynamicShape())
                 continue;
+            dropunits(cast<linalg::LinalgOp>(op));
             b.setInsertionPoint(op);
             auto done = linalg::vectorize(b, op);
             if (succeeded(done))
@@ -73,6 +100,10 @@ struct Vectorize : PassWrapper<Vectorize, OperationPass<func::FuncOp>> {
         vector::TransferReadOp::getCanonicalizationPatterns(set, c);
         vector::TransferWriteOp::getCanonicalizationPatterns(set, c);
         vector::MultiDimReductionOp::getCanonicalizationPatterns(set, c);
+        /* Conversions move before the copies of a number to all lanes, so that
+           what is left are products.  */
+        vector::populateVectorTransferPermutationMapLoweringPatterns(set);
+        vector::populateSinkVectorOpsPatterns(set);
         vector::populateVectorReductionToContractPatterns(set);
         if (failed(applyPatternsGreedily(func, std::move(set))))
             return signalPassFailure();
