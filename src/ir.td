@@ -92,6 +92,13 @@ class Yo_Unary<string name, Type type, int cycles = 1>
   let assemblyFormat = "$a attr-dict `:` type($a)";
 }
 
+class Yo_Test<string name>
+    : Yo_Each<name, 1, [SameOperandsAndResultShape]> {
+  let arguments = (ins AnyTypeOf<[AnyFloat, StaticShapeTensorOf<[AnyFloat]>]>:$a);
+  let results = (outs Yo_Value:$result);
+  let assemblyFormat = "$a attr-dict `:` type($a) `->` type($result)";
+}
+
 class Yo_Binary<string name, Type type, int cycles = 1, list<Trait> more = [],
                 string iscompare = "false">
     : Yo_Each<name, cycles, !listconcat(more, [
@@ -143,6 +150,30 @@ def Yo_TanhOp : Yo_Unary<"tanh", AnyFloat, 20>;
 def Yo_FloorOp : Yo_Unary<"floor", AnyFloat>;
 def Yo_CeilOp : Yo_Unary<"ceil", AnyFloat>;
 def Yo_RoundOp : Yo_Unary<"round", AnyFloat>;
+def Yo_TruncOp : Yo_Unary<"trunc", AnyFloat, 1>;
+def Yo_RsqrtOp : Yo_Unary<"rsqrt", AnyFloat, 10>;
+def Yo_CbrtOp : Yo_Unary<"cbrt", AnyFloat, 20>;
+def Yo_Exp2Op : Yo_Unary<"exp2", AnyFloat, 20>;
+def Yo_Expm1Op : Yo_Unary<"expm1", AnyFloat, 20>;
+def Yo_Log2Op : Yo_Unary<"log2", AnyFloat, 20>;
+def Yo_Log10Op : Yo_Unary<"log10", AnyFloat, 20>;
+def Yo_Log1pOp : Yo_Unary<"log1p", AnyFloat, 20>;
+def Yo_TanOp : Yo_Unary<"tan", AnyFloat, 20>;
+def Yo_AsinOp : Yo_Unary<"asin", AnyFloat, 20>;
+def Yo_AcosOp : Yo_Unary<"acos", AnyFloat, 20>;
+def Yo_AtanOp : Yo_Unary<"atan", AnyFloat, 20>;
+def Yo_SinhOp : Yo_Unary<"sinh", AnyFloat, 20>;
+def Yo_CoshOp : Yo_Unary<"cosh", AnyFloat, 20>;
+def Yo_AsinhOp : Yo_Unary<"asinh", AnyFloat, 20>;
+def Yo_AcoshOp : Yo_Unary<"acosh", AnyFloat, 20>;
+def Yo_AtanhOp : Yo_Unary<"atanh", AnyFloat, 20>;
+def Yo_ErfOp : Yo_Unary<"erf", AnyFloat, 20>;
+def Yo_ErfcOp : Yo_Unary<"erfc", AnyFloat, 20>;
+def Yo_ClzOp : Yo_Unary<"clz", Yo_Int, 3>;
+def Yo_CtzOp : Yo_Unary<"ctz", Yo_Int, 3>;
+def Yo_IsnanOp : Yo_Test<"isnan">;
+def Yo_IsinfOp : Yo_Test<"isinf">;
+def Yo_IsfiniteOp : Yo_Test<"isfinite">;
 
 let hasFolder = 1 in {
 def Yo_AddOp : Yo_Binary<"add", Yo_Scalar, 1, [Commutative]>;
@@ -159,6 +190,10 @@ def Yo_ShrOp : Yo_Binary<"shr", Yo_Int>;
 }
 
 def Yo_RemOp : Yo_Binary<"rem", Yo_Scalar, 10>;
+def Yo_MulhiOp : Yo_Binary<"mulhi", Yo_Int, 4, [Commutative]>;
+def Yo_PowOp : Yo_Binary<"pow", AnyFloat, 40>;
+def Yo_Atan2Op : Yo_Binary<"atan2", AnyFloat, 30>;
+def Yo_CopysignOp : Yo_Binary<"copysign", AnyFloat>;
 def Yo_EqOp : Yo_Compare<"eq">;
 def Yo_NeOp : Yo_Compare<"ne">;
 def Yo_LtOp : Yo_Compare<"lt">;
@@ -173,6 +208,13 @@ def Yo_SelectOp : Yo_Each<"select", 1, [
       "$cond `,` $a `,` $b attr-dict `:` type($cond) `,` type($a)";
   let hasFolder = 1;
   let hasVerifier = 1;
+}
+
+def Yo_FmaOp : Yo_Each<"fma", 1, [SameOperandsAndResultType]> {
+  let summary = "A product and a sum with one rounding";
+  let arguments = (ins Yo_Value:$a, Yo_Value:$b, Yo_Value:$c);
+  let results = (outs Yo_Value:$result);
+  let assemblyFormat = "$a `,` $b `,` $c attr-dict `:` type($a)";
 }
 
 def Yo_CastOp : Yo_Each<"cast", 1, [SameOperandsAndResultShape]> {

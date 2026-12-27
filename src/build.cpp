@@ -159,6 +159,7 @@ LogicalResult compile(ModuleOp module, const Target &target, Program &p)
         pm.addPass(createInlinerPass());
         pm.addPass(createSymbolDCEPass());
         tidy(pm);
+        pm.addPass(newable(target));
         pm.addPass(newlower());
         tidy(pm);
         pm.addNestedPass<func::FuncOp>(newfuse(target));
@@ -180,10 +181,9 @@ LogicalResult compile(ModuleOp module, const Target &target, Program &p)
         tidy(f);
         f.addPass(newflat(target));
         tidy(f);
-        if (!target.isgpu && target.vectorbits > 64)
-            f.addPass(newfunc(target));
+        f.addPass(newfunc(target));
         f.addPass(createLoopInvariantCodeMotionPass());
-        if (!target.isgpu && !getenv("NOFETCH"))
+        if (!target.isgpu)
             f.addPass(newfetch());
         f.addPass(newbits());
         f.addPass(newlanes());
@@ -296,11 +296,16 @@ const DialectRegistry &dialects()
     return all;
 }
 
-void dump(Operation *op, StringRef stage)
+bool wantsdump(StringRef stage)
 {
     const char *want = getenv("YOPI_DUMP");
 
-    if (want && (StringRef(want) == "all" || StringRef(want).contains(stage)))
+    return want && (StringRef(want) == "all" || StringRef(want).contains(stage));
+}
+
+void dump(Operation *op, StringRef stage)
+{
+    if (wantsdump(stage))
         llvm::errs() << "// " << stage << '\n' << *op << '\n';
 }
 

@@ -117,6 +117,10 @@ Value Cloner::number(ConstOp op)
 
     if (auto integer = dyn_cast<IntegerAttr>(value))
         value = IntegerAttr::get(plain(op.getType()), integer.getValue());
+    else if (issmall(op.getType()))
+        value = IntegerAttr::get(
+            plain(op.getType()),
+            cast<FloatAttr>(value).getValue().bitcastToAPInt());
 
     return arith::ConstantOp::create(b, op.getLoc(), value);
 }
@@ -392,7 +396,11 @@ void Lowering::visit(ConstOp op)
         return;
 
     Type from = all.getElementType(), to = stored(from);
-    if (isa<IntegerType, IndexType>(from)) {
+    if (issmall(from)) {
+        all = all.mapValues(to, [&](const APFloat &x) {
+            return x.bitcastToAPInt().zext(to.getIntOrFloatBitWidth());
+        });
+    } else if (isa<IntegerType, IndexType>(from)) {
         unsigned bits = to.getIntOrFloatBitWidth();
         bool sign = !from.isUnsignedInteger();
 

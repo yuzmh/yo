@@ -212,6 +212,8 @@ static DenseElementsAttr elements(RankedTensorType type, unsigned bits,
     auto *bytes = static_cast<const char *>(data);
     Type element = type.getElementType();
 
+    auto real = dyn_cast<FloatType>(element);
+
     if (element.isIntOrFloat() && bits >= 8 &&
         element.getIntOrFloatBitWidth() == bits)
         return DenseElementsAttr::getFromRawBuffer(
@@ -220,6 +222,7 @@ static DenseElementsAttr elements(RankedTensorType type, unsigned bits,
     unsigned width =
         isa<IndexType>(element) ? 64 : element.getIntOrFloatBitWidth();
     std::vector<APInt> all;
+    std::vector<APFloat> reals;
 
     for (size_t i = 0; i < count; i++) {
         uint64_t words[2] = {0, 0};
@@ -228,7 +231,12 @@ static DenseElementsAttr elements(RankedTensorType type, unsigned bits,
         memcpy(words, bytes + first / 8, std::max(bits / 8, 1u));
         words[0] >>= first % 8;
         all.push_back(APInt(128, words).trunc(width));
+        if (real)
+            reals.push_back(APFloat(real.getFloatSemantics(), all.back()));
     }
+
+    if (real)
+        return DenseElementsAttr::get(type, reals);
 
     return DenseElementsAttr::get(type, all);
 }

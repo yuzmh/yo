@@ -70,6 +70,13 @@ llvm::LogicalResult infereach(std::optional<mlir::Location> loc,
                               mlir::ValueRange operands, bool iscompare,
                               llvm::SmallVectorImpl<mlir::Type> &out);
 
+/* Return whether T is a float with 8 bits or less.  Steps carry these as
+   integers with the same bits, and only casts look at the number.  */
+bool issmall(mlir::Type t);
+
+/* Return the bits that an element of the type T of a step takes in memory.  */
+unsigned roomof(mlir::Type t);
+
 /* Return the element type T without a sign, as arith needs it.  */
 mlir::Type plain(mlir::Type t);
 

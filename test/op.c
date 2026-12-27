@@ -9,7 +9,7 @@
 #define N (EDGES * EDGES + 35)
 
 /* The most arguments of a kernel here.  */
-#define MOST 32
+#define MOST 64
 
 static const yo_dtype types[] = {
     YO_BOOL, YO_I8,  YO_I16,  YO_I32,  YO_I64,  YO_U8,   YO_U16,
@@ -44,6 +44,34 @@ static const struct entry {
     {"floor", YO_FLOOR, -1, false, true, 0, false},
     {"ceil", YO_CEIL, -1, false, true, 0, false},
     {"round", YO_ROUND, -1, false, true, 0, false},
+    {"trunc", YO_TRUNC, -1, false, true, 0, false},
+    {"rsqrt", YO_RSQRT, -1, false, true, 4, true},
+    {"cbrt", YO_CBRT, -1, false, true, 4, true},
+    {"exp2", YO_EXP2, -1, false, true, 4, true},
+    {"expm1", YO_EXPM1, -1, false, true, 5, true},
+    {"log2", YO_LOG2, -1, false, true, 4, false},
+    {"log10", YO_LOG10, -1, false, true, 4, false},
+    {"log1p", YO_LOG1P, -1, false, true, 4, false},
+    {"tan", YO_TAN, -1, false, true, 4, false},
+    {"asin", YO_ASIN, -1, false, true, 5, false},
+    {"acos", YO_ACOS, -1, false, true, 5, false},
+    {"atan", YO_ATAN, -1, false, true, 4, false},
+    {"sinh", YO_SINH, -1, false, true, 5, true},
+    {"cosh", YO_COSH, -1, false, true, 5, true},
+    {"asinh", YO_ASINH, -1, false, true, 4, false},
+    {"acosh", YO_ACOSH, -1, false, true, 4, false},
+    {"atanh", YO_ATANH, -1, false, true, 4, false},
+    {"erf", YO_ERF, -1, false, true, 5, false},
+    {"erfc", YO_ERFC, -1, false, true, 5, false},
+    {"clz", YO_CLZ, -1, true, false, 0, false},
+    {"ctz", YO_CTZ, -1, true, false, 0, false},
+    {"isnan", YO_ISNAN, -1, false, true, 0, false},
+    {"isinf", YO_ISINF, -1, false, true, 0, false},
+    {"isfinite", YO_ISFINITE, -1, false, true, 0, false},
+    {"mulhi", -1, YO_MULHI, true, false, 0, false},
+    {"pow", -1, YO_POW, false, true, 5, true},
+    {"atan2", -1, YO_ATAN2, false, true, 5, false},
+    {"copysign", -1, YO_COPYSIGN, false, true, 0, false},
     {"add", -1, YO_ADD, true, true, 0, false},
     {"mul", -1, YO_MUL, true, true, 0, false},
     {"min", -1, YO_MIN, true, true, 0, false},
@@ -60,6 +88,12 @@ static const struct entry {
     {"ne", -1, YO_NE, true, true, 0, false},
     {"lt", -1, YO_LT, true, true, 0, false},
     {"le", -1, YO_LE, true, true, 0, false}};
+
+/* Return the type of the results of E on numbers of type T.  */
+static yo_dtype resultof(const struct entry *e, yo_dtype t)
+{
+    return e->binary >= YO_EQ || e->unary >= YO_ISNAN ? YO_BOOL : t;
+}
 
 /* Return number I of the values of T that are likely to go wrong.  */
 static num edge(yo_dtype t, int64_t i)
@@ -153,7 +187,7 @@ static void checkentry(const struct entry *e, yo_dtype t, yo_buf *b,
                        const struct operands *o)
 {
     const void *const from[] = {o->a, o->b, o->divisor, o->distance};
-    yo_dtype to = e->binary >= YO_EQ ? YO_BOOL : t;
+    yo_dtype to = resultof(e, t);
     void *want = mem(bytes(to, N));
 
     /* The interface does not order the two zeros.  */
@@ -189,7 +223,7 @@ static bool runlist(yo_dtype t, const struct entry *const *list, int n,
     }
 
     for (int i = 0; i < n; i++) {
-        yo_dtype to = list[i]->binary >= YO_EQ ? YO_BOOL : t;
+        yo_dtype to = resultof(list[i], t);
 
         outs[i] = yo_arg(k, to, YO_SHAPE(N));
         b[4 + i] = mkbuf(to, YO_SHAPE(N), NULL);
@@ -301,7 +335,7 @@ static void sweep(const struct entry *e, float limit)
 static void sweeps(void)
 {
     for (size_t i = 0; i < COUNT(entries); i++) {
-        if (entries[i].isulp)
+        if (entries[i].unary == YO_EXP || entries[i].unary == YO_TANH)
             sweep(&entries[i], entries[i].unary == YO_EXP ? 110 : 12);
     }
 }
@@ -521,6 +555,117 @@ static void wide(void)
     }
 }
 
-MAIN(TEST(ints), TEST(odd), TEST(f16), TEST(bf16), TEST(f32), TEST(f64),
+/* Large floats, where the device computes with them.  */
+static void f80(void)
+{
+    yo_kern *k = yo_newkern(ctx);
+    yo_ten *x = yo_arg(k, YO_F80, YO_SHAPE(5));
+
+    CHECK(sizeof(long double) == 16);
+    yo_store(x, yo_add(x, x));
+    if (yo_compile(k)) {
+        CHECK(strstr(yo_error(), "no instructions"));
+        skip("YO_F80");
+        return;
+    }
+
+    alloftype(YO_F80);
+}
+
+/* Return a kernel that casts from T to TO.  */
+static yo_kern *caster(yo_dtype t, yo_dtype to)
+{
+    yo_kern *k = yo_newkern(ctx);
+    yo_ten *x = yo_arg(k, t, YO_SHAPE(N)), *y = yo_arg(k, to, YO_SHAPE(N));
+
+    yo_store(y, yo_cast(x, to));
+
+    return k;
+}
+
+/* Every device moves the small floats, but only some convert them.  */
+static void small(void)
+{
+    static const yo_dtype all[] = {
+        YO_F8E5M2,     YO_F8E4M3,        YO_F8E3M4,    YO_F8E4M3FN,
+        YO_F8E5M2FNUZ, YO_F8E4M3FNUZ,    YO_F8E8M0FNU, YO_F6E3M2FN,
+        YO_F6E2M3FN,   YO_F8E4M3B11FNUZ, YO_F4E2M1FN};
+
+    for (size_t i = 0; i < COUNT(all); i++) {
+        yo_dtype t = all[i], u = YO_U(YO_BITSOF(t));
+        yo_kern *k = yo_newkern(ctx);
+        yo_ten *x = yo_arg(k, t, YO_SHAPE(N)), *y = yo_arg(k, t, YO_SHAPE(N));
+        yo_ten *z = yo_arg(k, u, YO_SHAPE(N)), *e = yo_axis(k, N);
+        yo_ten *c = yo_const(k, t, YO_SHAPE(N), some(u, N));
+        void *a = some(u, N), *both = mem(bytes(u, N)), *turned = mem(bytes(u, N));
+        yo_buf *b = mkbuf(t, YO_SHAPE(N), NULL), *d = mkbuf(u, YO_SHAPE(N), NULL);
+
+        yo_ten *half = yo_lt(e, yo_int(e, N / 2));
+        yo_store(yo_at(y, e), yo_select(half, yo_at(x, e), yo_int(x, 1)));
+        yo_store(yo_at(z, e), yo_not(yo_bits(yo_at(x, e), u)));
+        CHECK(c && yo_typeof(c) == t);
+
+        if (!RUN(k, mkbuf(t, YO_SHAPE(N), a), b, d))
+            continue;
+        CHECK(!yo_read(b, both));
+        for (int64_t j = 0; j < N; j++) {
+            save(turned, u, j, (num){~load(a, u, j).i, 0});
+            if (j < N / 2 && load(both, u, j).i != load(a, u, j).i)
+                CHECK(!"an element changed");
+        }
+        EXPECT(d, u, N, turned);
+
+        k = caster(t, YO_F32);
+        if (yo_compile(k))
+            CHECK(strstr(yo_error(), "no instructions"));
+        k = yo_newkern(ctx);
+        x = yo_arg(k, t, YO_SHAPE(N));
+        yo_store(x, yo_add(x, x));
+        CHECK(yo_compile(k) && strstr(yo_error(), "only casts"));
+    }
+
+    /* No device here computes with 128 bits.  */
+    if (yo_compile(caster(YO_F128, YO_F64)))
+        CHECK(strstr(yo_error(), "no instructions"));
+}
+
+/* A product and a sum with a single rounding, and bounds.  */
+static void joined(void)
+{
+    enum { M = 4099 };
+    static const yo_dtype all[] = {YO_F32, YO_F64};
+
+    for (size_t i = 0; i < COUNT(all); i++) {
+        yo_dtype t = all[i];
+        yo_kern *k = yo_newkern(ctx);
+        yo_ten *x = yo_arg(k, t, YO_SHAPE(M)), *y = yo_arg(k, t, YO_SHAPE(M));
+        yo_ten *z = yo_arg(k, t, YO_SHAPE(M)), *w = yo_arg(k, t, YO_SHAPE(M));
+        void *a = mem(bytes(t, M)), *b = mem(bytes(t, M));
+        void *p = mem(bytes(t, M)), *q = mem(bytes(t, M));
+        yo_buf *c = mkbuf(t, YO_SHAPE(M), NULL), *d = mkbuf(t, YO_SHAPE(M), NULL);
+
+        yo_store(z, yo_fma(x, y, yo_float(x, -1)));
+        yo_store(w, yo_clamp(x, yo_float(x, -2), yo_float(x, 3)));
+
+        for (int64_t j = 0; j < M; j++) {
+            num u = any(t), v = any(t);
+            long double exact = t == YO_F64
+                                    ? fma((double)u.f, (double)v.f, -1)
+                                    : fmaf((float)u.f, (float)v.f, -1);
+
+            save(a, t, j, u);
+            save(b, t, j, v);
+            save(p, t, j, (num){0, exact});
+            save(q, t, j, (num){0, fminl(fmaxl(u.f, -2), 3)});
+        }
+
+        if (RUN(k, mkbuf(t, YO_SHAPE(M), a), mkbuf(t, YO_SHAPE(M), b), c, d)) {
+            EXPECT(c, t, M, p);
+            EXPECT(d, t, M, q);
+        }
+    }
+}
+
+MAIN(TEST(f80), TEST(small), TEST(joined), TEST(ints), TEST(odd), TEST(f16), TEST(bf16), TEST(f32), TEST(f64),
      TEST(sweeps), TEST(casts), TEST(chains), TEST(bits), TEST(selects),
      TEST(constants), TEST(wide))

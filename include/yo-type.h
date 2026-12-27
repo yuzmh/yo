@@ -21,7 +21,22 @@ enum yo_kind {
     YO_KIND_INT,       /* Integers in two's complement.  */
     YO_KIND_FLOAT,     /* Floats of IEEE 754.  */
     YO_KIND_BFLOAT,    /* Floats with the exponent of 32 bits.  */
-    YO_KIND_INDEX      /* Axes and positions, 64 bits with a sign.  */
+    YO_KIND_INDEX,     /* Axes and positions, 64 bits with a sign.  */
+
+    /* Small floats.  The names tell the bits of the exponent and of the digits.
+       FN has no infinity, FNUZ no negative zero either, and B11 another bias.
+       A device that cannot convert them can still store them.  */
+    YO_KIND_E5M2,
+    YO_KIND_E4M3,
+    YO_KIND_E3M4,
+    YO_KIND_E4M3FN,
+    YO_KIND_E5M2FNUZ,
+    YO_KIND_E4M3FNUZ,
+    YO_KIND_E4M3B11FNUZ,
+    YO_KIND_E8M0FNU,   /* Powers of two, without a sign.  */
+    YO_KIND_E3M2FN,
+    YO_KIND_E2M3FN,
+    YO_KIND_E2M1FN
 };
 
 /* Build a type, and take it apart.  */
@@ -49,6 +64,25 @@ enum yo_kind {
 #define YO_F32 YO_DTYPE(YO_KIND_FLOAT, 32)
 #define YO_F64 YO_DTYPE(YO_KIND_FLOAT, 64)
 #define YO_BF16 YO_DTYPE(YO_KIND_BFLOAT, 16)
+
+/* Large floats, on devices that compute with them.  In memory, both take 128
+   bits.  YO_F80 is the long double of x86.  */
+#define YO_F80 YO_DTYPE(YO_KIND_FLOAT, 80)
+#define YO_F128 YO_DTYPE(YO_KIND_FLOAT, 128)
+
+/* Small floats, which only casts compute with.  Those with 6 bits take 8 in
+   memory, and those with 4 bits are packed.  */
+#define YO_F8E5M2 YO_DTYPE(YO_KIND_E5M2, 8)
+#define YO_F8E4M3 YO_DTYPE(YO_KIND_E4M3, 8)
+#define YO_F8E3M4 YO_DTYPE(YO_KIND_E3M4, 8)
+#define YO_F8E4M3FN YO_DTYPE(YO_KIND_E4M3FN, 8)
+#define YO_F8E5M2FNUZ YO_DTYPE(YO_KIND_E5M2FNUZ, 8)
+#define YO_F8E4M3FNUZ YO_DTYPE(YO_KIND_E4M3FNUZ, 8)
+#define YO_F8E4M3B11FNUZ YO_DTYPE(YO_KIND_E4M3B11FNUZ, 8)
+#define YO_F8E8M0FNU YO_DTYPE(YO_KIND_E8M0FNU, 8)
+#define YO_F6E3M2FN YO_DTYPE(YO_KIND_E3M2FN, 6)
+#define YO_F6E2M3FN YO_DTYPE(YO_KIND_E2M3FN, 6)
+#define YO_F4E2M1FN YO_DTYPE(YO_KIND_E2M1FN, 4)
 
 #define YO_INDEX YO_DTYPE(YO_KIND_INDEX, 64)
 

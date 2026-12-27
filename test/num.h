@@ -23,7 +23,7 @@ typedef struct {
 
 static inline bool isreal(yo_dtype t)
 {
-    return YO_KINDOF(t) == YO_KIND_FLOAT || YO_KINDOF(t) == YO_KIND_BFLOAT;
+    return YO_KINDOF(t) >= YO_KIND_FLOAT && t != YO_INDEX;
 }
 
 static inline bool hassign(yo_dtype t)
@@ -95,6 +95,8 @@ static inline unsigned tohalf(long double x, int man)
 /* Return X, rounded once to the float type T.  */
 static inline long double fit(yo_dtype t, long double x)
 {
+    if (t == YO_F80)
+        return x;
     if (t == YO_F64)
         return (double)x;
     if (t == YO_F32)
@@ -108,7 +110,8 @@ static inline long double fit(yo_dtype t, long double x)
 /* Return the distance of 1 to the next float of type T.  */
 static inline double epsilon(yo_dtype t)
 {
-    return t == YO_F64   ? 0x1p-52
+    return t == YO_F80   ? 0x1p-63
+           : t == YO_F64 ? 0x1p-52
            : t == YO_F32 ? 0x1p-23
            : t == YO_F16 ? 0x1p-10
                          : 0x1p-7;
@@ -117,7 +120,7 @@ static inline double epsilon(yo_dtype t)
 /* Return the distance of X to the next float of type T.  */
 static inline long double ulp(yo_dtype t, long double x)
 {
-    int least = t == YO_F64 ? -1022 : t == YO_F16 ? -14 : -126;
+    int least = t == YO_F80 ? -16382 : t == YO_F64 ? -1022 : t == YO_F16 ? -14 : -126;
     int exp = x == 0 || ilogbl(x) < least ? least : ilogbl(x);
 
     return ldexpl(epsilon(t), exp);
@@ -147,11 +150,17 @@ static inline num load(const void *p, yo_dtype t, int64_t i)
 {
     size_t bit = (size_t)i * room(t);
     uint64_t x = 0;
+    size_t size = (room(t) + 7) / 8;
     num v = {0, 0};
     float f;
     double d;
 
-    memcpy(&x, (const char *)p + bit / 8, (room(t) + 7) / 8);
+    if (t == YO_F80) {
+        memcpy(&v.f, (const char *)p + bit / 8, 10);
+        return v;
+    }
+
+    memcpy(&x, (const char *)p + bit / 8, size < 8 ? size : 8);
     v.i = wrap(t, x >> bit % 8);
 
     if (t == YO_F64) {
@@ -177,6 +186,11 @@ static inline void save(void *p, yo_dtype t, int64_t i, num v)
     double d = (double)v.f;
     uint64_t x = v.i;
 
+    if (t == YO_F80) {
+        memcpy(at, &v.f, 10);
+        return;
+    }
+
     if (t == YO_F64)
         memcpy(&x, &d, sizeof d);
     else if (t == YO_F32)
@@ -189,7 +203,7 @@ static inline void save(void *p, yo_dtype t, int64_t i, num v)
 
         *at = (char)(((unsigned char)*at & ~keep) | (x << bit % 8 & keep));
     } else {
-        memcpy(at, &x, bits / 8);
+        memcpy(at, &x, bits < 64 ? bits / 8 : 8);
     }
 }
 
@@ -235,6 +249,25 @@ static inline num unreal(enum yo_un op, yo_dtype t, long double x)
     case YO_FLOOR: y = floorl(x); break;
     case YO_CEIL:  y = ceill(x); break;
     case YO_ROUND: y = rintl(x); break;
+    case YO_TRUNC: y = truncl(x); break;
+    case YO_RSQRT: y = 1 / sqrtl(x); break;
+    case YO_CBRT:  y = cbrtl(x); break;
+    case YO_EXP2:  y = exp2l(x); break;
+    case YO_EXPM1: y = expm1l(x); break;
+    case YO_LOG2:  y = log2l(x); break;
+    case YO_LOG10: y = log10l(x); break;
+    case YO_LOG1P: y = log1pl(x); break;
+    case YO_TAN:   y = tanl(x); break;
+    case YO_ASIN:  y = asinl(x); break;
+    case YO_ACOS:  y = acosl(x); break;
+    case YO_ATAN:  y = atanl(x); break;
+    case YO_SINH:  y = sinhl(x); break;
+    case YO_COSH:  y = coshl(x); break;
+    case YO_ASINH: y = asinhl(x); break;
+    case YO_ACOSH: y = acoshl(x); break;
+    case YO_ATANH: y = atanhl(x); break;
+    case YO_ERF:   y = erfl(x); break;
+    case YO_ERFC:  y = erfcl(x); break;
     default: break;
     }
 
@@ -245,7 +278,12 @@ static inline num unreal(enum yo_un op, yo_dtype t, long double x)
 static inline num refun(enum yo_un op, yo_dtype t, num a)
 {
     uint64_t x = a.i;
+    unsigned bits = YO_BITSOF(t);
 
+    if (op >= YO_ISNAN)
+        return (num){op == YO_ISNAN   ? isnan(a.f)
+                     : op == YO_ISINF ? isinf(a.f) != 0
+                                      : isfinite(a.f), 0};
     if (isreal(t))
         return unreal(op, t, a.f);
 
@@ -258,6 +296,14 @@ static inline num refun(enum yo_un op, yo_dtype t, num a)
         break;
     case YO_ABS:
         x = hassign(t) && (int64_t)x < 0 ? -x : x;
+        break;
+    case YO_CLZ:
+        x &= mask(t);
+        x = x ? (uint64_t)__builtin_clzll(x) - (64 - bits) : bits;
+        break;
+    case YO_CTZ:
+        x &= mask(t);
+        x = x ? (uint64_t)__builtin_ctzll(x) : bits;
         break;
     default:
         x = (uint64_t)__builtin_popcountll(x & mask(t));
@@ -284,6 +330,9 @@ static inline long double binreal(enum yo_bin op, yo_dtype t, long double x,
     case YO_MUL: return isdouble ? a * b : x * y;
     case YO_DIV: return isdouble ? a / b : x / y;
     case YO_REM: return fmodl(x, y);
+    case YO_POW: return powl(x, y);
+    case YO_ATAN2: return atan2l(x, y);
+    case YO_COPYSIGN: return copysignl(x, y);
     case YO_MIN: return x < y ? x : y;
     default:     return x > y ? x : y;
     }
@@ -304,6 +353,9 @@ static inline uint64_t binint(enum yo_bin op, yo_dtype t, uint64_t x,
     case YO_AND: return x & y;
     case YO_OR:  return x | y;
     case YO_XOR: return x ^ y;
+    case YO_MULHI:
+        return sign ? (uint64_t)((__int128)a * b >> YO_BITSOF(t))
+                    : (uint64_t)((unsigned __int128)x * y >> YO_BITSOF(t));
     case YO_SHL: return x << y;
     case YO_SHR: return sign ? (uint64_t)(a >> b) : x >> y;
 

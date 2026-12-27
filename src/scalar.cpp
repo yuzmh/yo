@@ -11,16 +11,37 @@ using namespace mlir;
 
 namespace yo {
 
+bool issmall(Type t)
+{
+    return isa<FloatType>(t) && t.getIntOrFloatBitWidth() <= 8;
+}
+
+/* Return the integer without a sign that has the bits of the small float T, and
+   other types as they are.  */
+static Type bitsof(Type t)
+{
+    return issmall(t) ? IntegerType::get(t.getContext(), t.getIntOrFloatBitWidth(),
+                                         IntegerType::Unsigned)
+                      : t;
+}
+
 Type plain(Type t)
 {
+    t = bitsof(t);
     if (auto integer = dyn_cast<IntegerType>(t))
         return IntegerType::get(t.getContext(), integer.getWidth());
 
     return t;
 }
 
+unsigned roomof(Type t)
+{
+    return unsigned(llvm::PowerOf2Ceil(t.getIntOrFloatBitWidth()));
+}
+
 Type stored(Type t)
 {
+    t = bitsof(t);
     if (isa<IndexType>(t))
         return IntegerType::get(t.getContext(), 64);
     if (auto integer = dyn_cast<IntegerType>(t))
@@ -91,6 +112,16 @@ Value change(OpBuilder &b, Value v, Type from, Type to)
     if (from == to)
         return v;
 
+    /* Small floats go through F32, for which devices have instructions.  */
+    if (issmall(from)) {
+        v = arith::BitcastOp::create(b, loc, from, v);
+        return change(b, refloat(b, v, b.getF32Type()), b.getF32Type(), to);
+    }
+    if (issmall(to)) {
+        v = refloat(b, change(b, v, from, b.getF32Type()), to);
+        return arith::BitcastOp::create(b, loc, plain(to), v);
+    }
+
     /* Positions are integers with 64 bits and a sign.  */
     Type position = IntegerType::get(b.getContext(), 64, IntegerType::Signed);
 
@@ -144,11 +175,15 @@ static Type memorytype(Type t)
 
 Value tomemory(OpBuilder &b, Value v, Type t)
 {
+    t = bitsof(t);
+
     return change(b, v, t, memorytype(t));
 }
 
 Value frommemory(OpBuilder &b, Value v, Type t)
 {
+    t = bitsof(t);
+
     return change(b, v, memorytype(t), t);
 }
 
@@ -270,6 +305,12 @@ Value DivOp::emit(OpBuilder &b, ValueRange in)
 
 Value RemOp::emit(OpBuilder &b, ValueRange in)
 {
+    /* The rest is exact, also if it is computed with more digits.  */
+    if (Type t = in[0].getType(); t.isBF16()) {
+        Value x = refloat(b, in[0], b.getF32Type());
+        Value y = refloat(b, in[1], b.getF32Type());
+        return refloat(b, arith::RemFOp::create(b, getLoc(), x, y), t);
+    }
     if (isa<FloatType>(in[0].getType()))
         return arith::RemFOp::create(b, getLoc(), in[0], in[1]);
 
@@ -352,6 +393,35 @@ Value SelectOp::emit(OpBuilder &b, ValueRange in)
     return arith::SelectOp::create(b, getLoc(), in[0], in[1], in[2]);
 }
 
+Value FmaOp::emit(OpBuilder &b, ValueRange in)
+{
+    return math::FmaOp::create(b, getLoc(), in[0], in[1], in[2]);
+}
+
+Value PowOp::emit(OpBuilder &b, ValueRange in)
+{
+    return math::PowFOp::create(b, getLoc(), in[0], in[1]);
+}
+
+Value Atan2Op::emit(OpBuilder &b, ValueRange in)
+{
+    return math::Atan2Op::create(b, getLoc(), in[0], in[1]);
+}
+
+Value CopysignOp::emit(OpBuilder &b, ValueRange in)
+{
+    return math::CopySignOp::create(b, getLoc(), in[0], in[1]);
+}
+
+Value MulhiOp::emit(OpBuilder &b, ValueRange in)
+{
+    if (issigned(typeof(getA())))
+        return arith::MulSIExtendedOp::create(b, getLoc(), in[0], in[1])
+            .getHigh();
+
+    return arith::MulUIExtendedOp::create(b, getLoc(), in[0], in[1]).getHigh();
+}
+
 Value CastOp::emit(OpBuilder &b, ValueRange in)
 {
     return change(b, in[0], typeof(getA()), typeof(getResult()));
@@ -364,6 +434,18 @@ Value BitsOp::emit(OpBuilder &b, ValueRange in)
         return in[0];
 
     return arith::BitcastOp::create(b, getLoc(), to, in[0]);
+}
+
+/* MLIR has no translation of math.isinf.  */
+Value IsinfOp::emit(OpBuilder &b, ValueRange in)
+{
+    auto type = cast<FloatType>(in[0].getType());
+    Value most = arith::ConstantOp::create(
+        b, getLoc(),
+        b.getFloatAttr(type, APFloat::getInf(type.getFloatSemantics())));
+
+    return arith::CmpFOp::create(b, getLoc(), arith::CmpFPredicate::OEQ,
+                                 math::AbsFOp::create(b, getLoc(), in[0]), most);
 }
 
 /* These are the same in the dialect math.  */
@@ -383,6 +465,29 @@ YO_MATH(TanhOp, TanhOp)
 YO_MATH(FloorOp, FloorOp)
 YO_MATH(CeilOp, CeilOp)
 YO_MATH(RoundOp, RoundEvenOp)
+YO_MATH(TruncOp, TruncOp)
+YO_MATH(RsqrtOp, RsqrtOp)
+YO_MATH(CbrtOp, CbrtOp)
+YO_MATH(Exp2Op, Exp2Op)
+YO_MATH(Expm1Op, ExpM1Op)
+YO_MATH(Log2Op, Log2Op)
+YO_MATH(Log10Op, Log10Op)
+YO_MATH(Log1pOp, Log1pOp)
+YO_MATH(TanOp, TanOp)
+YO_MATH(AsinOp, AsinOp)
+YO_MATH(AcosOp, AcosOp)
+YO_MATH(AtanOp, AtanOp)
+YO_MATH(SinhOp, SinhOp)
+YO_MATH(CoshOp, CoshOp)
+YO_MATH(AsinhOp, AsinhOp)
+YO_MATH(AcoshOp, AcoshOp)
+YO_MATH(AtanhOp, AtanhOp)
+YO_MATH(ErfOp, ErfOp)
+YO_MATH(ErfcOp, ErfcOp)
+YO_MATH(ClzOp, CountLeadingZerosOp)
+YO_MATH(CtzOp, CountTrailingZerosOp)
+YO_MATH(IsnanOp, IsNaNOp)
+YO_MATH(IsfiniteOp, IsFiniteOp)
 
 #undef YO_MATH
 

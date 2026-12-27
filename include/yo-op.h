@@ -30,7 +30,31 @@ enum yo_un {
     YO_TANH,
     YO_FLOOR,
     YO_CEIL,
-    YO_ROUND   /* The nearest integer, and the even one of two.  */
+    YO_ROUND,  /* The nearest integer, and the even one of two.  */
+    YO_TRUNC,  /* Rounds to zero.  */
+    YO_RSQRT,  /* 1 / sqrt (A).  */
+    YO_CBRT,
+    YO_EXP2,
+    YO_EXPM1,  /* exp (A) - 1.  */
+    YO_LOG2,
+    YO_LOG10,
+    YO_LOG1P,  /* log (1 + A).  */
+    YO_TAN,
+    YO_ASIN,
+    YO_ACOS,
+    YO_ATAN,
+    YO_SINH,
+    YO_COSH,
+    YO_ASINH,
+    YO_ACOSH,
+    YO_ATANH,
+    YO_ERF,    /* The error function.  */
+    YO_ERFC,   /* 1 - erf (A).  */
+    YO_CLZ,    /* The zeros above the highest 1, for integers.  */
+    YO_CTZ,    /* The zeros below the lowest 1, for integers.  */
+    YO_ISNAN,  /* This and the following take floats, and return YO_BOOL.  */
+    YO_ISINF,
+    YO_ISFINITE
 };
 
 /* Operations with two operands, for yo_binary.  Those marked with R also work
@@ -48,6 +72,10 @@ enum yo_bin {
     YO_REM, /* Has the sign of the first operand.  */
     YO_SHL, /* For integers.  The distance is below the width.  */
     YO_SHR, /* Copies the sign bit of signed integers.  */
+    YO_MULHI,    /* The upper half of the whole product, for integers.  */
+    YO_POW,      /* A to the power of B, and the following, for floats.  */
+    YO_ATAN2,    /* The angle of the point (B, A).  */
+    YO_COPYSIGN, /* The size of A with the sign of B.  */
     YO_EQ,  /* This and the following return YO_BOOL.  */
     YO_NE,
     YO_LT,
@@ -64,6 +92,9 @@ YO_API yo_ten *yo_binary(enum yo_bin op, yo_ten *a, yo_ten *b);
 
 /* Return A where C is true, and B elsewhere.  C has type YO_BOOL.  */
 YO_API yo_ten *yo_select(yo_ten *c, yo_ten *a, yo_ten *b);
+
+/* Return A * B + C for floats, rounded once.  */
+YO_API yo_ten *yo_fma(yo_ten *a, yo_ten *b, yo_ten *c);
 
 /* Convert A to type T.  Integers keep their lowest bits.  Floats become
    integers by rounding to zero, and the result is not certain if it does not
@@ -148,6 +179,30 @@ YO_UNARY(yo_tanh, YO_TANH)
 YO_UNARY(yo_floor, YO_FLOOR)
 YO_UNARY(yo_ceil, YO_CEIL)
 YO_UNARY(yo_round, YO_ROUND)
+YO_UNARY(yo_trunc, YO_TRUNC)
+YO_UNARY(yo_rsqrt, YO_RSQRT)
+YO_UNARY(yo_cbrt, YO_CBRT)
+YO_UNARY(yo_exp2, YO_EXP2)
+YO_UNARY(yo_expm1, YO_EXPM1)
+YO_UNARY(yo_log2, YO_LOG2)
+YO_UNARY(yo_log10, YO_LOG10)
+YO_UNARY(yo_log1p, YO_LOG1P)
+YO_UNARY(yo_tan, YO_TAN)
+YO_UNARY(yo_asin, YO_ASIN)
+YO_UNARY(yo_acos, YO_ACOS)
+YO_UNARY(yo_atan, YO_ATAN)
+YO_UNARY(yo_sinh, YO_SINH)
+YO_UNARY(yo_cosh, YO_COSH)
+YO_UNARY(yo_asinh, YO_ASINH)
+YO_UNARY(yo_acosh, YO_ACOSH)
+YO_UNARY(yo_atanh, YO_ATANH)
+YO_UNARY(yo_erf, YO_ERF)
+YO_UNARY(yo_erfc, YO_ERFC)
+YO_UNARY(yo_clz, YO_CLZ)
+YO_UNARY(yo_ctz, YO_CTZ)
+YO_UNARY(yo_isnan, YO_ISNAN)
+YO_UNARY(yo_isinf, YO_ISINF)
+YO_UNARY(yo_isfinite, YO_ISFINITE)
 
 YO_BINARY(yo_add, YO_ADD)
 YO_BINARY(yo_sub, YO_SUB)
@@ -161,6 +216,10 @@ YO_BINARY(yo_or, YO_OR)
 YO_BINARY(yo_xor, YO_XOR)
 YO_BINARY(yo_shl, YO_SHL)
 YO_BINARY(yo_shr, YO_SHR)
+YO_BINARY(yo_mulhi, YO_MULHI)
+YO_BINARY(yo_pow, YO_POW)
+YO_BINARY(yo_atan2, YO_ATAN2)
+YO_BINARY(yo_copysign, YO_COPYSIGN)
 YO_BINARY(yo_eq, YO_EQ)
 YO_BINARY(yo_ne, YO_NE)
 YO_BINARY(yo_lt, YO_LT)
@@ -175,6 +234,12 @@ YO_INLINE yo_ten *yo_gt(yo_ten *a, yo_ten *b)
 YO_INLINE yo_ten *yo_ge(yo_ten *a, yo_ten *b)
 {
     return yo_binary(YO_LE, b, a);
+}
+
+/* Return A, but at least LO and at most HI.  */
+YO_INLINE yo_ten *yo_clamp(yo_ten *a, yo_ten *lo, yo_ten *hi)
+{
+    return yo_min(yo_max(a, lo), hi);
 }
 
 #undef YO_UNARY

@@ -71,7 +71,7 @@ uint64_t Planner::sizeof_(Value v)
 {
     auto type = cast<MemRefType>(v.getType());
     uint64_t bits = uint64_t(type.getNumElements()) *
-                    type.getElementType().getIntOrFloatBitWidth();
+                    roomof(type.getElementType());
 
     return llvm::divideCeil(bits, 8);
 }
@@ -154,6 +154,7 @@ int Planner::visitconstant(memref::GetGlobalOp op)
         op, op.getNameAttr());
     auto all = cast<DenseElementsAttr>(*global.getInitialValue());
     unsigned bits = all.getElementType().getIntOrFloatBitWidth();
+    unsigned room = roomof(all.getElementType());
 
     p.constants.resize(llvm::alignTo(p.constants.size(), 64));
     uint64_t start = p.constants.size();
@@ -164,7 +165,7 @@ int Planner::visitconstant(memref::GetGlobalOp op)
         auto real = dyn_cast<FloatAttr>(x);
         APInt value = real ? real.getValue().bitcastToAPInt()
                            : cast<IntegerAttr>(x).getValue();
-        size_t at = i++ * bits;
+        size_t at = i++ * room;
 
         for (unsigned done = 0; done < bits; done += 8) {
             unsigned count = std::min(bits, 8u);

@@ -43,7 +43,7 @@ yo_def *yo::common(int n, yo_ten *const *in)
 
 static bool isfloat(yo_dtype t)
 {
-    return YO_KINDOF(t) == YO_KIND_FLOAT || YO_KINDOF(t) == YO_KIND_BFLOAT;
+    return YO_KINDOF(t) >= YO_KIND_FLOAT && t != YO_INDEX;
 }
 
 /* Return a new value of D with the element type T, unless the operation of V is
@@ -105,6 +105,18 @@ static Value spread(yo_def *d, Value v, RankedTensorType like)
                           axes);
 }
 
+/* Give all of IN the shape that one of them has.  */
+static void spreadall(yo_def *d, MutableArrayRef<Value> in)
+{
+    for (Value like : llvm::to_vector(in)) {
+        auto shape = dyn_cast<RankedTensorType>(like.getType());
+        for (Value &v : in) {
+            if (shape && !isa<ShapedType>(v.getType()))
+                v = spread(d, v, shape);
+        }
+    }
+}
+
 /* Add the operation NAME of the dialect with the operands IN.  Return its
    result with the element type T.  */
 static yo_ten *newop(yo_def *d, const char *name, yo_dtype t, ValueRange in)
@@ -128,7 +140,8 @@ yo_ten *yo_unary(enum yo_un op, yo_ten *a)
     static const char *const names[] = {
         "yo.neg", "yo.not", "yo.abs", "yo.popcnt", "yo.sqrt",
         "yo.exp", "yo.log", "yo.sin", "yo.cos",    "yo.tanh",
-        "yo.floor", "yo.ceil", "yo.round"};
+        "yo.floor", "yo.ceil", "yo.round", "yo.trunc", "yo.rsqrt", "yo.cbrt", "yo.exp2", "yo.expm1", "yo.log2", "yo.log10", "yo.log1p", "yo.tan", "yo.asin", "yo.acos", "yo.atan", "yo.sinh", "yo.cosh", "yo.asinh", "yo.acosh", "yo.atanh", "yo.erf", "yo.erfc",
+        "yo.clz", "yo.ctz", "yo.isnan", "yo.isinf", "yo.isfinite"};
 
     yo_def *d = common(1, &a);
 
@@ -137,7 +150,7 @@ yo_ten *yo_unary(enum yo_un op, yo_ten *a)
     if (unsigned(op) >= std::size(names))
         return wrong(d, "there is no unary operation %d", int(op));
 
-    return newop(d, names[op], a->type, valueof(a));
+    return newop(d, names[op], op >= YO_ISNAN ? YO_BOOL : a->type, valueof(a));
 }
 
 yo_ten *yo_binary(enum yo_bin op, yo_ten *a, yo_ten *b)
@@ -146,6 +159,7 @@ yo_ten *yo_binary(enum yo_bin op, yo_ten *a, yo_ten *b)
     static const char *const names[] = {
         "yo.add", "yo.mul", "yo.min", "yo.max", "yo.and", "yo.or",
         "yo.xor", "yo.sub", "yo.div", "yo.rem", "yo.shl", "yo.shr",
+        "yo.mulhi", "yo.pow", "yo.atan2", "yo.copysign",
         "yo.eq",  "yo.ne",  "yo.lt",  "yo.le"};
 
     yo_ten *both[] = {a, b};
@@ -179,16 +193,27 @@ yo_ten *yo_select(yo_ten *c, yo_ten *a, yo_ten *b)
     if (!fits(d, in))
         return nullptr;
 
-    /* The operation needs equal operands.  */
-    for (Value like : in) {
-        auto shape = dyn_cast<RankedTensorType>(like.getType());
-        for (Value &v : in) {
-            if (shape && !isa<ShapedType>(v.getType()))
-                v = spread(d, v, shape);
-        }
-    }
+    spreadall(d, in);
 
     return newop(d, "yo.select", a->type, in);
+}
+
+yo_ten *yo_fma(yo_ten *a, yo_ten *b, yo_ten *c)
+{
+    yo_ten *all[] = {a, b, c};
+    yo_def *d = common(3, all);
+
+    if (!d)
+        return nullptr;
+    if (!isfloat(a->type) || a->type != b->type || a->type != c->type)
+        return wrong(d, "yo_fma needs three floats of one type");
+
+    Value in[] = {valueof(a), valueof(b), valueof(c)};
+    if (!fits(d, in))
+        return nullptr;
+    spreadall(d, in);
+
+    return newop(d, "yo.fma", a->type, in);
 }
 
 yo_ten *yo_cast(yo_ten *a, yo_dtype t)
@@ -339,7 +364,7 @@ yo_ten *yo_bindn(yo_ten *v, int n, yo_ten *const *axes)
 /* Return OP as an operation that reductions can use on numbers of type T.  */
 static std::optional<Kind> kindof(enum yo_bin op, yo_dtype t)
 {
-    if (op > YO_XOR || t == YO_INDEX || (isfloat(t) && op >= YO_AND))
+    if (unsigned(op) > YO_XOR || t == YO_INDEX || (isfloat(t) && op >= YO_AND))
         return std::nullopt;
 
     static_assert(int(YO_ADD) == int(Kind::Add) && int(YO_MUL) == int(Kind::Mul));

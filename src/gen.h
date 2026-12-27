@@ -3,6 +3,7 @@
 
    A kernel passes through these stages, each of which is a file:
 
+     able.cpp    refuses types that the device cannot compute with
      lower.cpp   axes become loops of linalg.generic on tensors
      fuse.cpp    joins computations, and splits long reductions
      step.cpp    cuts the kernel into steps, each a function of its own
@@ -68,6 +69,7 @@ constexpr llvm::StringLiteral small = "yo.small";
 const mlir::DialectRegistry &dialects();
 
 /* The stages.  Those with a target depend on the device.  */
+std::unique_ptr<mlir::Pass> newable(const Target &target);
 std::unique_ptr<mlir::Pass> newlower();
 std::unique_ptr<mlir::Pass> newfuse(const Target &target);
 std::unique_ptr<mlir::Pass> newcut();
@@ -100,6 +102,7 @@ Program *build(yo_def *d);
 
 /* Print OP to stderr if YOPI_DUMP contains the word STAGE or is "all".  */
 void dump(mlir::Operation *op, llvm::StringRef stage);
+bool wantsdump(llvm::StringRef stage);
 
 } // namespace yo
 
