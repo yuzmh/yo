@@ -21,26 +21,29 @@ namespace yo {
 
 /// What the compiler has to know about a device.
 struct TargetInfo {
-  bool IsGPU;
+  bool IsGPU = false;
 
   std::string Triple;
   std::string CPU;
   std::string Features;
 
   /// The width of a vector in bits, and the number of vector registers.
-  unsigned VectorBits;
-  unsigned NumRegisters;
+  unsigned VectorBits = 0;
+  unsigned NumRegisters = 0;
 
   /// Whether kernels can call the functions of libmvec, which are those of the
   /// C library for vectors.
-  bool HasVectorMath;
+  bool HasVectorMath = false;
 
   /// The bytes of the first two caches of a core.
-  size_t L1Bytes;
-  size_t L2Bytes;
+  size_t L1Bytes = 0;
+  size_t L2Bytes = 0;
+
+  /// The bytes of the last cache, or 0 if it is not known.
+  size_t L3Bytes = 0;
 
   /// The cores that share the work of a step.
-  unsigned NumCores;
+  unsigned NumCores = 1;
 };
 
 /// The shape of a launch. A step has Units units of work, and unit Units - 1

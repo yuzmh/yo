@@ -533,7 +533,35 @@ static void smallProducts() {
   }
 }
 
+/// Results that are too large for the caches, which are written past them. The
+/// next step reads them at once.
+static void hugeResults() {
+  enum { N = 6'000'011, M = 3001, Z = 2003 };
+  std::vector<float> X(N), Want(N);
+  for (int I = 0; I < N; ++I)
+    X[size_t(I)] = float(I % 1021), Want[size_t(I)] = float(I % 1021 * 3 + 2);
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(F32, {N}), B = K.addArgument(F32, {N});
+  Tensor C = K.addArgument(F32, {1}), O = K.createAxis(1);
+  Tensor I = K.createAxis(N), J = K.createAxis(N);
+  store(B(I), A(I) * A.getFloat(3) + A.getFloat(2));
+  store(C(O), reduce(BinaryOp::Max, B(J), {J}));
+  Buffer In = makeBuffer(F32, {N}, X.data());
+  Buffer Out = makeBuffer(F32, {N}, nullptr);
+  Buffer Top = makeBuffer(F32, {1}, nullptr);
+  float Most = 1020 * 3 + 2;
+  for (int Time = 0; Time < 3; ++Time) {
+    if (RUN(K, In, Out, Top)) {
+      EXPECT(Out, F32, N, Want.data());
+      EXPECT(Top, F32, 1, &Most);
+    }
+  }
+  turn<float>(F32, M, Z);
+  turn<float>(F32, 4096, 1200);
+  turn<uint8_t>(U8, 6007, 4099);
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
      TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
      TEST(largeProducts), TEST(headProducts), TEST(turns), TEST(launchAgain),
-     TEST(smallProducts))
+     TEST(smallProducts), TEST(hugeResults))

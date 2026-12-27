@@ -23,8 +23,8 @@ namespace yo {
 /// says.
 unsigned getNumCores();
 
-/// Return the bytes of the data cache of a core at \p Level 1 or 2, or 0 if the
-/// system does not tell.
+/// Return the bytes of the data cache of a core at \p Level 1, 2 or 3, or 0 if
+/// the system does not tell.
 size_t getCacheSize(int Level);
 
 /// Return whether the folder \p Path belongs to the user, and nobody else can

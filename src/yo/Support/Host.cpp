@@ -95,8 +95,9 @@ size_t getCacheSize(int Level) {
   return 0;
 #elif defined(__APPLE__)
   // The first names are those of the fast cores, if there are two kinds.
-  const char *Names[2][2] = {{"hw.perflevel0.l1dcachesize", "hw.l1dcachesize"},
-                             {"hw.perflevel0.l2cachesize", "hw.l2cachesize"}};
+  const char *Names[3][2] = {{"hw.perflevel0.l1dcachesize", "hw.l1dcachesize"},
+                             {"hw.perflevel0.l2cachesize", "hw.l2cachesize"},
+                             {"hw.perflevel0.l3cachesize", "hw.l3cachesize"}};
   for (const char *Name : Names[Level - 1]) {
     int64_t Value = 0;
     size_t Size = sizeof(Value);
@@ -105,8 +106,9 @@ size_t getCacheSize(int Level) {
   }
   return 0;
 #elif defined(_SC_LEVEL1_DCACHE_SIZE)
-  long Size =
-      sysconf(Level == 1 ? _SC_LEVEL1_DCACHE_SIZE : _SC_LEVEL2_CACHE_SIZE);
+  constexpr int Names[] = {_SC_LEVEL1_DCACHE_SIZE, _SC_LEVEL2_CACHE_SIZE,
+                           _SC_LEVEL3_CACHE_SIZE};
+  long Size = sysconf(Names[Level - 1]);
   return Size > 0 ? size_t(Size) : 0;
 #elif defined(__i386__) || defined(__x86_64__)
   // The systems of the BSD family do not tell, but the processor does. Leaf 4

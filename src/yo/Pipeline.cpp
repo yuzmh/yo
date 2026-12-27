@@ -116,8 +116,8 @@ std::string getKey(ModuleOp Mod, const TargetInfo &Target) {
   Stream << YO_STAMP << '|' << Major << '.' << Minor << '.' << Patch << '|'
          << Target.Triple << '|' << Target.CPU << '|' << Target.Features << '|'
          << Target.VectorBits << '|' << Target.HasVectorMath << '|'
-         << Target.L1Bytes << '|' << Target.L2Bytes << '|' << Target.NumCores
-         << '|';
+         << Target.L1Bytes << '|' << Target.L2Bytes << '|' << Target.L3Bytes
+         << '|' << Target.NumCores << '|';
   Mod.print(Stream, OpPrintingFlags().elideLargeElementsAttrs(INT64_MAX));
 
   llvm::XXH128_hash_t Hash = llvm::xxh3_128bits(

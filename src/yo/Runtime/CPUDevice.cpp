@@ -136,6 +136,7 @@ CPUDevice::CPUDevice() {
   size_t L1Bytes = getCacheSize(1), L2Bytes = getCacheSize(2);
   Target.L1Bytes = L1Bytes ? L1Bytes : 32 << 10;
   Target.L2Bytes = L2Bytes ? L2Bytes : 512 << 10;
+  Target.L3Bytes = getCacheSize(3);
   Target.NumCores = unsigned(getNumCores());
 }
 

@@ -31,7 +31,12 @@
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/Verifier.h"
@@ -343,6 +348,65 @@ void optimize(llvm::Module &Mod, llvm::TargetMachine &Machine,
       .run(Mod, Modules);
 }
 
+bool isPrefetch(const llvm::Instruction &X) {
+  auto *Call = dyn_cast<llvm::IntrinsicInst>(&X);
+  return Call && Call->getIntrinsicID() == llvm::Intrinsic::prefetch;
+}
+
+/// Write the results of \p Body past the caches if they are too large for them.
+/// Else the processor would read the old contents of each line first. This only
+/// pays if nothing in the step reads the results.
+void writePastCaches(llvm::Function &Body, const TargetInfo &Target) {
+  if (!Target.L3Bytes || !llvm::Triple(Target.Triple).isX86())
+    return;
+
+  // The results are the last pointer.
+  llvm::Argument *Out = nullptr;
+  uint64_t All = 0;
+  for (llvm::Argument &Arg : Body.args()) {
+    if (Arg.getType()->isPointerTy()) {
+      Out = &Arg;
+      All += Arg.getDereferenceableBytes();
+    }
+  }
+  if (!Out || All < 2 * Target.L3Bytes ||
+      Out->getDereferenceableBytes() < Target.L3Bytes / 2)
+    return;
+
+  SmallVector<llvm::StoreInst *> Stores;
+  for (llvm::Instruction &X : llvm::instructions(Body)) {
+    if (auto *Store = dyn_cast<llvm::StoreInst>(&X)) {
+      if (llvm::getUnderlyingObject(Store->getPointerOperand()) != Out)
+        continue;
+      auto *Ty =
+          dyn_cast<llvm::FixedVectorType>(Store->getValueOperand()->getType());
+      uint64_t Size = Ty ? Ty->getPrimitiveSizeInBits() / 8 : 0;
+      if (Store->isSimple() && Size >= 16 && Store->getAlign() >= Size)
+        Stores.push_back(Store);
+    } else if (X.mayReadFromMemory() && !isPrefetch(X)) {
+      const llvm::Value *From = llvm::getLoadStorePointerOperand(&X);
+      if (!From || llvm::getUnderlyingObject(From) == Out)
+        return;
+    }
+  }
+  if (Stores.empty())
+    return;
+
+  llvm::LLVMContext &C = Body.getContext();
+  llvm::IRBuilder<> B(C);
+  auto *Mark =
+      llvm::MDNode::get(C, llvm::ConstantAsMetadata::get(B.getInt32(1)));
+  for (llvm::StoreInst *Store : Stores)
+    Store->setMetadata(llvm::LLVMContext::MD_nontemporal, Mark);
+  // Other threads must see these before the end of the step.
+  for (llvm::BasicBlock &Block : Body) {
+    if (isa<llvm::ReturnInst>(Block.getTerminator())) {
+      B.SetInsertPoint(Block.getTerminator());
+      B.CreateIntrinsic(llvm::Intrinsic::x86_sse_sfence, {});
+    }
+  }
+}
+
 /// Set the properties that all functions of \p Mod have.
 void addAttributes(llvm::Module &Mod, const TargetInfo &Target) {
   for (llvm::Function &F : Mod) {
@@ -354,6 +418,13 @@ void addAttributes(llvm::Module &Mod, const TargetInfo &Target) {
     F.addFnAttr(llvm::Attribute::NoUnwind);
     if (!Target.IsGPU)
       F.addFnAttr("prefer-vector-width", std::to_string(Target.VectorBits));
+
+    // MLIR exchanges lanes with a line of assembler, which has no memory.
+    for (llvm::Instruction &X : llvm::instructions(F)) {
+      auto *Call = dyn_cast<llvm::CallInst>(&X);
+      if (Call && Call->isInlineAsm())
+        Call->setDoesNotAccessMemory();
+    }
   }
 }
 
@@ -420,6 +491,9 @@ LogicalResult StepCompiler::compile() {
     return reportError("internal: a step is not valid for LLVM");
 
   optimize(*Code, *Machine, Target);
+  // LLVM may have put the body into the function around it.
+  if (llvm::Function *Body = Code->getFunction(Name + ".body"))
+    writePastCaches(*Body, Target);
   if (shouldDump("ir"))
     Code->print(llvm::errs(), nullptr);
   if (shouldDump("asm")) {
