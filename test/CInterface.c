@@ -117,6 +117,18 @@ static void testBuilders(YoContextRef C) {
   CHECK(!YoBuildAdd(X, YoCreateAxis(K, Size)));
   CHECK(YoCompileKernel(K));
   CHECK(strstr(YoGetLastError(), "different types"));
+
+  /* A kernel does not get the mistakes of another one. */
+  K = YoCreateKernel(C);
+  X = YoAddArgument(K, YoSignedType(32), &Size, 1);
+  YoBuildStore(X, NULL);
+  CHECK(YoCompileKernel(K));
+  CHECK(strstr(YoGetLastError(), "needs a place and a value"));
+  K = YoCreateKernel(C);
+  X = YoAddArgument(K, YoSignedType(32), &Size, 1);
+  YoBuildUpdate(YoAdd, X, YoConstInt(X, 1));
+  CHECK(YoCompileKernel(K));
+  CHECK(strstr(YoGetLastError(), "an element of memory"));
 }
 
 /* The same product with lists, on parts of buffers, and from a saved kernel. */

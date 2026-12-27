@@ -392,17 +392,13 @@ static bool isCovered(Value V, ArrayRef<Value> At) {
 
 /// Return the function of \p Place and \p V if they fit.
 static FunctionImpl *getForStore(Tensor Place, Tensor V) {
-  // The mistake that made one of them null also belongs to the other.
-  if (!Place != !V) {
-    std::string Text = getLastError();
-    (Place ? Place : V)
-        .getImpl()
-        ->Fn->setFault("%s", Text.empty() ? "a store needs a place and a value"
-                                          : Text.c_str());
-  }
-
-  if (!Place || !V)
+  if (!Place || !V) {
+    // A mistake that made one of them null is known already.
+    if (Tensor Other = Place ? Place : V;
+        Other && Other.getImpl()->Fn->Fault.empty())
+      Other.getImpl()->Fn->setFault("a store needs a place and a value");
     return nullptr;
+  }
   FunctionImpl *F = getCommonFunction({Place, V});
   if (!F)
     return nullptr;
@@ -476,6 +472,11 @@ void yo::update(BinaryOp Op, Tensor Place, Tensor V) {
   Value Val = V.getImpl()->getValue();
   if (isa<ShapedType>(Val.getType())) {
     F->setFault("an update needs a scalar; use an element of the tensor");
+    return;
+  }
+
+  if (!To.IsElement && Place.getRank()) {
+    F->setFault("an update needs an element of memory; add its position");
     return;
   }
 

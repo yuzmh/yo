@@ -10,36 +10,75 @@ calls of the interface
   -> LLVM              machine code
 ```
 
+## The stages
+
 1. **Values.** Each call adds an operation to a function in the dialect `yo` of MLIR. All values are
    immutable, also memory: a store returns a new tensor. Functions are put into their callers here.
-2. **Loops.** Each bound tensor, reduction and store becomes a `linalg.generic`. If a tensor is only
-   read once, or costs less than memory would, its computation moves into its reader. Something
-   expensive that a long reduction and others need, like the `exp` of a softmax, is kept instead.
-   So is all that a product would compute again and again in its innermost loop. Long reductions and
-   large updates are split, so that threads can share them. Sums of bits count whole words of 64, and
-   the operand that all rows of a large product read is copied once, to panels as wide as the
-   registers.
+2. **Loops.** Each bound tensor, reduction and store becomes a `linalg.generic`, a loop nest without
+   an order. Then the nests are joined and changed, as the next section tells.
 3. **Steps.** The kernel is cut into functions that write one tensor each. Operations on the same
    rows become one step, so that a row stays in the first cache until it is done.
 4. **Memory.** MLIR decides which tensors share memory. Those inside of the kernel are in one block,
    the *arena*, where they overlap if they are not needed at the same time. A loop that computes a
    tensor from its own old elements exchanges two buffers instead of copying, and copies only what
    the step does not replace.
-5. **Tiles.** On the processor, a matrix product computes a block of results that fills the registers,
-   and copies what it reads most often to memory without gaps. A few sums with a common operand, as in
-   a matrix times a vector, run at once. A transposition goes through squares of whole cache lines.
-   Comparisons and choices between bits and larger elements use vectors of 32 or 64 elements. All else
-   runs element by element, and LLVM makes vectors of it.
-6. **Threads.** One loop is divided into units of work. Each thread begins with the same units in each
-   launch, whose memory is still in its caches, and then helps the others. Units along a row begin at a
-   cache line. Short steps run on the
-   calling thread alone. On a GPU, each work item does one unit.
-7. **Machine code.** LLVM writes an object file. A launch goes through the commands and runs the steps.
-   With the same buffers as the last time, it does not check them again.
+5. **Tiles and vectors.** Loops are cut to what fits the registers and the caches, and become vectors.
+   What cannot becomes loops over single elements, and LLVM makes vectors of these.
+6. **Machine code.** LLVM optimizes each step and writes an object file. All of them are linked in
+   memory for a processor, and by the linker of ROCm for a GPU.
 
-The folders of the source follow this: `src/yo/IR` has the dialect, `Transforms` one file for each
-pass, `Target` the way to machine code, and `Runtime` the devices. `src/yo/Pipeline.h` lists the
-passes in their order. `src/yo-c` is the C interface, which only calls that of C++.
+## Loops
+
+These rules work on any loop nest with the right form, wherever it came from. The costs that they
+compare come from the registers and caches of the device.
+
+- **Fusion.** If a tensor is only read once, or costs less than memory would, its computation moves
+  into its reader. Something expensive that a long reduction and others need, like the `exp` of a
+  softmax, is kept instead. So is all that a product would compute again and again in its innermost
+  loop.
+- **Shared reductions.** Long reductions and large updates are split, so that threads can share them.
+- **Joined sums.** A sum over several axes that lie next to each other in all operands is one longer
+  sum.
+- **Words of bits.** A sum of logic on single bits counts whole words of 64, whatever dimension the
+  sum has.
+- **Panels.** The operand that all rows of a large product read is copied once, to panels as wide as
+  the registers. All threads share the copy. Smaller operands are only turned or unpacked if their
+  elements are read often enough to pay for it.
+
+## Tiles and vectors
+
+- **Products** compute a block of results that fills the registers. The size of the block depends on
+  their number and width, and on the loops that the operands do not have.
+- **Transpositions** go through squares of whole cache lines.
+- **Rows** that are far apart are loaded before they are needed.
+- **Pairs.** A product of integers of at most 16 bits with sums of 32 bits takes two iterations at
+  once on processors of the x86 family, which have an instruction for it.
+- **Small elements** of 1, 2 and 4 bits are read and written by whole bytes or words.
+- **Functions** such as `exp` and `sin` are computed in place, so that they become vectors too.
+
+## Machine code
+
+Each step is a module of LLVM of its own, so that threads can compile several steps at once. LLVM runs
+its usual optimizations. Yo tells it how often to unroll long sums, and not to unroll loops whose
+body is already large.
+
+If the operands of a step are much larger than the last cache, and the step never reads its result
+again, the result is written past the caches. This saves reading the old contents of the memory.
+
+## Launches
+
+One loop of each step is divided into units of work. Each thread begins with the same units in each
+launch, whose memory is still in its caches, and then helps the others. Units along a row begin at a
+cache line. Short steps run on the calling thread alone. On a GPU, each work item does one unit.
+
+A launch goes through the commands and runs the steps. With the same buffers as the last time, it does
+not check them again.
+
+## The source
+
+The folders follow the stages: `src/yo/IR` has the dialect, `Transforms` one file for each pass,
+`Target` the way to machine code, and `Runtime` the devices. `src/yo/Pipeline.h` lists the passes in
+their order. `src/yo-c` is the C interface, which only calls that of C++.
 
 ## The cache
 

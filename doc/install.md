@@ -10,7 +10,7 @@
 
 Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first in
 `$ROCM_PATH`, then where the system has its libraries, and then in `/opt/rocm`. Without it,
-`Context::create("rocm")` fails, and `getLastError()` says what is missing.
+`YoContextCreate("rocm")` fails, and `YoGetLastError()` says what is missing.
 
 | System              | Packages                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------- |
@@ -45,20 +45,81 @@ sudo cmake --install build
 Other targets are `bench`, `format`, `check-format`, `lint` and `doc`.
 
 MLIR finds some types by names that the compiler writes, and those of GCC and Clang differ. So only
-the compiler that built MLIR makes a library that works, and CMake checks this. Programs that use
-Yo may have any compiler for C, and for C++ one that is compatible with that of Yo.
+the compiler that built MLIR makes a library that works, and CMake checks this.
 
-## Use it
+What is installed:
 
-With CMake:
+| File                                          | Use                                                        |
+| --------------------------------------------- | ---------------------------------------------------------- |
+| `include/yo-c/Core.h`, `include/yo/Yo.h`      | the headers for C and for C++                              |
+| `lib/libyo.so`, `lib/libyo.a`                 | the shared and the static library                          |
+| `lib/cmake/yo`, `lib/pkgconfig/yo.pc`         | what CMake and pkg-config need                             |
 
-```cmake
-find_package(Yo REQUIRED)
-target_link_libraries(program PRIVATE Yo::Yo) # Or Yo::YoStatic.
+The names of the libraries differ on macOS and Windows, and some systems use `lib64`.
+
+## Use it in your project
+
+A program for C needs C99, and one for C++ needs C++17. Programs may have any compiler for C, and
+for C++ one that is compatible with that of Yo. They do not need the headers of LLVM and MLIR, but
+the libraries have to be there when they run.
+
+### C with pkg-config
+
+```sh
+cc program.c $(pkg-config --cflags --libs yo) -o program
 ```
 
-With pkg-config:
+### C with CMake
+
+```cmake
+cmake_minimum_required(VERSION 3.25)
+project(Example LANGUAGES C)
+
+find_package(Yo 0.2 REQUIRED)
+add_executable(program program.c)
+target_link_libraries(program PRIVATE Yo::Yo)
+```
+
+### C++
+
+The library is the same. With pkg-config:
 
 ```sh
 c++ -std=c++17 program.cpp $(pkg-config --cflags --libs yo) -o program
 ```
+
+With CMake, only the language is another one, since `Yo::Yo` asks for C++17 itself:
+
+```cmake
+project(Example LANGUAGES CXX)
+```
+
+### The static library
+
+`Yo::YoStatic` puts Yo into the program. LLVM and MLIR are still shared libraries. Yo is written in
+C++, so a project for C has to turn both languages on:
+
+```cmake
+project(Example LANGUAGES C CXX)
+
+find_package(Yo 0.2 REQUIRED)
+add_executable(program program.c)
+target_link_libraries(program PRIVATE Yo::YoStatic)
+```
+
+### If Yo is in another folder
+
+If Yo was installed with `-DCMAKE_INSTALL_PREFIX=/path`, tell the tools where it is:
+
+```sh
+cmake -B build -DCMAKE_PREFIX_PATH=/path          # CMake
+export PKG_CONFIG_PATH=/path/lib/pkgconfig        # pkg-config
+export LD_LIBRARY_PATH=/path/lib                  # to run a program on Linux
+```
+
+Programs that were built with CMake find the library in their build folder without the last line.
+
+### Check that it works
+
+The program on the [first page](index.md) prints `12 24 36 48`. The [environment
+variables](compiler.md#environment-variables) help to look inside.

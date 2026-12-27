@@ -1,34 +1,37 @@
 # Yo
 
-Yo is a small library to build, compile and run compute kernels, with an interface for C++ and one
-for C. A program describes a kernel, and Yo compiles it while the program runs, for the processor
-or for a GPU of AMD. MLIR and LLVM do the hard part.
+Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and
+Yo compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the
+hard part. The interface is one header of C. There is also one for C++, with the same features.
 
-```cpp
-#include "yo/Yo.h"
-#include <cstdio>
+```c
+#include "yo-c/Core.h"
+#include <stdio.h>
 
-int main() {
+int main(void) {
   float X[4] = {1, 2, 3, 4}, Y[4] = {10, 20, 30, 40};
 
-  auto Ctx = yo::Context::create("cpu");
-  if (!Ctx)
-    return puts(yo::getLastError()), 1;
+  YoContextRef C = YoContextCreate("cpu");
+  if (!C)
+    return puts(YoGetLastError()), 1;
 
-  // Y[I] = 2 * X[I] + Y[I] for all I from 0 to 3.
-  yo::Kernel K = Ctx->createKernel();
-  yo::Tensor A = K.addArgument(yo::F32, {4});
-  yo::Tensor B = K.addArgument(yo::F32, {4});
-  yo::Tensor I = K.createAxis(4);
-  store(B(I), 2 * A(I) + B(I));
+  /* Y[I] = 2 * X[I] + Y[I] for all I from 0 to 3. */
+  YoFunctionRef K = YoCreateKernel(C);
+  YoTensorRef A = YO_ARGUMENT(K, YoF32Type(), 4);
+  YoTensorRef B = YO_ARGUMENT(K, YoF32Type(), 4);
+  YoTensorRef I = YoCreateAxis(K, 4);
+  YoTensorRef Twice = YoBuildMul(YO_AT(A, I), YoConstInt(A, 2));
+  YoBuildStore(YO_AT(B, I), YoBuildAdd(Twice, YO_AT(B, I)));
 
-  yo::Buffer In = Ctx->createBuffer(yo::F32, {4});
-  yo::Buffer Out = Ctx->createBuffer(yo::F32, {4});
-  if (!In || !Out || !In.write(X) || !Out.write(Y) || !K(In, Out) ||
-      !Out.read(Y))
-    return puts(yo::getLastError()), 1;
+  YoBufferRef In = YO_BUFFER(C, YoF32Type(), 4);
+  YoBufferRef Out = YO_BUFFER(C, YoF32Type(), 4);
+  if (YoWriteBuffer(In, X) || YoWriteBuffer(Out, Y) || YO_LAUNCH(K, In, Out) ||
+      YoReadBuffer(Out, Y))
+    return puts(YoGetLastError()), 1;
 
-  printf("%g %g %g %g\n", Y[0], Y[1], Y[2], Y[3]); // 12 24 36 48
+  printf("%g %g %g %g\n", Y[0], Y[1], Y[2], Y[3]); /* 12 24 36 48 */
+  YoContextDispose(C);
+  return 0;
 }
 ```
 
@@ -36,16 +39,37 @@ A kernel is made of *axes*, which stand for all their indices at once, and of op
 elements. The compiler decides about the order, threads, vectors and memory. This is a matrix
 product:
 
-```cpp
-store(C(I, J), sum(A(I, L) * B(L, J), {L}));
+```c
+YoTensorRef Product = YoBuildMul(YO_AT(A, I, L), YO_AT(B, L, J));
+YoBuildStore(YO_AT(R, I, J), YO_SUM(Product, L));
 ```
 
-|          |                                                                                                |
-| -------- | ---------------------------------------------------------------------------------------------- |
-| Devices  | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                  |
-| Integers | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory           |
-| Floats   | `F16`, `BF16`, `F32`, `F64`, `F80`, `F128`, and eleven formats of 4, 6 and 8 bits              |
-| Cache    | compiled kernels stay in `$HOME/.yo`, so that the next process does not compile them           |
+## The same in C++
+
+`#include "yo/Yo.h"` has operators and shorter names:
+
+```cpp
+yo::Kernel K = Ctx->createKernel();
+yo::Tensor A = K.addArgument(yo::F32, {4});
+yo::Tensor B = K.addArgument(yo::F32, {4});
+yo::Tensor I = K.createAxis(4);
+store(B(I), 2 * A(I) + B(I));
+```
+
+[C++](cpp.md) has the whole program.
+
+## Features
+
+|            |                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------- |
+| Devices    | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                |
+| Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
+| Floats     | `F16`, `BF16`, `F32`, `F64`, `F80`, `F128`, and eleven formats of 4, 6 and 8 bits            |
+| Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
+| Structure  | loops, variables, constants, and functions that kernels call                                 |
+| Memory     | buffers, memory of the program without a copy, slices, partial copies                        |
+| Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
+| Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |
 
 What a device does not support is an error. Yo does not imitate it.
 
@@ -62,11 +86,29 @@ sudo cmake --install build
 
 [Install](install.md) has the details, also for macOS, Windows and the BSD family.
 
+## Compile a program
+
+With pkg-config:
+
+```sh
+cc program.c $(pkg-config --cflags --libs yo) -o program
+```
+
+With CMake:
+
+```cmake
+find_package(Yo REQUIRED)
+target_link_libraries(program PRIVATE Yo::Yo)
+```
+
 ## Documentation
 
-- [Guide](guide.md): all parts of the interface, with examples.
-- [Reference](reference.md): types and operations, and the names in C.
+- [Guide](guide.md): how to write kernels, from the start.
+- [Cookbook](cookbook.md): complete kernels to copy, from `axpy` to attention.
+- [Devices and memory](devices.md): choice of devices, threads, copies, slices and saved kernels.
+- [Performance](performance.md): what makes kernels fast.
+- [C reference](reference.md): every type, function and macro.
+- [C++](cpp.md): the other interface, and how the names of both go together.
 - [The compiler](compiler.md): what happens to a kernel, the cache, and how to look inside.
 
 Yo is young, and its interface still changes.
-

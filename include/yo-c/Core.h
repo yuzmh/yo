@@ -223,8 +223,8 @@ YO_ABI void YoDisposeMemory(void *Memory);
 
 /** What a context may use. All zeros are the usual settings. */
 typedef struct {
-  /** The threads that run kernels on a processor, or 0 for one on each core.
-      There are never more than cores, or than YO_THREADS says. */
+  /** The most threads that run kernels on a processor, or 0 for no limit. There
+      is one for each core, or as many as the variable YO_THREADS says. */
   unsigned NumThreads;
 
   /** Whether compiled kernels are not kept on disk for later processes. */

@@ -12,7 +12,6 @@
 #ifndef YO_YO_H
 #define YO_YO_H
 
-
 #include "yo/Context.h"
 #include "yo/ElementType.h"
 #include "yo/Function.h"
