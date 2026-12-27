@@ -32,15 +32,52 @@ constexpr int64_t FarBytes = 1024;
 struct RowRead {
   Value Memory;
   SmallVector<Value> At;
+
+  /// The dimension whose neighbors are far from each other, and how many of
+  /// these are read at once.
+  size_t Far = 0;
+  int64_t Rows = 1;
 };
 
-std::optional<RowRead> readof(Operation *Op) {
-  if (auto Load = dyn_cast<memref::LoadOp>(Op))
-    return RowRead{Load.getMemRef(), llvm::to_vector(Load.getIndices())};
-  if (auto Load = dyn_cast<vector::TransferReadOp>(Op))
-    return RowRead{Load.getBase(), llvm::to_vector(Load.getIndices())};
+/// Return what \p Op reads if it is an argument with far rows.
+std::optional<RowRead> getFarRead(Operation *Op) {
+  RowRead Read;
+  auto Vector = dyn_cast<vector::TransferReadOp>(Op);
+  if (auto Load = dyn_cast<memref::LoadOp>(Op)) {
+    Read.Memory = Load.getMemRef();
+    Read.At = llvm::to_vector(Load.getIndices());
+  } else if (Vector) {
+    Read.Memory = Vector.getBase();
+    Read.At = llvm::to_vector(Vector.getIndices());
+  } else {
+    return std::nullopt;
+  }
 
-  return std::nullopt;
+  Value Whole = Read.Memory;
+  if (auto Parts = Whole.getDefiningOp<memref::ExpandShapeOp>())
+    Whole = Parts.getSrc();
+  auto Ty = dyn_cast<MemRefType>(Read.Memory.getType());
+  if (!Ty || !Ty.hasStaticShape() || Ty.getRank() < 2 ||
+      !isa<BlockArgument>(Whole) || !Ty.getLayout().isIdentity())
+    return std::nullopt;
+
+  size_t Dim = size_t(Ty.getRank()) - 1;
+  int64_t Bits = Ty.getElementTypeBitWidth();
+  do {
+    Bits *= Ty.getDimSize(unsigned(Dim));
+    if (!Dim--)
+      return std::nullopt;
+  } while (Bits / 8 < FarBytes);
+  Read.Far = Dim;
+
+  if (Vector) {
+    AffineMap Map = Vector.getPermutationMap();
+    for (auto [I, Expr] : llvm::enumerate(Map.getResults())) {
+      if (Expr == getAffineDimExpr(unsigned(Dim), Op->getContext()))
+        Read.Rows = Vector.getVectorType().getDimSize(I);
+    }
+  }
+  return Read;
 }
 
 struct PrefetchRows : PassWrapper<PrefetchRows, OperationPass<func::FuncOp>> {
@@ -61,18 +98,9 @@ struct PrefetchRows : PassWrapper<PrefetchRows, OperationPass<func::FuncOp>> {
   void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read);
 };
 
-/// Return whether \p Read steps over long rows of an argument in \p Loop.
-bool isFar(scf::ForOp Loop, const RowRead &Read) {
-  auto Ty = dyn_cast<MemRefType>(Read.Memory.getType());
-  if (!Ty || !Ty.hasStaticShape() || Ty.getRank() < 2 ||
-      !isa<BlockArgument>(Read.Memory) || !Ty.getLayout().isIdentity())
-    return false;
-
-  int64_t Row = Ty.getShape().back() * Ty.getElementTypeBitWidth() / 8;
-  if (Row < FarBytes)
-    return false;
-
-  Value Line = Read.At[Read.At.size() - 2];
+/// Return whether the row of \p Read changes with \p Loop.
+bool isStep(scf::ForOp Loop, const RowRead &Read) {
+  Value Line = Read.At[Read.Far];
   if (Line == Loop.getInductionVar())
     return true;
 
@@ -119,7 +147,13 @@ void PrefetchRows::fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
   SmallVector<Value> At;
   for (Value V : Read.At)
     At.push_back(Map.lookupOrDefault(V));
-  memref::PrefetchOp::create(B, Loc, Read.Memory, At, false, 3, true);
+  Value First = At[Read.Far];
+  for (int64_t Row = 0; Row < Read.Rows; ++Row) {
+    if (Row)
+      At[Read.Far] = arith::AddIOp::create(
+          B, Loc, First, arith::ConstantIndexOp::create(B, Loc, Row));
+    memref::PrefetchOp::create(B, Loc, Read.Memory, At, false, 3, true);
+  }
 }
 
 void PrefetchRows::visit(scf::ForOp Loop) {
@@ -128,10 +162,10 @@ void PrefetchRows::visit(scf::ForOp Loop) {
 
   SmallVector<std::pair<Operation *, RowRead>> All;
   Loop.walk([&](Operation *Op) {
-    auto Read = readof(Op);
+    auto Read = getFarRead(Op);
     Operation *Up = Op->getParentOp();
 
-    if (Read && isFar(Loop, *Read) &&
+    if (Read && isStep(Loop, *Read) &&
         (Up == Loop || (isa<scf::ForOp>(Up) && Up->getParentOp() == Loop)))
       All.emplace_back(Op, *Read);
   });

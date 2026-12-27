@@ -305,5 +305,64 @@ static void allMasks() {
   }
 }
 
+/// Products so large that one operand is copied to panels. \p Turned says
+/// whether the sum runs along the rows of B, and \p More adds a bias.
+static void largeProduct(ElementType T, ElementType To, int64_t M, int64_t Z,
+                         int64_t N, bool Turned, bool More) {
+  Kernel K = Ctx->createKernel();
+  Tensor A = K.addArgument(T, {M, Z});
+  Tensor B = K.addArgument(T, {Turned ? N : Z, Turned ? Z : N});
+  Tensor C = K.addArgument(To, {M, N}), D = K.addArgument(To, {N});
+  Tensor I = K.createAxis(M), J = K.createAxis(N), L = K.createAxis(Z);
+  Tensor Y = Turned ? B(J, L) : B(L, J);
+  Tensor V = sum(cast(A(I, L), To) * cast(Y, To), {L});
+  store(C(I, J), More ? max(V + D(J), V.getInt(0)) : V);
+
+  // Small whole numbers, whose sums have no error.
+  std::vector<int> P(size_t(M * Z)), Q(size_t(N * Z)), R(size_t(N * M));
+  void *X = allocate(bytes(T, M * Z)), *W = allocate(bytes(T, N * Z));
+  void *Bias = allocate(bytes(To, N)), *Want = allocate(bytes(To, M * N));
+  auto Set = [](void *To, ElementType T, int64_t I, int64_t V) {
+    save(To, T, I, Num{uint64_t(V), (long double)V});
+  };
+  for (int64_t E = 0; E < M * Z; ++E)
+    Set(X, T, E, P[size_t(E)] = int(between(-9, 9)));
+  for (int64_t E = 0; E < N * Z; ++E)
+    Set(W, T, E, Q[size_t(E)] = int(between(-9, 9)));
+  for (int64_t E = 0; E < N; ++E)
+    Set(Bias, To, E, E % 7 - 3);
+  for (int64_t E = 0; E < M; ++E) {
+    int *Row = &R[size_t(E * N)];
+    for (int64_t F = 0; F < Z; ++F) {
+      for (int64_t G = 0; G < N; ++G)
+        Row[G] +=
+            P[size_t(E * Z + F)] * Q[size_t(Turned ? G * Z + F : F * N + G)];
+    }
+    for (int64_t G = 0; G < N; ++G)
+      Set(Want, To, E * N + G,
+          More ? std::max<int64_t>(Row[G] + G % 7 - 3, 0) : Row[G]);
+  }
+  Buffer Out = makeBuffer(To, {M, N}, nullptr);
+  if (!RUN(K, makeBuffer(T, {M, Z}, X),
+           makeBuffer(T, {Turned ? N : Z, Turned ? Z : N}, W), Out,
+           makeBuffer(To, {N}, Bias)) ||
+      !EXPECT(Out, To, M * N, Want))
+    printf("  %lld x %lld x %lld, turned %d, more %d, type 0x%x\n",
+           (long long)M, (long long)Z, (long long)N, Turned, More, T.getRaw());
+}
+
+static void largeProducts() {
+  for (bool Turned : {false, true}) {
+    for (bool More : {false, true}) {
+      largeProduct(F32, F32, 300, 700, 512, Turned, More);
+      largeProduct(F32, F32, 257, 256, 1040, Turned, More);
+      largeProduct(F64, F64, 256, 515, 264, Turned, More);
+    }
+  }
+  largeProduct(I8, I32, 259, 1025, 1040, false, false);
+  largeProduct(F32, F32, 1001, 1100, 272, false, false);
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
-     TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks))
+     TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
+     TEST(largeProducts))

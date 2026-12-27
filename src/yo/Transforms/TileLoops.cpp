@@ -71,6 +71,9 @@ struct MicroKernel {
   int Wide = -1;
   int64_t Width = 0;
 
+  /// The dimension that counts panels of an operand that is copied already.
+  int Panel = -1;
+
   /// The dimension that shares what it reads, its elements at once, and those
   /// for which the data stays in the cache.
   int Tall = -1;
@@ -168,7 +171,9 @@ private:
   int Spread = -1;
   int64_t Grain = 0;
 
+  LogicalResult splitPanels();
   std::optional<MicroKernel> findKernel();
+  int findPanel(int Wide);
   int findTall(int Wide);
   bool hasFarRows(const MicroKernel &K);
   void setDepth(MicroKernel &K);
@@ -201,6 +206,66 @@ private:
   LogicalResult runSums(unsigned Row);
   LogicalResult runRows(unsigned Rows);
 };
+
+/// The results of a product with panels are at positions like 16 * d1 + d2.
+/// Give them these two dimensions too, so that each loop has its own.
+LogicalResult Tiler::splitPanels() {
+  auto Op = dyn_cast_or_null<linalg::GenericOp>(Core.getOperation());
+  if (!Op || Root != Core)
+    return success();
+  AffineMap Map = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+  if (Map.getNumResults() != 2 || Map.isProjectedPermutation())
+    return success();
+
+  SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
+  Location Loc = Op.getLoc();
+  Value Out = Op.getDpsInits()[0];
+  auto Fill = Out.getDefiningOp<linalg::FillOp>();
+  if (Fill)
+    Out = Fill.getOutputs()[0];
+  auto Ty = cast<RankedTensorType>(Out.getType());
+  auto Cut = RankedTensorType::get({Sizes[0], Sizes[1], Sizes[2]},
+                                   Ty.getElementType());
+  SmallVector<ReassociationIndices> Groups = {{0}, {1, 2}};
+  B.setInsertionPoint(Op);
+  Value Parts = tensor::ExpandShapeOp::create(B, Loc, Cut, Out, Groups);
+  if (Fill)
+    Parts =
+        linalg::FillOp::create(B, Loc, Fill.getInputs(), Parts).getResult(0);
+
+  SmallVector<AffineMap> Maps = Op.getIndexingMapsArray();
+  Maps.back() =
+      AffineMap::getMultiDimIdentityMap(4, B.getContext()).getMajorSubMap(3);
+  auto New = linalg::GenericOp::create(B, Loc, Cut, Op.getDpsInputs(), Parts,
+                                       Maps, Op.getIteratorTypesArray());
+  New.getRegion().takeBody(Op.getRegion());
+  for (StringRef Name : {IsRoot, IsCore})
+    New->setAttr(Name, B.getUnitAttr());
+  B.replaceOpWithNewOp<tensor::CollapseShapeOp>(Op, Ty, New.getResult(0),
+                                                Groups);
+  if (Fill && Fill->use_empty())
+    B.eraseOp(Fill);
+  Root = Core = New;
+  return success();
+}
+
+/// Return the dimension that all operands with \p Wide have too, in front of
+/// the others, and that no other operand has. Return -1 if there is none.
+int Tiler::findPanel(int Wide) {
+  LoopNest Loops(Core);
+  for (unsigned Dim : Loops.Parallel) {
+    if (int(Dim) == Wide)
+      continue;
+    bool Same = llvm::all_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
+      AffineMap Map = Core.getMatchingIndexingMap(X);
+      return hasDim(Map, Wide) == hasDim(Map, int(Dim)) &&
+             (!hasDim(Map, Wide) || getDimOf(Map.getResult(0)) == int(Dim));
+    });
+    if (Same && Core == Root)
+      return int(Dim);
+  }
+  return -1;
+}
 
 /// Return the dimension that profits most from sharing loads, or -1.
 int Tiler::findTall(int Wide) {
@@ -274,8 +339,11 @@ void Tiler::setDepth(MicroKernel &K) {
     return;
   }
 
-  int64_t Most =
-      std::max<int64_t>(int64_t(Target.L1Bytes) * 3 / 4 / Bytes / K.Width, 32);
+  // Panels are read in their order, so that a part may come from the second
+  // cache.
+  int64_t PanelBytes =
+      K.Panel >= 0 ? int64_t(Target.L1Bytes) : int64_t(Target.L1Bytes) * 3 / 4;
+  int64_t Most = std::max<int64_t>(PanelBytes / Bytes / K.Width, 32);
 
   // Pieces of about the same length.
   K.Depth = Size <= Most ? Size
@@ -298,7 +366,11 @@ void Tiler::setMany(MicroKernel &K) {
 
   int64_t Most = int64_t(Target.L2Bytes) / 2 / std::max<int64_t>(Row, 1);
   Most = std::max(Most - Most % K.Height, K.Height);
-  int64_t Units = llvm::alignTo(llvm::divideCeil(Rows, Most), Target.NumCores);
+  int64_t Units = int64_t(llvm::divideCeil(Rows, Most));
+  // Without copies of their own, short units cost nothing.
+  if (K.Panel >= 0)
+    Units = std::max(Units, std::min<int64_t>(Rows / 24, 3 * Target.NumCores));
+  Units = llvm::alignTo(Units, Target.NumCores);
 
   K.Many = llvm::alignTo(llvm::divideCeil(Rows, Units), K.Height);
 }
@@ -343,6 +415,8 @@ std::optional<MicroKernel> Tiler::findKernel() {
     K.Height = std::min(std::min<int64_t>(Room, 8), Rows);
   }
 
+  if (K.Tall >= 0 && K.Width == Size)
+    K.Panel = findPanel(K.Wide);
   setDepth(K);
   setMany(K);
 
@@ -596,7 +670,7 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
   auto Part = X->get().getDefiningOp<tensor::ExtractSliceOp>();
 
   if (!Part || !Part.getType().hasStaticShape() || !hasDim(Map, K.Deep) ||
-      Map.getNumResults() < 2)
+      Map.getNumResults() < 2 || hasDim(Map, K.Panel))
     return false;
 
   int64_t Bytes = Part.getSourceType().getNumElements() * getBitWidth(Part) / 8;
@@ -661,7 +735,8 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
   // The dimensions of the core are those of the root, as the root reads it
   // element by element.
   for (unsigned Dim : Outer.Parallel) {
-    bool Special = int(Dim) == K.Wide || int(Dim) == K.Tall;
+    bool Special =
+        int(Dim) == K.Wide || int(Dim) == K.Tall || int(Dim) == K.Panel;
     Sizes[Dim] = !Special && Outer.Sizes[Dim] > 1;
     if (!Special)
       Order.push_back(Dim);
@@ -669,6 +744,9 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
   if (K.Tall >= 0) {
     Sizes[size_t(K.Tall)] = K.Many;
     Order.push_back(K.Tall);
+  }
+  if (K.Panel >= 0) {
+    Order.push_back(K.Panel);
   }
   Order.push_back(K.Wide);
   for (unsigned Dim : Outer.Reduced)
@@ -682,13 +760,21 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
     Sizes[size_t(K.Wide)] = K.Many;
 
   chooseSpread(Sizes);
+  // Threads share the rows, and each goes through all panels.
+  if (K.Panel >= 0 && !K.Pieces)
+    Sizes[size_t(K.Panel)] = 1;
 
   if (failed(tileAll(IsRoot, Sizes, Order, true)) || failed(peelAll()))
     return failure();
   Spread = -1;
 
   if (K.Pieces) {
-    SmallVector<int64_t> Cut(Rank, 0), First = {K.Deep, K.Wide};
+    SmallVector<int64_t> Cut(Rank, 0), First = {K.Deep};
+    if (K.Panel >= 0) {
+      Cut[size_t(K.Panel)] = 1;
+      First.push_back(K.Panel);
+    }
+    First.push_back(K.Wide);
     Cut[size_t(K.Deep)] = K.Depth;
     Cut[size_t(K.Wide)] = K.Width;
     for (int64_t Dim = 0; Dim < int64_t(Rank); Dim++) {
@@ -988,7 +1074,7 @@ LogicalResult Tiler::run() {
     Core->setAttr(IsCore, B.getUnitAttr());
 
   int Row, Column;
-  LogicalResult Done = success();
+  LogicalResult Done = Core ? splitPanels() : success();
 
   if (auto Rows = Func->getAttrOfType<IntegerAttr>(mark::Rows))
     Done = runRows(unsigned(Rows.getInt()));
