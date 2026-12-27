@@ -204,6 +204,21 @@ struct PrepareOperand : OpRewritePattern<linalg::GenericOp> {
                         PatternRewriter &B) const;
 };
 
+/// Return what \p Op adds to its result in each iteration, or null if it is not
+/// a plain sum of integers.
+Value getAddend(linalg::GenericOp Op) {
+  Value Old = Op.getRegionOutputArgs()[0];
+  auto Sum = Op.getBlock()
+                 ->getTerminator()
+                 ->getOperand(0)
+                 .getDefiningOp<arith::AddIOp>();
+  if (!Sum || !Old.hasOneUse())
+    return {};
+  if (Sum.getLhs() == Old)
+    return Sum.getRhs();
+  return Sum.getRhs() == Old ? Sum.getLhs() : Value();
+}
+
 /// Return whether \p V is a bit, or a number that is 0 or 1, that logic
 /// computes from the arguments of its block. Set \p HasOnes if it needs the
 /// constant 1.
@@ -276,18 +291,10 @@ LogicalResult CountWords::matchAndRewrite(linalg::GenericOp Op,
   if (Length < 64)
     return failure();
 
-  auto Sum = Op.getBlock()
-                 ->getTerminator()
-                 ->getOperand(0)
-                 .getDefiningOp<arith::AddIOp>();
-  Value Old = Op.getRegionOutputArgs()[0];
-  if (!Sum || !Old.hasOneUse() || (Sum.getLhs() != Old && Sum.getRhs() != Old))
-    return failure();
-  Value Term = Sum.getLhs() == Old ? Sum.getRhs() : Sum.getLhs();
-
   // Bits after the end are 0, and must not become 1.
+  Value Term = getAddend(Op);
   bool HasOnes = false;
-  if (!isLogic(Term, HasOnes) || (HasOnes && Length % 64))
+  if (!Term || !isLogic(Term, HasOnes) || (HasOnes && Length % 64))
     return failure();
 
   AffineExpr Dim = B.getAffineDimExpr(Along);
@@ -360,15 +367,8 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
   if (Op.getNumReductionLoops() != 1 || Op.getNumDpsInits() != 1 ||
       !Op.getNumParallelLoops() || !Op.hasPureTensorSemantics())
     return failure();
-  Value Old = Op.getRegionOutputArgs()[0], Init = Op.getDpsInits()[0];
-  auto Sum = Op.getBlock()
-                 ->getTerminator()
-                 ->getOperand(0)
-                 .getDefiningOp<arith::AddIOp>();
-  if (!Sum || !Old.hasOneUse() || (Sum.getLhs() != Old && Sum.getRhs() != Old))
-    return failure();
-  auto Less = (Sum.getLhs() == Old ? Sum.getRhs() : Sum.getLhs())
-                  .getDefiningOp<arith::TruncIOp>();
+  Value Init = Op.getDpsInits()[0], Term = getAddend(Op);
+  auto Less = Term ? Term.getDefiningOp<arith::TruncIOp>() : nullptr;
   if (!Less || !Less.getIn().getDefiningOp<math::CtPopOp>() ||
       !Less.getIn().getType().isInteger(64))
     return failure();
@@ -392,8 +392,9 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
       [&](OpBuilder &B, Location Loc, ValueRange Args) {
         IRMapping Map;
         Map.map(Op.getBlock()->getArguments(), Args);
+        Value Old = Op.getRegionOutputArgs()[0];
         for (Operation &X : Op.getBlock()->without_terminator()) {
-          if (&X != Sum && &X != Less)
+          if (&X != Less && !llvm::is_contained(X.getOperands(), Old))
             B.clone(X, Map);
         }
         Value V = Map.lookup(Less.getIn());
@@ -465,9 +466,6 @@ struct MakePanels : OpRewritePattern<linalg::GenericOp> {
 
 LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
                                           PatternRewriter &B) const {
-  // The least length of the sums and of the columns.
-  constexpr int64_t Least = 192;
-
   if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
       Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
       !Op.hasPureTensorSemantics() || !isPlain(Op))
@@ -486,8 +484,7 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
   int64_t Width =
       2 * Target.VectorBits /
       getElementTypeOrSelf(Op.getDpsInits()[0]).getIntOrFloatBitWidth();
-  if (Sizes[Tall] < Least || Sizes[Deep] < Least || !Width ||
-      Sizes[Wide] % Width || Sizes[Wide] < 2 * Width)
+  if (!Width || Sizes[Wide] % Width || Sizes[Wide] < 2 * Width)
     return failure();
 
   // One operand has the rows, and the other one all the rest.
@@ -508,7 +505,14 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
     return failure();
   auto Ty = cast<RankedTensorType>(Shared->get().getType());
   int64_t Bits = Ty.getElementTypeBitWidth();
-  if (Bits < 8 || Ty.getNumElements() * Bits / 8 < int64_t(Target.L2Bytes) / 2)
+  if (Bits < 8)
+    return failure();
+
+  // Rows and sums have to be long enough to pay for the copy. This takes less
+  // if the operand does not fit into the second cache.
+  int64_t Bytes = Ty.getNumElements() * Bits / 8, L2 = int64_t(Target.L2Bytes);
+  int64_t Least = Bytes > L2 ? 96 : 192;
+  if (Bytes < L2 / 2 || Sizes[Tall] < Least || Sizes[Deep] < Least)
     return failure();
 
   // The new loops: rows, what counts panels, vectors, and the sum. The last

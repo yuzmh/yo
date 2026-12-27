@@ -45,7 +45,7 @@ public:
   Heap &operator=(const Heap &) = delete;
   ~Heap();
 
-  /// Return \p Size bytes, aligned to 64 bytes, or NULL.
+  /// Return \p Size bytes, aligned to 64 bytes, or null.
   void *allocate(size_t Size);
 
   /// Give all blocks that nobody uses back to the system.

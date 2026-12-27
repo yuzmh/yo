@@ -127,7 +127,7 @@ llvm::LogicalResult emitObjects(mlir::ModuleOp Mod, const TargetInfo &Target,
 void wrapForCPU(llvm::Function &Body, const std::string &Name);
 void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units);
 
-/// Return the compiled kernel \p D, or NULL on errors.
+/// Return the compiled kernel \p D, or null on errors.
 CompiledKernel *compileKernel(detail::FunctionImpl &K);
 
 /// Print \p Op to stderr if YO_DUMP contains the word \p Stage or is "all".

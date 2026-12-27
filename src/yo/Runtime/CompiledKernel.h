@@ -77,7 +77,7 @@ struct CompiledKernel {
 };
 
 /// Convert the parts of \p P that do not depend on the process to bytes, and
-/// back. The latter returns NULL if the bytes are damaged.
+/// back. The latter returns null if the bytes are damaged.
 std::vector<char> pack(const CompiledKernel &P);
 std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes);
 

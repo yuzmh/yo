@@ -231,7 +231,7 @@ void startLLVM(const TargetInfo &Target) {
   }
 }
 
-/// Return a machine for \p Target, or NULL on errors.
+/// Return a machine for \p Target, or null on errors.
 std::unique_ptr<llvm::TargetMachine>
 createTargetMachine(const TargetInfo &Target) {
   std::string Error;

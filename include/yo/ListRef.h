@@ -16,8 +16,7 @@
 namespace yo {
 
 /// A constant reference to elements that lie one after another. It does not own
-/// them, so it is only meant for parameters. This is a small llvm::ArrayRef, so
-/// that users of the library do not need the headers of LLVM.
+/// them, so it is only meant for parameters.
 template <typename T> class ListRef {
 public:
   ListRef() = default;

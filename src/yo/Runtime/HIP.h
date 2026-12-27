@@ -88,8 +88,7 @@ struct HIPRuntime {
   /// The number of devices.
   int Count;
 
-  /// Return 0 if \p Code is 0. Otherwise, set the error that HIP cannot do \p
-  /// What, and return -1.
+  /// Fail with the error that HIP cannot do \p What, unless \p Code is 0.
   llvm::LogicalResult check(int Code, const char *What) const;
 
   /// Set \p Name to the name of the chip of device \p Idx with its settings,
@@ -100,7 +99,7 @@ struct HIPRuntime {
   std::string getProductName(int Idx) const;
 };
 
-/// Return HIP, which is opened once, or NULL on errors.
+/// Return HIP, which is opened once, or null on errors.
 const HIPRuntime *openHIP();
 
 /// A library of ROCm, which stays open until the process ends.
