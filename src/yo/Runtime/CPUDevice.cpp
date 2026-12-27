@@ -33,6 +33,18 @@ struct CPUCode : LoadedCode {
   std::vector<StepFn *> Steps;
 };
 
+/// The bytes that a thread copies at once.
+constexpr size_t CopyUnit = 256 << 10;
+
+/// Copy as a step does, from the second pointer to the first.
+void copyUnits(void *const *Pointers, const int64_t *Size, int64_t First,
+               int64_t Last) {
+  size_t Begin = size_t(First) * CopyUnit;
+  size_t End = std::min(size_t(Last) * CopyUnit, size_t(*Size));
+  memcpy(static_cast<char *>(Pointers[0]) + Begin,
+         static_cast<const char *>(Pointers[1]) + Begin, End - Begin);
+}
+
 struct CPUDevice : Device {
   Heap TheHeap;
   std::unique_ptr<LLJIT> Loader;
@@ -55,7 +67,16 @@ struct CPUDevice : Device {
   }
 
   LogicalResult copy(void *To, const void *From, size_t Size) final {
-    memcpy(To, From, Size);
+    // One thread cannot use all of the memory's speed.
+    if (Size < 4 * CopyUnit) {
+      memcpy(To, From, Size);
+      return success();
+    }
+
+    void *Pointers[] = {To, const_cast<void *>(From)};
+    int64_t Bytes = int64_t(Size);
+    runInParallel(copyUnits, Pointers, &Bytes,
+                  int64_t(divideCeil(Size, CopyUnit)), Bytes / 10);
     return success();
   }
 
@@ -66,15 +87,8 @@ struct CPUDevice : Device {
 
   LogicalResult run(LoadedCode &Code, unsigned Step, ArrayRef<void *> Pointers,
                     ArrayRef<int64_t> Scalars, StepExtent Extent) final {
-    // Waking the other threads takes longer than such a step.
-    constexpr int64_t Small = 10000;
-    StepFn *F = static_cast<CPUCode &>(Code).Steps[Step];
-
-    if (Extent.Work < Small)
-      F(Pointers.data(), Scalars.data(), 0, Extent.Units);
-    else
-      runInParallel(F, Pointers.data(), Scalars.data(), Extent.Units);
-
+    runInParallel(static_cast<CPUCode &>(Code).Steps[Step], Pointers.data(),
+                  Scalars.data(), Extent.Units, Extent.Work);
     return success();
   }
 };

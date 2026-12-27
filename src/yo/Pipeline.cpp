@@ -192,7 +192,7 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
   for (auto Func : llvm::to_vector(Mod.getOps<func::FuncOp>())) {
     if (Func->hasAttr(mark::Step))
       continue;
-    if (failed(writeCommands(Func, P)))
+    if (failed(writeCommands(Func, Target, P)))
       return failure();
     Func.erase();
   }

@@ -16,10 +16,10 @@ namespace yo {
 using StepFn = void(void *const *Slots, const int64_t *Numbers, int64_t First,
                     int64_t Last);
 
-/// Run all \p Units units of \p Step on all cores, and return when they are
-/// done.
+/// Run all \p Units units of \p Step, and return when they are done. They take
+/// about \p Work nanoseconds on one thread, and run on all cores if it pays.
 void runInParallel(StepFn *Step, void *const *Slots, const int64_t *Numbers,
-                   int64_t Units);
+                   int64_t Units, int64_t Work);
 
 } // namespace yo
 

@@ -28,6 +28,7 @@ struct Launcher {
 
   LogicalResult run(size_t &At);
   LogicalResult runStep(const Command &C);
+  LogicalResult runCopy(const Command &C);
 };
 
 } // namespace
@@ -40,6 +41,22 @@ LogicalResult Launcher::runStep(const Command &C) {
   for (uint32_t Depth : C.Loops)
     Scalars.push_back(Loops[Depth]);
   return Dev.run(*Program.Code, C.A, Pointers, Scalars, C.Extent);
+}
+
+LogicalResult Launcher::runCopy(const Command &C) {
+  if (C.Pieces.empty())
+    return Dev.copy(Slots[C.B], Slots[C.A], C.Size);
+
+  for (const CopyPiece &Piece : C.Pieces) {
+    for (uint64_t I = 0; I < Piece.Count; ++I) {
+      uint64_t Offset = Piece.Offset + I * Piece.Stride;
+      if (failed(Dev.copy(static_cast<char *>(Slots[C.B]) + Offset,
+                          static_cast<char *>(Slots[C.A]) + Offset,
+                          Piece.Size)))
+        return failure();
+    }
+  }
+  return success();
 }
 
 /// Run the commands from number \p At to the end of the loop or of the program,
@@ -55,8 +72,7 @@ LogicalResult Launcher::run(size_t &At) {
       break;
 
     case CommandKind::Copy:
-      if (Slots[C.A] != Slots[C.B] &&
-          failed(Dev.copy(Slots[C.B], Slots[C.A], C.Size)))
+      if (Slots[C.A] != Slots[C.B] && failed(runCopy(C)))
         return failure();
       break;
 

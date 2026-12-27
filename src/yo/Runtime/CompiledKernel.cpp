@@ -112,6 +112,7 @@ std::vector<char> pack(const CompiledKernel &P) {
     W.getRaw(&C.Extent, sizeof C.Extent);
     W.list(C.Slots.data(), C.Slots.size());
     W.list(C.Loops.data(), C.Loops.size());
+    W.list(C.Pieces.data(), C.Pieces.size());
   }
 
   W.number(P.Names.size());
@@ -140,6 +141,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
     R.getRaw(&C.Extent, sizeof C.Extent);
     R.list(C.Slots);
     R.list(C.Loops);
+    R.list(C.Pieces);
     P->Commands.push_back(std::move(C));
   }
 

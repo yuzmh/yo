@@ -59,6 +59,10 @@ constexpr llvm::StringLiteral Step = "yo.step";
 constexpr llvm::StringLiteral Units = "yo.units";
 constexpr llvm::StringLiteral Work = "yo.work";
 
+/// On functions: the offsets and then the sizes of the part of the output that
+/// the step writes, without reading what was there.
+constexpr llvm::StringLiteral Box = "yo.box";
+
 /// On arguments of a step: the argument is the memory of the output, so that
 /// the step works in place.
 constexpr llvm::StringLiteral Same = "yo.same";
@@ -92,7 +96,8 @@ std::unique_ptr<mlir::Pass> createSplitVectorsPass();
 
 /// Write the commands of the kernel \p Func to \p P, and mark the steps that
 /// work in place. This can fail.
-llvm::LogicalResult writeCommands(mlir::func::FuncOp Func, CompiledKernel &P);
+llvm::LogicalResult writeCommands(mlir::func::FuncOp Func,
+                                  const TargetInfo &Target, CompiledKernel &P);
 
 /// Compile the steps in \p Mod, which work on memory, to an object file in \p
 /// P. This can fail.

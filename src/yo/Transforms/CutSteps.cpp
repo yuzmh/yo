@@ -109,6 +109,7 @@ private:
   int64_t getWork(StepGroup &Group);
   Value getOutput(OpBuilder &B, StepGroup &Group);
   void outline(StepGroup &Group);
+  SmallVector<int64_t> getBox(StepGroup &Group);
   Value fill(OpBuilder &B, StepGroup &Group, IRMapping &Map, Value Out);
   std::vector<char> alignments(StepGroup &Group, ArrayRef<Value> Inputs);
 };
@@ -342,6 +343,22 @@ Value StepCutter::fill(OpBuilder &B, StepGroup &Group, IRMapping &Map,
   return Result;
 }
 
+/// Return the offsets and sizes of the part that \p Group replaces, or nothing
+/// if it writes the whole output or needs its old elements.
+SmallVector<int64_t> StepCutter::getBox(StepGroup &Group) {
+  auto Root = dyn_cast<linalg::LinalgOp>(Group.Root);
+  if (!Root || !Group.Tail || !Group.Tail.hasUnitStride())
+    return {};
+  if (!Root.getDpsInits()[0].getDefiningOp<tensor::EmptyOp>() &&
+      !Root.getDpsInits()[0].getDefiningOp<linalg::FillOp>())
+    return {};
+
+  SmallVector<int64_t> Box(Group.Tail.getStaticOffsets());
+  llvm::append_range(Box, Group.Tail.getStaticSizes());
+  return llvm::any_of(Box, ShapedType::isDynamic) ? SmallVector<int64_t>()
+                                                  : Box;
+}
+
 void StepCutter::outline(StepGroup &Group) {
   Operation *Last = Group.Tail ? Group.Tail.getOperation() : Group.Root;
   Location Loc = Last->getLoc();
@@ -381,6 +398,8 @@ void StepCutter::outline(StepGroup &Group) {
   Func.setPrivate();
   Func->setAttr(mark::Step, B.getUnitAttr());
   Func->setAttr(mark::Work, B.getI64IntegerAttr(getWork(Group)));
+  if (auto Box = getBox(Group); !Box.empty())
+    Func->setAttr(mark::Box, B.getDenseI64ArrayAttr(Box));
   Kern->getParentOfType<ModuleOp>().push_back(Func);
 
   Block *Entry = Func.addEntryBlock();

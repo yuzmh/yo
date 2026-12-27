@@ -29,10 +29,17 @@ struct MemorySlot {
 
 enum class CommandKind : uint32_t {
   Step, // Run a step.
-  Copy, // Copy SIZE bytes from slot A to slot B, unless they are equal.
+  Copy, // Copy SIZE bytes, or only the pieces, from slot A to slot B, unless
+        // they are equal.
   Loop, // Repeat the commands up to End SIZE times.
   End,
   Swap // Exchange slots A and B.
+};
+
+/// COUNT rows of SIZE bytes, whose starts are STRIDE bytes apart. The first is
+/// OFFSET bytes behind the start of the memory.
+struct CopyPiece {
+  uint64_t Offset, Size, Stride, Count;
 };
 
 struct Command {
@@ -45,6 +52,9 @@ struct Command {
   StepExtent Extent = {0, 0};
   std::vector<uint32_t> Slots;
   std::vector<uint32_t> Loops;
+
+  /// For copies: the parts that are needed, or none for all of the memory.
+  std::vector<CopyPiece> Pieces;
 };
 
 /// A kernel that is ready for launches.

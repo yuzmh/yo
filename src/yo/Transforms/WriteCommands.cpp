@@ -34,12 +34,14 @@ struct LiveRange {
 /// Writes the commands of a kernel.
 class Planner {
 public:
-  Planner(func::FuncOp Func, CompiledKernel &P) : Func(Func), P(P) {}
+  Planner(func::FuncOp Func, const TargetInfo &Target, CompiledKernel &P)
+      : Func(Func), Target(Target), P(P) {}
 
   LogicalResult run();
 
 private:
   func::FuncOp Func;
+  const TargetInfo &Target;
   CompiledKernel &P;
 
   llvm::DenseMap<Value, uint32_t> Slots;
@@ -60,6 +62,7 @@ private:
   void copy(uint32_t From, uint32_t To, uint64_t Size);
 
   LogicalResult visit(Block &Blk, uint32_t Depth);
+  void visitCopy(memref::CopyOp Op);
   LogicalResult visitStep(StepOp Op);
   LogicalResult visitConstant(memref::GetGlobalOp Op);
   LogicalResult visitLoop(scf::ForOp Op, uint32_t Depth);
@@ -313,6 +316,77 @@ LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
   return success();
 }
 
+/// Return the parts of memory of type \p Ty outside of \p Box, which has
+/// offsets and then sizes. Return nothing if there are too many.
+std::vector<CopyPiece> getPiecesOutside(MemRefType Ty, ArrayRef<int64_t> Box) {
+  constexpr size_t Most = 4096;
+  unsigned Bits = getStorageWidth(Ty.getElementType());
+  ArrayRef<int64_t> Shape = Ty.getShape();
+  if (Bits < 8 || Box.size() != 2 * Shape.size())
+    return {};
+
+  // Of the elements that are inside in all dimensions before Dim, take those
+  // that are outside in this one, with everything behind.
+  std::vector<CopyPiece> Pieces;
+  SmallVector<uint64_t> Starts = {0};
+  uint64_t Bytes = uint64_t(Ty.getNumElements()) * Bits / 8;
+  for (auto [Dim, Size] : llvm::enumerate(Shape)) {
+    uint64_t First = uint64_t(Box[Dim]),
+             Inside = uint64_t(Box[Dim + Shape.size()]);
+    uint64_t Row = Bytes, Gap = Bytes / uint64_t(Size);
+    uint64_t After = (uint64_t(Size) - First - Inside) * Gap;
+    Bytes = Gap;
+
+    // Rows at the same distance are one piece.
+    SmallVector<uint64_t> Heads;
+    uint64_t Count = 1;
+    if (Dim) {
+      Count = uint64_t(Box[Dim - 1 + Shape.size()]);
+      for (size_t I = 0; I < Starts.size(); I += Count)
+        Heads.push_back(Starts[I]);
+    } else {
+      Heads = Starts;
+    }
+    for (uint64_t Head : Heads) {
+      if (First)
+        Pieces.push_back({Head, First * Gap, Row, Count});
+      if (After)
+        Pieces.push_back({Head + (First + Inside) * Gap, After, Row, Count});
+    }
+
+    SmallVector<uint64_t> Next;
+    if (Dim + 1 < Shape.size()) {
+      if (Starts.size() * Inside > (1 << 16) || Pieces.size() > Most)
+        return {};
+      for (uint64_t Start : Starts) {
+        for (uint64_t I = 0; I < Inside; ++I)
+          Next.push_back(Start + (First + I) * Gap);
+      }
+    }
+    Starts = std::move(Next);
+  }
+  return Pieces;
+}
+
+void Planner::visitCopy(memref::CopyOp Op) {
+  uint32_t From = Slots.at(Op.getSource()), To = Slots.at(Op.getTarget());
+  if (From == To)
+    return;
+  copy(From, To, getSizeInBytes(Op.getSource()));
+
+  // What the next step replaces does not have to be copied. A GPU copies all of
+  // it faster than many parts.
+  auto Step = dyn_cast_or_null<StepOp>(Op->getNextNode());
+  if (Target.IsGPU || !Step || Step.getOutputs()[0] != Op.getTarget() ||
+      llvm::is_contained(Step.getInputs(), Op.getTarget()))
+    return;
+  auto Func = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+      Step, Step.getCalleeAttr());
+  if (auto Box = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Box))
+    P.Commands.back().Pieces = getPiecesOutside(
+        cast<MemRefType>(Op.getTarget().getType()), Box.asArrayRef());
+}
+
 LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
   for (Operation &Op : Blk.without_terminator()) {
     LogicalResult Result = success();
@@ -326,8 +400,7 @@ LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
     else if (auto Memory = dyn_cast<memref::AllocOp>(Op))
       Slots[Memory] = createBlock(getSizeInBytes(Memory));
     else if (auto Move = dyn_cast<memref::CopyOp>(Op))
-      copy(Slots.at(Move.getSource()), Slots.at(Move.getTarget()),
-           getSizeInBytes(Move.getSource()));
+      visitCopy(Move);
     else if (auto Cast = dyn_cast<memref::CastOp>(Op))
       Slots[Cast] = Slots.at(Cast.getSource());
     else if (!isa<arith::ConstantOp>(Op))
@@ -472,8 +545,9 @@ LogicalResult Planner::run() {
 
 } // namespace
 
-LogicalResult writeCommands(func::FuncOp Func, CompiledKernel &P) {
-  return Planner(Func, P).run();
+LogicalResult writeCommands(func::FuncOp Func, const TargetInfo &Target,
+                            CompiledKernel &P) {
+  return Planner(Func, Target, P).run();
 }
 
 } // namespace yo

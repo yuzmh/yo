@@ -428,10 +428,10 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
     return setUnits(1);
   }
 
-  // A unit takes some microseconds, and a hundred units are enough for a good
-  // balance.
+  // A hundred units are enough for a good balance, and short ones would cost
+  // more than their work.
   int64_t Size = Loops.Sizes[size_t(Spread)];
-  int64_t Want = std::clamp<int64_t>(Work / 2000, 1, 96);
+  int64_t Want = std::clamp<int64_t>(Work / 500, 1, 96);
   Grain = llvm::divideCeil(Most, Want) * Sizes[size_t(Spread)];
 
   for (int I = 0; I < 3 && !isWholeBytes(Grain * getOutputGap(Spread)); I++)
