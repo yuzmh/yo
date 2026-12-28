@@ -183,8 +183,9 @@ mix (OpBuilder &b, Location loc, factor_row_t x, factor_row_t y, int64_t first,
     if (bits == 16)
         return out;
 
-    return x.issigned ? convert<arith::ExtSIOp> (num_t (b, out), b.getI16Type ())
-                      : convert<arith::ExtUIOp> (num_t (b, out), b.getI16Type ());
+    return x.issigned
+               ? convert<arith::ExtSIOp> (num_t (b, out), b.getI16Type ())
+               : convert<arith::ExtUIOp> (num_t (b, out), b.getI16Type ());
 }
 
 /* Return the sum ONE with the products of ONE and TWO.  INSTRUCTION adds them,

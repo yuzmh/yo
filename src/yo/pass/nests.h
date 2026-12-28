@@ -1,10 +1,10 @@
 /* nests.h - Loops that compute scalars.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
-#ifndef YO_TRANSFORMS_NESTS_H
-#define YO_TRANSFORMS_NESTS_H
+#ifndef YO_PASS_NESTS_H
+#define YO_PASS_NESTS_H
 
 #include "ir/ir.h"
 #include "llvm/ADT/DenseMap.h"
@@ -39,6 +39,8 @@ struct length_table
     }
 };
 
+typedef struct length_table length_table_t;
+
 /* Return the tensor type T with elements as in memory.  */
 mlir::RankedTensorType get_stored_tensor (mlir::Type t);
 
@@ -62,7 +64,7 @@ struct cloner
 {
     mlir::OpBuilder &b;
     const known_values &known;
-    length_table &lengths;
+    length_table_t &lengths;
     llvm::function_ref<mlir::Value (AxisOp)> idx;
     known_values done = known_values ();
 
@@ -70,13 +72,15 @@ struct cloner
     mlir::Value clone (mlir::Value v);
 };
 
+typedef struct cloner cloner_t;
+
 /* Builds the linalg.generic for one scalar and its loops.  */
 struct nest_builder
 {
     mlir::OpBuilder &b;
     mlir::Location loc;
     const known_values &known;
-    length_table &lengths;
+    length_table_t &lengths;
     llvm::ArrayRef<AxisOp> loops;
 
     /* The elements that are operands, and where they come from.  */
@@ -91,6 +95,8 @@ struct nest_builder
                        std::optional<ReductionKind> kind);
 };
 
+typedef struct nest_builder nest_builder_t;
+
 }
 
-#endif /* YO_TRANSFORMS_NESTS_H */
+#endif /* YO_PASS_NESTS_H */

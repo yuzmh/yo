@@ -1,7 +1,7 @@
 /* bits.c - Counts, distances and masks of bits.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "bench.h"
 

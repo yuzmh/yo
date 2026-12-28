@@ -1,7 +1,7 @@
 /* shapes.cc - Lengths of tensors in steps.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "pass/shapes.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"

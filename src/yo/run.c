@@ -1,7 +1,7 @@
 /* run.c - Kernels, their programs, and launches.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "core.h"
 #include "stamp.h"
@@ -725,10 +725,11 @@ struct loop
     int64_t i;
 };
 
+typedef struct loop loop_t;
+
 /* Run the step C.  */
 static int
-runstep (yo_fn_t *f, const yo_cmd_t *c, void *const *ptrs,
-         const struct loop *loops)
+runstep (yo_fn_t *f, const yo_cmd_t *c, void *const *ptrs, const loop_t *loops)
 {
     const int64_t *words = f->words + c->words;
     yo_word_t args[c->nslots + c->nnums + 1], *arg = args;
@@ -752,7 +753,7 @@ launch (yo_fn_t *f)
     yo_dev_t *d = f->c->dev;
     bool flags[image->nflags + 1];
     void *ptrs[nslots + 1];
-    struct loop loops[yo_maxdepth + 1], *loop = loops;
+    loop_t loops[yo_maxdepth + 1], *loop = loops;
 
     for (uint32_t i = 0; i < nslots; i++)
         ptrs[i] = f->ptrs[i];
@@ -778,7 +779,7 @@ launch (yo_fn_t *f)
 
         case yo_cmdloop:
             if (c->size && (c->a == yo_noflag || flags[c->a]))
-                *++loop = (struct loop){ at, 0 };
+                *++loop = (loop_t){ at, 0 };
             else
                 at += c->b + 1;
 

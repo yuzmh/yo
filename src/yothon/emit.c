@@ -1,7 +1,7 @@
 /* emit.c - Operations as parts of a kernel.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "mod.h"
 

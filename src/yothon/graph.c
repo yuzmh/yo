@@ -1,7 +1,7 @@
 /* graph.c - Arrays that are computed when they are needed.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "mod.h"
 #include <math.h>

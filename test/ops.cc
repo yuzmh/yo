@@ -1,7 +1,7 @@
 /* ops.cc - Every operation on every type.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "test.h"
 
@@ -19,13 +19,15 @@ static const yo_type_t types[]
         yo_f64,  yo_uint (4), yo_sint (3), yo_uint (17), yo_sint (33) };
 
 /* The operands: any numbers, a divisor for A, and a distance for shifts.  */
-struct operands_t
+struct operands
 {
     void *a, *b, *divisor, *distance;
 };
 
+typedef struct operands operands_t;
+
 /* An operation, the types that have it, and how exact it is.  */
-struct entry_t
+struct entry
 {
     const char *name;
     bool istwo;
@@ -38,6 +40,8 @@ struct entry_t
     double tol;
     bool isulp;
 };
+
+typedef struct entry entry_t;
 
 #define one(op, ints, reals, tol, isulp)                                       \
     { #op, false, yo_op_##op, yo_op_add, ints, reals, tol, isulp }

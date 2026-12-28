@@ -1,7 +1,7 @@
 /* matrix.c - Matrix products.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "bench.h"
 
@@ -54,7 +54,7 @@ turned (int64_t n)
     finish (&c);
 }
 
-/* max (a b + bias, 0)  */
+/* max (a b + bias, 0).  */
 static void
 relu (int64_t n)
 {

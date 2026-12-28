@@ -1,7 +1,7 @@
 /* scan.c - Scans on a processor.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "sort.h"
 #include <omp.h>

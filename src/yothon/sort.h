@@ -1,7 +1,7 @@
 /* sort.h - Sorting and scans on a processor.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #ifndef YOTHON_SORT_H
 #define YOTHON_SORT_H

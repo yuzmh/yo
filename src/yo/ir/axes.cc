@@ -1,7 +1,7 @@
 /* axes.cc - Axes and positions of values.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
 #include "llvm/ADT/SetVector.h"

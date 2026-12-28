@@ -10,7 +10,7 @@
 
 /* A kernel that grows, and its arguments.  TYPE is for the builders that
    work with several types.  */
-struct builder_t
+struct builder
 {
     yo_fn_t *f;
     yo_type_t type;
@@ -18,11 +18,15 @@ struct builder_t
     std::vector<dims_t> shapes;
 };
 
+typedef struct builder builder_t;
+
 /* The lengths of one launch.  */
-struct lengths_t
+struct lengths
 {
     int64_t n, m, l;
 };
+
+typedef struct lengths lengths_t;
 
 typedef void build_t (builder_t &b, int64_t n, int64_t m, int64_t l);
 

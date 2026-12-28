@@ -12,36 +12,39 @@
 #include <string>
 #include <vector>
 
-struct val_t;
+struct val;
+typedef struct val val_t;
 typedef std::vector<int64_t> dims_t;
 typedef std::vector<val_t> vals_t;
 typedef std::vector<yo_buf_t *> bufs_t;
 
 /* A number without a type, which gets that of the other operand.  */
-struct lit_t
+struct lit
 {
     bool isreal;
     int64_t i;
     double x;
 
-    lit_t (int n) : isreal (false), i (n), x (0)
+    lit (int n) : isreal (false), i (n), x (0)
     {
     }
 
-    lit_t (long n) : isreal (false), i (n), x (0)
+    lit (long n) : isreal (false), i (n), x (0)
     {
     }
 
-    lit_t (double n) : isreal (true), i (0), x (n)
+    lit (double n) : isreal (true), i (0), x (n)
     {
     }
 };
+
+typedef struct lit lit_t;
 
 inline std::vector<yo_val_t> ids (const vals_t &in);
 
 /* A value.  An element also knows its tensor and its position there, so that
    it can be the target of a store.  */
-struct val_t
+struct val
 {
     yo_fn_t *f = nullptr;
     yo_val_t v = {}, a = {};

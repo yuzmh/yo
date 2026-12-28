@@ -64,6 +64,8 @@ struct draft
     bool isopen = false;
 };
 
+typedef struct draft draft_t;
+
 /* Names of attributes that one stage leaves for a later one.  */
 namespace mark
 {
@@ -132,41 +134,79 @@ constexpr int64_t max_stack_bytes = 256 << 10;
 /* Return all dialects and interfaces that the compiler uses.  */
 const mlir::DialectRegistry &get_dialects ();
 
-/* The stages, in their order.  Each changes a kernel for the device
-   TARGET, or a function of it.  They fail after an error that they emit.  */
+/* The stages, in their order.  Each changes a kernel, or a function of it, for
+   the device TARGET, and fails after an error that it emits.  */
+
+/* Refuse types that the device cannot compute with.  */
 llvm::LogicalResult check_types (mlir::ModuleOp mod, const yo_target_t &target);
+
+/* Turn the operations on axes into loops on tensors.  */
 llvm::LogicalResult lower_to_linalg (mlir::ModuleOp mod,
                                      const yo_target_t &target);
+
+/* Join loops, so that fewer results go through memory.  */
 llvm::LogicalResult fuse_loops (mlir::func::FuncOp func,
                                 const yo_target_t &target);
+
+/* Count the bits of whole words in sums of single bits.  */
 llvm::LogicalResult count_bits (mlir::func::FuncOp func,
                                 const yo_target_t &target);
+
+/* Copy what a product reads often, so that it lies in the order of the reads.
+ */
 llvm::LogicalResult pack_operands (mlir::func::FuncOp func,
                                    const yo_target_t &target);
+
+/* Cut long sums into pieces, which can run at the same time.  */
 llvm::LogicalResult split_sums (mlir::func::FuncOp func,
                                 const yo_target_t &target);
+
+/* Make each group of loops a step, a function of its own.  */
 llvm::LogicalResult cut_steps (mlir::ModuleOp mod, const yo_target_t &target);
+
+/* Give the tensors between the steps memory.  */
 llvm::LogicalResult bufferize_kernels (mlir::ModuleOp mod,
                                        const yo_target_t &target);
+
+/* Cut the loops of a step for the caches, registers and threads of a processor.
+ */
 llvm::LogicalResult tile_loops (mlir::func::FuncOp func,
                                 const yo_target_t &target);
+
+/* Share the loops of a step among the work items of a GPU.  */
 llvm::LogicalResult distribute_items (mlir::func::FuncOp func,
                                       const yo_target_t &target);
+
+/* Turn the innermost loops into operations on vectors.  */
 llvm::LogicalResult vectorize_loops (mlir::func::FuncOp func,
                                      const yo_target_t &target);
+
+/* Give the tensors in a step memory.  */
 llvm::LogicalResult bufferize_steps (mlir::func::FuncOp func,
                                      const yo_target_t &target);
+
+/* Turn the operations of linalg that are left into loops.  */
 llvm::LogicalResult flatten_loops (mlir::func::FuncOp func,
                                    const yo_target_t &target);
+
+/* Compute functions like exp in place.  */
 llvm::LogicalResult lower_math (mlir::func::FuncOp func,
                                 const yo_target_t &target);
+
+/* Load rows that lie far from each other before they are read.  */
 llvm::LogicalResult prefetch_rows (mlir::func::FuncOp func,
                                    const yo_target_t &target);
+
+/* Load and store elements below a byte as parts of bytes.  */
 llvm::LogicalResult pack_bits (mlir::func::FuncOp func,
                                const yo_target_t &target);
-llvm::LogicalResult pair_products (mlir::func::FuncOp func,
-                                   const yo_target_t &target);
+
+/* Cut vectors with several dimensions into rows.  */
 llvm::LogicalResult split_vectors (mlir::func::FuncOp func,
+                                   const yo_target_t &target);
+
+/* Add products of small integers in pairs, with one instruction of x86.  */
+llvm::LogicalResult pair_products (mlir::func::FuncOp func,
                                    const yo_target_t &target);
 
 /* Return whether TARGET can compute with T, or at least convert it if it
@@ -176,16 +216,18 @@ bool is_supported (const yo_target_t &target, mlir::Type t);
 /* Write the commands of the kernel FUNC to D, and mark the steps that work
    in place.  This can fail.  */
 llvm::LogicalResult write_commands (mlir::func::FuncOp func,
-                                    const yo_target_t &target, draft &d);
+                                    const yo_target_t &target, draft_t &d);
 
 /* Compile the steps in MOD, which work on memory, to object files in D.
    This can fail.  */
 llvm::LogicalResult emit_objects (mlir::ModuleOp mod, const yo_target_t &target,
-                                  draft &d);
+                                  draft_t &d);
 
-/* Add the function NAME, which runs the step BODY.  On a GPU, the step has
-   Units units of work.  If this is 0, the argument before them tells it.  */
+/* Add the function NAME, which runs the step BODY on a processor.  */
 void wrap_for_cpu (llvm::Function &body, const std::string &name);
+
+/* The same for a GPU.  The step has UNITS units of work.  If this is 0, the
+   argument before them tells it.  */
 void wrap_for_gpu (llvm::Function &body, const std::string &name,
                    int64_t units);
 
@@ -200,8 +242,10 @@ void add_far_copy (llvm::Function &body, mlir::Operation *func,
    past them.  */
 void write_past_caches (llvm::Module &mod);
 
-/* Print OP to stderr if YO_DUMP contains the word STAGE or is "all"  */
+/* Print OP to stderr if YO_DUMP contains the word STAGE or is "all".  */
 void dump (mlir::Operation *op, llvm::StringRef stage);
+
+/* Return whether dump prints something for STAGE.  */
 bool should_dump (llvm::StringRef stage);
 
 }

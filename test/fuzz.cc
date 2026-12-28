@@ -10,7 +10,7 @@
      FUZZ_SEED   the only program to run, from the message of a failure
      FUZZ_FIRST  the first program, 0 without it
      FUZZ_COUNT  the number of programs, 160 without it
-     FUZZ_DEPTH  the depth of expressions, to look for a smaller failure  */
+     FUZZ_DEPTH  the depth of expressions, to look for a smaller failure.  */
 
 #include "test.h"
 
@@ -25,7 +25,7 @@ static constexpr int mostscope = 8;
 static constexpr int mostruns = 100000;
 
 /* The kinds of expressions.  */
-enum form_t
+enum form
 {
     fconst,
     faxis,
@@ -39,16 +39,20 @@ enum form_t
     freduce
 };
 
+typedef enum form form_t;
+
 /* An axis, or the number of an iteration, and its present value.  */
-struct axis_t
+struct axis
 {
     val_t ten;
     int64_t size, now;
     bool isloop;
 };
 
+typedef struct axis axis_t;
+
 /* An argument, and its elements in the interpreter.  */
-struct place_t
+struct place
 {
     val_t ten;
     yo_type_t type;
@@ -56,15 +60,17 @@ struct place_t
     void *now;
 };
 
+typedef struct place place_t;
+
 /* An expression without a shape.  */
-struct node_t
+struct node
 {
     form_t form;
     yo_type_t type;
     val_t ten;
     yo_unop_t unop;
     yo_binop_t binop;
-    node_t *in[3];
+    node *in[3];
 
     /* For FLOAD.  DATA is nullptr in a loop, where the place changes.  */
     const place_t *place;
@@ -85,6 +91,8 @@ struct node_t
     uint64_t stamp;
     num_t memo;
 };
+
+typedef struct node node_t;
 
 static node_t nodes[mostnodes];
 static axis_t axes[mostaxes];
@@ -758,7 +766,7 @@ expression (yo_type_t t, int depth)
 
 /* A store of VALUE at the positions TO for each index of the axes PAIR, or
    an update with OP.  */
-struct statement_t
+struct statement
 {
     place_t *place;
     node_t *value, *to[2];
@@ -766,6 +774,8 @@ struct statement_t
     bool isupdate;
     yo_binop_t op;
 };
+
+typedef struct statement statement_t;
 
 /* Add a store of a random expression into a random part of an argument.  */
 static statement_t

@@ -1,7 +1,7 @@
 /* dev.c - Devices, and data from Python.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "mod.h"
 #include <stdlib.h>

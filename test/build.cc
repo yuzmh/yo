@@ -1,7 +1,7 @@
 /* build.cc - Mistakes, which the compiler has to report.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "test.h"
 

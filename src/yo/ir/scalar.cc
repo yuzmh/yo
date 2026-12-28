@@ -1,7 +1,7 @@
 /* scalar.cc - Numbers in memory and in MLIR.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
 #include "llvm/Support/MathExtras.h"

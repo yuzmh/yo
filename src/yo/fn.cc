@@ -1,7 +1,7 @@
 /* fn.cc - Builds kernels and functions.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "body.h"
 #include "ir/ir.h"
@@ -1339,6 +1339,8 @@ struct change
     const yo_val_t *cond;
 };
 
+typedef struct change change_t;
+
 /* Return whether all axes of V are in the positions AT.  */
 static bool
 iscovered (Value v, ValueRange at)
@@ -1374,7 +1376,7 @@ storewhole (yo_fn_t *f, Value &now, Value v)
 
 /* Do C for some elements of the place NOW, which has the type TYPE.  */
 static void
-storepart (yo_fn_t *f, const change &c, yo_type_t type, Value &now)
+storepart (yo_fn_t *f, const change_t &c, yo_type_t type, Value &now)
 {
     yo_body_t &k = *f->body;
     Value v = use (f, c.v), mask;
@@ -1447,7 +1449,7 @@ storepart (yo_fn_t *f, const change &c, yo_type_t type, Value &now)
 
 /* Do C, or note why it is a mistake.  */
 static void
-apply (yo_fn_t *f, const change &c)
+apply (yo_fn_t *f, const change_t &c)
 {
     const yo_value_t *to = isopen (f) ? find (f, c.to) : nullptr;
 

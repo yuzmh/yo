@@ -25,14 +25,16 @@ namespace
 /* What is known while the commands of a kernel are written.  Slot I has its
    live range in range I of the draft, which has no bytes if the memory is not
    in the arena.  */
-struct writer_t
+struct writer
 {
-    draft &d;
+    draft_t &d;
     bool is_gpu;
 
     /* The slot of each memory, and the flag of each condition.  */
     llvm::DenseMap<Value, uint32_t> numbers{};
 };
+
+typedef struct writer writer_t;
 
 LogicalResult visit (writer_t &w, Block &blk);
 
@@ -56,7 +58,7 @@ get_callee (StepOp op)
 /* Add the dynamic lengths of the memory V to the words, and set COUNT to
    their number.  Return the bytes of V, or its bits without these.  */
 int64_t
-write_size (draft &d, Value v, uint32_t &count)
+write_size (draft_t &d, Value v, uint32_t &count)
 {
     auto ty = cast<MemRefType> (v.getType ());
     int64_t size = get_storage_width (ty.getElementType ());
@@ -81,7 +83,7 @@ write_size (draft &d, Value v, uint32_t &count)
 /* Return the number of a new slot, for memory VALUE bytes behind ORIGIN, or
    for argument VALUE.  */
 uint32_t
-create_slot (draft &d, yo_origin origin, uint64_t value)
+create_slot (draft_t &d, yo_origin origin, uint64_t value)
 {
     d.slots.push_back ({ origin, value });
 
@@ -92,7 +94,7 @@ create_slot (draft &d, yo_origin origin, uint64_t value)
 
 /* Return a slot in the arena for memory like V.  */
 uint32_t
-create_block (draft &d, Value v)
+create_block (draft_t &d, Value v)
 {
     uint32_t slot = create_slot (d, yo_fromarena, d.slots.size ());
     yo_range_t &range = d.ranges.back ();
@@ -108,7 +110,7 @@ create_block (draft &d, Value v)
 /* Add a command of kind KIND with the numbers A and B, and return it.  It is
    valid until the next one.  */
 yo_cmd_t &
-add (draft &d, yo_cmdkind kind, uint32_t a = 0, uint32_t b = 0)
+add (draft_t &d, yo_cmdkind kind, uint32_t a = 0, uint32_t b = 0)
 {
     yo_cmd_t c = {};
 
@@ -123,7 +125,7 @@ add (draft &d, yo_cmdkind kind, uint32_t a = 0, uint32_t b = 0)
 
 /* Copy between two slots, which have the size of V.  */
 void
-copy (draft &d, uint32_t from, uint32_t to, Value v)
+copy (draft_t &d, uint32_t from, uint32_t to, Value v)
 {
     yo_cmd_t &c = add (d, yo_cmdcopy, from, to);
 
@@ -139,7 +141,7 @@ get_flag (writer_t &w, Value v)
 
 /* Add where the number V for a step comes from.  */
 void
-write_number (draft &d, Value v)
+write_number (draft_t &d, Value v)
 {
     scf::ForOp loop = scf::getForInductionVarOwner (v);
 
@@ -162,7 +164,7 @@ write_number (draft &d, Value v)
 void
 visit_step (writer_t &w, StepOp op)
 {
-    draft &d = w.d;
+    draft_t &d = w.d;
     func::FuncOp step = get_callee (op);
     auto most = step->getAttrOfType<IntegerAttr> (mark::most_units);
     ArrayRef<int64_t> work = get_list (step, mark::work_terms);
@@ -359,7 +361,7 @@ settle (writer_t &w, Operation *op, ValueRange values, ArrayRef<uint32_t> to)
 LogicalResult
 visit_loop (writer_t &w, scf::ForOp op)
 {
-    draft &d = w.d;
+    draft_t &d = w.d;
     auto args = op->getParentOfType<func::FuncOp> ().getArguments ();
     SmallVector<uint32_t> now;
     WhileOp repeat;
@@ -616,7 +618,7 @@ widen (yo_range_t &range, uint32_t first, uint32_t last)
 
 /* Find out when each block is in use.  */
 void
-find_live_ranges (draft &d)
+find_live_ranges (draft_t &d)
 {
     /* The outermost loop.  Memory that it exchanges is in use in all of its
        iterations.  */
@@ -684,7 +686,7 @@ find_live_ranges (draft &d)
 /* Write the commands of the kernel FUNC for TARGET to D, and place its memory.
    This fails after an error if something in FUNC is no command.  */
 LogicalResult
-write_commands (func::FuncOp func, const yo_target_t &target, draft &d)
+write_commands (func::FuncOp func, const yo_target_t &target, draft_t &d)
 {
     writer_t w = { d, target.isgpu };
 

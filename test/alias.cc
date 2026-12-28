@@ -1,7 +1,7 @@
 /* alias.cc - Kernels whose arguments are the same memory.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "test.h"
 

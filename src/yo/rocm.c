@@ -382,12 +382,14 @@ struct ring
     bool busy[npieces];
 };
 
+typedef struct ring ring_t;
+
 struct rocm
 {
     yo_dev_t d;
     int i, wave;
     void *stream;
-    struct ring up, down;
+    ring_t up, down;
 
     /* The piece of UP that is filled now, and how much of it is taken.  */
     size_t now, taken;
@@ -395,11 +397,13 @@ struct rocm
     char triple[24], cpu[64], features[128];
 };
 
+typedef struct rocm rocm_t;
+
 /* Make the GPU the current one of this thread, as HIP needs for most calls.
    Return the old one for leave, since other parts of the process may use HIP
    too.  A single GPU always is the current one.  */
 static int
-enter (const struct rocm *r)
+enter (const rocm_t *r)
 {
     int old = -1;
 
@@ -426,7 +430,7 @@ leave (int old, int result)
 
 /* Allocate the memory and the events of G.  */
 static int
-openring (struct ring *g)
+openring (ring_t *g)
 {
     void *bytes = NULL;
     int bad = check (hip.hostmalloc (&bytes, npieces * piecesize, 0),
@@ -443,7 +447,7 @@ openring (struct ring *g)
 
 /* Free what openring allocated, also after it failed.  */
 static void
-closering (struct ring *g)
+closering (ring_t *g)
 {
     for (int i = 0; i < npieces; i++)
         if (g->events[i])
@@ -455,7 +459,7 @@ closering (struct ring *g)
 
 /* Note that the work so far uses piece I.  */
 static int
-mark (struct rocm *r, struct ring *g, size_t i)
+mark (rocm_t *r, ring_t *g, size_t i)
 {
     g->busy[i] = true;
 
@@ -464,7 +468,7 @@ mark (struct rocm *r, struct ring *g, size_t i)
 
 /* Wait until the GPU does not use piece I any more.  */
 static int
-finish (struct ring *g, size_t i)
+finish (ring_t *g, size_t i)
 {
     if (!g->busy[i])
         return 0;
@@ -495,7 +499,7 @@ rocmfreemem (yo_dev_t *d, void *ptr)
 
 /* Send at most a piece, and set SIZE to what was sent.  */
 static int
-sendpiece (struct rocm *r, char *restrict to, const char *restrict from,
+sendpiece (rocm_t *r, char *restrict to, const char *restrict from,
            size_t *restrict size)
 {
     if (r->taken == piecesize)
@@ -526,7 +530,7 @@ static int
 rocmwrite (yo_dev_t *d, void *restrict to, const void *restrict from,
            size_t size)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     const char *source = from;
     char *target = to;
     int old = enter (r), bad = 0;
@@ -544,7 +548,7 @@ rocmwrite (yo_dev_t *d, void *restrict to, const void *restrict from,
 static int
 rocmsync (yo_dev_t *d)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r), now;
     const char *what = "finish a launch";
 
@@ -568,8 +572,8 @@ static int
 rocmread (yo_dev_t *d, void *restrict to, const void *restrict from,
           size_t size)
 {
-    struct rocm *r = d->driver;
-    struct ring *g = &r->down;
+    rocm_t *r = d->driver;
+    ring_t *g = &r->down;
     const char *source = from;
     char *target = to;
     size_t sent = 0;
@@ -608,7 +612,7 @@ static int
 rocmcopy (yo_dev_t *d, void *restrict to, const void *restrict from,
           size_t size)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r);
 
     return leave (
@@ -619,7 +623,7 @@ rocmcopy (yo_dev_t *d, void *restrict to, const void *restrict from,
 static int
 rocmfill (yo_dev_t *d, void *to, uint8_t byte, size_t size)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r);
 
     return leave (old, check (hip.fill (to, byte, size, r->stream),
@@ -630,7 +634,7 @@ rocmfill (yo_dev_t *d, void *to, uint8_t byte, size_t size)
 static int
 rocmidle (yo_dev_t *d)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r);
 
     return leave (old, !hip.askstream (r->stream));
@@ -640,7 +644,7 @@ rocmidle (yo_dev_t *d)
 static void *
 rocmqueue (yo_dev_t *d)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
 
     return r->stream;
 }
@@ -649,7 +653,7 @@ rocmqueue (yo_dev_t *d)
 static void
 rocmfreecode (yo_dev_t *d, yo_code_t *code)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r);
 
     /* The GPU may still run a step.  */
@@ -700,7 +704,7 @@ rocmnewcode (yo_dev_t *d, const yo_image_t *image)
 static int
 rocmrun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     void *kernel = code->steps[c->a].kernel;
     size_t size = (c->nslots + c->nnums) * sizeof *args;
 
@@ -729,7 +733,7 @@ rocmrun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
 static void
 rocmclose (yo_dev_t *d)
 {
-    struct rocm *r = d->driver;
+    rocm_t *r = d->driver;
     int old = enter (r);
 
     if (r->stream)
@@ -770,7 +774,7 @@ yo_countrocm (void)
 /* Write the features of the CHIP, whose name may end with settings: one like
    ":xnack-" is the feature "-xnack".  */
 static void
-describechip (struct rocm *r, const char *chip)
+describechip (rocm_t *r, const char *chip)
 {
     size_t end = strcspn (chip, ":");
     int n = snprintf (r->features, sizeof r->features, "+wavefrontsize%d",
@@ -790,7 +794,7 @@ describechip (struct rocm *r, const char *chip)
 
 /* Find out what the compiler has to know.  */
 static int
-describe (struct rocm *r)
+describe (rocm_t *r)
 {
     /* The structure hipDeviceProp_tR0600 has 1472 bytes.  The product is at its
        start, and the name of the chip with its settings, such as
@@ -855,7 +859,7 @@ yo_openrocm (int i)
                         "counted from 0",
                         i, hip.count);
 
-    struct rocm *r = calloc (1, sizeof *r);
+    rocm_t *r = calloc (1, sizeof *r);
 
     if (!r)
         return yo_none ("there is no memory for a context");

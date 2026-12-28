@@ -1,7 +1,7 @@
 /* tiling.cc - What both ways to cut loops share.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "pass/tiling.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"

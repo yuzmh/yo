@@ -1,7 +1,7 @@
 /* network.c - A block of a transformer.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "bench.h"
 

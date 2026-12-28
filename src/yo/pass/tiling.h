@@ -1,10 +1,10 @@
 /* tiling.h - What both ways to cut loops share.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
-#ifndef YO_TRANSFORMS_TILING_H
-#define YO_TRANSFORMS_TILING_H
+#ifndef YO_PASS_TILING_H
+#define YO_PASS_TILING_H
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -70,4 +70,4 @@ mlir::RankedTensorType find_room (llvm::ArrayRef<mlir::OpFoldResult> shape,
 
 }
 
-#endif /* YO_TRANSFORMS_TILING_H */
+#endif /* YO_PASS_TILING_H */

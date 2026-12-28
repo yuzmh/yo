@@ -370,7 +370,7 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
     for (size_t i : dims)
     {
         num_t n = at.empty () ? repeat (b, loc, units[0], units[1])
-                            : repeat (b, loc, shape[i]);
+                              : repeat (b, loc, shape[i]);
 
         byte = byte + n * gaps[i];
         at.push_back (n);

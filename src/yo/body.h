@@ -1,7 +1,7 @@
 /* body.h - Kernels that are being built.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #ifndef YO_BODY_H
 #define YO_BODY_H

@@ -22,12 +22,14 @@ using std::signbit;
 
 /* A number.  Integers are in I, extended to 64 bits with their sign, and
    floats are in F, which has each float of up to 64 bits.  */
-struct num_t
+struct num
 {
     uint64_t i;
 
     long double f;
 };
+
+typedef struct num num_t;
 
 /* Return whether T is a float type.  */
 static inline bool

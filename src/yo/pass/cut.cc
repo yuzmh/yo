@@ -26,7 +26,7 @@ namespace yo
 namespace
 {
 
-struct step_t
+struct step
 {
     /* The operation that writes the result.  */
     Operation *root;
@@ -51,6 +51,8 @@ struct step_t
        all.  */
     unsigned rows = 0;
 };
+
+typedef struct step step_t;
 
 /* Return whether OP names a part of a tensor, or another shape of it.  OP may
    be null.  */

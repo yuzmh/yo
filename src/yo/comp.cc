@@ -1,7 +1,7 @@
 /* comp.cc - Runs the stages of the compiler.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "body.h"
 #include "ir/ir.h"
@@ -129,6 +129,8 @@ struct stage
     int devices = onall;
 };
 
+typedef struct stage stage_t;
+
 /* Return a pass that simplifies all operations.  */
 std::unique_ptr<Pass>
 simplify ()
@@ -151,7 +153,7 @@ hoist ()
 }
 
 /* From the operations of the user to loops on tensors.  */
-constexpr stage highstages[] = {
+constexpr stage_t highstages[] = {
     { .make = simplify },      { .make = join },
     { .mod = check_types },    { .mod = lower_to_linalg },
     { .make = simplify },      { .make = join },
@@ -161,7 +163,7 @@ constexpr stage highstages[] = {
 };
 
 /* From there to steps, whose loops are cut for the device.  */
-constexpr stage stepstages[] = {
+constexpr stage_t stepstages[] = {
     { .mod = cut_steps },
     { .mod = bufferize_kernels },
     { .make = join },
@@ -170,7 +172,7 @@ constexpr stage stepstages[] = {
 };
 
 /* From there to loops on vectors in memory, for each step alone.  */
-constexpr stage loopstages[] = {
+constexpr stage_t loopstages[] = {
     { .make = simplify, .isnested = true },
     { .make = join, .isnested = true },
     { .func = vectorize_loops },
@@ -215,14 +217,14 @@ struct change_pass : PassWrapper<change_pass<op_t>, OperationPass<op_t>>
 
 /* Run STAGES on MOD.  NAME is for YO_DUMP.  */
 LogicalResult
-run_stages (ModuleOp mod, const char *name, ArrayRef<stage> stages,
+run_stages (ModuleOp mod, const char *name, ArrayRef<stage_t> stages,
             const yo_target_t &target)
 {
     PassManager pm (mod.getContext ());
 
     pm.enableVerifier (yo_flag ("YO_VERIFY"));
 
-    for (const stage &s : stages)
+    for (const stage_t &s : stages)
     {
         if (!(s.devices & (target.isgpu ? ongpu : oncpu)))
             continue;
@@ -248,7 +250,7 @@ run_stages (ModuleOp mod, const char *name, ArrayRef<stage> stages,
 
 /* Compile the steps of MOD to the object files of D.  */
 LogicalResult
-compile_steps (ModuleOp mod, const yo_target_t &target, draft &d)
+compile_steps (ModuleOp mod, const yo_target_t &target, draft_t &d)
 {
     MLIRContext &c = *mod.getContext ();
     unsigned count = target.isgpu ? yo_numcores () : target.cores;
@@ -274,7 +276,7 @@ compile_steps (ModuleOp mod, const yo_target_t &target, draft &d)
 
 /* Compile MOD for TARGET to D.  */
 LogicalResult
-compile (ModuleOp mod, const yo_target_t &target, draft &d)
+compile (ModuleOp mod, const yo_target_t &target, draft_t &d)
 {
     dump (mod, "yo");
     mod.getContext ()->loadAllAvailableDialects ();
@@ -298,7 +300,7 @@ compile (ModuleOp mod, const yo_target_t &target, draft &d)
 
 /* Compile MOD, and report problems as the last error.  */
 LogicalResult
-compile_new (ModuleOp mod, const yo_target_t &target, draft &d)
+compile_new (ModuleOp mod, const yo_target_t &target, draft_t &d)
 {
     std::string text;
 
@@ -337,7 +339,7 @@ bytesof (const list_t &list)
 /* Put all parts of D, its object files FILES, and the signature of F into one
    block of memory.  */
 yo_image_t *
-assemble (yo_fn_t *f, draft &d, ArrayRef<yo_block_t> files)
+assemble (yo_fn_t *f, draft_t &d, ArrayRef<yo_block_t> files)
 {
     SmallVector<char, 0> code;
     SmallVector<uint64_t> ends;
@@ -421,7 +423,7 @@ build (yo_fn_t *f, ModuleOp mod)
 {
     const yo_dev_t &dev = *f->c->dev;
     SmallVector<yo_block_t> files;
-    draft d;
+    draft_t d;
 
     if (failed (compile_new (mod, dev.target, d)))
         return nullptr;

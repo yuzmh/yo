@@ -1,7 +1,7 @@
 /* ir.cc - The dialect of Yo.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"

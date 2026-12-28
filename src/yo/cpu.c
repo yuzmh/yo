@@ -1,7 +1,7 @@
 /* cpu.c - The processor as a device.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "core.h"
 #include <dlfcn.h>

@@ -1,7 +1,7 @@
 /* packed.cc - Types that are smaller than a byte.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "test.h"
 

@@ -25,12 +25,14 @@
 #include "ops.h"
 
 /* A function of a test program.  TEST names it once.  */
-struct test_t
+struct test
 {
     const char *name;
 
     void (*run) ();
 };
+
+typedef struct test test_t;
 
 /* Name the function F for MAIN.  */
 #define TEST(f) { #f, f }
@@ -78,7 +80,7 @@ isgpu ()
 }
 
 /* Memory that becomes a pointer to any type.  */
-struct mem_t
+struct mem
 {
     void *data;
 
@@ -89,6 +91,8 @@ struct mem_t
         return static_cast<T *> (data);
     }
 };
+
+typedef struct mem mem_t;
 
 /* Return SIZE bytes of zeros, which are freed after the function.  */
 static inline mem_t

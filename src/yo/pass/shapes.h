@@ -1,10 +1,10 @@
 /* shapes.h - Lengths of tensors in steps.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
-#ifndef YO_SHAPES_H
-#define YO_SHAPES_H
+#ifndef YO_PASS_SHAPES_H
+#define YO_PASS_SHAPES_H
 
 #include "core.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -132,4 +132,4 @@ mlir::Value copy_elements (
 
 }
 
-#endif /* YO_SHAPES_H */
+#endif /* YO_PASS_SHAPES_H */

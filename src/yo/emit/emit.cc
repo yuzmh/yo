@@ -513,11 +513,13 @@ struct emit_job
     SmallVector<std::string> errors;
 };
 
+typedef struct emit_job emit_job_t;
+
 /* Compile the steps FIRST to LAST of the job in the only slot.  */
 void
 compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 {
-    auto &job = *static_cast<emit_job *> (slots[0]);
+    auto &job = *static_cast<emit_job_t *> (slots[0]);
 
     for (size_t i = size_t (first); i < size_t (last); ++i)
     {
@@ -535,7 +537,7 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 /* Compile the steps in MOD for TARGET to object files in D, on many threads.
    This fails with the error of the first step that has one.  */
 LogicalResult
-emit_objects (ModuleOp mod, const yo_target_t &target, draft &d)
+emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
 {
     size_t count = d.steps.size ();
 

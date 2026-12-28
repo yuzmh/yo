@@ -68,6 +68,8 @@ struct share
     _Alignas (64) _Atomic uint64_t units;
 };
 
+typedef struct share share_t;
+
 /* The job, which only changes when no units are left.  */
 static struct
 {
@@ -81,7 +83,7 @@ static struct
 
     _Alignas (64) _Atomic int asleep; /* What rarely changes.  */
     unsigned nthreads;
-    struct share *shares;
+    share_t *shares;
 } pool;
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -202,7 +204,7 @@ watch (bool (*istrue) (uint64_t last), uint64_t last)
 static void *
 work (void *arg)
 {
-    struct share *own = arg;
+    share_t *own = arg;
     unsigned me = own - pool.shares;
     uint64_t last = 0;
 

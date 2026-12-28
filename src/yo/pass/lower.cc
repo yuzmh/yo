@@ -34,7 +34,7 @@ namespace
 struct lowering
 {
     const yo_target_t &target;
-    length_table lengths;
+    length_table_t lengths;
     known_values known;
 };
 
@@ -250,7 +250,7 @@ scatter (OpBuilder &b, lowering_t &l, UpdateOp op, ArrayRef<AxisOp> axes,
         return indices.lookup (axis);
     };
 
-    cloner cloner (b, l.known, l.lengths, idx);
+    cloner_t cloner (b, l.known, l.lengths, idx);
 
     for (Value v : op.getIndices ())
         out.push_back (cloner.clone (v));

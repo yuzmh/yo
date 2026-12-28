@@ -29,7 +29,7 @@ constexpr int64_t far_bytes = 1024;
 
 /* What an operation reads: ROWS neighbors in the dimension FAR, which are far
    from each other, behind the indices AT of MEMORY.  */
-struct far_read_t
+struct far_read
 {
     Operation *op;
     Value memory;
@@ -37,6 +37,8 @@ struct far_read_t
     unsigned far;
     int64_t rows;
 };
+
+typedef struct far_read far_read_t;
 
 /* Return whether OP reads an argument with far rows, and set READ to that.  */
 bool

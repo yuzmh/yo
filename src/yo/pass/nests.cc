@@ -18,7 +18,7 @@ using namespace mlir;
 using namespace yo;
 
 OpFoldResult
-length_table::get (int64_t size)
+length_table_t::get (int64_t size)
 {
     if (!yo_isdyn (size))
         return b.getIndexAttr (size);
@@ -36,7 +36,7 @@ length_table::get (int64_t size)
 }
 
 SmallVector<OpFoldResult>
-length_table::get (ArrayRef<int64_t> shape)
+length_table_t::get (ArrayRef<int64_t> shape)
 {
     return llvm::map_to_vector (shape, [&] (int64_t n) { return get (n); });
 }
@@ -130,7 +130,7 @@ clone_number (OpBuilder &b, ConstOp op)
 }
 
 Value
-cloner::clone (Value v)
+cloner_t::clone (Value v)
 {
     if (Value old = done.lookup (v))
         return old;
@@ -200,7 +200,7 @@ get_fixed (Value v)
    constant part.  There is none if V falls while a loop grows, or has
    another form.  */
 static AffineExpr
-get_expr (const nest_builder &n, Value v)
+get_expr (const nest_builder_t &n, Value v)
 {
     if (auto spot = get_axis_offset (v))
     {
@@ -244,7 +244,7 @@ get_expr (const nest_builder &n, Value v)
 /* Make the element V of SOURCE, which has the lengths SHAPE, an operand,
    if its positions permit it.  */
 static bool
-add_load (nest_builder &n, Value v, Value source, ArrayRef<int64_t> shape,
+add_load (nest_builder_t &n, Value v, Value source, ArrayRef<int64_t> shape,
           ValueRange positions)
 {
     SmallVector<OpFoldResult> offsets, sizes;
@@ -292,7 +292,7 @@ add_load (nest_builder &n, Value v, Value source, ArrayRef<int64_t> shape,
 
 /* Find the elements that V is computed from.  */
 static void
-add_loads (nest_builder &n, Value v)
+add_loads (nest_builder_t &n, Value v)
 {
     Operation *op = v.getDefiningOp ();
 
@@ -324,7 +324,7 @@ add_loads (nest_builder &n, Value v)
 /* Linalg takes the length of each loop from an operand.  Add one without
    use for those of the loops after the first RANK that no operand has.  */
 static void
-add_shape (nest_builder &n, unsigned rank)
+add_shape (nest_builder_t &n, unsigned rank)
 {
     SmallVector<OpFoldResult> shape;
     SmallVector<AffineExpr> exprs;
@@ -372,7 +372,7 @@ yo::relax (Value v)
 }
 
 Value
-nest_builder::build (Value v, Value out, std::optional<ReductionKind> kind)
+nest_builder_t::build (Value v, Value out, std::optional<ReductionKind> kind)
 {
     Type ty = v.getType ();
     unsigned rank = cast<ShapedType> (out.getType ()).getRank ();
@@ -398,7 +398,7 @@ nest_builder::build (Value v, Value out, std::optional<ReductionKind> kind)
                 b, loc, llvm::find (loops, axis) - loops.begin ());
         };
 
-        cloner cloner (b, known, lengths, idx);
+        cloner_t cloner (b, known, lengths, idx);
 
         for (auto [load, arg] : llvm::zip (loads, args))
             cloner.done[load] = convert_from_memory (b, arg, load.getType ());

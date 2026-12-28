@@ -1,10 +1,10 @@
 /* tiler.h - The loops of a step for a processor.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
-#ifndef YO_TRANSFORMS_TILER_H
-#define YO_TRANSFORMS_TILER_H
+#ifndef YO_PASS_TILER_H
+#define YO_PASS_TILER_H
 
 #include "mlir/IR/PatternMatch.h"
 #include "pass/pass.h"
@@ -108,13 +108,20 @@ llvm::LogicalResult cut_loops (tiler_t &t, llvm::StringRef mark,
 /* Limit distributed loops to the units of a call, and simplify all.  */
 llvm::LogicalResult finish_loops (tiler_t &t, bool peel = true);
 
-/* Products.  Give the results of panels two dimensions, choose the loops,
-   and cut them.  Open products have dynamic lengths, or incomplete blocks
-   that would cost much.  */
+/* Give the results of panels two dimensions.  */
 void split_panels (tiler_t &t);
+
+/* Choose the loops of a product, and return whether T is one.  */
 bool find_kernel (tiler_t &t, kernel_t &k);
+
+/* Cut the loops of a product as K says.  */
 llvm::LogicalResult run_kernel (tiler_t &t, const kernel_t &k);
+
+/* Return whether a product has dynamic lengths, or incomplete blocks that would
+   cost much.  */
 bool is_open (tiler_t &t, const kernel_t &k);
+
+/* Cut the loops of such a product.  */
 llvm::LogicalResult run_open_kernel (tiler_t &t, const kernel_t &k);
 
 /* Run the sums of all blocks step by step, and mark what is small.  */
@@ -130,4 +137,4 @@ llvm::LogicalResult run_sums (tiler_t &t, int row);
 
 }
 
-#endif /* YO_TRANSFORMS_TILER_H */
+#endif /* YO_PASS_TILER_H */

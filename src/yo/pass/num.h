@@ -1,7 +1,7 @@
 /* num.h - Formulas with numbers of MLIR.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #ifndef YO_PASS_NUM_H
 #define YO_PASS_NUM_H
@@ -19,27 +19,27 @@ namespace yo
    positions, and may be vectors.  The operators create operations at the
    place of the builder.  Positions never overflow, and are not negative in
    divisions.  */
-struct num_t
+struct num
 {
     mlir::OpBuilder *b = nullptr;
     mlir::Value v;
     double real = 0;
     int64_t whole = 0;
 
-    num_t (mlir::OpBuilder &b, mlir::Value v) : b (&b), v (v)
+    num (mlir::OpBuilder &b, mlir::Value v) : b (&b), v (v)
     {
     }
 
-    num_t (mlir::OpBuilder &b, mlir::Location loc, mlir::OpFoldResult n)
+    num (mlir::OpBuilder &b, mlir::Location loc, mlir::OpFoldResult n)
         : b (&b), v (mlir::getValueOrCreateConstantIndexOp (b, loc, n))
     {
     }
 
-    num_t (double x) : real (x)
+    num (double x) : real (x)
     {
     }
 
-    num_t (std::integral auto x) : real (double (x)), whole (int64_t (x))
+    num (std::integral auto x) : real (double (x)), whole (int64_t (x))
     {
     }
 
@@ -48,6 +48,8 @@ struct num_t
         return v;
     }
 };
+
+typedef struct num num_t;
 
 /* Return whether the elements of the value X are floats.  */
 inline bool

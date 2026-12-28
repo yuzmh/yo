@@ -1,7 +1,7 @@
 /* ir.h - The dialect of Yo.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #ifndef YO_IR_H
 #define YO_IR_H
@@ -117,8 +117,10 @@ mlir::Type get_stored_type (mlir::Type t);
 mlir::Value convert_number (mlir::OpBuilder &b, mlir::Value v, mlir::Type from,
                             mlir::Type to);
 
-/* Convert V of type T to and from its form in memory.  */
+/* Convert V of type T to its form in memory.  */
 mlir::Value convert_to_memory (mlir::OpBuilder &b, mlir::Value v, mlir::Type t);
+
+/* Convert V from its form in memory to the type T.  */
 mlir::Value convert_from_memory (mlir::OpBuilder &b, mlir::Value v,
                                  mlir::Type t);
 

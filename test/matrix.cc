@@ -1,16 +1,18 @@
 /* matrix.cc - Matrix products.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "test.h"
 
 /* A product of an M x K and a K x N matrix, or of BATCH of them.  */
-struct shape_t
+struct shape
 {
     int64_t batch, m, k, n;
     bool turna, turnb;
 };
+
+typedef struct shape shape_t;
 
 /* Return the matrix X, whose rows I and columns J may be swapped by TURN.  */
 static val_t

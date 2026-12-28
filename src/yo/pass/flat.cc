@@ -1,7 +1,7 @@
 /* flat.cc - Loops for all that is no vector.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"

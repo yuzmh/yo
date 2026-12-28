@@ -1,7 +1,7 @@
 /* launch.c - The cost of a launch and of compilation.
 
    Part of the Yo project, under the MIT License.
-   SPDX-License-Identifier: MIT  */
+   SPDX-License-Identifier: MIT.  */
 
 #include "bench.h"
 
