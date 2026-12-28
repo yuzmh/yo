@@ -80,15 +80,19 @@ the library, and what to do if it is in another folder.
 
 - [Kernels and launches](kernels.md): arguments, axes, stores, launches, and functions that kernels
   call.
-- [Values](values.md): types, numbers, operations, casts, bound tensors and reductions.
+- [Values](values.md): numbers, shapes, reductions, bound tensors, and the axes of a value.
+- [Types and conversions](types.md): integers and floats of all widths, elements in memory, casts.
+- [Operations](operations.md): the exact result of each operation, also at its edges.
 - [Memory access](memory.md): positions, conditions, updates, gather and scatter, variables.
 - [Loops and conditions](loops.md): steps that repeat, or that may be left out.
 - [Dynamic lengths](sizes.md): one kernel for buffers of any length.
 
 **Running**
 
-- [Devices and buffers](devices.md): contexts, copies, memory of the program, slices, threads, HIP
-  and saved kernels.
+- [Devices](devices.md): contexts, what a device can do, saved kernels, HIP.
+- [Buffers](buffers.md): copies, waiting, memory of the program, slices and views.
+- [Threads](threads.md): which calls may run at the same time, and what Yo does with threads.
+- [Errors](errors.md): how errors are reported, their texts, and what is undefined.
 
 **Kernels to copy**
 
@@ -119,8 +123,8 @@ assert (x[0] == 2 && x[3] == 8);
 ```
 
 `yo_bufwrap` makes a buffer of such an array, which has to be aligned to 64 bytes. On a GPU, use
-`yo_bufnew` with `yo_bufwrite` and `yo_bufread`, as in the first program. More in [Devices and
-buffers](devices.md).
+`yo_bufnew` with `yo_bufwrite` and `yo_bufread`, as in the first program. More in
+[Buffers](buffers.md).
 
 ## Errors
 
@@ -129,47 +133,13 @@ pointer returns `NULL` on errors. `yo_error` is the text of the last error of th
 
 A mistake in a kernel does not have to be checked at each call. It gives a value with the id 0,
 which all functions accept, and the kernel remembers its first mistake. `yo_compile` and `yo_launch`
-then fail with it:
-
-```c
-yo_fn_t *f = yo_kernel (c, "bad");
-yo_val_t x = yo_arg (f, yo_f32, 4), i = yo_axis (f, 4);
-yo_val_t next = yo_add (f, i, yo_num (f, i, 1));
-
-yo_store (f, x, yo_load (f, x, next), i);
-
-if (yo_compile (f))
-    puts (yo_error ());
-```
-
-```text
-bad: 'yo.load' op reaches position 4 of a dimension of length 4
-```
-
-These are frequent texts:
-
-| Text                                                      | What to do                                |
-| --------------------------------------------------------- | ----------------------------------------- |
-| two operands have different types; cast one of them       | Types never change alone: use `yo_cast`.  |
-| a value has another type than its memory; cast it         | The same, for a store.                    |
-| the value depends on an axis that the place does not have | Reduce over the axis, or use `yo_update`. |
-| a position needs the type of an index; cast it            | Use `yo_cast (f, v, yo_index)`.           |
-| a scalar that depends on axes is used with a tensor       | Use `yo_load` for the tensor too.         |
-| a function cannot change after its first use              | Build another one.                        |
-| this device has no instructions for ...                   | Cast to a type that the device has.       |
-
-Some mistakes are not found, and the results are undefined: they can be anything, or the process
-stops.
-
-- a position out of bounds that is only known while the kernel runs;
-- an integer division by zero, or whose result does not fit into the type;
-- a shift by the width of the type or more;
-- a load of memory before anything is stored there.
+then fail with it. More in [Errors](errors.md), with the texts and what to do.
 
 ## Ownership
 
 - A context owns all that was made for it. `yo_close` waits for its launches and frees everything.
-- `yo_buffree` and `yo_fnfree` free a buffer or a kernel earlier.
+- `yo_buffree` and `yo_fnfree` free a buffer or a kernel earlier. Slices and views go before the
+  buffer that they belong to.
 - A `yo_val_t` belongs to its kernel, and is never freed. No other kernel can use it.
 - Arrays that a function takes, such as shapes and data, are only read during the call. The one
   exception is the memory of `yo_bufwrap`, which has to live longer than the buffer.
@@ -178,8 +148,7 @@ stops.
 ## Threads
 
 Only one thread at a time may use a context and what belongs to it. Threads of the program either
-have a context each, or share one with a lock. More in [Several
-contexts](devices.md#several-contexts-and-threads).
+have a context each, or share one with a lock. More in [Threads](threads.md).
 
 ## C++
 
@@ -208,5 +177,7 @@ assert (out[0] == 2 && out[3] == 8);
 ```
 
 They are also the way to go in C when the number of dimensions is only known while the program runs.
+The macros evaluate each of their arguments once, and make an array of the list, which lives until
+the end of the block.
 
 For limits that all interfaces share, see [Limits and FAQ](../faq.md).
