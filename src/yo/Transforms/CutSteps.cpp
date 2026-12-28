@@ -372,23 +372,15 @@ void StepCutter::setWork(func::FuncOp Func, StepGroup &Group) {
 Value StepCutter::getOutput(OpBuilder &B, StepGroup &Group) {
   if (Group.Tail)
     return Group.Tail.getDest();
-  if (auto Scatter = dyn_cast<ScatterOp>(Group.Root))
-    return Scatter.getDest();
 
-  auto Words = dyn_cast<WordsOp>(Group.Root);
-  Value Init = Words ? Words.getDest()
-                     : cast<linalg::LinalgOp>(Group.Root).getDpsInits()[0];
-  Operation *Maker = Init.getDefiningOp();
-
-  if (Maker && !isa<tensor::EmptyOp, linalg::FillOp>(Maker))
+  // An update needs the old elements, whatever they are.
+  Value Init = cast<DestinationStyleOpInterface>(Group.Root).getDpsInits()[0];
+  if (isa<ScatterOp>(Group.Root) ||
+      !isa_and_nonnull<tensor::EmptyOp, linalg::FillOp>(Init.getDefiningOp()))
     return Init;
-  if (!Maker)
-    return Init;
-
-  auto Ty = cast<RankedTensorType>(Init.getType());
-
-  return tensor::EmptyOp::create(B, Init.getLoc(), findLengths(Init),
-                                 Ty.getElementType());
+  return tensor::EmptyOp::create(
+      B, Init.getLoc(), findLengths(Init),
+      cast<RankedTensorType>(Init.getType()).getElementType());
 }
 
 /// Return for each of \p Inputs whether \p Group only reads the elements at the
@@ -454,22 +446,16 @@ Value StepCutter::fill(OpBuilder &B, StepGroup &Group, IRMapping &Map,
     B.clone(*Op, Map);
 
   // Start from the memory of the output, and not from a new tensor.
-  OpOperand *Init = nullptr;
   Operation *Root = Map.lookup(Group.Root->getResult(0)).getDefiningOp();
-
-  if (auto Scatter = dyn_cast<ScatterOp>(Root)) {
-    Init = &Scatter.getDestMutable();
-  } else if (auto Words = dyn_cast<WordsOp>(Root)) {
-    Init = &Words.getDestMutable();
-  } else {
-    Init = &cast<linalg::LinalgOp>(Root).getDpsInitsMutable()[0];
-    if (auto Start = Init->get().getDefiningOp<linalg::FillOp>()) {
-      B.setInsertionPoint(Root);
-      auto Own = cast<linalg::FillOp>(B.clone(*Start));
-      Init->set(Own.getResult(0));
-      Init = &Own.getDpsInitsMutable()[0];
-      B.setInsertionPointAfter(Root);
-    }
+  OpOperand *Init =
+      cast<DestinationStyleOpInterface>(Root).getDpsInitOperand(0);
+  auto Start = Init->get().getDefiningOp<linalg::FillOp>();
+  if (Start && !isa<ScatterOp>(Root)) {
+    B.setInsertionPoint(Root);
+    auto Own = cast<linalg::FillOp>(B.clone(*Start));
+    Init->set(Own.getResult(0));
+    Init = Own.getDpsInitOperand(0);
+    B.setInsertionPointAfter(Root);
   }
   Init->set(Target);
 
@@ -515,11 +501,10 @@ void StepCutter::outline(StepGroup &Group) {
                     for (Operation *Op : Group.Members) {
                       if (!Op->isAncestor(Use.getOwner()))
                         continue;
-                      auto Root = dyn_cast<linalg::LinalgOp>(Use.getOwner());
-                      if (isa<ScatterOp>(Use.getOwner()) ||
-                          (Root && Root.isDpsInit(&Use)))
-                        continue;
-                      return true;
+                      auto User =
+                          dyn_cast<DestinationStyleOpInterface>(Use.getOwner());
+                      if (!User || !User.isDpsInit(&Use))
+                        return true;
                     }
                     return false;
                   });

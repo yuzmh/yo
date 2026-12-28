@@ -28,6 +28,7 @@ include "mlir/IR/OpBase.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/CallInterfaces.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/DestinationStyleOpInterface.td"
 include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
@@ -452,11 +453,37 @@ def Yo_YieldOp : Yo_Op<"yield", [Pure, ReturnLike, Terminator,
 // Lowered operations
 //===----------------------------------------------------------------------===//
 
-def Yo_ScatterOp : Yo_Op<"scatter", [
-    SingleBlock, MemoryEffectsOpInterface, RecursiveMemoryEffects,
-    DeclareOpInterfaceMethods<BufferizableOpInterface, [
-      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
-      "getAliasingValues", "bufferize"]>]> {
+/// An operation that changes tensors or buffers. It says which operands it
+/// `reads`, and all about its memory follows from this.
+class Yo_DestinationOp<string mnemonic, list<Trait> traits = []>
+    : Yo_Op<mnemonic, traits # [
+        DestinationStyleOpInterface, MemoryEffectsOpInterface,
+        DeclareOpInterfaceMethods<BufferizableOpInterface, ["bufferize"]>]> {
+  code destinationMethods = [{
+    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
+                        ::mlir::MemoryEffects::Effect>> &effects);
+
+    bool bufferizesToMemoryRead(::mlir::OpOperand &operand,
+                                const ::mlir::bufferization::AnalysisState &) {
+      return reads(operand);
+    }
+    bool bufferizesToMemoryWrite(::mlir::OpOperand &operand,
+                                 const ::mlir::bufferization::AnalysisState &) {
+      return isDpsInit(&operand);
+    }
+    ::mlir::bufferization::AliasingValueList getAliasingValues(
+        ::mlir::OpOperand &operand,
+        const ::mlir::bufferization::AnalysisState &) {
+      if (!isDpsInit(&operand))
+        return {};
+      return {{getTiedOpResult(&operand),
+               ::mlir::bufferization::BufferRelation::Equivalent}};
+    }
+  }];
+}
+
+def Yo_ScatterOp : Yo_DestinationOp<"scatter", [
+    SingleBlock, RecursiveMemoryEffects]> {
   let summary = "What yo.update becomes after lowering";
   let description = [{
     The body runs for all indices below `sizes`, in any order, and yields the
@@ -476,9 +503,10 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
                        "`:` "
                        "type($dest) (`->` type($result)^)? $body";
 
-  let extraClassDeclaration = [{
-    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
-                        ::mlir::MemoryEffects::Effect>> &effects);
+  let extraClassDeclaration = destinationMethods # [{
+    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDestMutable(); }
+
+    bool reads(::mlir::OpOperand &) { return true; }
 
     ::llvm::SmallVector<::mlir::OpFoldResult> getMixedSizes() {
       return ::mlir::getMixedValues(getSizes(), getDynamic(), getContext());
@@ -492,9 +520,7 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
 
 def Yo_TestOp : Yo_Op<"test", [
     MemoryEffectsOpInterface,
-    DeclareOpInterfaceMethods<BufferizableOpInterface, [
-      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
-      "getAliasingValues", "bufferize"]>]> {
+    DeclareOpInterfaceMethods<BufferizableOpInterface, ["bufferize"]>]> {
   let summary = "The only element of a tensor, for the program that launches";
   let arguments = (ins AnyShaped:$source);
   let results = (outs I1:$result);
@@ -503,6 +529,19 @@ def Yo_TestOp : Yo_Op<"test", [
   let extraClassDeclaration = [{
     void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
                         ::mlir::MemoryEffects::Effect>> &effects);
+
+    bool bufferizesToMemoryRead(::mlir::OpOperand &,
+                                const ::mlir::bufferization::AnalysisState &) {
+      return true;
+    }
+    bool bufferizesToMemoryWrite(::mlir::OpOperand &,
+                                 const ::mlir::bufferization::AnalysisState &) {
+      return false;
+    }
+    ::mlir::bufferization::AliasingValueList getAliasingValues(
+        ::mlir::OpOperand &, const ::mlir::bufferization::AnalysisState &) {
+      return {};
+    }
   }];
 }
 
@@ -517,11 +556,7 @@ def Yo_WhileOp : Yo_Op<"while", [
   let assemblyFormat = "(`first` $first^)? (`next` $next^)? attr-dict";
 }
 
-def Yo_WordsOp : Yo_Op<"words", [
-    MemoryEffectsOpInterface,
-    DeclareOpInterfaceMethods<BufferizableOpInterface, [
-      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
-      "getAliasingValues", "bufferize"]>]> {
+def Yo_WordsOp : Yo_DestinationOp<"words"> {
   let summary = "Bits along one dimension, as words";
   let description = [{
     The last dimension of `dest` has the bits of the dimension `dim` of
@@ -535,21 +570,19 @@ def Yo_WordsOp : Yo_Op<"words", [
   let assemblyFormat = "$source `into` $dest attr-dict `:` type($source) `,` "
                        "type($dest) (`->` type($result)^)?";
 
-  let extraClassDeclaration = [{
-    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
-                        ::mlir::MemoryEffects::Effect>> &effects);
+  let extraClassDeclaration = destinationMethods # [{
+    ::mlir::MutableOperandRange getDpsInitsMutable() { return getDestMutable(); }
+
+    bool reads(::mlir::OpOperand &operand) { return !isDpsInit(&operand); }
 
     /// Return how many parts of the operation can run at the same time.
     int64_t getNumParts();
   }];
 }
 
-def Yo_StepOp : Yo_Op<"step", [
-    AttrSizedOperandSegments, MemoryEffectsOpInterface,
-    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    DeclareOpInterfaceMethods<BufferizableOpInterface, [
-      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
-      "getAliasingValues", "bufferizesToElementwiseAccess", "bufferize"]>]> {
+def Yo_StepOp : Yo_DestinationOp<"step", [
+    AttrSizedOperandSegments,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "A launch of one compiled function";
   let description = [{
     The function `callee` reads the `inputs`, writes the `outputs`, and gets the
@@ -571,9 +604,21 @@ def Yo_StepOp : Yo_Op<"step", [
     attr-dict `:` functional-type(operands, results)
   }];
 
-  let extraClassDeclaration = [{
-    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
-                        ::mlir::MemoryEffects::Effect>> &effects);
+  let extraClassDeclaration = destinationMethods # [{
+    ::mlir::MutableOperandRange getDpsInitsMutable() { return getOutputsMutable(); }
+
+    bool reads(::mlir::OpOperand &operand) {
+      return !isDpsInit(&operand) ||
+             getKeeps()[operand.getOperandNumber() - getInputs().size()];
+    }
+
+    bool bufferizesToElementwiseAccess(
+        const ::mlir::bufferization::AnalysisState &,
+        ::llvm::ArrayRef<::mlir::OpOperand *> operands) {
+      return ::llvm::all_of(operands, [&](::mlir::OpOperand *operand) {
+        return isDpsInit(operand) || getAligned()[operand->getOperandNumber()];
+      });
+    }
   }];
 }
 

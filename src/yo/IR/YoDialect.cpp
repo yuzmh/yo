@@ -7,6 +7,7 @@
 
 #include "yo/IR/YoDialect.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -316,85 +317,64 @@ LogicalResult StepOp::verifySymbolUses(SymbolTableCollection &Table) {
   return success();
 }
 
-void StepOp::getEffects(
+/// Buffers are read or written, and tensors are values without effects.
+template <typename OpT>
+static void addEffects(
+    OpT Op,
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
-  for (OpOperand &V : getInputsMutable()) {
-    if (isa<MemRefType>(V.get().getType()))
-      Out.emplace_back(MemoryEffects::Read::get(), &V);
-  }
-
-  for (OpOperand &V : getOutputsMutable()) {
+  for (OpOperand &V : Op->getOpOperands()) {
     if (!isa<MemRefType>(V.get().getType()))
       continue;
-    if (getKeeps()[V.getOperandNumber() - getInputs().size()])
+    if (Op.reads(V))
       Out.emplace_back(MemoryEffects::Read::get(), &V);
-    Out.emplace_back(MemoryEffects::Write::get(), &V);
+    if (Op.isDpsInit(&V))
+      Out.emplace_back(MemoryEffects::Write::get(), &V);
   }
 }
 
-/// Return the number of \p Operand among the outputs of \p Step, or -1.
-static int getOutput(StepOp Step, OpOperand &Operand) {
-  int Number = int(Operand.getOperandNumber()) - int(Step.getInputs().size());
-
-  return Number < int(Step.getOutputs().size()) ? Number : -1;
-}
-
-bool StepOp::bufferizesToMemoryRead(OpOperand &Operand,
-                                    const bufferization::AnalysisState &) {
-  int Number = getOutput(*this, Operand);
-
-  return Number < 0 || getKeeps()[Number];
-}
-
-bool StepOp::bufferizesToMemoryWrite(OpOperand &Operand,
-                                     const bufferization::AnalysisState &) {
-  return getOutput(*this, Operand) >= 0;
-}
-
-bufferization::AliasingValueList
-StepOp::getAliasingValues(OpOperand &Operand,
-                          const bufferization::AnalysisState &) {
-  int Number = getOutput(*this, Operand);
-  if (Number < 0)
-    return {};
-
-  return {
-      {getResult(unsigned(Number)), bufferization::BufferRelation::Equivalent}};
-}
-
-bool StepOp::bufferizesToElementwiseAccess(const bufferization::AnalysisState &,
-                                           ArrayRef<OpOperand *> Operands) {
-  return llvm::all_of(Operands, [&](OpOperand *V) {
-    return getOutput(*this, *V) >= 0 || getAligned()[V->getOperandNumber()];
-  });
-}
-
-LogicalResult
-StepOp::bufferize(RewriterBase &B,
+/// Replace \p Op by the same operation on buffers.
+static LogicalResult
+bufferizeOperands(RewriterBase &B, DestinationStyleOpInterface Op,
                   const bufferization::BufferizationOptions &Options,
                   bufferization::BufferizationState &State) {
-  SmallVector<Value> Inputs, Outputs;
-
-  auto Collect = [&](ValueRange From, SmallVector<Value> &To) {
-    for (Value V : From) {
+  SmallVector<Value> Operands;
+  for (Value V : Op->getOperands()) {
+    if (isa<TensorType>(V.getType())) {
       auto Memory = bufferization::getBuffer(B, V, Options, State);
       if (failed(Memory))
         return failure();
-      To.push_back(*Memory);
+      V = *Memory;
     }
-    return success();
-  };
+    Operands.push_back(V);
+  }
 
-  if (failed(Collect(getInputs(), Inputs)) ||
-      failed(Collect(getOutputs(), Outputs)))
-    return failure();
-
-  StepOp::create(B, getLoc(), TypeRange{}, getCallee(), Inputs, Outputs,
-                 getScalars(), getKeeps(), getAligned());
-  bufferization::replaceOpWithBufferizedValues(B, *this, Outputs);
-
+  auto New = cast<DestinationStyleOpInterface>(
+      cloneWithoutRegions(B, Op, TypeRange{}, Operands));
+  for (auto [To, From] : llvm::zip(New->getRegions(), Op->getRegions()))
+    To.takeBody(From);
+  bufferization::replaceOpWithBufferizedValues(
+      B, Op, SmallVector<Value>(New.getDpsInits()));
   return success();
 }
+
+#define YO_DESTINATION(Op)                                                     \
+  void Op::getEffects(                                                         \
+      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>      \
+          &Out) {                                                              \
+    addEffects(*this, Out);                                                    \
+  }                                                                            \
+                                                                               \
+  LogicalResult Op::bufferize(                                                 \
+      RewriterBase &B, const bufferization::BufferizationOptions &Options,     \
+      bufferization::BufferizationState &State) {                              \
+    return bufferizeOperands(B, *this, Options, State);                        \
+  }
+
+YO_DESTINATION(ScatterOp)
+YO_DESTINATION(WordsOp)
+YO_DESTINATION(StepOp)
+
+#undef YO_DESTINATION
 
 bool ScatterOp::hasOwnRows() {
   Block &Body = getBody().front();
@@ -404,67 +384,10 @@ bool ScatterOp::hasOwnRows() {
          Body.getTerminator()->getOperand(0) == Body.getArgument(0);
 }
 
-void ScatterOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
-  if (isa<TensorType>(getDest().getType()))
-    return;
-
-  Out.emplace_back(MemoryEffects::Read::get(), &getDestMutable());
-  Out.emplace_back(MemoryEffects::Write::get(), &getDestMutable());
-}
-
-bool ScatterOp::bufferizesToMemoryRead(OpOperand &,
-                                       const bufferization::AnalysisState &) {
-  return true;
-}
-
-bool ScatterOp::bufferizesToMemoryWrite(OpOperand &,
-                                        const bufferization::AnalysisState &) {
-  return true;
-}
-
-bufferization::AliasingValueList
-ScatterOp::getAliasingValues(OpOperand &,
-                             const bufferization::AnalysisState &) {
-  return {{getResult(), bufferization::BufferRelation::Equivalent}};
-}
-
-LogicalResult
-ScatterOp::bufferize(RewriterBase &B,
-                     const bufferization::BufferizationOptions &Options,
-                     bufferization::BufferizationState &State) {
-  auto Memory = bufferization::getBuffer(B, getDest(), Options, State);
-  if (failed(Memory))
-    return failure();
-
-  auto Op =
-      ScatterOp::create(B, getLoc(), TypeRange{}, getKindAttr(), getType(),
-                        getSizes(), getMasked(), *Memory, getDynamic());
-  Op.getBody().takeBody(getBody());
-  bufferization::replaceOpWithBufferizedValues(B, *this, *Memory);
-
-  return success();
-}
-
 void TestOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
   if (isa<MemRefType>(getSource().getType()))
     Out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
-}
-
-bool TestOp::bufferizesToMemoryRead(OpOperand &,
-                                    const bufferization::AnalysisState &) {
-  return true;
-}
-
-bool TestOp::bufferizesToMemoryWrite(OpOperand &,
-                                     const bufferization::AnalysisState &) {
-  return false;
-}
-
-bufferization::AliasingValueList
-TestOp::getAliasingValues(OpOperand &, const bufferization::AnalysisState &) {
-  return {};
 }
 
 LogicalResult
@@ -485,45 +408,6 @@ int64_t WordsOp::getNumParts() {
   if (int64_t(getDim()) == Last)
     return Last ? Ty.getDimSize(0) : 1;
   return Ty.getDimSize(Last) / 64;
-}
-
-void WordsOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
-  if (isa<TensorType>(getDest().getType()))
-    return;
-  Out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
-  Out.emplace_back(MemoryEffects::Write::get(), &getDestMutable());
-}
-
-bool WordsOp::bufferizesToMemoryRead(OpOperand &Operand,
-                                     const bufferization::AnalysisState &) {
-  return &Operand == &getSourceMutable();
-}
-
-bool WordsOp::bufferizesToMemoryWrite(OpOperand &Operand,
-                                      const bufferization::AnalysisState &) {
-  return &Operand == &getDestMutable();
-}
-
-bufferization::AliasingValueList
-WordsOp::getAliasingValues(OpOperand &Operand,
-                           const bufferization::AnalysisState &) {
-  if (&Operand != &getDestMutable())
-    return {};
-  return {{getResult(), bufferization::BufferRelation::Equivalent}};
-}
-
-LogicalResult
-WordsOp::bufferize(RewriterBase &B,
-                   const bufferization::BufferizationOptions &Options,
-                   bufferization::BufferizationState &State) {
-  auto From = bufferization::getBuffer(B, getSource(), Options, State);
-  auto To = bufferization::getBuffer(B, getDest(), Options, State);
-  if (failed(From) || failed(To))
-    return failure();
-  WordsOp::create(B, getLoc(), TypeRange{}, *From, *To, getDim());
-  bufferization::replaceOpWithBufferizedValues(B, *this, *To);
-  return success();
 }
 
 } // namespace yo
