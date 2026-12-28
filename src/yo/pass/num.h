@@ -49,8 +49,6 @@ struct num_t
     }
 };
 
-using Num = num_t;
-
 /* Return whether the elements of the value X are floats.  */
 inline bool
 is_float (num_t x)
@@ -78,6 +76,19 @@ match (num_t x, num_t like)
 
     return { *like.b,
              mlir::arith::ConstantOp::create (*like.b, like.v.getLoc (), one) };
+}
+
+/* Return the conversion OP_T of X to elements of type ELEMENT.  */
+template <typename op_t>
+num_t
+convert (num_t x, mlir::Type element)
+{
+    auto shaped = mlir::dyn_cast<mlir::ShapedType> (x.v.getType ());
+
+    if (shaped)
+        element = shaped.clone (element);
+
+    return { *x.b, op_t::create (*x.b, x.v.getLoc (), element, x.v) };
 }
 
 /* Return the result of the operation OP_T for X, Y, and MORE.  */

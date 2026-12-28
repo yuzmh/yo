@@ -35,17 +35,6 @@ apply (num_t x)
     return { *x.b, op_t::create (*x.b, x.v.getLoc (), x.v) };
 }
 
-/* Return the conversion OP_T of X to elements of type ELEMENT.  */
-template <typename op_t>
-num_t
-convert (num_t x, Type element)
-{
-    auto shaped = dyn_cast<ShapedType> (x.v.getType ());
-    Type t = shaped ? Type (shaped.clone (element)) : element;
-
-    return { *x.b, op_t::create (*x.b, x.v.getLoc (), t, x.v) };
-}
-
 /* Return whether X has 64 bits, and not 32.  */
 bool
 is_wide (num_t x)

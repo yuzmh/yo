@@ -94,7 +94,7 @@ pack_open (tiler_t &t, OpOperand *x, const kernel_t &k)
         whole[at] = affine::makeComposedFoldedAffineApply (
             b, loc, n.ceilDiv (block) * block, sizes[at]);
 
-    Num is_whole = Num (b, loc, sizes[at]) == Num (b, loc, whole[at]);
+    num_t is_whole = num_t (b, loc, sizes[at]) == num_t (b, loc, whole[at]);
 
     /* Only a sum reads the same elements again.  */
     Value is_large = arith::ConstantIntOp::create (b, loc, 0, 1);
@@ -102,10 +102,10 @@ pack_open (tiler_t &t, OpOperand *x, const kernel_t &k)
     if (has_dim (map, k.deep))
     {
         auto part = v.getDefiningOp<tensor::ExtractSliceOp> ();
-        Num count = 1;
+        num_t count = 1;
 
         for (OpFoldResult size : find_lengths (part ? part.getSource () : v))
-            count = count * Num (b, loc, size);
+            count = count * num_t (b, loc, size);
 
         is_large = count >= int64_t (t.target.l1) * 2 * 8 / get_bit_width (v);
     }
@@ -202,8 +202,8 @@ cut_open (tiler_t &t, const kernel_t &k)
     whole[row] = b.getIndexAttr (k.height);
     whole[column] = b.getIndexAttr (k.width);
 
-    Num rows (b, loc, lengths[k.tall]);
-    Num is_wide = Num (b, loc, lengths[k.wide]) == k.width;
+    num_t rows (b, loc, lengths[k.tall]);
+    num_t is_wide = num_t (b, loc, lengths[k.wide]) == k.width;
     auto loop = scf::ForOp::create (b, loc, get_index (b, loc, 0), rows,
                                     get_index (b, loc, k.height), old);
 
@@ -217,7 +217,7 @@ cut_open (tiler_t &t, const kernel_t &k)
                         b.getContext ()),
         { i, Value (rows) });
 
-    Num is_whole = (Num (b, loc, sizes[row]) == k.height) & is_wide;
+    num_t is_whole = (num_t (b, loc, sizes[row]) == k.height) & is_wide;
 
     const lengths_t zeros (sizes.size (), b.getIndexAttr (0));
     lengths_t offsets = zeros;

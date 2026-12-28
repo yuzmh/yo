@@ -97,34 +97,35 @@ unroll (func::FuncOp func)
 bit_place_t
 find_place (OpBuilder &b, Location loc, const bit_memory_t &mem, ValueRange at)
 {
-    Num sum (b, get_index (b, loc, 0));
+    num_t sum (b, get_index (b, loc, 0));
 
     for (auto [n, i] : llvm::zip (mem.lengths, at))
-        sum = sum * Num (b, loc, n) + Num (b, i);
+        sum = sum * num_t (b, loc, n) + num_t (b, i);
 
     unsigned parts = 8 / mem.bits;
-    Num shift = sum % parts * mem.bits;
+    num_t shift = sum % parts * mem.bits;
 
     return { sum / parts,
-             shift.convert<arith::IndexCastUIOp> (b.getI8Type ()) };
+             convert<arith::IndexCastUIOp> (shift, b.getI8Type ()) };
 }
 
 /* Return the element of MEM that BYTE has after SHIFT bits.  */
 Value
 extract (OpBuilder &b, const bit_memory_t &mem, Value byte, Value shift)
 {
-    return shift_zeros (Num (b, byte), Num (b, shift))
-        .convert<arith::TruncIOp> (mem.element);
+    num_t bits = shift_zeros (num_t (b, byte), num_t (b, shift));
+
+    return convert<arith::TruncIOp> (bits, mem.element);
 }
 
 /* Return BYTE with V as its element after SHIFT bits.  */
 Value
 insert (OpBuilder &b, const bit_memory_t &mem, Value byte, Value v, Value shift)
 {
-    Num at (b, shift), mask = Num ((1 << mem.bits) - 1) << at;
-    Num bits = Num (b, v).convert<arith::ExtUIOp> (b.getI8Type ());
+    num_t at (b, shift), mask = num_t ((1 << mem.bits) - 1) << at;
+    num_t bits = convert<arith::ExtUIOp> (num_t (b, v), b.getI8Type ());
 
-    return (Num (b, byte) & (mask ^ -1)) | (bits << at);
+    return (num_t (b, byte) & (mask ^ -1)) | (bits << at);
 }
 
 /* Let OP read the byte that has its element of MEM.  */
@@ -288,9 +289,9 @@ turn (OpBuilder &b, Location loc, Value rows)
             back.push_back (i & size ? 32 + place : place);
         }
 
-        Num x (b, vector::ShuffleOp::create (b, loc, rows, rows, upper));
-        Num y (b, vector::ShuffleOp::create (b, loc, rows, rows, lower));
-        Num changed = (shift_zeros (x, size) ^ y) & mask;
+        num_t x (b, vector::ShuffleOp::create (b, loc, rows, rows, upper));
+        num_t y (b, vector::ShuffleOp::create (b, loc, rows, rows, lower));
+        num_t changed = (shift_zeros (x, size) ^ y) & mask;
 
         rows = vector::ShuffleOp::create (b, loc, x ^ (changed << size),
                                           y ^ changed, back);
@@ -301,7 +302,7 @@ turn (OpBuilder &b, Location loc, Value rows)
 
 /* Begin a loop from FIRST to before LAST, and return its counter.  B is
    inside of the loop then.  */
-Num
+num_t
 repeat (OpBuilder &b, Location loc, Value first, Value last)
 {
     auto loop = scf::ForOp::create (b, loc, first, last, get_index (b, loc, 1));
@@ -312,7 +313,7 @@ repeat (OpBuilder &b, Location loc, Value first, Value last)
 }
 
 /* The same for a loop from 0 to before COUNT.  */
-Num
+num_t
 repeat (OpBuilder &b, Location loc, int64_t count)
 {
     return repeat (b, loc, get_index (b, loc, 0), get_index (b, loc, count));
@@ -364,11 +365,11 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
     if (dim != last)
         dims.insert (dims.begin (), last);
 
-    Num byte (b, get_index (b, loc, 0));
+    num_t byte (b, get_index (b, loc, 0));
 
     for (size_t i : dims)
     {
-        Num n = at.empty () ? repeat (b, loc, units[0], units[1])
+        num_t n = at.empty () ? repeat (b, loc, units[0], units[1])
                             : repeat (b, loc, shape[i]);
 
         byte = byte + n * gaps[i];
@@ -377,7 +378,7 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
 
     if (dim == last)
     {
-        Num word = repeat (b, loc, length / 64);
+        num_t word = repeat (b, loc, length / 64);
 
         at.push_back (word);
         memref::StoreOp::create (
@@ -389,8 +390,8 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
     }
 
     /* The words come from squares of bits.  The last one may not be full.  */
-    Num column = Num (b, at[0]) * 64;
-    auto turn_square = [&] (Num word, int64_t count)
+    num_t column = num_t (b, at[0]) * 64;
+    auto turn_square = [&] (num_t word, int64_t count)
     {
         Value rows = arith::ConstantOp::create (
             b, loc, b.getZeroAttr (VectorType::get (64, b.getI64Type ())));

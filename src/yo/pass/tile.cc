@@ -276,10 +276,10 @@ yo::finish_loops (tiler_t &t, bool peel)
                 && *end - *start <= *getConstantIntValue (loop.getStep ()))
                 loop.getInductionVar ().replaceAllUsesWith (from);
 
-            Num unit = t.together ? Num (b, t.together) * t.grain : t.grain;
+            num_t unit = t.together ? num_t (b, t.together) * t.grain : t.grain;
 
-            loop.setLowerBound (max ({ b, from }, Num (b, t.lo) * unit));
-            loop.setUpperBound (min ({ b, to }, Num (b, t.hi) * unit));
+            loop.setLowerBound (max ({ b, from }, num_t (b, t.lo) * unit));
+            loop.setUpperBound (min ({ b, to }, num_t (b, t.hi) * unit));
             t.spread = -1;
         });
 

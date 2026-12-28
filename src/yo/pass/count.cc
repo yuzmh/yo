@@ -214,3 +214,5 @@ count_bits (func::FuncOp func, const yo_target_t &)
 
     return success ();
 }
+
+}

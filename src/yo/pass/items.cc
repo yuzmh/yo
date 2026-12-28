@@ -389,18 +389,18 @@ place_tiles (IRRewriter &b, func::FuncOp func, Value unit,
     int64_t units = 1;
     SmallVector<int64_t> terms;
 
-    Num rest (b, unit);
+    num_t rest (b, unit);
 
     for (auto [position, digit] : llvm::enumerate (digits))
     {
         auto [i, n] = digit;
         Value &start = loops[i].start;
         auto length = dyn_cast<Value> (loops[i].length);
-        Num count = n;
+        num_t count = n;
 
         if (position >= inner && length)
         {
-            count = (Num (b, length) + (weights[i] - 1)) / weights[i];
+            count = (num_t (b, length) + (weights[i] - 1)) / weights[i];
             terms.append (
                 { int64_t (cast<BlockArgument> (length).getArgNumber ()),
                   weights[i] });
@@ -408,7 +408,7 @@ place_tiles (IRRewriter &b, func::FuncOp func, Value unit,
             n = 1;
         }
 
-        Num v = rest;
+        num_t v = rest;
 
         if (position + 1 < digits.size ())
         {
@@ -417,7 +417,7 @@ place_tiles (IRRewriter &b, func::FuncOp func, Value unit,
         }
 
         v = v * weights[i];
-        start = start ? Num (b, start) + v : v;
+        start = start ? num_t (b, start) + v : v;
         weights[i] *= n;
         units *= n;
     }
@@ -474,12 +474,12 @@ void
 run_own_tile (IRRewriter &b, scf::ForOp loop, const tile_loop_t &tile)
 {
     b.setInsertionPoint (loop);
-    Num first (b, tile.start), last = first + tile.size;
+    num_t first (b, tile.start), last = first + tile.size;
 
     if (tile.ismoved)
     {
-        Num length (b, loop.getLoc (), tile.length);
-        Num fits = length >= tile.size;
+        num_t length (b, loop.getLoc (), tile.length);
+        num_t fits = length >= tile.size;
 
         if (loop->hasAttr (short_loop))
         {
@@ -487,7 +487,7 @@ run_own_tile (IRRewriter &b, scf::ForOp loop, const tile_loop_t &tile)
         }
         else
         {
-            Num runs = fits & (first < length);
+            num_t runs = fits & (first < length);
 
             first = min (first, length - tile.size);
             last = select (runs, first + tile.size, first);
@@ -495,7 +495,7 @@ run_own_tile (IRRewriter &b, scf::ForOp loop, const tile_loop_t &tile)
     }
     else if (tile.ispartial)
     {
-        Num begin (b, loop.getLowerBound ()), end (b, loop.getUpperBound ());
+        num_t begin (b, loop.getLowerBound ()), end (b, loop.getUpperBound ());
         auto trips = loop.getStaticTripCount ();
 
         if (trips && trips->ule (1))

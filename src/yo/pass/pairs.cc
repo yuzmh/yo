@@ -170,8 +170,8 @@ mix (OpBuilder &b, Location loc, factor_row_t x, factor_row_t y, int64_t first,
     {
         /* LLVM reads neighbors in memory at once.  */
         Type both = b.getIntegerType (2 * bits);
-        Num low = Num (b, x.v).convert<arith::ExtUIOp> (both);
-        Num high = Num (b, y.v).convert<arith::ExtUIOp> (both);
+        num_t low = convert<arith::ExtUIOp> (num_t (b, x.v), both);
+        num_t high = convert<arith::ExtUIOp> (num_t (b, y.v), both);
 
         out = vector::BroadcastOp::create (
             b, loc, VectorType::get (lanes, both), low | (high << bits));
@@ -183,8 +183,8 @@ mix (OpBuilder &b, Location loc, factor_row_t x, factor_row_t y, int64_t first,
     if (bits == 16)
         return out;
 
-    return x.issigned ? Num (b, out).convert<arith::ExtSIOp> (b.getI16Type ())
-                      : Num (b, out).convert<arith::ExtUIOp> (b.getI16Type ());
+    return x.issigned ? convert<arith::ExtSIOp> (num_t (b, out), b.getI16Type ())
+                      : convert<arith::ExtUIOp> (num_t (b, out), b.getI16Type ());
 }
 
 /* Return the sum ONE with the products of ONE and TWO.  INSTRUCTION adds them,
