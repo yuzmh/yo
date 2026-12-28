@@ -5,52 +5,54 @@
 
 #include "test.h"
 
-static const yo_type_t Types[]
+static const yo_type_t types[]
     = { yo_bool,     yo_sint (1), yo_uint (2), yo_sint (2),
         yo_uint (3), yo_sint (3), yo_uint (4), yo_sint (4) };
-static const int64_t Sizes[]
+
+static const int64_t sizes[]
     = { 1, 2, 3, 5, 7, 8, 9, 15, 17, 31, 33, 63, 65, 127, 130, 1001 };
 
-/* Return N random elements, and random bits behind them up to the end of
-   the last byte.  */
+/* Return N random elements of type T, and random bits behind them up to the
+   end of the last byte.  */
 static void *
-anyBits (yo_type_t T, int64_t N)
+anybits (yo_type_t t, int64_t n)
 {
-    unsigned char *P = allocate (bytes (T, N));
+    unsigned char *p = allocate (bytes (t, n));
 
-    for (size_t I = 0; I < bytes (T, N); I++)
-        P[I] = (unsigned char)getRandom ();
+    for (size_t i = 0; i < bytes (t, n); i++)
+        p[i] = rnd ();
 
-    return P;
+    return p;
 }
 
 /* z = x + y for all types and many sizes.  */
 static void
 sums ()
 {
-    for (size_t I = 0; I < std::size (Types) * std::size (Sizes); I++)
+    for (size_t i = 0; i < std::size (types) * std::size (sizes); i++)
     {
-        yo_type_t T = Types[I % std::size (Types)];
-        int64_t N = Sizes[I / std::size (Types)];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { N }), Y = K.arg (T, { N });
+        yo_type_t t = types[i % std::size (types)];
+        int64_t n = sizes[i / std::size (types)];
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { n }), y = arg (f, t, { n });
 
-        val Z = K.arg (T, { N });
+        val_t z = arg (f, t, { n });
 
-        void *A = some (T, N), *B = some (T, N),
-             *Want = allocate (bytes (T, N));
+        void *a = some (t, n), *b = some (t, n);
+        void *want = allocate (bytes (t, n));
+        yo_buf_t *c = newbuf (t, { n });
 
-        buf C = makeBuffer (T, { N }, nullptr);
+        store (z, x + y);
 
-        store (Z, add (X, Y));
+        for (int64_t j = 0; j < n; j++)
+            save (want, t, j,
+                  apply2 (yo_op_add, t, load (a, t, j), load (b, t, j)));
 
-        for (int64_t J = 0; J < N; J++)
-            save (Want, T, J,
-                  computeBinary (yo_op_add, T, load (A, T, J), load (B, T, J)));
+        long long count = n;
 
-        if (!RUN (K, makeBuffer (T, { N }, A), makeBuffer (T, { N }, B), C)
-            || !EXPECT (C, T, N, Want))
-            printf ("  %lld elements of type 0x%x\n", (long long)N, T);
+        if (!RUN (f, newbuf (t, { n }, a), newbuf (t, { n }, b), c)
+            || !EXPECT (c, t, n, want))
+            printf ("  %lld elements of type 0x%x\n", count, t);
     }
 }
 
@@ -58,78 +60,77 @@ sums ()
 static void
 widen ()
 {
-    for (size_t I = 0; I < std::size (Types); I++)
+    constexpr int size = 133;
+
+    for (yo_type_t t : types)
     {
-        enum
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { size }), i = axis (f, size);
+        val_t y = arg (f, yo_i32, { size });
+
+        val_t z = arg (f, t, { size });
+
+        void *a = some (t, size), *wide = allocate (4 * size);
+        void *want = allocate (bytes (t, size));
+        yo_buf_t *b = newbuf (yo_i32, { size }), *c = newbuf (t, { size });
+
+        store (y (i), cast (x (i), yo_i32));
+        store (z, cast (y * y.num (3), t));
+
+        for (int64_t j = 0; j < size; j++)
         {
-            SizeN = 133
-        };
+            num_t v = convert (t, yo_i32, load (a, t, j));
 
-        yo_type_t T = Types[I];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { SizeN }), N = K.axis (SizeN);
-        val Y = K.arg (yo_i32, { SizeN });
-
-        val Z = K.arg (T, { SizeN });
-
-        void *A = some (T, SizeN), *Wide = allocate (4 * SizeN),
-             *Want = allocate (bytes (T, SizeN));
-
-        buf B = makeBuffer (yo_i32, { SizeN }, nullptr);
-        buf C = makeBuffer (T, { SizeN }, nullptr);
-
-        store (Y (N), cast (X (N), yo_i32));
-        store (Z, cast (mul (Y, Y.num (3)), T));
-
-        for (int64_t J = 0; J < SizeN; J++)
-        {
-            Num V = computeCast (T, yo_i32, load (A, T, J));
-
-            save (Wide, yo_i32, J, V);
-            V.I *= 3;
-            save (Want, T, J, computeCast (yo_i32, T, V));
+            save (wide, yo_i32, j, v);
+            v.i *= 3;
+            save (want, t, j, convert (yo_i32, t, v));
         }
 
-        if (!RUN (K, makeBuffer (T, { SizeN }, A), B, C)
-            || !EXPECT (B, yo_i32, SizeN, Wide) || !EXPECT (C, T, SizeN, Want))
-            printf ("  type 0x%x\n", T);
+        if (!RUN (f, newbuf (t, { size }, a), b, c)
+            || !EXPECT (b, yo_i32, size, wide) || !EXPECT (c, t, size, want))
+            printf ("  type 0x%x\n", t);
     }
 }
 
-/* Store N numbers from position FIRST on in a row of SIZE, and check that
-   nothing around them changes.  */
+/* Store N numbers of type T from position FIRST on in a row of SIZE, and
+   check that nothing around them changes.  */
 static void
-part (yo_type_t T, int64_t First, int64_t N, int64_t Size)
+part (yo_type_t t, int64_t first, int64_t n, int64_t size)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (T, { Size }), Y = K.arg (T, { N });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, t, { size }), y = arg (f, t, { n });
 
-    val I = K.axis (N);
-    void *A = anyBits (T, Size), *B = some (T, N);
-    buf C = makeBuffer (T, { Size }, A);
+    val_t i = axis (f, n);
+    void *a = anybits (t, size), *b = some (t, n);
+    yo_buf_t *c = newbuf (t, { size }, a);
 
-    store (X (add (I, I.num (First))), Y (I));
+    store (x (i + i.num (first)), y (i));
 
-    for (int64_t J = 0; J < N; J++)
-        save (A, T, First + J, load (B, T, J));
+    for (int64_t j = 0; j < n; j++)
+        save (a, t, first + j, load (b, t, j));
 
-    if (!RUN (K, C, makeBuffer (T, { N }, B)) || !EXPECT (C, T, Size, A))
-        printf ("  type 0x%x, %lld elements from %lld of %lld\n", T,
-                (long long)N, (long long)First, (long long)Size);
+    if (!RUN (f, c, newbuf (t, { n }, b)) || !EXPECT (c, t, size, a))
+    {
+        long long count = n, from = first, all = size;
+
+        printf ("  type 0x%x, %lld elements from %lld of %lld\n", t, count,
+                from, all);
+    }
 }
 
+/* Check stores into parts that begin and end inside of bytes.  */
 static void
 parts ()
 {
-    static const int64_t Where[][3]
+    static const int64_t where[][3]
         = { { 0, 1, 9 },   { 1, 1, 9 },   { 8, 1, 9 },
             { 3, 5, 11 },  { 1, 7, 8 },   { 5, 64, 77 },
             { 8, 64, 80 }, { 7, 65, 90 }, { 0, 100, 101 } };
 
-    for (size_t I = 0; I < std::size (Where); I++)
+    for (const auto &[first, n, size] : where)
     {
-        for (size_t J = 0; J < std::size (Types); J += 2)
-            part (Types[J], Where[I][0], Where[I][1], Where[I][2]);
+        for (size_t j = 0; j < std::size (types); j += 2)
+            part (types[j], first, n, size);
     }
 }
 
@@ -137,28 +138,23 @@ parts ()
 static void
 column ()
 {
-    enum
+    constexpr int m = 301, n = 7;
+
+    for (yo_type_t t : types)
     {
-        SizeR = 301,
-        SizeC = 7
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { m, n }), i = axis (f, m);
+        val_t at = x (i, i.num (3));
+        void *a = some (t, m * n);
+        yo_buf_t *b = newbuf (t, { m, n }, a);
 
-    for (size_t I = 0; I < std::size (Types); I++)
-    {
-        yo_type_t T = Types[I];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { SizeR, SizeC }), N = K.axis (SizeR);
-        val At = X (N, N.num (3));
-        void *A = some (T, SizeR * SizeC);
-        buf B = makeBuffer (T, { SizeR, SizeC }, A);
+        store (at, ~at);
 
-        store (At, bnot (At));
+        for (int64_t j = 3; j < m * n; j += n)
+            save (a, t, j, apply1 (yo_op_not, t, load (a, t, j)));
 
-        for (int64_t J = 3; J < SizeR * SizeC; J += SizeC)
-            save (A, T, J, computeUnary (yo_op_not, T, load (A, T, J)));
-
-        if (!RUN (K, B) || !EXPECT (B, T, SizeR * SizeC, A))
-            printf ("  type 0x%x\n", T);
+        if (!RUN (f, b) || !EXPECT (b, t, m * n, a))
+            printf ("  type 0x%x\n", t);
     }
 }
 
@@ -166,73 +162,61 @@ column ()
 static void
 large ()
 {
-    enum
-    {
-        SizeN = 1000003
-    };
+    constexpr int n = 1000003;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
+    val_t y = arg (f, yo_bool, { n + 5 });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), N = K.axis (SizeN);
-    val Y = K.arg (yo_bool, { SizeN + 5 });
+    val_t at = y (i + i.num (3));
+    int32_t *a = some (yo_i32, n);
+    void *want = anybits (yo_bool, n + 5);
+    yo_buf_t *b = newbuf (yo_bool, { n + 5 }, want);
 
-    val At = Y (add (N, N.num (3)));
-    int32_t *A = some (yo_i32, SizeN);
-    void *Want = anyBits (yo_bool, SizeN + 5);
-    buf B = makeBuffer (yo_bool, { SizeN + 5 }, Want);
+    store (at, x (i) < x.num (0));
 
-    store (At, lt (X (N), X.num (0)));
+    for (int64_t j = 0; j < n; j++)
+        save (want, yo_bool, j + 3, { a[j] < 0, 0 });
 
-    for (int64_t I = 0; I < SizeN; I++)
-        save (Want, yo_bool, I + 3, Num{ A[I] < 0, 0 });
-
-    if (RUN (K, makeBuffer (yo_i32, { SizeN }, A), B))
-        EXPECT (B, yo_bool, SizeN + 5, Want);
+    if (RUN (f, newbuf (yo_i32, { n }, a), b))
+        EXPECT (b, yo_bool, n + 5, want);
 }
 
 /* Single bits at positions from memory.  */
 static void
 dynamic ()
 {
-    enum
+    constexpr int n = 77, m = 203;
+
+    for (yo_type_t t : types)
     {
-        SizeN = 77,
-        SizeM = 203
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { m }), y = arg (f, t, { n });
 
-    for (size_t I = 0; I < std::size (Types); I++)
-    {
-        yo_type_t T = Types[I];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { SizeM }), Y = K.arg (T, { SizeN });
+        val_t z = arg (f, t, { m }), i = axis (f, n);
+        val_t p = arg (f, yo_u8, { n });
 
-        val Z = K.arg (T, { SizeM }), N = K.axis (SizeN);
-        val P = K.arg (yo_u8, { SizeN });
+        val_t at = cast (p (i), yo_index);
+        void *a = some (t, m), *read = allocate (bytes (t, n));
+        void *put = some (t, m);
+        uint8_t place[n];
+        yo_buf_t *b = newbuf (t, { m }, a), *c = newbuf (t, { n });
 
-        val At = cast (P (N), yo_index);
-        void *A = some (T, SizeM), *Read = allocate (bytes (T, SizeN)),
-             *Put = some (T, SizeM);
+        yo_buf_t *d = newbuf (t, { m }, put);
 
-        uint8_t Place[SizeN];
-        buf B[] = { makeBuffer (T, { SizeM }, A),
-                    makeBuffer (T, { SizeN }, nullptr),
-                    makeBuffer (T, { SizeM }, Put), buf () };
-
-        store (Y (N), X (At));
-        store (Z (At), X (N));
+        store (y (i), x (at));
+        store (z (at), x (i));
 
         /* Places of their own, as 5 and 203 have no common factor.  */
-        for (int J = 0; J < SizeN; J++)
+        for (int j = 0; j < n; j++)
         {
-            Place[J] = (uint8_t)(J * 5 % SizeM);
-            save (Read, T, J, load (A, T, Place[J]));
-            save (Put, T, Place[J], load (A, T, J));
+            place[j] = j * 5 % m;
+            save (read, t, j, load (a, t, place[j]));
+            save (put, t, place[j], load (a, t, j));
         }
 
-        B[3] = makeBuffer (yo_u8, { SizeN }, Place);
-
-        if (!RUN (K, B[0], B[1], B[2], B[3]) || !EXPECT (B[1], T, SizeN, Read)
-            || !EXPECT (B[2], T, SizeM, Put))
-            printf ("  type 0x%x\n", T);
+        if (!RUN (f, b, c, d, newbuf (yo_u8, { n }, place))
+            || !EXPECT (c, t, n, read) || !EXPECT (d, t, m, put))
+            printf ("  type 0x%x\n", t);
     }
 }
 
@@ -240,34 +224,31 @@ dynamic ()
 static void
 constant ()
 {
-    static const unsigned char Data[2] = { 0xa6, 0x05 };
-    static const int32_t Want[11] = { 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1 };
-    static const int32_t Pairs[8] = { 2, 1, -2, -2, 1, 1, 0, 0 };
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { 11 });
-
-    val Y = K.arg (yo_i32, { 8 });
-
-    val V = K.var (yo_uint (3), { 11 });
-
-    val C = K.data (yo_bool, { 11 }, Data);
-    val D = K.data (yo_sint (2), { 8 }, Data);
-    buf A = makeBuffer (yo_i32, { 11 }, nullptr);
-    buf B = makeBuffer (yo_i32, { 8 }, nullptr);
-    int32_t Signs[8];
-
-    store (V, cast (C, yo_uint (3)));
-    store (X, cast (V, yo_i32));
-    store (Y, cast (D, yo_i32));
+    static const unsigned char bits[2] = { 0xa6, 0x05 };
+    static const int32_t ones[11] = { 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1 };
 
     /* 0xa6 is 2, 1, 2, 2 from the lowest bits, and 2 is -2 with a sign.  */
-    memcpy (Signs, Pairs, sizeof Signs);
-    Signs[0] = -2;
+    static const int32_t signs[8] = { -2, 1, -2, -2, 1, 1, 0, 0 };
 
-    if (RUN (K, A, B))
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { 11 });
+
+    val_t y = arg (f, yo_i32, { 8 });
+
+    val_t v = var (f, yo_uint (3), { 11 });
+
+    val_t c = data (f, yo_bool, { 11 }, bits);
+    val_t d = data (f, yo_sint (2), { 8 }, bits);
+    yo_buf_t *a = newbuf (yo_i32, { 11 }), *b = newbuf (yo_i32, { 8 });
+
+    store (v, cast (c, yo_uint (3)));
+    store (x, cast (v, yo_i32));
+    store (y, cast (d, yo_i32));
+
+    if (RUN (f, a, b))
     {
-        EXPECT (A, yo_i32, 11, Want);
-        EXPECT (B, yo_i32, 8, Signs);
+        EXPECT (a, yo_i32, 11, ones);
+        EXPECT (b, yo_i32, 8, signs);
     }
 }
 
@@ -275,40 +256,33 @@ constant ()
 static void
 counts ()
 {
-    enum
+    constexpr int n = 4099;
+
+    for (yo_type_t t : types)
     {
-        SizeN = 4099
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { n }), i = axis (f, n);
+        val_t y = arg (f, yo_i32);
+        val_t z = arg (f, t);
+        void *a = some (t, n), *most = allocate (16);
+        int32_t total = 0;
+        num_t best = load (a, t, 0);
+        yo_buf_t *b = newbuf (yo_i32, {}), *c = newbuf (t, {});
 
-    for (size_t I = 0; I < std::size (Types); I++)
-    {
-        yo_type_t T = Types[I];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { SizeN }), N = K.axis (SizeN);
-        val Y = K.arg (yo_i32, {});
+        store (y, sum (cast (x (i), yo_i32), { i }));
+        store (z, reduce (yo_op_max, x (i), { i }));
 
-        val Z = K.arg (T, {});
-
-        void *A = some (T, SizeN), *Most = allocate (1);
-        int32_t Sum = 0;
-        Num Best = load (A, T, 0);
-        buf B = makeBuffer (yo_i32, {}, nullptr);
-        buf C = makeBuffer (T, {}, nullptr);
-
-        store (Y, reduce (yo_op_add, cast (X (N), yo_i32), { N }));
-        store (Z, reduce (yo_op_max, X (N), { N }));
-
-        for (int64_t J = 0; J < SizeN; J++)
+        for (int64_t j = 0; j < n; j++)
         {
-            Sum += (int32_t)load (A, T, J).I;
-            Best = computeBinary (yo_op_max, T, Best, load (A, T, J));
+            total += int32_t (load (a, t, j).i);
+            best = apply2 (yo_op_max, t, best, load (a, t, j));
         }
 
-        save (Most, T, 0, Best);
+        save (most, t, 0, best);
 
-        if (!RUN (K, makeBuffer (T, { SizeN }, A), B, C)
-            || !EXPECT (B, yo_i32, 1, &Sum) || !EXPECT (C, T, 1, Most))
-            printf ("  type 0x%x\n", T);
+        if (!RUN (f, newbuf (t, { n }, a), b, c)
+            || !EXPECT (b, yo_i32, 1, &total) || !EXPECT (c, t, 1, most))
+            printf ("  type 0x%x\n", t);
     }
 }
 

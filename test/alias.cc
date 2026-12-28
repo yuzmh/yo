@@ -5,56 +5,47 @@
 
 #include "test.h"
 
-enum
-{
-    SizeN = 5003
-};
-
-/* Return the axis I plus X.  */
-static val
-plus (val I, int64_t X)
-{
-    return add (I, I.num (X));
-}
+static constexpr int n = 5003;
 
 /* x = f (x), which can work in place.  */
 static void
 inplace ()
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
 
-    uint32_t *A = some (yo_i32, SizeN);
-    buf B = makeBuffer (yo_i32, { SizeN }, A);
+    uint32_t *a = some (yo_i32, n);
+    yo_buf_t *b = newbuf (yo_i32, { n }, a);
 
-    store (X, add (mul (X, X), X.num (1)));
+    store (x, x * x + x.num (1));
 
-    for (int S = 0; S < 3; S++)
+    for (int s = 0; s < 3; s++)
     {
-        for (int E = 0; E < SizeN; E++)
-            A[E] = A[E] * A[E] + 1;
+        for (int e = 0; e < n; e++)
+            a[e] = a[e] * a[e] + 1;
 
-        if (RUN (K, B))
-            EXPECT (B, yo_i32, SizeN, A);
+        if (RUN (f, b))
+            EXPECT (b, yo_i32, n, a);
     }
 }
 
-/* x[i + TO] = x[i + FROM] for N - 9 indices, which overlap.  */
+/* Check x[i + TO] = x[i + FROM] for N - 9 indices, which overlap.  */
 static void
-shift (int64_t From, int64_t To)
+shift (int from, int to)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), I = K.axis (SizeN - 9);
-    int32_t *A = some (yo_i32, SizeN);
-    buf B = makeBuffer (yo_i32, { SizeN }, A);
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), i = axis (f, n - 9);
+    int32_t *a = some (yo_i32, n);
+    yo_buf_t *b = newbuf (yo_i32, { n }, a);
 
-    store (X (plus (I, To)), X (plus (I, From)));
-    memmove (A + To, A + From, 4 * (SizeN - 9));
+    store (x (i + i.num (to)), x (i + i.num (from)));
+    memmove (a + to, a + from, 4 * (n - 9));
 
-    if (!RUN (K, B) || !EXPECT (B, yo_i32, SizeN, A))
-        printf ("  from %d to %d\n", (int)From, (int)To);
+    if (!RUN (f, b) || !EXPECT (b, yo_i32, n, a))
+        printf ("  from %d to %d\n", from, to);
 }
 
+/* Check shifts in both directions, and one by nothing.  */
 static void
 shifts ()
 {
@@ -69,34 +60,30 @@ shifts ()
 static void
 turn ()
 {
-    enum
+    constexpr int m = 70, size = m * m;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
+    val_t y = arg (f, yo_i32, { m, m });
+
+    val_t p = axis (f, m), q = axis (f, m);
+    int32_t *a = some (yo_i32, n), *b = some (yo_i32, size);
+    int32_t *c = allocate (4 * n), *d = allocate (4 * size);
+    yo_buf_t *e = newbuf (yo_i32, { n }, a);
+    yo_buf_t *g = newbuf (yo_i32, { m, m }, b);
+
+    store (x (i), x (i.num (n - 1) - i));
+    store (y (p, q), y (q, p));
+
+    for (int s = 0; s < n; s++)
+        c[s] = a[n - 1 - s];
+
+    for (int s = 0; s < size; s++)
+        d[s] = b[s % m * m + s / m];
+
+    if (RUN (f, e, g))
     {
-        SizeM = 70
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), I = K.axis (SizeN);
-    val Y = K.arg (yo_i32, { SizeM, SizeM });
-
-    val P = K.axis (SizeM), Q = K.axis (SizeM);
-    int32_t *A = some (yo_i32, SizeN), *B = some (yo_i32, SizeM * SizeM);
-    int32_t *C = allocate (4 * SizeN), *D = allocate (4 * SizeM * SizeM);
-    buf E = makeBuffer (yo_i32, { SizeN }, A);
-    buf F = makeBuffer (yo_i32, { SizeM, SizeM }, B);
-
-    store (X (I), X (sub (I.num (SizeN - 1), I)));
-    store (Y (P, Q), Y (Q, P));
-
-    for (int S = 0; S < SizeN; S++)
-        C[S] = A[SizeN - 1 - S];
-
-    for (int S = 0; S < SizeM * SizeM; S++)
-        D[S] = B[S % SizeM * SizeM + S / SizeM];
-
-    if (RUN (K, E, F))
-    {
-        EXPECT (E, yo_i32, SizeN, C);
-        EXPECT (F, yo_i32, SizeM * SizeM, D);
+        EXPECT (e, yo_i32, n, c);
+        EXPECT (g, yo_i32, size, d);
     }
 }
 
@@ -104,28 +91,28 @@ turn ()
 static void
 swap ()
 {
-    for (int S = 0; S < 2; S++)
+    for (bool whole : { false, true })
     {
-        fn K = Ctx->kernel ();
-        val X = K.arg (yo_i32, { SizeN });
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, yo_i32, { n });
 
-        val Y = K.arg (yo_i32, { SizeN }), I = K.axis (SizeN);
-        val P = X (I), Q = Y (I);
-        int32_t *A = some (yo_i32, SizeN), *B = some (yo_i32, SizeN);
-        buf C = makeBuffer (yo_i32, { SizeN }, A);
-        buf D = makeBuffer (yo_i32, { SizeN }, B);
+        val_t y = arg (f, yo_i32, { n }), i = axis (f, n);
+        val_t p = x (i), q = y (i);
+        int32_t *a = some (yo_i32, n), *b = some (yo_i32, n);
+        yo_buf_t *c = newbuf (yo_i32, { n }, a);
+        yo_buf_t *d = newbuf (yo_i32, { n }, b);
 
-        if (S)
-            store (X, bind (Q, { I }));
+        if (whole)
+            store (x, bind (q, { i }));
         else
-            store (X (I), Q);
+            store (x (i), q);
 
-        store (Y (I), P);
+        store (y (i), p);
 
-        if (RUN (K, C, D))
+        if (RUN (f, c, d))
         {
-            EXPECT (C, yo_i32, SizeN, B);
-            EXPECT (D, yo_i32, SizeN, A);
+            EXPECT (c, yo_i32, n, b);
+            EXPECT (d, yo_i32, n, a);
         }
     }
 }
@@ -134,35 +121,35 @@ swap ()
 static void
 rotate ()
 {
-    fn K = Ctx->kernel ();
-    val X[3], V[3], I;
-    int32_t *A[3];
-    buf B[3];
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x[3], v[3], i;
+    int32_t *a[3];
+    bufs_t b;
 
-    for (int E = 0; E < 3; E++)
+    for (int e = 0; e < 3; e++)
     {
-        X[E] = K.arg (yo_i32, { SizeN });
+        x[e] = arg (f, yo_i32, { n });
 
-        I = I ? I : K.axis (SizeN);
-        V[E] = X[E](I);
-        A[E] = some (yo_i32, SizeN);
-        B[E] = makeBuffer (yo_i32, { SizeN }, A[E]);
+        i = i ? i : axis (f, n);
+        v[e] = x[e](i);
+        a[e] = some (yo_i32, n);
+        b.push_back (newbuf (yo_i32, { n }, a[e]));
     }
 
-    for (int E = 0; E < 3; E++)
-        store (X[E](I), bxor (V[(E + 1) % 3], V[0].num (E)));
+    for (int e = 0; e < 3; e++)
+        store (x[e](i), v[(e + 1) % 3] ^ v[0].num (e));
 
-    if (!RUN (K, B[0], B[1], B[2]))
+    if (!run (__FILE__, __LINE__, f, b))
         return;
 
-    for (int E = 0; E < 3; E++)
+    for (int e = 0; e < 3; e++)
     {
-        int32_t *Want = allocate (4 * SizeN);
+        int32_t *want = allocate (4 * n);
 
-        for (int S = 0; S < SizeN; S++)
-            Want[S] = A[(E + 1) % 3][S] ^ E;
+        for (int s = 0; s < n; s++)
+            want[s] = a[(e + 1) % 3][s] ^ e;
 
-        EXPECT (B[E], yo_i32, SizeN, Want);
+        EXPECT (b[e], yo_i32, n, want);
     }
 }
 
@@ -170,30 +157,30 @@ rotate ()
 static void
 copies ()
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
 
-    val Y = K.arg (yo_i32, { SizeN });
+    val_t y = arg (f, yo_i32, { n });
 
-    val Z = K.arg (yo_i32, { SizeN });
+    val_t z = arg (f, yo_i32, { n });
 
-    int32_t *A = some (yo_i32, SizeN), *B = allocate (4 * SizeN);
-    buf C = makeBuffer (yo_i32, { SizeN }, A);
-    buf D = makeBuffer (yo_i32, { SizeN }, nullptr);
-    buf E = makeBuffer (yo_i32, { SizeN }, nullptr);
+    int32_t *a = some (yo_i32, n), *b = allocate (4 * n);
+    yo_buf_t *c = newbuf (yo_i32, { n }, a), *d = newbuf (yo_i32, { n });
 
-    store (Y, X);
-    store (X, bnot (X));
-    store (Z, X);
+    yo_buf_t *e = newbuf (yo_i32, { n });
 
-    for (int S = 0; S < SizeN; S++)
-        B[S] = ~A[S];
+    store (y, x);
+    store (x, ~x);
+    store (z, x);
 
-    if (RUN (K, C, D, E))
+    for (int s = 0; s < n; s++)
+        b[s] = ~a[s];
+
+    if (RUN (f, c, d, e))
     {
-        EXPECT (C, yo_i32, SizeN, B);
-        EXPECT (D, yo_i32, SizeN, A);
-        EXPECT (E, yo_i32, SizeN, B);
+        EXPECT (c, yo_i32, n, b);
+        EXPECT (d, yo_i32, n, a);
+        EXPECT (e, yo_i32, n, b);
     }
 }
 
@@ -201,23 +188,24 @@ copies ()
 static void
 sequence ()
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { 4 }), I = K.axis (4);
-    val P[4], T;
-    int32_t A[4] = { 10, 20, 30, 40 }, B[4] = { 40, 40, 33, 33 };
-    buf C = makeBuffer (yo_i32, { 4 }, A);
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { 4 }), i = axis (f, 4);
+    val_t p[4];
+    int32_t a[4] = { 10, 20, 30, 40 }, want[4] = { 40, 40, 33, 33 };
+    yo_buf_t *c = newbuf (yo_i32, { 4 }, a);
 
-    for (int E = 0; E < 4; E++)
-        P[E] = I.num (E);
+    for (int e = 0; e < 4; e++)
+        p[e] = i.num (e);
 
-    T = X (P[3]);
-    store (X (P[3]), X.num (33));
-    store (X (P[2]), X (P[3]));
-    store (X (P[0]), T);
-    store (X (P[1]), X (P[0]));
+    val_t old = x (p[3]);
 
-    if (RUN (K, C))
-        EXPECT (C, yo_i32, 4, B);
+    store (x (p[3]), x.num (33));
+    store (x (p[2]), x (p[3]));
+    store (x (p[0]), old);
+    store (x (p[1]), x (p[0]));
+
+    if (RUN (f, c))
+        EXPECT (c, yo_i32, 4, want);
 }
 
 /* A buffer that is written must not be another argument too, but two
@@ -225,28 +213,27 @@ sequence ()
 static void
 twice ()
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
 
-    val Y = K.arg (yo_i32, { SizeN });
+    val_t y = arg (f, yo_i32, { n });
 
-    val Z = K.arg (yo_i32, { SizeN });
+    val_t z = arg (f, yo_i32, { n });
 
-    int32_t *A = some (yo_i32, SizeN), *B = allocate (4 * SizeN);
-    buf C = makeBuffer (yo_i32, { SizeN }, A);
-    buf D = makeBuffer (yo_i32, { SizeN }, A);
+    uint32_t *a = some (yo_i32, n), *b = allocate (4 * n);
+    yo_buf_t *c = newbuf (yo_i32, { n }, a), *d = newbuf (yo_i32, { n }, a);
 
-    store (Z, add (X, Y));
+    store (z, x + y);
 
-    for (int S = 0; S < SizeN; S++)
-        B[S] = (int32_t)(2 * (uint32_t)A[S]);
+    for (int s = 0; s < n; s++)
+        b[s] = 2 * a[s];
 
-    CHECK (!K.launch ({ C, D, C }));
+    CHECK (!launch (f, { c, d, c }));
     CHECK (strstr (yo_error (), "stores into buffer 2"));
-    CHECK (!K.launch ({ C, D, D }));
+    CHECK (!launch (f, { c, d, d }));
 
-    if (EXPECT (D, yo_i32, SizeN, A) && RUN (K, C, C, D))
-        EXPECT (D, yo_i32, SizeN, B);
+    if (EXPECT (d, yo_i32, n, a) && RUN (f, c, c, d))
+        EXPECT (d, yo_i32, n, b);
 }
 
 MAIN (TEST (inplace), TEST (shifts), TEST (turn), TEST (swap), TEST (rotate),

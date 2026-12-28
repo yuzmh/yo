@@ -5,46 +5,40 @@
 
 #include "test.h"
 
-/* Return the axis I plus X.  */
-static val
-plus (val I, int64_t X)
-{
-    return add (I, I.num (X));
-}
-
-/* Transpose matrices of type T.  */
+/* Check the transposition of an M x N matrix of type T.  */
 static void
-transpose (yo_type_t T, int64_t M, int64_t N)
+transpose (yo_type_t t, long long m, long long n)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (T, { M, N }), Y = K.arg (T, { N, M });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, t, { m, n }), y = arg (f, t, { n, m });
 
-    val I = K.axis (M), J = K.axis (N);
-    void *A = some (T, M * N), *Want = allocate (bytes (T, M * N));
-    buf B = makeBuffer (T, { N, M }, nullptr);
+    val_t i = axis (f, m), j = axis (f, n);
+    void *a = some (t, m * n), *want = allocate (bytes (t, m * n));
+    yo_buf_t *b = newbuf (t, { n, m });
 
-    store (Y (J, I), X (I, J));
+    store (y (j, i), x (i, j));
 
-    for (int64_t P = 0; P < M * N; P++)
-        save (Want, T, P % N * M + P / N, load (A, T, P));
+    for (int64_t p = 0; p < m * n; p++)
+        save (want, t, p % n * m + p / n, load (a, t, p));
 
-    if (!RUN (K, makeBuffer (T, { M, N }, A), B) || !EXPECT (B, T, M * N, Want))
-        printf ("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N, T);
+    if (!RUN (f, newbuf (t, { m, n }, a), b) || !EXPECT (b, t, m * n, want))
+        printf ("  %lld x %lld of type 0x%x\n", m, n, t);
 }
 
+/* Transpose matrices of several types and shapes.  */
 static void
 transposes ()
 {
-    static const yo_type_t Types[]
-        = { yo_u8, yo_f16, yo_f32, yo_f64, yo_uint (4) };
-
-    static const int64_t Shapes[][2]
+    static const int64_t shapes[][2]
         = { { 1, 1 }, { 1, 9 }, { 8, 8 }, { 17, 3 }, { 33, 70 }, { 300, 301 } };
 
-    for (size_t I = 0; I < std::size (Types); I++)
+    static const yo_type_t types[]
+        = { yo_u8, yo_f16, yo_f32, yo_f64, yo_uint (4) };
+
+    for (yo_type_t t : types)
     {
-        for (size_t J = 0; J < std::size (Shapes); J++)
-            transpose (Types[I], Shapes[J][0], Shapes[J][1]);
+        for (const auto &[m, n] : shapes)
+            transpose (t, m, n);
     }
 }
 
@@ -52,41 +46,36 @@ transposes ()
 static void
 permute ()
 {
-    static const int Orders[][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+    static const int orders[][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
                                      { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
 
-    static const int64_t Dims[3] = { 5, 9, 18 };
+    const dims_t dims = { 5, 9, 18 };
+    constexpr int size = 5 * 9 * 18;
 
-    enum
+    for (const auto &p : orders)
     {
-        SizeN = 5 * 9 * 18
-    };
+        const dims_t to = { dims[p[0]], dims[p[1]], dims[p[2]] };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, yo_f32, dims), y = arg (f, yo_f32, to);
+        val_t i[3];
+        float *a = some (yo_f32, size), want[size];
+        yo_buf_t *b = newbuf (yo_f32, to);
 
-    for (size_t O = 0; O < std::size (Orders); O++)
-    {
-        const int *P = Orders[O];
-        const int64_t To[3] = { Dims[P[0]], Dims[P[1]], Dims[P[2]] };
-        fn K = Ctx->kernel ();
-        val X = K.arg (yo_f32, Dims), Y = K.arg (yo_f32, To);
-        val I[3];
-        float *A = some (yo_f32, SizeN), Want[SizeN];
-        buf B = makeBuffer (yo_f32, To, nullptr);
+        for (int d = 0; d < 3; d++)
+            i[d] = axis (f, dims[d]);
 
-        for (int D = 0; D < 3; D++)
-            I[D] = K.axis (Dims[D]);
+        store (y (i[p[0]], i[p[1]], i[p[2]]), x (i[0], i[1], i[2]));
 
-        store (Y (I[P[0]], I[P[1]], I[P[2]]), X (I[0], I[1], I[2]));
-
-        for (int64_t E = 0; E < SizeN; E++)
+        for (int e = 0; e < size; e++)
         {
-            int64_t At[3] = { E / 162, E / 18 % 9, E % 18 };
+            int at[3] = { e / 162, e / 18 % 9, e % 18 };
 
-            Want[(At[P[0]] * To[1] + At[P[1]]) * To[2] + At[P[2]]] = A[E];
+            want[(at[p[0]] * to[1] + at[p[1]]) * to[2] + at[p[2]]] = a[e];
         }
 
-        if (!RUN (K, makeBuffer (yo_f32, Dims, A), B)
-            || !EXPECT (B, yo_f32, SizeN, Want))
-            printf ("  order %d %d %d\n", P[0], P[1], P[2]);
+        if (!RUN (f, newbuf (yo_f32, dims, a), b)
+            || !EXPECT (b, yo_f32, size, want))
+            printf ("  order %d %d %d\n", p[0], p[1], p[2]);
     }
 }
 
@@ -94,108 +83,90 @@ permute ()
 static void
 shifts ()
 {
-    enum
+    constexpr int m = 21, n = 50, size = m * n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { m, n });
+
+    val_t y = arg (f, yo_i32, { m, n });
+
+    val_t i = axis (f, m - 2) + 1, j = axis (f, n - 2) + 1;
+    val_t up = x (i - i.num (1), j);
+    val_t down = x (i + 1, j);
+    val_t left = x (i, j + -1), right = x (i, j + 1);
+
+    uint32_t (*a)[n] = some (yo_i32, size), (*b)[n] = some (yo_i32, size);
+    yo_buf_t *c = newbuf (yo_i32, { m, n }, b);
+
+    store (y (i, j), (up + down) + (left - right));
+
+    for (int p = 1; p < m - 1; p++)
     {
-        SizeM = 21,
-        SizeN = 50
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeM, SizeN });
-
-    val Y = K.arg (yo_i32, { SizeM, SizeN });
-
-    val I = plus (K.axis (SizeM - 2), 1), J = plus (K.axis (SizeN - 2), 1);
-    val Up = X (sub (I, I.num (1)), J);
-    val Down = X (plus (I, 1), J);
-    val Left = X (I, plus (J, -1)), Right = X (I, plus (J, 1));
-    int32_t (*A)[SizeN] = some (yo_i32, SizeM * SizeN),
-            (*B)[SizeN] = some (yo_i32, SizeM * SizeN);
-
-    buf C = makeBuffer (yo_i32, { SizeM, SizeN }, B);
-
-    store (Y (I, J), add (add (Up, Down), sub (Left, Right)));
-
-    for (int P = 1; P < SizeM - 1; P++)
-    {
-        for (int Q = 1; Q < SizeN - 1; Q++)
-            B[P][Q]
-                = (int32_t)((uint32_t)A[P - 1][Q] + (uint32_t)A[P + 1][Q]
-                            + (uint32_t)A[P][Q - 1] - (uint32_t)A[P][Q + 1]);
+        for (int q = 1; q < n - 1; q++)
+            b[p][q] = a[p - 1][q] + a[p + 1][q] + a[p][q - 1] - a[p][q + 1];
     }
 
-    if (RUN (K, makeBuffer (yo_i32, { SizeM, SizeN }, A), C))
-        EXPECT (C, yo_i32, SizeM * SizeN, B);
+    if (RUN (f, newbuf (yo_i32, { m, n }, a), c))
+        EXPECT (c, yo_i32, size, b);
 }
 
 /* Rows, columns, scalars and constants in the shape of a matrix.  */
 static void
 broadcast ()
 {
-    enum
-    {
-        SizeM = 19,
-        SizeN = 35
-    };
+    constexpr int m = 19, n = 35, size = m * n * 3;
+    static const float three[3] = { 10, 20, 30 };
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t row = arg (f, yo_f32, { n });
 
-    static const float Three[3] = { 10, 20, 30 };
-    fn K = Ctx->kernel ();
-    val Row = K.arg (yo_f32, { SizeN });
+    val_t column = arg (f, yo_f32, { m });
 
-    val Column = K.arg (yo_f32, { SizeM });
+    val_t one = arg (f, yo_f32);
+    val_t y = arg (f, yo_f32, { m, n, 3 });
 
-    val One = K.arg (yo_f32, {});
+    val_t i = axis (f, m), j = axis (f, n), l = axis (f, 3);
+    val_t c = data (f, yo_f32, { 3 }, three);
+    val_t total = row (j) + column (i) * one;
+    float *a = some (yo_f32, n), *b = some (yo_f32, m), s = 4;
+    float want[size];
+    yo_buf_t *d = newbuf (yo_f32, { m, n, 3 });
 
-    val Y = K.arg (yo_f32, { SizeM, SizeN, 3 });
+    store (y (i, j, l), total + c (l));
 
-    val I = K.axis (SizeM), J = K.axis (SizeN), L = K.axis (3);
-    val C = K.data (yo_f32, { 3 }, Three);
-    val Sum = add (Row (J), mul (Column (I), One));
-    float *A = some (yo_f32, SizeN), *B = some (yo_f32, SizeM), S = 4;
-    float Want[SizeM][SizeN][3];
-    buf D = makeBuffer (yo_f32, { SizeM, SizeN, 3 }, nullptr);
+    for (int p = 0; p < size; p++)
+        want[p] = a[p / 3 % n] + b[p / 3 / n] * s + three[p % 3];
 
-    store (Y (I, J, L), add (Sum, C (L)));
-
-    for (int P = 0; P < SizeM * SizeN * 3; P++)
-        (&Want[0][0][0])[P]
-            = A[P / 3 % SizeN] + B[P / 3 / SizeN] * S + Three[P % 3];
-
-    if (RUN (K, makeBuffer (yo_f32, { SizeN }, A),
-             makeBuffer (yo_f32, { SizeM }, B), makeBuffer (yo_f32, {}, &S), D))
-        EXPECT (D, yo_f32, SizeM * SizeN * 3, Want);
+    if (RUN (f, newbuf (yo_f32, { n }, a), newbuf (yo_f32, { m }, b),
+             newbuf (yo_f32, {}, &s), d))
+        EXPECT (d, yo_f32, size, want);
 }
 
 /* One number in all elements, from memory and from a constant.  */
 static void
 fill ()
 {
-    enum
+    constexpr int n = 71;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i16);
+    val_t y = arg (f, yo_i16, { n });
+
+    val_t z = arg (f, yo_i16, { n, 2 });
+
+    int16_t five = 5, a[n], b[2 * n];
+    yo_buf_t *c = newbuf (yo_i16, { n }), *d = newbuf (yo_i16, { n, 2 });
+
+    store (y, x);
+    store (z, x.num (-7));
+
+    for (int i = 0; i < 2 * n; i++)
     {
-        SizeN = 71
-    };
+        a[i / 2] = 5;
+        b[i] = -7;
+    }
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i16, {});
-
-    val Y = K.arg (yo_i16, { SizeN });
-
-    val Z = K.arg (yo_i16, { SizeN, 2 });
-
-    int16_t Five = 5, A[SizeN], B[2 * SizeN];
-    buf C = makeBuffer (yo_i16, { SizeN }, nullptr);
-    buf D = makeBuffer (yo_i16, { SizeN, 2 }, nullptr);
-
-    store (Y, X);
-    store (Z, X.num (-7));
-
-    for (int I = 0; I < 2 * SizeN; I++)
-        A[I / 2] = 5, B[I] = -7;
-
-    if (RUN (K, makeBuffer (yo_i16, {}, &Five), C, D))
+    if (RUN (f, newbuf (yo_i16, {}, &five), c, d))
     {
-        EXPECT (C, yo_i16, SizeN, A);
-        EXPECT (D, yo_i16, 2 * SizeN, B);
+        EXPECT (c, yo_i16, n, a);
+        EXPECT (d, yo_i16, 2 * n, b);
     }
 }
 
@@ -203,49 +174,41 @@ fill ()
 static void
 gather ()
 {
-    enum
+    constexpr int m = 40, n = 33, size = m * n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { m, n });
+
+    val_t p = arg (f, yo_i32, { m });
+
+    val_t q = arg (f, yo_u8, { m });
+
+    val_t y = arg (f, yo_f32, { m, n });
+
+    val_t z = arg (f, yo_f32, { m });
+
+    val_t i = axis (f, m), j = axis (f, n);
+
+    float (*a)[n] = some (yo_f32, size), rows[m][n], ones[m];
+    int32_t r[m];
+    uint8_t c[m];
+    yo_buf_t *b = newbuf (yo_f32, { m, n }), *d = newbuf (yo_f32, { m });
+
+    store (y (i, j), x (cast (p (i), yo_index), j));
+    store (z (i), x (i, cast (q (i), yo_index)));
+
+    for (int e = 0; e < m; e++)
     {
-        SizeM = 40,
-        SizeN = 33
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { SizeM, SizeN });
-
-    val P = K.arg (yo_i32, { SizeM });
-
-    val Q = K.arg (yo_u8, { SizeM });
-
-    val Y = K.arg (yo_f32, { SizeM, SizeN });
-
-    val Z = K.arg (yo_f32, { SizeM });
-
-    val I = K.axis (SizeM), J = K.axis (SizeN);
-    float (*A)[SizeN] = some (yo_f32, SizeM * SizeN), Rows[SizeM][SizeN],
-          Ones[SizeM];
-
-    int32_t R[SizeM];
-    uint8_t C[SizeM];
-    buf B = makeBuffer (yo_f32, { SizeM, SizeN }, nullptr);
-    buf D = makeBuffer (yo_f32, { SizeM }, nullptr);
-
-    store (Y (I, J), X (cast (P (I), yo_index), J));
-    store (Z (I), X (I, cast (Q (I), yo_index)));
-
-    for (int E = 0; E < SizeM; E++)
-    {
-        R[E] = (int32_t)between (0, SizeM - 1);
-        C[E] = (uint8_t)between (0, SizeN - 1);
-        memcpy (Rows[E], A[R[E]], sizeof Rows[E]);
-        Ones[E] = A[E][C[E]];
+        r[e] = between (0, m - 1);
+        c[e] = between (0, n - 1);
+        memcpy (rows[e], a[r[e]], sizeof rows[e]);
+        ones[e] = a[e][c[e]];
     }
 
-    if (RUN (K, makeBuffer (yo_f32, { SizeM, SizeN }, A),
-             makeBuffer (yo_i32, { SizeM }, R),
-             makeBuffer (yo_u8, { SizeM }, C), B, D))
+    if (RUN (f, newbuf (yo_f32, { m, n }, a), newbuf (yo_i32, { m }, r),
+             newbuf (yo_u8, { m }, c), b, d))
     {
-        EXPECT (B, yo_f32, SizeM * SizeN, Rows);
-        EXPECT (D, yo_f32, SizeM, Ones);
+        EXPECT (b, yo_f32, size, rows);
+        EXPECT (d, yo_f32, m, ones);
     }
 }
 
@@ -254,51 +217,48 @@ gather ()
 static void
 computed ()
 {
-    enum
+    constexpr int n = 48;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n, n }), y[5], at[5][2];
+    val_t i = axis (f, n), zero = i.num (0), length = i.num (n);
+    val_t two = i.num (2);
+
+    int32_t (*a)[n] = some (yo_i32, n * n), want[5][n];
+    bufs_t b = { newbuf (yo_i32, { n, n }, a) };
+
+    for (int e = 0; e < 5; e++)
     {
-        SizeN = 48
-    };
+        y[e] = arg (f, yo_i32, { n });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN, SizeN }), Y[5], At[5][2];
-    val I = K.axis (SizeN), Zero = I.num (0), N = I.num (SizeN);
-    val Two = I.num (2);
-    int32_t (*A)[SizeN] = some (yo_i32, SizeN * SizeN), Want[5][SizeN];
-    buf B[6] = { makeBuffer (yo_i32, { SizeN, SizeN }, A) };
-
-    for (int E = 0; E < 5; E++)
-    {
-        Y[E] = K.arg (yo_i32, { SizeN });
-
-        B[E + 1] = makeBuffer (yo_i32, { SizeN }, nullptr);
-        At[E][0] = Zero;
+        b.push_back (newbuf (yo_i32, { n }));
+        at[e][0] = zero;
     }
 
-    At[0][1] = sub (I.num (SizeN - 1), I);
-    At[1][1] = rem (mul (I, Two), N);
-    At[2][1] = rem (plus (I, 7), N);
-    At[3][0] = At[3][1] = I;
-    At[4][0] = div (I, Two);
-    At[4][1] = rem (I, Two);
+    at[0][1] = i.num (n - 1) - i;
+    at[1][1] = i * two % length;
+    at[2][1] = (i + 7) % length;
+    at[3][0] = at[3][1] = i;
+    at[4][0] = i / two;
+    at[4][1] = i % two;
 
-    for (int E = 0; E < 5; E++)
-        store (Y[E](I), X (At[E][0], At[E][1]));
+    for (int e = 0; e < 5; e++)
+        store (y[e](i), x (at[e][0], at[e][1]));
 
-    for (int E = 0; E < SizeN; E++)
+    for (int e = 0; e < n; e++)
     {
-        Want[0][E] = A[0][SizeN - 1 - E];
-        Want[1][E] = A[0][2 * E % SizeN];
-        Want[2][E] = A[0][(E + 7) % SizeN];
-        Want[3][E] = A[E][E];
-        Want[4][E] = A[E / 2][E % 2];
+        want[0][e] = a[0][n - 1 - e];
+        want[1][e] = a[0][2 * e % n];
+        want[2][e] = a[0][(e + 7) % n];
+        want[3][e] = a[e][e];
+        want[4][e] = a[e / 2][e % 2];
     }
 
-    if (run (__FILE__, __LINE__, K, B))
+    if (run (__FILE__, __LINE__, f, b))
     {
-        for (int E = 0; E < 5; E++)
+        for (int e = 0; e < 5; e++)
         {
-            if (!EXPECT (B[E + 1], yo_i32, SizeN, Want[E]))
-                printf ("  position %d\n", E);
+            if (!EXPECT (b[e + 1], yo_i32, n, want[e]))
+                printf ("  position %d\n", e);
         }
     }
 }
@@ -307,111 +267,99 @@ computed ()
 static void
 parts ()
 {
-    enum
-    {
-        SizeM = 23,
-        SizeN = 37
-    };
+    constexpr int m = 23, n = 37, size = m * n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f64, { m, n });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f64, { SizeM, SizeN });
+    val_t i = axis (f, m), j = axis (f, n), l = axis (f, 11);
+    val_t three = i.num (3);
 
-    val I = K.axis (SizeM), J = K.axis (SizeN), L = K.axis (11);
-    val Three = I.num (3);
-    double (*A)[SizeN] = some (yo_f64, SizeM * SizeN);
-    buf B = makeBuffer (yo_f64, { SizeM, SizeN }, A);
+    double (*a)[n] = some (yo_f64, size);
+    yo_buf_t *b = newbuf (yo_f64, { m, n }, a);
 
-    store (X (Three, J), X.num (100));
-    store (X (I, Three), cast (I, yo_f64));
-    store (X (plus (L, 5), plus (J, 0)), cast (J, yo_f64));
-    store (X (I.num (SizeM - 1), I.num (SizeN - 1)), X.num (-1));
-    store (X (I.num (0), mul (L, Three)), X.num (9));
+    store (x (three, j), x.num (100));
+    store (x (i, three), cast (i, yo_f64));
+    store (x (l + 5, j + 0), cast (j, yo_f64));
+    store (x (i.num (m - 1), i.num (n - 1)), x.num (-1));
+    store (x (i.num (0), l * three), x.num (9));
 
-    for (int E = 0; E < SizeN; E++)
-        A[3][E] = 100;
+    for (int e = 0; e < n; e++)
+        a[3][e] = 100;
 
-    for (int E = 0; E < SizeM; E++)
-        A[E][3] = E;
+    for (int e = 0; e < m; e++)
+        a[e][3] = e;
 
-    for (int E = 0; E < 11 * SizeN; E++)
-        A[5 + E / SizeN][E % SizeN] = E % SizeN;
+    for (int e = 0; e < 11 * n; e++)
+        a[5 + e / n][e % n] = e % n;
 
-    A[SizeM - 1][SizeN - 1] = -1;
+    a[m - 1][n - 1] = -1;
 
-    for (int E = 0; E < 11; E++)
-        A[0][3 * E] = 9;
+    for (int e = 0; e < 11; e++)
+        a[0][3 * e] = 9;
 
-    if (RUN (K, B))
-        EXPECT (B, yo_f64, SizeM * SizeN, A);
+    if (RUN (f, b))
+        EXPECT (b, yo_f64, size, a);
 }
 
 /* A part of one matrix fills another, of which a part changes after that.  */
 static void
-partCopy ()
+partcopy ()
 {
-    enum
+    constexpr int m = 40, n = 9;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (f, yo_i32, { m, n });
+
+    val_t x = arg (f, yo_i32, { n, n });
+
+    val_t i = axis (f, n), j = axis (f, n);
+
+    int32_t (*b)[n] = some (yo_i32, m * n), c[n][n];
+    yo_buf_t *d = newbuf (yo_i32, { n, n });
+
+    store (x (i, j), a (i + 21, j));
+
+    val_t at = x (axis (f, 5), axis (f, 6) + 3);
+
+    store (at, ~at);
+
+    for (int p = 0; p < n; p++)
     {
-        SizeM = 40,
-        SizeN = 9
-    };
-
-    fn K = Ctx->kernel ();
-    val A = K.arg (yo_i32, { SizeM, SizeN });
-
-    val X = K.arg (yo_i32, { SizeN, SizeN }), At;
-    val I = K.axis (SizeN), J = K.axis (SizeN);
-    int32_t (*B)[SizeN] = some (yo_i32, SizeM * SizeN), C[SizeN][SizeN];
-    buf D = makeBuffer (yo_i32, { SizeN, SizeN }, nullptr);
-
-    store (X (I, J), A (plus (I, 21), J));
-    At = X (K.axis (5), plus (K.axis (6), 3));
-    store (At, bnot (At));
-
-    for (int P = 0; P < SizeN; P++)
-    {
-        for (int Q = 0; Q < SizeN; Q++)
-            C[P][Q] = P < 5 && Q >= 3 ? ~B[P + 21][Q] : B[P + 21][Q];
+        for (int q = 0; q < n; q++)
+            c[p][q] = p < 5 && q >= 3 ? ~b[p + 21][q] : b[p + 21][q];
     }
 
-    if (RUN (K, makeBuffer (yo_i32, { SizeM, SizeN }, B), D))
-        EXPECT (D, yo_i32, SizeN * SizeN, C);
+    if (RUN (f, newbuf (yo_i32, { m, n }, b), d))
+        EXPECT (d, yo_i32, n * n, c);
 }
 
 /* Axes as numbers in several types.  */
 static void
 value ()
 {
-    enum
+    constexpr int m = 9, n = 300, size = m * n;
+
+    for (yo_type_t t :
+         { yo_u8, yo_i32, yo_u64, yo_f32, yo_f16, yo_bool, yo_index })
     {
-        SizeM = 9,
-        SizeN = 300
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, t, { m, n });
 
-    static const yo_type_t Types[]
-        = { yo_u8, yo_i32, yo_u64, yo_f32, yo_f16, yo_bool, yo_index };
+        val_t i = axis (f, m), j = axis (f, n);
+        val_t total = i * i.num (7) + j;
+        void *want = allocate (bytes (t, size));
+        yo_buf_t *b = newbuf (t, { m, n });
 
-    for (size_t E = 0; E < std::size (Types); E++)
-    {
-        yo_type_t T = Types[E];
-        fn K = Ctx->kernel ();
-        val X = K.arg (T, { SizeM, SizeN });
+        store (x (i, j), cast (total, t));
 
-        val I = K.axis (SizeM), J = K.axis (SizeN);
-        val Sum = add (mul (I, I.num (7)), J);
-        void *Want = allocate (bytes (T, SizeM * SizeN));
-        buf B = makeBuffer (T, { SizeM, SizeN }, nullptr);
-
-        store (X (I, J), cast (Sum, T));
-
-        for (int64_t P = 0; P < SizeM * SizeN; P++)
+        for (int p = 0; p < size; p++)
         {
-            Num V = { (uint64_t)(P / SizeN * 7 + P % SizeN), 0 };
+            uint64_t v = p / n * 7 + p % n;
 
-            save (Want, T, P, computeCast (yo_index, T, V));
+            save (want, t, p, convert (yo_index, t, { v, 0 }));
         }
 
-        if (!RUN (K, B) || !EXPECT (B, T, SizeM * SizeN, Want))
-            printf ("  type 0x%x\n", T);
+        if (!RUN (f, b) || !EXPECT (b, t, size, want))
+            printf ("  type 0x%x\n", t);
     }
 }
 
@@ -419,110 +367,91 @@ value ()
 static void
 bind ()
 {
-    enum
+    constexpr int m = 12, n = 26;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { m, n });
+
+    val_t y = arg (f, yo_i32, { n, m });
+
+    val_t z = arg (f, yo_i32, { n });
+
+    val_t i = axis (f, m), j = axis (f, n);
+    val_t turned = bind (x (i, j) * x.num (3), { j, i });
+
+    uint32_t (*a)[n] = some (yo_i32, m * n), first[n][m], last[n];
+    yo_buf_t *b = newbuf (yo_i32, { n, m }), *c = newbuf (yo_i32, { n });
+
+    store (y, turned + x.num (1));
+    store (z (j), turned (j, i.num (5)));
+
+    for (int p = 0; p < n * m; p++)
+        first[p / m][p % m] = a[p % m][p / m] * 3 + 1;
+
+    for (int p = 0; p < n; p++)
+        last[p] = a[5][p] * 3;
+
+    if (RUN (f, newbuf (yo_i32, { m, n }, a), b, c))
     {
-        SizeM = 12,
-        SizeN = 26
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeM, SizeN });
-
-    val Y = K.arg (yo_i32, { SizeN, SizeM });
-
-    val Z = K.arg (yo_i32, { SizeN });
-
-    val I = K.axis (SizeM), J = K.axis (SizeN);
-    val Turned = bind (mul (X (I, J), X.num (3)), { J, I });
-
-    int32_t (*A)[SizeN] = some (yo_i32, SizeM * SizeN), First[SizeN][SizeM],
-            Last[SizeN];
-
-    buf B = makeBuffer (yo_i32, { SizeN, SizeM }, nullptr);
-    buf C = makeBuffer (yo_i32, { SizeN }, nullptr);
-
-    store (Y, add (Turned, X.num (1)));
-    store (Z (J), Turned (J, I.num (5)));
-
-    for (int P = 0; P < SizeN * SizeM; P++)
-        First[P / SizeM][P % SizeM]
-            = (int32_t)((uint32_t)A[P % SizeM][P / SizeM] * 3 + 1);
-
-    for (int P = 0; P < SizeN; P++)
-        Last[P] = (int32_t)((uint32_t)A[5][P] * 3);
-
-    if (RUN (K, makeBuffer (yo_i32, { SizeM, SizeN }, A), B, C))
-    {
-        EXPECT (B, yo_i32, SizeN * SizeM, First);
-        EXPECT (C, yo_i32, SizeN, Last);
+        EXPECT (b, yo_i32, n * m, first);
+        EXPECT (c, yo_i32, n, last);
     }
 }
 
 /* The most dimensions, some of length 1.  */
 static void
-rankEight ()
+rankeight ()
 {
-    static const int64_t Shape[8] = { 2, 1, 3, 2, 1, 2, 3, 5 };
+    static const dims_t shape = { 2, 1, 3, 2, 1, 2, 3, 5 };
+    constexpr int size = 360;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, shape), y = arg (f, yo_f32, shape);
+    vals_t all;
+    float *a = some (yo_f32, size), want[size];
+    yo_buf_t *b = newbuf (yo_f32, shape);
 
-    enum
-    {
-        SizeN = 360
-    };
+    for (int64_t length : shape)
+        all.push_back (axis (f, length));
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, Shape), Y = K.arg (yo_f32, Shape);
-    val I[8];
-    float *A = some (yo_f32, SizeN), Want[SizeN];
-    buf B = makeBuffer (yo_f32, Shape, nullptr);
+    store (y.get (all), neg (x.get (all)));
 
-    for (int D = 0; D < 8; D++)
-        I[D] = K.axis (Shape[D]);
+    for (int e = 0; e < size; e++)
+        want[e] = -a[e];
 
-    store (Y.get (ids ({ I, 8 })), neg (X.get (ids ({ I, 8 }))));
-
-    for (int E = 0; E < SizeN; E++)
-        Want[E] = -A[E];
-
-    if (RUN (K, makeBuffer (yo_f32, Shape, A), B))
-        EXPECT (B, yo_f32, SizeN, Want);
+    if (RUN (f, newbuf (yo_f32, shape, a), b))
+        EXPECT (b, yo_f32, size, want);
 }
 
 /* A value that was read before a store keeps the old elements.  */
 static void
 before ()
 {
-    enum
+    constexpr int n = 100;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
+
+    val_t y = arg (f, yo_i32, { n });
+
+    val_t i = axis (f, n), old = x (i);
+    uint32_t *a = some (yo_i32, n), first[n], last[n];
+    yo_buf_t *b = newbuf (yo_i32, { n }, a), *c = newbuf (yo_i32, { n });
+
+    store (old, x.num (6));
+    store (y (i), x (i) - old);
+
+    for (int e = 0; e < n; e++)
     {
-        SizeN = 100
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
-
-    val Y = K.arg (yo_i32, { SizeN });
-
-    val I = K.axis (SizeN), Old = X (I);
-    int32_t *A = some (yo_i32, SizeN), First[SizeN], Last[SizeN];
-    buf B = makeBuffer (yo_i32, { SizeN }, A);
-    buf C = makeBuffer (yo_i32, { SizeN }, nullptr);
-
-    store (Old, X.num (6));
-    store (Y (I), sub (X (I), Old));
-
-    for (int E = 0; E < SizeN; E++)
-    {
-        First[E] = 6;
-        Last[E] = (int32_t)(6 - (uint32_t)A[E]);
+        first[e] = 6;
+        last[e] = 6 - a[e];
     }
 
-    if (RUN (K, B, C))
+    if (RUN (f, b, c))
     {
-        EXPECT (B, yo_i32, SizeN, First);
-        EXPECT (C, yo_i32, SizeN, Last);
+        EXPECT (b, yo_i32, n, first);
+        EXPECT (c, yo_i32, n, last);
     }
 }
 
 MAIN (TEST (transposes), TEST (permute), TEST (shifts), TEST (broadcast),
       TEST (fill), TEST (gather), TEST (computed), TEST (parts),
-      TEST (partCopy), TEST (value), TEST (bind), TEST (rankEight),
+      TEST (partcopy), TEST (value), TEST (bind), TEST (rankeight),
       TEST (before))

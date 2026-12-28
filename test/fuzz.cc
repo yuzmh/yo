@@ -16,663 +16,683 @@
 
 #include <signal.h>
 
-enum
-{
-    MOSTNODES = 2000,
-    MOSTAXES = 200,
-    PLACES = 4
-};
+static constexpr int mostnodes = 2000;
+static constexpr int mostaxes = 200;
+static constexpr int nplaces = 4;
+static constexpr int mostscope = 8;
 
 /* The most evaluations of a part of an expression.  */
-enum
-{
-    MOSTRUNS = 100000
-};
+static constexpr int mostruns = 100000;
 
 /* The kinds of expressions.  */
-enum Form
+enum form_t
 {
-    CONST,
-    AXIS,
-    LOAD,
-    VIEW,
-    UNARY,
-    BINARY,
-    SELECT,
-    CAST,
-    BITS,
-    REDUCE
+    fconst,
+    faxis,
+    fload,
+    fview,
+    funary,
+    fbinary,
+    fselect,
+    fcast,
+    fbits,
+    freduce
 };
 
-/* An axis, or the number of an iteration.  */
-struct Axis
+/* An axis, or the number of an iteration, and its present value.  */
+struct axis_t
 {
-    val Ten;
-    int64_t Size, Now;
-    bool IsLoop;
+    val_t ten;
+    int64_t size, now;
+    bool isloop;
 };
 
 /* An argument, and its elements in the interpreter.  */
-struct Place
+struct place_t
 {
-    val Ten;
-    yo_type_t Type;
-    int64_t Shape[2];
-    void *Now;
+    val_t ten;
+    yo_type_t type;
+    dims_t shape;
+    void *now;
 };
 
 /* An expression without a shape.  */
-struct Node
+struct node_t
 {
-    enum Form Form;
-    yo_type_t Type;
-    val Ten;
-    int Op;
-    const Node *In[3];
+    form_t form;
+    yo_type_t type;
+    val_t ten;
+    yo_unop_t unop;
+    yo_binop_t binop;
+    node_t *in[3];
 
-    /* For LOAD.  DATA is nullptr in a loop, where the place changes.  */
-    const struct Place *Place;
-    const void *Data;
+    /* For FLOAD.  DATA is nullptr in a loop, where the place changes.  */
+    const place_t *place;
+    const void *data;
 
-    /* The axes of REDUCE and VIEW, and for VIEW their indices are in IN.  */
-    int Axes[2];
+    /* The axes of FREDUCE and FVIEW, and for FVIEW their indices are in
+       IN.  */
+    int axes[2];
 
-    /* The number of AXIS, or the value of CONST.  */
-    int Axis;
-    Num Value;
+    /* The number of FAXIS, or the value of FCONST.  */
+    int number;
+    num_t value;
 
     /* The largest absolute value, for floats.  */
-    double Most;
+    double most;
 
     /* The value at the time of STAMP.  */
-    uint64_t Stamp;
-    Num Memo;
+    uint64_t stamp;
+    num_t memo;
 };
 
-/* The position of an element.  */
-struct Where
-{
-    const Node *At[2];
-};
-
-static Node Nodes[MOSTNODES];
-static Axis Axes[MOSTAXES];
-static Place Places[PLACES];
-static int NumNodes, NumAxes;
-static uint64_t Stamp, Seed;
-static fn Kern;
+static node_t nodes[mostnodes];
+static axis_t axes[mostaxes];
+static place_t places[nplaces];
+static int nnodes, naxes;
+static uint64_t stamp, seed;
+static yo_fn_t *kern;
 
 /* The axes that an expression may use, and how often it is computed.  */
-static int Scope[8], NumInScope;
-static int64_t Runs;
+static int scope[mostscope], nscope;
+static int64_t runs;
 
 /* The first expression that may be used again, and whether a loop is open.  */
-static int First;
-static bool Inloop;
+static int first;
+static bool inloop;
 
-static const yo_type_t Types[]
+static const yo_type_t types[]
     = { yo_bool, yo_i8,       yo_u8,       yo_i16,      yo_i32,
         yo_u32,  yo_i64,      yo_u64,      yo_f32,      yo_f64,
         yo_f16,  yo_uint (2), yo_sint (3), yo_uint (4), yo_sint (1) };
-static const int64_t Sizes[] = { 1, 2, 3, 7, 8, 9, 16, 17, 33, 40, 65, 130 };
+
+static const int64_t sizes[] = { 1, 2, 3, 7, 8, 9, 16, 17, 33, 40, 65, 130 };
 
 /* The types and sizes of one program.  Few of them, so that its parts fit
    together.  */
-static yo_type_t MyTypes[3];
-static int64_t MySizes[3];
+static yo_type_t mytypes[3];
+static int64_t mysizes[3];
 
-static Node *expression (yo_type_t T, int Depth);
+static node_t *expression (yo_type_t t, int depth);
+static num_t eval (node_t *n);
 
+/* Return a random type, mostly one of the program.  */
 static yo_type_t
-anyType ()
+anytype ()
 {
-    return between (0, 9) ? MyTypes[getRandom () % 3]
-                          : Types[getRandom () % std::size (Types)];
+    return between (0, 9) ? mytypes[rnd () % 3]
+                          : types[rnd () % std::size (types)];
 }
 
 /* The interpreter.  */
 
-static Num eval (const Node *N);
-
 /* Return the element of N, which is a tensor from other axes.  */
-static Num
-evalView (const Node *N)
+static num_t
+evalview (node_t *n)
 {
-    int64_t Old[2], At[2];
-    Num V;
+    int64_t old[2], at[2];
 
-    for (int I = 0; I < 2; I++)
-        At[I] = (int64_t)eval (N->In[I + 1]).I;
+    for (int i = 0; i < 2; i++)
+        at[i] = eval (n->in[i + 1]).i;
 
-    for (int I = 0; I < 2; I++)
+    for (int i = 0; i < 2; i++)
     {
-        Old[I] = Axes[N->Axes[I]].Now;
-        Axes[N->Axes[I]].Now = At[I];
+        old[i] = axes[n->axes[i]].now;
+        axes[n->axes[i]].now = at[i];
     }
 
-    Stamp++;
-    V = eval (N->In[0]);
+    stamp++;
 
-    for (int I = 0; I < 2; I++)
-        Axes[N->Axes[I]].Now = Old[I];
+    num_t v = eval (n->in[0]);
 
-    Stamp++;
+    for (int i = 0; i < 2; i++)
+        axes[n->axes[i]].now = old[i];
 
-    return V;
+    stamp++;
+
+    return v;
 }
 
-static Num
-evalReduce (const Node *N)
+/* Return the reduction N.  */
+static num_t
+evalreduce (node_t *n)
 {
-    Axis *Axis = &Axes[N->Axes[0]];
-    Num Sum = { 0, 0 };
+    axis_t &a = axes[n->axes[0]];
+    num_t total = { 0, 0 };
 
-    for (int64_t I = 0; I < Axis->Size; I++)
+    for (int64_t i = 0; i < a.size; i++)
     {
-        Axis->Now = I;
-        Stamp++;
+        a.now = i;
+        stamp++;
 
-        Num V = eval (N->In[0]);
-        Sum = I ? computeBinary ((yo_binop_t)N->Op, N->Type, Sum, V) : V;
+        num_t v = eval (n->in[0]);
+
+        total = i ? apply2 (n->binop, n->type, total, v) : v;
     }
 
-    Stamp++;
+    stamp++;
 
-    return Sum;
+    return total;
 }
 
-static Num
-evalLoad (const Node *N)
+/* Return the element that N loads.  Abort if it is outside.  */
+static num_t
+evalload (node_t *n)
 {
-    int64_t I = (int64_t)eval (N->In[0]).I, J = (int64_t)eval (N->In[1]).I;
-    const int64_t *Shape = N->Place->Shape;
+    long long i = eval (n->in[0]).i, j = eval (n->in[1]).i;
+    const dims_t &shape = n->place->shape;
 
-    if (I < 0 || J < 0 || I >= Shape[0] || J >= Shape[1])
+    if (i < 0 || j < 0 || i >= shape[0] || j >= shape[1])
     {
-        printf ("mistake in the test: position %lld, %lld\n", (long long)I,
-                (long long)J);
-
+        printf ("mistake in the test: position %lld, %lld\n", i, j);
         abort ();
     }
 
-    return load (N->Data ? N->Data : N->Place->Now, N->Type, I * Shape[1] + J);
+    return load (n->data ? n->data : n->place->now, n->type, i * shape[1] + j);
 }
 
-static Num
-evalNew (const Node *N)
+/* Compute the value of N.  */
+static num_t
+compute (node_t *n)
 {
-    Num A, B;
-
-    switch (N->Form)
+    switch (n->form)
     {
-    case CONST:
-        return N->Value;
-    case AXIS:
-        return Num{ (uint64_t)Axes[N->Axis].Now, 0 };
-    case LOAD:
-        return evalLoad (N);
-    case VIEW:
-        return evalView (N);
-    case REDUCE:
-        return evalReduce (N);
-    case SELECT:
-        return eval (N->In[eval (N->In[0]).I ? 1 : 2]);
+    case fconst:
+        return n->value;
+    case faxis:
+    {
+        uint64_t now = axes[n->number].now;
+
+        return { now, 0 };
+    }
+    case fload:
+        return evalload (n);
+    case fview:
+        return evalview (n);
+    case freduce:
+        return evalreduce (n);
+    case fselect:
+        return eval (n->in[eval (n->in[0]).i ? 1 : 2]);
     default:
         break;
     }
 
-    A = eval (N->In[0]);
+    num_t a = eval (n->in[0]);
 
-    if (N->Form == UNARY)
-        return computeUnary ((yo_unop_t)N->Op, N->Type, A);
+    if (n->form == funary)
+        return apply1 (n->unop, n->type, a);
 
-    if (N->Form != BINARY)
-        return computeCast (N->In[0]->Type, N->Type, A);
+    if (n->form != fbinary)
+        return convert (n->in[0]->type, n->type, a);
 
-    B = eval (N->In[1]);
+    num_t b = eval (n->in[1]);
 
-    return computeBinary ((yo_binop_t)N->Op, N->In[0]->Type, A, B);
+    return apply2 (n->binop, n->in[0]->type, a, b);
 }
 
 /* Return the value of N for the present indices.  */
-static Num
-eval (const Node *N)
+static num_t
+eval (node_t *n)
 {
-    Node *Own = &Nodes[N - Nodes];
-
-    if (N->Stamp != Stamp)
+    if (n->stamp != stamp)
     {
-        Num V = evalNew (N);
+        num_t v = compute (n);
 
-        Own->Memo = V;
-        Own->Stamp = Stamp;
+        n->memo = v;
+        n->stamp = stamp;
     }
 
-    return N->Memo;
+    return n->memo;
 }
 
 /* The generator.  */
 
-static Node *
-newNode (enum Form Form, yo_type_t T, val Ten)
+/* Return a new expression of the form FORM and the type T, whose value in
+   the kernel is TEN.  */
+static node_t *
+newnode (form_t form, yo_type_t t, val_t ten)
 {
-    Node *N = &Nodes[NumNodes++];
+    node_t *n = &nodes[nnodes++];
 
-    if (NumNodes == MOSTNODES)
+    if (nnodes == mostnodes)
     {
         printf ("mistake in the test: too many expressions\n");
         abort ();
     }
 
-    *N = Node ();
-    N->Form = Form;
-    N->Type = T;
-    N->Ten = Ten;
-    N->Most = 8;
+    *n = node_t ();
+    n->form = form;
+    n->type = t;
+    n->ten = ten;
+    n->most = 8;
 
-    return N;
+    return n;
 }
 
-static Node *
-binary (yo_binop_t Op, Node *A, Node *B)
+/* Return A OP B.  */
+static node_t *
+binary (yo_binop_t op, node_t *a, node_t *b)
 {
-    yo_type_t T = Op >= yo_op_eq ? yo_bool : A->Type;
-    Node *N = newNode (BINARY, T, binary (Op, A->Ten, B->Ten));
+    yo_type_t t = a->type;
 
-    N->Op = int (Op);
-    N->In[0] = A;
-    N->In[1] = B;
-    N->Most = Op == yo_op_mul                      ? A->Most * B->Most
-              : Op == yo_op_add || Op == yo_op_sub ? A->Most + B->Most
-                                                   : fmax (A->Most, B->Most);
+    if (op >= yo_op_eq)
+        t = yo_bool;
 
-    return N;
+    node_t *n = newnode (fbinary, t, binary (op, a->ten, b->ten));
+
+    n->binop = op;
+    n->in[0] = a;
+    n->in[1] = b;
+    n->most = op == yo_op_mul                      ? a->most * b->most
+              : op == yo_op_add || op == yo_op_sub ? a->most + b->most
+                                                   : fmax (a->most, b->most);
+
+    return n;
 }
 
-static Node *
-number (yo_type_t T, int64_t X)
+/* Return the number X of type T.  */
+static node_t *
+constant (yo_type_t t, int64_t x)
 {
-    val Like = cast (Kern.axis (1), T);
-    Node *N = newNode (CONST, T, Like.num (X));
+    val_t like = cast (axis (kern, 1), t);
+    node_t *n = newnode (fconst, t, like.num (x));
 
-    N->Value = Num{ wrap (T, (uint64_t)X), (long double)X };
-    N->Most = fabs ((double)X);
+    long double real = x;
 
-    return N;
+    n->value = { wrap (t, x), real };
+    n->most = fabs (real);
+
+    return n;
 }
 
-static Node *
-cast (Node *A, yo_type_t T)
+/* Return A in the type T.  */
+static node_t *
+cast (node_t *a, yo_type_t t)
 {
-    Node *N = newNode (CAST, T, cast (A->Ten, T));
+    node_t *n = newnode (fcast, t, cast (a->ten, t));
+    int width = yo_width (a->type);
 
-    N->In[0] = A;
-    N->Most = isReal (A->Type) ? A->Most : ldexp (1, (int)yo_width (A->Type));
+    n->in[0] = a;
+    n->most = isreal (a->type) ? a->most : ldexp (1.0, width);
 
-    return N;
+    return n;
 }
 
-/* Return A, limited to the numbers from LO to HI.  */
-static Node *
-limit (Node *A, int64_t Lo, int64_t Hi)
+/* Return A, limited to the numbers from LOW to HIGH.  */
+static node_t *
+limit (node_t *a, int64_t low, int64_t high)
 {
-    Node *N = binary (yo_op_max, A, number (A->Type, Lo));
+    node_t *n = binary (yo_op_max, a, constant (a->type, low));
 
-    N = binary (yo_op_min, N, number (A->Type, Hi));
-    N->Most = 8;
+    n = binary (yo_op_min, n, constant (a->type, high));
+    n->most = 8;
 
-    return N;
+    return n;
 }
 
 /* Return A, or something with fewer digits if floats could round soon.  */
-static Node *
-tame (Node *A)
+static node_t *
+tame (node_t *a)
 {
-    double Most = 0.25 / epsilon (A->Type);
+    double most = 0.25 / epsilon (a->type);
 
-    return isReal (A->Type) && A->Most * 64 > Most ? limit (A, -8, 8) : A;
+    return isreal (a->type) && a->most * 64 > most ? limit (a, -8, 8) : a;
 }
 
 /* Return the axis number I as an expression.  */
-static Node *
-axisNode (int I)
+static node_t *
+axisnode (int i)
 {
-    Node *N = newNode (AXIS, yo_index, Axes[I].Ten);
+    node_t *n = newnode (faxis, yo_index, axes[i].ten);
 
-    N->Axis = I;
+    n->number = i;
 
-    return N;
+    return n;
 }
 
+/* Return the number of a new axis of length SIZE.  */
 static int
-newAxis (int64_t Size)
+newaxis (int64_t size)
 {
-    Axes[NumAxes] = Axis{ Kern.axis (Size), Size, 0, false };
+    axes[naxes] = { axis (kern, size), size, 0, false };
 
-    return NumAxes++;
+    return naxes++;
 }
 
 /* Return a position in a dimension of length SIZE.  */
-static Node *
-position (int64_t Size, int Depth)
+static node_t *
+position (int64_t size, int depth)
 {
-    int I = Scope[getRandom () % (uint64_t)NumInScope];
-    int64_t Left = Size - Axes[I].Size;
-    Node *N;
+    int i = scope[rnd () % nscope];
+    int64_t left = size - axes[i].size;
+    node_t *n;
 
-    if (Depth > 0 && between (0, 9) == 0)
+    if (depth > 0 && between (0, 9) == 0)
     {
-        N = cast (expression (yo_u8, Depth - 1), yo_index);
+        n = cast (expression (yo_u8, depth - 1), yo_index);
 
-        return binary (yo_op_rem, N, number (yo_index, Size));
+        return binary (yo_op_rem, n, constant (yo_index, size));
     }
 
-    if (Left < 0)
-        return number (yo_index, between (0, Size - 1));
+    if (left < 0)
+        return constant (yo_index, between (0, size - 1));
 
-    N = axisNode (I);
+    n = axisnode (i);
 
     if (between (0, 5) == 0)
-        return binary (yo_op_sub, number (yo_index, Size - 1), N);
+        return binary (yo_op_sub, constant (yo_index, size - 1), n);
 
-    if (Left && between (0, 1))
-        return binary (yo_op_add, N, number (yo_index, between (0, Left)));
+    if (left && between (0, 1))
+        return binary (yo_op_add, n, constant (yo_index, between (0, left)));
 
-    return N;
+    return n;
+}
+
+/* Return the element of P at the positions I and J.  */
+static node_t *
+loadnode (const place_t &p, node_t *i, node_t *j)
+{
+    node_t *n = newnode (fload, p.type, p.ten (i->ten, j->ten));
+
+    n->in[0] = i;
+    n->in[1] = j;
+    n->place = &p;
+    n->data = inloop ? nullptr : p.now;
+
+    return n;
 }
 
 /* Return an element of an argument with the type T, or a number if there
    is none.  */
-static Node *
-leaf (yo_type_t T, int Depth)
+static node_t *
+leaf (yo_type_t t, int depth)
 {
-    Place *P = &Places[getRandom () % PLACES];
-    Node *N, *I, *J;
+    int at = rnd () % nplaces;
 
     if (between (0, 6) == 0)
-        return number (T, between (-3, 7));
+        return constant (t, between (-3, 7));
 
-    if (between (0, 6) == 0 && !isReal (T))
-        return cast (axisNode (Scope[getRandom () % (uint64_t)NumInScope]), T);
+    if (between (0, 6) == 0 && !isreal (t))
+        return cast (axisnode (scope[rnd () % nscope]), t);
 
-    for (int Tries = 0; Tries < PLACES && P->Type != T; Tries++)
-        P = &Places[(P - Places + 1) % PLACES];
+    for (int tries = 0; tries < nplaces && places[at].type != t; tries++)
+        at = (at + 1) % nplaces;
 
-    I = position (P->Shape[0], Depth);
-    J = position (P->Shape[1], Depth);
-    N = newNode (LOAD, P->Type, P->Ten (I->Ten, J->Ten));
-    N->In[0] = I;
-    N->In[1] = J;
-    N->Place = P;
-    N->Data = Inloop ? nullptr : P->Now;
+    const place_t &p = places[at];
+    node_t *i = position (p.shape[0], depth);
+    node_t *j = position (p.shape[1], depth);
+    node_t *n = loadnode (p, i, j);
 
-    if (P->Type == T)
-        return N;
+    if (p.type == t)
+        return n;
 
     /* Floats become integers only if the types have them.  */
-    if (isReal (P->Type) && !isReal (T))
+    if (isreal (p.type) && !isreal (t))
     {
-        unsigned Digits = yo_width (T) - hasSign (T);
-        int64_t Most = Digits < 3 ? (1 << Digits) - 1 : 7;
+        int digits = yo_width (t) - hassign (t);
+        int64_t most = digits < 3 ? (1 << digits) - 1 : 7;
 
-        N = limit (N, hasSign (T) ? -Most - 1 : 0, Most);
+        n = limit (n, hassign (t) ? -most - 1 : 0, most);
     }
 
-    return tame (cast (N, T));
+    return tame (cast (n, t));
 }
 
 /* Return A OP B for integers, for an OP that is not always defined.  */
-static Node *
-careful (yo_binop_t Op, Node *A, int Depth)
+static node_t *
+careful (yo_binop_t op, node_t *a, int depth)
 {
-    yo_type_t T = A->Type;
-    Node *B;
+    yo_type_t t = a->type;
 
-    if (Op == yo_op_shl || Op == yo_op_shr)
+    if (op == yo_op_shl || op == yo_op_shr)
     {
-        int64_t Most = yo_width (T) - 1;
+        int64_t most = yo_width (t) - 1;
 
         /* Small numbers with a sign do not have all distances.  */
-        return binary (Op, A, number (T, between (0, Most < 3 ? Most : 3)));
+        return binary (op, a, constant (t, between (0, most < 3 ? most : 3)));
     }
 
-    if (yo_width (T) < 8)
-        return binary (Op, A, number (T, 1));
+    if (yo_width (t) < 8)
+        return binary (op, a, constant (t, 1));
 
-    B = binary (yo_op_and, expression (T, Depth - 1), number (T, 7));
+    node_t *b = binary (yo_op_and, expression (t, depth - 1), constant (t, 7));
 
-    return binary (Op, A, binary (yo_op_or, B, number (T, 1)));
+    return binary (op, a, binary (yo_op_or, b, constant (t, 1)));
 }
 
-static Node *
-makeBinary (yo_type_t T, int Depth)
+/* Return a random operation of type T with two operands.  */
+static node_t *
+makebinary (yo_type_t t, int depth)
 {
-    static const yo_binop_t All[]
+    static const yo_binop_t all[]
         = { yo_op_add, yo_op_sub, yo_op_mul, yo_op_min, yo_op_max, yo_op_and,
             yo_op_or,  yo_op_xor, yo_op_shl, yo_op_shr, yo_op_div, yo_op_rem };
 
-    yo_binop_t Op = All[getRandom () % (isReal (T) ? 5 : std::size (All))];
-    Node *A = expression (T, Depth - 1);
+    static const yo_binop_t comparisons[]
+        = { yo_op_eq, yo_op_ne, yo_op_lt, yo_op_le };
 
-    if (T == yo_bool && between (0, 1))
+    yo_binop_t op = all[rnd () % (isreal (t) ? 5 : std::size (all))];
+    node_t *a = expression (t, depth - 1);
+
+    if (t == yo_bool && between (0, 1))
     {
-        A = expression (anyType (), Depth - 1);
-        Op = yo_binop_t (between (int (yo_op_eq), int (yo_op_le)));
+        a = expression (anytype (), depth - 1);
+        op = comparisons[between (0, 3)];
 
-        return binary (Op, A, expression (A->Type, Depth - 1));
+        return binary (op, a, expression (a->type, depth - 1));
     }
 
-    if (Op == yo_op_shl || Op == yo_op_shr || Op == yo_op_div
-        || Op == yo_op_rem)
-        return careful (Op, A, Depth);
+    if (op == yo_op_shl || op == yo_op_shr || op == yo_op_div
+        || op == yo_op_rem)
+        return careful (op, a, depth);
 
-    return tame (binary (Op, A, expression (T, Depth - 1)));
+    return tame (binary (op, a, expression (t, depth - 1)));
 }
 
-static Node *
-makeUnary (yo_type_t T, int Depth)
+/* Return a random operation of type T with one operand.  */
+static node_t *
+makeunary (yo_type_t t, int depth)
 {
-    static const yo_unop_t Ints[]
+    static const yo_unop_t ints[]
         = { yo_op_neg, yo_op_not, yo_op_abs, yo_op_popcount };
 
-    static const yo_unop_t Reals[]
+    static const yo_unop_t reals[]
         = { yo_op_neg, yo_op_abs, yo_op_floor, yo_op_round };
 
-    yo_unop_t Op = (isReal (T) ? Reals : Ints)[getRandom () % 4];
-    Node *A = expression (T, Depth - 1), *N;
+    yo_unop_t op = (isreal (t) ? reals : ints)[rnd () % 4];
+    node_t *a = expression (t, depth - 1);
+    node_t *n = newnode (funary, t, unary (op, a->ten));
 
-    N = newNode (UNARY, T, unary (Op, A->Ten));
-    N->Op = int (Op);
-    N->In[0] = A;
-    N->Most = A->Most;
+    n->unop = op;
+    n->in[0] = a;
+    n->most = a->most;
 
-    return N;
+    return n;
 }
 
-static Node *
-makeSelect (yo_type_t T, int Depth)
+/* Return a random selection of type T.  */
+static node_t *
+makeselect (yo_type_t t, int depth)
 {
-    Node *C = expression (yo_bool, Depth - 1);
-    Node *A = expression (T, Depth - 1), *B = expression (T, Depth - 1);
-    Node *N = newNode (SELECT, T, select (C->Ten, A->Ten, B->Ten));
+    node_t *c = expression (yo_bool, depth - 1);
+    node_t *a = expression (t, depth - 1), *b = expression (t, depth - 1);
+    node_t *n = newnode (fselect, t, select (c->ten, a->ten, b->ten));
 
-    N->In[0] = C;
-    N->In[1] = A;
-    N->In[2] = B;
-    N->Most = fmax (A->Most, B->Most);
+    n->in[0] = c;
+    n->in[1] = a;
+    n->in[2] = b;
+    n->most = fmax (a->most, b->most);
 
-    return N;
+    return n;
 }
 
 /* Another type and back to T, or the same bits with and without a sign.  */
-static Node *
-makeCast (yo_type_t T, int Depth)
+static node_t *
+makecast (yo_type_t t, int depth)
 {
-    yo_type_t From = anyType ();
-    Node *A, *N;
+    yo_type_t from = anytype ();
 
-    if (!isReal (T) && between (0, 2) == 0)
+    if (!isreal (t) && between (0, 2) == 0)
     {
-        From = ((T >> 24) == 2 ? yo_uint (yo_width (T))
-                               : yo_sint (yo_width (T)));
+        from = (t >> 24) == 2 ? yo_uint (yo_width (t)) : yo_sint (yo_width (t));
 
-        A = expression (T, Depth - 1);
-        A = cast (A, From);
-        N = newNode (BITS, T, bitcast (A->Ten, T));
-        N->In[0] = A;
+        node_t *a = expression (t, depth - 1);
 
-        return N;
+        a = cast (a, from);
+
+        node_t *n = newnode (fbits, t, bitcast (a->ten, t));
+
+        n->in[0] = a;
+
+        return n;
     }
 
-    while (isReal (From) && !isReal (T))
-        From = anyType ();
+    while (isreal (from) && !isreal (t))
+        from = anytype ();
 
-    return tame (cast (expression (From, Depth - 1), T));
+    return tame (cast (expression (from, depth - 1), t));
 }
 
-static Node *
-makeReduce (yo_type_t T, int Depth)
+/* Return the reduction of A with OP over the axis number L.  */
+static node_t *
+reducenode (yo_binop_t op, node_t *a, int l)
 {
-    static const yo_binop_t Ops[]
+    node_t *n
+        = newnode (freduce, a->type, reduce (op, a->ten, { axes[l].ten }));
+
+    n->binop = op;
+    n->in[0] = a;
+    n->axes[0] = l;
+    n->most = op == yo_op_add ? a->most * axes[l].size : a->most;
+
+    return tame (n);
+}
+
+/* Return a random reduction of type T.  */
+static node_t *
+makereduce (yo_type_t t, int depth)
+{
+    static const yo_binop_t ops[]
         = { yo_op_add, yo_op_min, yo_op_max, yo_op_xor,
             yo_op_mul, yo_op_and, yo_op_or };
 
-    yo_binop_t Op = Ops[getRandom () % (isReal (T) ? 3 : std::size (Ops))];
-    int64_t Size = between (0, 2) ? MySizes[getRandom () % 3] : between (1, 9);
-    int64_t Before = Runs;
-    Node *A, *N;
+    yo_binop_t op = ops[rnd () % (isreal (t) ? 3 : std::size (ops))];
+    int64_t size = between (0, 2) ? mysizes[rnd () % 3] : between (1, 9);
+    int64_t before = runs;
 
-    if (Runs * Size > MOSTRUNS || NumInScope == int (std::size (Scope)))
-        return leaf (T, Depth);
+    if (runs * size > mostruns || nscope == mostscope)
+        return leaf (t, depth);
 
-    Runs *= Size;
-    Scope[NumInScope++] = newAxis (Size);
-    A = expression (T, Depth - 1);
-    Runs = Before;
+    runs *= size;
+    scope[nscope++] = newaxis (size);
 
-    N = newNode (REDUCE, T,
-                 reduce (Op, A->Ten, { Axes[Scope[--NumInScope]].Ten }));
+    node_t *a = expression (t, depth - 1);
 
-    N->Op = int (Op);
-    N->In[0] = A;
-    N->Axes[0] = Scope[NumInScope];
-    N->Most = Op == yo_op_add ? A->Most * (double)Size : A->Most;
+    runs = before;
 
-    return tame (N);
+    return reducenode (op, a, scope[--nscope]);
 }
 
 /* Return the element of P at the axes I and J, or at J and I.  */
-static Node *
-element (const Place *P, int I, int J, bool Turn)
+static node_t *
+element (const place_t &p, int i, int j, bool turn)
 {
-    Node *A = axisNode (Turn ? J : I), *B = axisNode (Turn ? I : J);
-    Node *N = newNode (LOAD, P->Type, P->Ten (A->Ten, B->Ten));
+    node_t *a = axisnode (turn ? j : i), *b = axisnode (turn ? i : j);
 
-    N->In[0] = A;
-    N->In[1] = B;
-    N->Place = P;
-    N->Data = Inloop ? nullptr : P->Now;
-
-    return N;
+    return loadnode (p, a, b);
 }
 
 /* Return an argument whose shape is that of the axes I and J, turned or
    not.  Return nullptr if there is none.  */
-static const Place *
-findPlace (int I, int J, bool Turn)
+static const place_t *
+findplace (int i, int j, bool turn)
 {
-    int64_t M = Axes[Turn ? J : I].Size, N = Axes[Turn ? I : J].Size;
+    int64_t m = axes[turn ? j : i].size, n = axes[turn ? i : j].size;
 
-    for (uint64_t E = getRandom () % PLACES, Left = PLACES; Left; Left--, E++)
+    for (uint64_t e = rnd () % nplaces, left = nplaces; left; left--, e++)
     {
-        const Place *P = &Places[E % PLACES];
+        const place_t &p = places[e % nplaces];
 
-        if (P->Shape[0] == M && P->Shape[1] == N)
-            return P;
+        if (p.shape[0] == m && p.shape[1] == n)
+            return &p;
     }
 
     return nullptr;
 }
 
 /* An element of a matrix product, with random layouts of the operands.  */
-static Node *
-makeProduct (yo_type_t T, int Depth)
+static node_t *
+makeproduct (yo_type_t t, int depth)
 {
-    int64_t Size = MySizes[getRandom () % 3];
-    bool TurnA = getRandom () & 1, TurnB = getRandom () & 1;
-    int I = Scope[NumInScope - 2 < 0 ? 0 : NumInScope - 2],
-        J = Scope[NumInScope - 1];
+    int64_t size = mysizes[rnd () % 3];
+    bool turna = rnd () & 1, turnb = rnd () & 1;
+    int i = scope[nscope - 2 < 0 ? 0 : nscope - 2], j = scope[nscope - 1];
 
-    if (NumInScope < 2 || Axes[I].IsLoop || Axes[J].IsLoop
-        || Runs * Size > MOSTRUNS)
-        return leaf (T, Depth);
+    if (nscope < 2 || axes[i].isloop || axes[j].isloop
+        || runs * size > mostruns)
+        return leaf (t, depth);
 
-    int L = newAxis (Size);
-    const Place *P = findPlace (I, L, TurnA), *Q = findPlace (L, J, TurnB);
+    int l = newaxis (size);
+    const place_t *p = findplace (i, l, turna), *q = findplace (l, j, turnb);
 
-    if (!P || !Q || (!isReal (T) && (isReal (P->Type) || isReal (Q->Type))))
-        return leaf (T, Depth);
+    if (!p || !q || (!isreal (t) && (isreal (p->type) || isreal (q->type))))
+        return leaf (t, depth);
 
-    Node *A = tame (cast (element (P, I, L, TurnA), T));
-    Node *B = tame (cast (element (Q, L, J, TurnB), T)), *N;
+    node_t *a = tame (cast (element (*p, i, l, turna), t));
+    node_t *b = tame (cast (element (*q, l, j, turnb), t));
 
-    A = tame (binary (yo_op_mul, A, B));
-    N = newNode (REDUCE, T, reduce (yo_op_add, A->Ten, { Axes[L].Ten }));
-    N->Op = int (yo_op_add);
-    N->In[0] = A;
-    N->Axes[0] = L;
-    N->Most = A->Most * (double)Size;
+    a = tame (binary (yo_op_mul, a, b));
 
-    return tame (N);
+    return reducenode (yo_op_add, a, l);
 }
 
 /* An element of a tensor that is computed over two other axes.  */
-static Node *
-makeView (yo_type_t T, int Depth)
+static node_t *
+makeview (yo_type_t t, int depth)
 {
-    int Old[std::size (Scope)], Count = NumInScope, Pair[2];
-    int64_t Shape[2], Before = Runs;
-    Node *A, *N;
-    val Whole;
+    int old[mostscope], count = nscope, pair[2];
+    int64_t shape[2], before = runs;
 
-    for (int I = 0; I < 2; I++)
-        Shape[I] = between (0, 1) ? MySizes[getRandom () % 3] : between (1, 20);
+    for (int i = 0; i < 2; i++)
+        shape[i] = between (0, 1) ? mysizes[rnd () % 3] : between (1, 20);
 
-    memcpy (Old, Scope, sizeof Scope);
+    memcpy (old, scope, sizeof scope);
 
-    for (int I = 0; I < 2; I++)
-        Pair[I] = Scope[I] = newAxis (Shape[I]);
+    for (int i = 0; i < 2; i++)
+        pair[i] = scope[i] = newaxis (shape[i]);
 
-    NumInScope = 2;
-    Runs = Shape[0] * Shape[1];
-    A = expression (T, Depth - 1);
-    Runs = Before;
-    memcpy (Scope, Old, sizeof Scope);
-    NumInScope = Count;
+    nscope = 2;
+    runs = shape[0] * shape[1];
 
-    Whole = bind (A->Ten, { Axes[Pair[0]].Ten, Axes[Pair[1]].Ten });
+    node_t *a = expression (t, depth - 1);
 
-    Node *I = position (Shape[0], 0), *J = position (Shape[1], 0);
+    runs = before;
+    memcpy (scope, old, sizeof scope);
+    nscope = count;
 
-    N = newNode (VIEW, T, Whole (I->Ten, J->Ten));
-    N->In[0] = A;
-    N->In[1] = I;
-    N->In[2] = J;
-    memcpy (N->Axes, Pair, sizeof Pair);
-    N->Most = A->Most;
+    val_t all = bind (a->ten, { axes[pair[0]].ten, axes[pair[1]].ten });
 
-    return N;
+    node_t *i = position (shape[0], 0), *j = position (shape[1], 0);
+    node_t *n = newnode (fview, t, all (i->ten, j->ten));
+
+    n->in[0] = a;
+    n->in[1] = i;
+    n->in[2] = j;
+    memcpy (n->axes, pair, sizeof pair);
+    n->most = a->most;
+
+    return n;
 }
 
 /* Return whether all axes of N are in the scope.  */
 static bool
-isVisible (const Node *N)
+isvisible (const node_t *n)
 {
-    if (N->Form == AXIS)
+    if (n->form == faxis)
     {
-        for (int I = 0; I < NumInScope; I++)
+        for (int i = 0; i < nscope; i++)
         {
-            if (Scope[I] == N->Axis)
+            if (scope[i] == n->number)
                 return true;
         }
 
@@ -680,12 +700,12 @@ isVisible (const Node *N)
     }
 
     /* Parts with axes of their own are not used again.  */
-    if (N->Form == REDUCE || N->Form == VIEW)
+    if (n->form == freduce || n->form == fview)
         return false;
 
-    for (int I = 0; I < 3; I++)
+    for (int i = 0; i < 3; i++)
     {
-        if (N->In[I] && !isVisible (N->In[I]))
+        if (n->in[i] && !isvisible (n->in[i]))
             return false;
     }
 
@@ -693,208 +713,206 @@ isVisible (const Node *N)
 }
 
 /* Return a random expression of type T.  */
-static Node *
-expression (yo_type_t T, int Depth)
+static node_t *
+expression (yo_type_t t, int depth)
 {
-    if (Depth <= 0 || NumNodes > MOSTNODES / 2)
-        return leaf (T, 0);
+    if (depth <= 0 || nnodes > mostnodes / 2)
+        return leaf (t, 0);
 
     /* The compiler sees shared parts, and values from before a store.  */
-    if (between (0, 5) == 0 && NumNodes > First)
+    if (between (0, 5) == 0 && nnodes > first)
     {
-        for (int Tries = 0; Tries < 10; Tries++)
+        for (int tries = 0; tries < 10; tries++)
         {
-            Node *N = &Nodes[between (First, NumNodes - 1)];
+            node_t *n = &nodes[between (first, nnodes - 1)];
 
-            if (N->Type == T && isVisible (N))
-                return N;
+            if (n->type == t && isvisible (n))
+                return n;
         }
     }
 
     switch (between (0, 12))
     {
     case 0:
-        return leaf (T, Depth);
+        return leaf (t, depth);
     case 1:
     case 2:
-        return makeUnary (T, Depth);
+        return makeunary (t, depth);
     case 3:
-        return makeSelect (T, Depth);
+        return makeselect (t, depth);
     case 4:
     case 5:
-        return makeCast (T, Depth);
+        return makecast (t, depth);
     case 6:
-        return makeReduce (T, Depth);
+        return makereduce (t, depth);
     case 7:
-        return makeView (T, Depth);
+        return makeview (t, depth);
     case 8:
-        return makeProduct (T, Depth);
+        return makeproduct (t, depth);
     default:
-        return makeBinary (T, Depth);
+        return makebinary (t, depth);
     }
 }
 
 /* Statements.  */
 
-struct Statement
+/* A store of VALUE at the positions TO for each index of the axes PAIR, or
+   an update with OP.  */
+struct statement_t
 {
-    struct Place *Place;
-    const Node *Value;
-    Where To;
-    int Pair[2];
-
-    /* The operation of yo_update, or -1 for yo_store.  */
-    int Op;
+    place_t *place;
+    node_t *value, *to[2];
+    int pair[2];
+    bool isupdate;
+    yo_binop_t op;
 };
 
 /* Add a store of a random expression into a random part of an argument.  */
-static Statement
-makeStore (int Depth)
+static statement_t
+makestore (int depth)
 {
-    Place *P = &Places[getRandom () % PLACES];
-    Statement S = Statement ();
-    S.Place = P;
-    S.Op = -1;
-    bool IsUpdate = between (0, 5) == 0, IsPart = between (0, 2) == 0;
-    val At;
+    place_t &p = places[rnd () % nplaces];
+    statement_t s = {};
 
-    Runs = 1;
+    s.place = &p;
+    s.isupdate = between (0, 5) == 0;
 
-    for (int D = 0; D < 2; D++)
+    bool ispart = between (0, 2) == 0;
+
+    runs = 1;
+
+    for (int d = 0; d < 2; d++)
     {
-        int64_t Size = P->Shape[D];
+        int64_t size = p.shape[d];
 
-        if (IsPart || IsUpdate)
-            Size = between (1, Size);
+        if (ispart || s.isupdate)
+            size = between (1, size);
 
-        Scope[NumInScope++] = S.Pair[D] = newAxis (Size);
-        Runs *= Size;
+        scope[nscope++] = s.pair[d] = newaxis (size);
+        runs *= size;
     }
 
-    S.Value = expression (P->Type, Depth);
+    s.value = expression (p.type, depth);
 
-    for (int D = 0; D < 2; D++)
+    for (int d = 0; d < 2; d++)
     {
-        int64_t Shift = between (0, P->Shape[D] - Axes[S.Pair[D]].Size);
-        Node *N = axisNode (S.Pair[D]);
+        int64_t shift = between (0, p.shape[d] - axes[s.pair[d]].size);
+        node_t *n = axisnode (s.pair[d]);
 
-        if (IsUpdate && between (0, 1))
-            N = binary (yo_op_div, N, number (yo_index, between (1, 4)));
+        if (s.isupdate && between (0, 1))
+            n = binary (yo_op_div, n, constant (yo_index, between (1, 4)));
 
-        S.To.At[D]
-            = Shift ? binary (yo_op_add, N, number (yo_index, Shift)) : N;
+        s.to[d] = shift ? binary (yo_op_add, n, constant (yo_index, shift)) : n;
     }
 
-    At = P->Ten (S.To.At[0]->Ten, S.To.At[1]->Ten);
+    val_t at = p.ten (s.to[0]->ten, s.to[1]->ten);
 
-    if (IsUpdate)
+    if (s.isupdate)
     {
-        static const yo_binop_t Updates[] = { yo_op_add, yo_op_min, yo_op_max };
+        static const yo_binop_t updates[] = { yo_op_add, yo_op_min, yo_op_max };
 
-        S.Op = int (Updates[getRandom () % 3]);
-        update ((yo_binop_t)S.Op, At, S.Value->Ten);
+        s.op = updates[rnd () % 3];
+        update (s.op, at, s.value->ten);
     }
     else
     {
-        store (At, S.Value->Ten);
+        store (at, s.value->ten);
     }
 
-    NumInScope -= 2;
+    nscope -= 2;
 
-    return S;
+    return s;
 }
 
 /* Do S in the interpreter.  All of it sees the elements from before.  */
 static void
-execute (const Statement *S)
+execute (const statement_t &s)
 {
-    Place *P = S->Place;
-    size_t Size = bytes (P->Type, P->Shape[0] * P->Shape[1]);
-    void *Next = allocate (Size);
-    Axis *I = &Axes[S->Pair[0]], *J = &Axes[S->Pair[1]];
+    place_t &p = *s.place;
+    size_t size = bytes (p.type, p.shape[0] * p.shape[1]);
+    void *next = allocate (size);
+    axis_t &i = axes[s.pair[0]], &j = axes[s.pair[1]];
 
-    memcpy (Next, P->Now, Size);
+    memcpy (next, p.now, size);
 
-    for (int64_t E = 0; E < I->Size * J->Size; E++)
+    for (int64_t e = 0; e < i.size * j.size; e++)
     {
-        I->Now = E / J->Size;
-        J->Now = E % J->Size;
-        Stamp++;
+        i.now = e / j.size;
+        j.now = e % j.size;
+        stamp++;
 
-        Num V = eval (S->Value);
-        int64_t At = (int64_t)eval (S->To.At[0]).I * P->Shape[1]
-                     + (int64_t)eval (S->To.At[1]).I;
+        num_t v = eval (s.value);
+        int64_t row = eval (s.to[0]).i, column = eval (s.to[1]).i;
+        int64_t at = row * p.shape[1] + column;
 
-        if (S->Op >= 0)
-            V = computeBinary ((yo_binop_t)S->Op, P->Type,
-                               load (Next, P->Type, At), V);
+        if (s.isupdate)
+            v = apply2 (s.op, p.type, load (next, p.type, at), v);
 
-        save (Next, P->Type, At, V);
+        save (next, p.type, at, v);
     }
 
-    P->Now = Next;
+    p.now = next;
 }
 
-/* Begin a new kernel with random arguments.  */
+/* Begin a new kernel with random arguments, and add their buffers to B.  */
 static void
-begin (buf B[PLACES])
+start (bufs_t &b)
 {
-    NumNodes = NumAxes = NumInScope = First = 0;
-    Inloop = false;
-    Stamp = 1;
-    Kern = Ctx->kernel ();
+    nnodes = naxes = nscope = first = 0;
+    inloop = false;
+    stamp = 1;
+    kern = yo_kernel (ctx, nullptr);
 
-    for (int I = 0; I < 3; I++)
+    for (int i = 0; i < 3; i++)
     {
-        MyTypes[I] = Types[getRandom () % std::size (Types)];
-        MySizes[I] = Sizes[getRandom () % std::size (Sizes)];
+        mytypes[i] = types[rnd () % std::size (types)];
+        mysizes[i] = sizes[rnd () % std::size (sizes)];
     }
 
-    for (int I = 0; I < PLACES; I++)
+    for (place_t &p : places)
     {
-        Place *P = &Places[I];
+        p.type = anytype ();
+        p.shape = { 0, 0 };
 
-        P->Type = anyType ();
+        for (int64_t &length : p.shape)
+            length = mysizes[rnd () % 3];
 
-        for (int D = 0; D < 2; D++)
-            P->Shape[D] = MySizes[getRandom () % 3];
-
-        P->Ten = Kern.arg (P->Type, P->Shape);
-        P->Now = some (P->Type, P->Shape[0] * P->Shape[1]);
-        B[I] = makeBuffer (P->Type, P->Shape, P->Now);
+        p.ten = arg (kern, p.type, p.shape);
+        p.now = some (p.type, p.shape[0] * p.shape[1]);
+        b.push_back (newbuf (p.type, p.shape, p.now));
     }
 }
 
 /* Add a loop with stores, and do it in the interpreter.  */
 static void
-makeLoop (int Depth)
+makeloop (int depth)
 {
-    Statement Body[3];
-    int Count = (int)between (1, 3), Number = NumAxes++;
-    int64_t Times = between (1, 5);
-    Axis *Iteration = &Axes[Number];
+    statement_t body[3];
+    int count = between (1, 3), number = naxes++;
+    int64_t times = between (1, 5);
+    axis_t &iteration = axes[number];
 
-    *Iteration = Axis{ Kern.loop (Times), Times, 0, true };
-    Inloop = true;
-    Scope[NumInScope++] = Number;
+    iteration = { loop (kern, times), times, 0, true };
+    inloop = true;
+    scope[nscope++] = number;
 
-    for (int I = 0; I < Count; I++)
+    for (int i = 0; i < count; i++)
     {
-        First = NumNodes;
-        Body[I] = makeStore (Depth);
+        first = nnodes;
+        body[i] = makestore (depth);
     }
 
-    Kern.endloop ();
-    NumInScope--;
-    Inloop = false;
-    First = NumNodes;
+    yo_endloop (kern);
+    nscope--;
+    inloop = false;
+    first = nnodes;
 
-    for (int64_t N = 0; N < Times; N++)
+    for (int64_t t = 0; t < times; t++)
     {
-        Iteration->Now = N;
+        iteration.now = t;
 
-        for (int I = 0; I < Count; I++)
-            execute (&Body[I]);
+        for (int i = 0; i < count; i++)
+            execute (body[i]);
     }
 }
 
@@ -902,26 +920,25 @@ makeLoop (int Depth)
 static void
 calm ()
 {
-    for (int I = 0; I < PLACES; I++)
+    for (place_t &p : places)
     {
-        Place *P = &Places[I];
-        int64_t N = P->Shape[0] * P->Shape[1];
-        void *Next = allocate (bytes (P->Type, N));
+        int64_t n = p.shape[0] * p.shape[1];
+        void *next = allocate (bytes (p.type, n));
 
-        if (!isReal (P->Type))
+        if (!isreal (p.type))
             continue;
 
-        store (P->Ten, min (max (P->Ten, P->Ten.num (-8)), P->Ten.num (8)));
+        store (p.ten, min (max (p.ten, p.ten.num (-8)), p.ten.num (8)));
 
-        for (int64_t E = 0; E < N; E++)
+        for (int64_t e = 0; e < n; e++)
         {
-            Num V = load (P->Now, P->Type, E);
+            num_t v = load (p.now, p.type, e);
 
-            V.F = V.F < -8 ? -8 : V.F > 8 ? 8 : V.F;
-            save (Next, P->Type, E, V);
+            v.f = v.f < -8 ? -8 : v.f > 8 ? 8 : v.f;
+            save (next, p.type, e, v);
         }
 
-        P->Now = Next;
+        p.now = next;
     }
 }
 
@@ -929,98 +946,101 @@ calm ()
 static void
 program ()
 {
-    const char *Want = getenv ("FUZZ_DEPTH");
-    int Before = Failures, Depth;
-    buf B[PLACES];
+    const char *fixed = getenv ("FUZZ_DEPTH");
+    int before = failures;
+    bufs_t b;
 
-    State = Seed * 1000003;
-    begin (B);
-    Depth = (int)between (1, 5);
-    Depth = Want ? atoi (Want) : Depth;
+    state = seed * 1000003;
+    start (b);
 
-    for (int64_t Left = between (1, 3); Left; Left--)
+    int depth = between (1, 5);
+
+    if (fixed)
+        depth = atoi (fixed);
+
+    for (int64_t left = between (1, 3); left; left--)
     {
         if (between (0, 3) == 0)
         {
-            makeLoop (Depth > 3 ? 3 : Depth);
+            makeloop (depth > 3 ? 3 : depth);
         }
         else
         {
-            Statement S = makeStore (Depth);
+            statement_t s = makestore (depth);
 
-            execute (&S);
+            execute (s);
         }
 
         calm ();
     }
 
-    if (run (__FILE__, __LINE__, Kern, B))
+    if (run (__FILE__, __LINE__, kern, b))
     {
-        for (int I = 0; I < PLACES; I++)
+        for (int i = 0; i < nplaces; i++)
         {
-            const Place *P = &Places[I];
-            int64_t N = P->Shape[0] * P->Shape[1];
+            const place_t &p = places[i];
+            int64_t n = p.shape[0] * p.shape[1];
 
-            if (!NEAR (B[I], P->Type, N, P->Now, isReal (P->Type) ? 1e-300 : 0))
-                printf ("  argument %d of type 0x%x\n", I, P->Type);
+            if (!NEAR (b[i], p.type, n, p.now, isreal (p.type) ? 1e-300 : 0))
+                printf ("  argument %d of type 0x%x\n", i, p.type);
         }
     }
 
-    for (int I = 0; I < PLACES; I++)
-        B[I].free ();
+    for (yo_buf_t *buffer : b)
+        yo_buffree (buffer);
 
-    if (Failures > Before)
-        printf ("  FUZZ_SEED=%llu\n", (unsigned long long)Seed);
+    unsigned long long number = seed;
+
+    if (failures > before)
+        printf ("  FUZZ_SEED=%llu\n", number);
 }
 
-/* Say which program crashed.  */
+/* Say which program crashed, and crash with the signal NUMBER.  */
 static void
-crash (int Number)
+crash (int number)
 {
-    char Text[64];
-    int Size = snprintf (Text, sizeof Text, "crash of FUZZ_SEED=%llu\n",
-                         (unsigned long long)Seed);
+    char text[64];
 
-    if (write (STDOUT_FILENO, Text, (size_t)Size) == Size)
-        signal (Number, SIG_DFL);
+    unsigned long long which = seed;
+    int size = snprintf (text, sizeof text, "crash of FUZZ_SEED=%llu\n", which);
 
-    signal (Number, SIG_DFL);
-    raise (Number);
+    if (write (STDOUT_FILENO, text, size) != size)
+        _exit (1);
+
+    signal (number, SIG_DFL);
+    raise (number);
 }
 
 /* Run part I of 16 of the programs.  */
 static void
-part (int I)
+part (int i)
 {
-    const char *Count = getenv ("FUZZ_COUNT"), *One = getenv ("FUZZ_SEED");
-    const char *Begins = getenv ("FUZZ_FIRST");
-    uint64_t Start = Begins ? strtoull (Begins, nullptr, 10) / 16 * 16 : 0;
-    uint64_t End = Start + (Count ? strtoull (Count, nullptr, 10) : 160);
+    const char *count = getenv ("FUZZ_COUNT"), *one = getenv ("FUZZ_SEED");
+    const char *begins = getenv ("FUZZ_FIRST");
+    uint64_t low = begins ? strtoull (begins, nullptr, 10) / 16 * 16 : 0;
+    uint64_t high = low + (count ? strtoull (count, nullptr, 10) : 160);
 
-    signal (SIGSEGV, crash);
-    signal (SIGABRT, crash);
-    signal (SIGFPE, crash);
-    signal (SIGALRM, crash);
+    for (int number : { SIGSEGV, SIGABRT, SIGFPE, SIGALRM })
+        signal (number, crash);
 
-    if (One)
+    if (one)
     {
-        Seed = strtoull (One, nullptr, 10);
+        seed = strtoull (one, nullptr, 10);
 
-        if (Seed % 16 == (uint64_t)I)
+        if (seed % 16 == uint64_t (i))
             program ();
 
         return;
     }
 
-    for (Seed = Start + (uint64_t)I; Seed < End; Seed += 16)
+    for (seed = low + i; seed < high; seed += 16)
     {
         program ();
-
-        while (NumBlocks)
-            free (Blocks[--NumBlocks]);
+        release ();
     }
 }
 
+/* Each of these runs one part, so that the parts run at the same time.  */
 #define PART(n)                                                                \
     static void part##n ()                                                     \
     {                                                                          \

@@ -5,92 +5,85 @@
 
 #include "test.h"
 
-/* An operation and a type that go together.  */
-static bool
-goes (yo_binop_t Op, yo_type_t T)
-{
-    return !isReal (T) || Op < yo_op_and;
-}
+static const yo_binop_t ops[] = { yo_op_add, yo_op_mul, yo_op_min, yo_op_max,
+                                  yo_op_and, yo_op_or,  yo_op_xor };
 
 /* Return N elements for a reduction with OP that floats do without
    rounding.  */
 static void *
-input (yo_binop_t Op, yo_type_t T, int64_t N)
+input (yo_binop_t op, yo_type_t t, int64_t n)
 {
-    void *P = some (T, N);
+    void *p = some (t, n);
 
-    for (int64_t I = 0; I < N && isReal (T); I++)
+    for (int64_t i = 0; i < n && isreal (t); i++)
     {
-        Num V = { 0, (long double)between (0, 1) };
+        long double x = between (0, 1);
 
         /* Large products and sums of small floats have too many digits.  */
-        if (Op == yo_op_mul)
-            V.F = between (0, 20) ? 1 : between (0, 1) ? 2 : -0.5;
+        if (op == yo_op_mul)
+            x = between (0, 20) ? 1 : between (0, 1) ? 2 : -0.5;
 
-        if (Op < yo_op_min)
-            save (P, T, I, V);
+        if (op < yo_op_min)
+            save (p, t, i, { 0, x });
     }
 
-    return P;
+    return p;
 }
 
 /* All elements of a row become one.  */
 static void
-whole (yo_binop_t Op, yo_type_t T, int64_t N)
+whole (yo_binop_t op, yo_type_t t, long long n)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (T, { N }), Y = K.arg (T, {});
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, t, { n }), y = arg (f, t);
+    val_t i = axis (f, n);
+    void *a = input (op, t, n), *want = allocate (bytes (t, 1));
+    yo_buf_t *b = newbuf (t, {}), *c = newbuf (t, { n }, a);
+    num_t total = load (a, t, 0);
 
-    val I = K.axis (N);
-    void *A = input (Op, T, N), *Want = allocate (bytes (T, 1));
-    buf B = makeBuffer (T, {}, nullptr), C = makeBuffer (T, { N }, A);
-    Num Sum = load (A, T, 0);
+    store (y, reduce (op, x (i), { i }));
 
-    store (Y, reduce (Op, X (I), { I }));
+    for (int64_t j = 1; j < n; j++)
+        total = apply2 (op, t, total, load (a, t, j));
 
-    for (int64_t J = 1; J < N; J++)
-        Sum = computeBinary (Op, T, Sum, load (A, T, J));
-
-    save (Want, T, 0, Sum);
+    save (want, t, 0, total);
 
     /* The order of the two zeros is not defined.  */
-    if (!RUN (K, C, B) || !NEAR (B, T, 1, Want, isReal (T) ? 1e-300 : 0))
-        printf ("  operation %d of %lld elements of type 0x%x\n", int (Op),
-                (long long)N, T);
+    if (!RUN (f, c, b) || !NEAR (b, t, 1, want, isreal (t) ? 1e-300 : 0))
+        printf ("  operation %d of %lld elements of type 0x%x\n", op, n, t);
 
-    B.free ();
-    C.free ();
+    yo_buffree (b);
+    yo_buffree (c);
 }
 
+/* All operations on all types.  */
 static void
 kinds ()
 {
-    static const yo_type_t Types[]
+    static const yo_type_t types[]
         = { yo_bool, yo_i8,  yo_u8,  yo_i16, yo_i32,
             yo_u32,  yo_i64, yo_f16, yo_f32, yo_f64 };
 
-    for (int Number = int (yo_op_add); Number <= int (yo_op_xor); Number++)
+    for (yo_binop_t op : ops)
     {
-        yo_binop_t Op = yo_binop_t (Number);
-
-        for (size_t I = 0; I < std::size (Types); I++)
+        for (yo_type_t t : types)
         {
-            if (goes (Op, Types[I]))
-                whole (Op, Types[I], Types[I] == yo_f16 ? 203 : 1003);
+            /* Floats have no operations on bits.  */
+            if (!isreal (t) || op < yo_op_and)
+                whole (op, t, t == yo_f16 ? 203 : 1003);
         }
     }
 }
 
+/* Rows of lengths around the sizes of vectors.  */
 static void
 sizes ()
 {
-    static const int64_t All[] = { 1,  2,  3,  7,  8,   9,   15,  16,   17,
-                                   31, 33, 64, 65, 127, 129, 255, 4095, 4097 };
-
-    for (size_t I = 0; I < std::size (All); I++)
+    for (int64_t n : { 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 33, 64, 65, 127, 129,
+                       255, 4095, 4097 })
     {
-        whole (yo_op_add, yo_f32, All[I]);
-        whole (yo_op_min, yo_i16, All[I]);
+        whole (yo_op_add, yo_f32, n);
+        whole (yo_op_min, yo_i16, n);
     }
 }
 
@@ -98,84 +91,82 @@ sizes ()
 static void
 large ()
 {
-    static const int64_t All[]
-        = { (1 << 17) - 1, 1 << 17, (1 << 17) + 1, 1000003 };
-
-    for (size_t I = 0; I < std::size (All); I++)
+    for (int64_t n : { (1 << 17) - 1, 1 << 17, (1 << 17) + 1, 1000003 })
     {
-        whole (yo_op_add, yo_f32, All[I]);
-        whole (yo_op_add, yo_i64, All[I]);
-        whole (yo_op_xor, yo_u8, All[I]);
-        whole (yo_op_max, yo_f64, All[I]);
+        whole (yo_op_add, yo_f32, n);
+        whole (yo_op_add, yo_i64, n);
+        whole (yo_op_xor, yo_u8, n);
+        whole (yo_op_max, yo_f64, n);
     }
 }
 
 /* Each set of the axes of a tensor with three dimensions.  */
 static void
-axes (int Set, const int64_t Dims[3])
+axes (int set, const dims_t &dims)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { Dims, 3 }), I[3], In[3], Out[3], V, Y;
-    int64_t N = product ({ Dims, 3 }), Kept[3], M;
-    int NumIns = 0, NumOuts = 0;
-    float *A = some (yo_f32, N), *Want;
-    buf B;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, dims), i[3];
+    vals_t in, out;
+    dims_t kept;
+    int64_t n = product (dims);
+    float *a = some (yo_f32, n);
 
-    for (int D = 0; D < 3; D++)
+    for (int d = 0; d < 3; d++)
     {
-        I[D] = K.axis (Dims[D]);
+        i[d] = axis (f, dims[d]);
 
-        if (Set >> D & 1)
+        if (set >> d & 1)
         {
-            In[NumIns++] = I[D];
+            in.push_back (i[d]);
         }
         else
         {
-            Kept[NumOuts] = Dims[D];
-            Out[NumOuts++] = I[D];
+            kept.push_back (dims[d]);
+            out.push_back (i[d]);
         }
     }
 
-    M = product ({ Kept, size_t (NumOuts) });
+    int64_t m = product (kept);
+    float *want = allocate (bytes (yo_f32, m));
+    val_t y = arg (f, yo_f32, kept);
+    yo_buf_t *b = newbuf (yo_f32, kept);
+    val_t v = reduce (yo_op_add, x (i[0], i[1], i[2]), in);
 
-    Want = allocate (bytes (yo_f32, M));
+    store (out.empty () ? y : y.get (out), v);
 
-    Y = K.arg (yo_f32, { Kept, size_t (NumOuts) });
-
-    B = makeBuffer (yo_f32, { Kept, size_t (NumOuts) }, nullptr);
-    V = reduce (yo_op_add, X (I[0], I[1], I[2]), { In, size_t (NumIns) });
-
-    store (NumOuts ? Y.get (ids ({ Out, size_t (NumOuts) })) : Y, V);
-
-    for (int64_t E = 0; E < N; E++)
+    for (int64_t e = 0; e < n; e++)
     {
-        int64_t At[3]
-            = { E / Dims[2] / Dims[1], E / Dims[2] % Dims[1], E % Dims[2] };
+        int64_t at[3]
+            = { e / dims[2] / dims[1], e / dims[2] % dims[1], e % dims[2] };
 
-        int64_t Place = 0;
+        int64_t place = 0;
 
-        for (int D = 0; D < 3; D++)
-            Place = Set >> D & 1 ? Place : Place * Dims[D] + At[D];
+        for (int d = 0; d < 3; d++)
+            place = set >> d & 1 ? place : place * dims[d] + at[d];
 
-        Want[Place] += A[E];
+        want[place] += a[e];
     }
 
-    if (!RUN (K, makeBuffer (yo_f32, { Dims, 3 }, A), B)
-        || !NEAR (B, yo_f32, M, Want, 1e-300))
-        printf ("  axes %d of %lld x %lld x %lld\n", Set, (long long)Dims[0],
-                (long long)Dims[1], (long long)Dims[2]);
+    if (!RUN (f, newbuf (yo_f32, dims, a), b)
+        || !NEAR (b, yo_f32, m, want, 1e-300))
+    {
+        long long p = dims[0], q = dims[1], r = dims[2];
+
+        printf ("  axes %d of %lld x %lld x %lld\n", set, p, q, r);
+    }
 }
 
+/* Tensors of several shapes, with all sets of axes.  */
 static void
 several ()
 {
-    static const int64_t Shapes[][3]
+    static const dims_t shapes[]
         = { { 3, 5, 7 }, { 16, 8, 32 }, { 33, 1, 17 }, { 61, 40, 53 } };
 
-    for (size_t S = 0; S < std::size (Shapes); S++)
+    for (const dims_t &dims : shapes)
     {
-        for (int Set = 1; Set < 8; Set++)
-            axes (Set, Shapes[S]);
+        for (int set = 1; set < 8; set++)
+            axes (set, dims);
     }
 }
 
@@ -183,65 +174,64 @@ several ()
 static void
 nested ()
 {
-    constexpr int SizeM = 14, SizeN = 64;
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f64, { SizeM, SizeN });
+    constexpr int m = 14, n = 64;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f64, { m, n });
 
-    val Y = K.arg (yo_f64, { SizeM });
+    val_t y = arg (f, yo_f64, { m });
 
-    val I = K.axis (SizeM), J = K.axis (SizeN), V = X (I, J);
-    val N = X.num (SizeN), Mean = div (reduce (yo_op_add, V, { J }), N);
-    val Far = sub (V, Mean);
-    double (*A)[SizeN] = some (yo_f64, SizeM * SizeN), Want[SizeM];
-    buf B = makeBuffer (yo_f64, { SizeM }, nullptr);
+    val_t i = axis (f, m), j = axis (f, n), v = x (i, j);
+    val_t count = x.num (n), mean = sum (v, { j }) / count;
+    val_t far = v - mean;
 
-    store (Y (I), div (reduce (yo_op_add, mul (Far, Far), { J }), N));
+    double (*a)[n] = some (yo_f64, m * n), want[m];
+    yo_buf_t *b = newbuf (yo_f64, { m });
 
-    for (int P = 0; P < SizeM; P++)
+    store (y (i), sum (far * far, { j }) / count);
+
+    for (int p = 0; p < m; p++)
     {
-        double Sum = 0, Squares = 0;
+        double total = 0, squares = 0;
 
-        for (int Q = 0; Q < SizeN; Q++)
-            Sum += A[P][Q];
+        for (int q = 0; q < n; q++)
+            total += a[p][q];
 
-        for (int Q = 0; Q < SizeN; Q++)
-            Squares += (A[P][Q] - Sum / SizeN) * (A[P][Q] - Sum / SizeN);
+        for (int q = 0; q < n; q++)
+            squares += (a[p][q] - total / n) * (a[p][q] - total / n);
 
-        Want[P] = Squares / SizeN;
+        want[p] = squares / n;
     }
 
-    if (RUN (K, makeBuffer (yo_f64, { SizeM, SizeN }, A), B))
-        NEAR (B, yo_f64, SizeM, Want, 1e-14);
+    if (RUN (f, newbuf (yo_f64, { m, n }, a), b))
+        NEAR (b, yo_f64, m, want, 1e-14);
 }
 
 /* A number that does not depend on the axis counts for each index.  */
 static void
 unused ()
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { 6 });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { 6 });
 
-    val Y = K.arg (yo_i32, {});
+    val_t y = arg (f, yo_i32);
+    val_t z = arg (f, yo_i32, { 6 }), i = axis (f, 6);
+    val_t j = axis (f, 10);
+    int32_t a[6] = { 1, -2, 3, 4, 5, 6 }, total = 0, each[6];
+    yo_buf_t *b = newbuf (yo_i32, {}), *c = newbuf (yo_i32, { 6 });
 
-    val Z = K.arg (yo_i32, { 6 }), I = K.axis (6);
-    val J = K.axis (10);
-    int32_t A[6] = { 1, -2, 3, 4, 5, 6 }, All = 0, Each[6];
-    buf B = makeBuffer (yo_i32, {}, nullptr);
-    buf C = makeBuffer (yo_i32, { 6 }, nullptr);
+    store (y, sum (x (i), { i, j }));
+    store (z (i), sum (x (i), { j }));
 
-    store (Y, reduce (yo_op_add, X (I), { I, J }));
-    store (Z (I), reduce (yo_op_add, X (I), { J }));
-
-    for (int E = 0; E < 6; E++)
+    for (int e = 0; e < 6; e++)
     {
-        All += 10 * A[E];
-        Each[E] = 10 * A[E];
+        total += 10 * a[e];
+        each[e] = 10 * a[e];
     }
 
-    if (RUN (K, makeBuffer (yo_i32, { 6 }, A), B, C))
+    if (RUN (f, newbuf (yo_i32, { 6 }, a), b, c))
     {
-        EXPECT (B, yo_i32, 1, &All);
-        EXPECT (C, yo_i32, 6, Each);
+        EXPECT (b, yo_i32, 1, &total);
+        EXPECT (c, yo_i32, 6, each);
     }
 }
 
@@ -249,97 +239,92 @@ unused ()
 static void
 nans ()
 {
-    enum
+    constexpr int n = 77;
+
+    for (int at = 0; at < n; at += 19)
     {
-        SizeN = 77
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, yo_f32, { n }), i = axis (f, n);
+        val_t y = arg (f, yo_f32);
+        val_t z = arg (f, yo_f32);
+        float *a = some (yo_f32, n), want = NAN;
+        yo_buf_t *b = newbuf (yo_f32, {}), *c = newbuf (yo_f32, {});
 
-    for (int At = 0; At < SizeN; At += 19)
-    {
-        fn K = Ctx->kernel ();
-        val X = K.arg (yo_f32, { SizeN }), I = K.axis (SizeN);
-        val Y = K.arg (yo_f32, {});
+        a[at] = NAN;
+        store (y, reduce (yo_op_min, x (i), { i }));
+        store (z, reduce (yo_op_max, x (i), { i }));
 
-        val Z = K.arg (yo_f32, {});
-
-        float *A = some (yo_f32, SizeN), Want = NAN;
-        buf B = makeBuffer (yo_f32, {}, nullptr);
-        buf C = makeBuffer (yo_f32, {}, nullptr);
-
-        A[At] = NAN;
-        store (Y, reduce (yo_op_min, X (I), { I }));
-        store (Z, reduce (yo_op_max, X (I), { I }));
-
-        if (RUN (K, makeBuffer (yo_f32, { SizeN }, A), B, C))
+        if (RUN (f, newbuf (yo_f32, { n }, a), b, c))
         {
-            EXPECT (B, yo_f32, 1, &Want);
-            EXPECT (C, yo_f32, 1, &Want);
+            EXPECT (b, yo_f32, 1, &want);
+            EXPECT (c, yo_f32, 1, &want);
         }
     }
 }
 
 /* The position of the largest element, by two reductions.  */
 static void
-argMax ()
+argmax ()
 {
-    enum
-    {
-        SizeN = 501
-    };
+    constexpr int n = 501;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { n }), i = axis (f, n);
+    val_t y = arg (f, yo_index), v = x (i);
+    val_t top = reduce (yo_op_max, v, { i }), number = cast (i, yo_i64);
+    val_t at = select (eq (v, top), number, number.num (n));
+    float *a = some (yo_f32, n);
+    int64_t want = 0;
+    yo_buf_t *b = newbuf (yo_index, {});
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { SizeN }), I = K.axis (SizeN);
-    val Y = K.arg (yo_index, {}), V = X (I);
-    val Most = reduce (yo_op_max, V, { I }), N = cast (I, yo_i64);
-    val At = select (eq (V, Most), N, N.num (SizeN));
-    float *A = some (yo_f32, SizeN);
-    int64_t Want = 0;
-    buf B = makeBuffer (yo_index, {}, nullptr);
+    store (y, cast (reduce (yo_op_min, at, { i }), yo_index));
 
-    store (Y, cast (reduce (yo_op_min, At, { I }), yo_index));
+    for (int e = 0; e < n; e++)
+        want = a[e] > a[want] ? e : want;
 
-    for (int E = 0; E < SizeN; E++)
-        Want = A[E] > A[Want] ? E : Want;
-
-    if (RUN (K, makeBuffer (yo_f32, { SizeN }, A), B))
-        EXPECT (B, yo_index, 1, &Want);
+    if (RUN (f, newbuf (yo_f32, { n }, a), b))
+        EXPECT (b, yo_index, 1, &want);
 }
 
 /* Sums of the position itself, which pieces and lanes have to keep.  */
 static void
 positions ()
 {
-    for (bool IsOpen : { false, true })
+    constexpr int64_t rows = 3;
+
+    for (bool isopen : { false, true })
     {
-        for (int64_t N : { 1, 40, 700, 9001, 300007 })
+        for (int64_t n : { 1, 40, 700, 9001, 300007 })
         {
-            constexpr int64_t Rows = 3;
-            fn K = Ctx->kernel ();
-            int64_t Size = IsOpen ? K.dyn () : N;
-            val X = K.arg (yo_i32, { Rows, Size });
+            yo_fn_t *f = yo_kernel (ctx, nullptr);
+            int64_t length = isopen ? yo_dyn (f) : n;
+            val_t x = arg (f, yo_i32, { rows, length });
 
-            val Out = K.arg (yo_i64, { Rows });
+            val_t out = arg (f, yo_i64, { rows });
 
-            val R = K.axis (Rows), I = K.axis (Size);
-            val Weight = add (mul (I, I.num (5)), R);
-            store (Out (R),
-                   sum (mul (cast (X (R, I), yo_i64), cast (Weight, yo_i64)),
-                        { I }));
+            val_t r = axis (f, rows), i = axis (f, length);
+            val_t weight = i * 5 + r;
 
-            std::vector<int32_t> Data (size_t (Rows * N));
-            std::vector<int64_t> Want (Rows), Got (Rows);
+            store (
+                out (r),
+                sum (cast (x (r, i), yo_i64) * cast (weight, yo_i64), { i }));
 
-            for (int64_t J = 0; J < Rows * N; ++J)
+            int32_t *a = allocate (4 * rows * n);
+
+            std::vector<int64_t> want (rows), got (rows);
+
+            for (int64_t j = 0; j < rows * n; j++)
             {
-                Data[size_t (J)] = int32_t (getRandom () % 2001) - 1000;
-                Want[size_t (J / N)] += Data[size_t (J)] * (J % N * 5 + J / N);
+                int32_t x0 = rnd () % 2001;
+
+                a[j] = x0 - 1000;
+                want[j / n] += a[j] * (j % n * 5 + j / n);
             }
 
-            buf A = makeBuffer (yo_i32, { Rows, N }, Data.data ());
-            buf B = Ctx->bufnew (yo_i64, { Rows });
+            yo_buf_t *in = newbuf (yo_i32, { rows, n }, a);
+            yo_buf_t *b = newbuf (yo_i64, { rows });
 
-            CHECK (K.launch ({ A, B }) && B.read (Got.data ()));
-            CHECK (Got == Want);
+            CHECK (launch (f, { in, b }) && bufget (b, got.data ()));
+            CHECK (got == want);
         }
     }
 }
@@ -350,34 +335,36 @@ positions ()
 static void
 singles ()
 {
-    constexpr int64_t N = 100;
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { N }), Out = K.arg (yo_f32);
-    val I = K.axis (N), J = K.axis (1), Zero = K.num (yo_index, 0);
-    val Top = bind (reduce (yo_op_max, X (I), { I }), { J });
+    constexpr int n = 100;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { n }), out = arg (f, yo_f32);
+    val_t i = axis (f, n), j = axis (f, 1), zero = num (f, yo_index, 0);
+    val_t top = bind (reduce (yo_op_max, x (i), { i }), { j });
 
-    val E = bind (exp (X (I) - Top (Zero)), { I });
+    val_t e = bind (exp (x (i) - top (zero)), { i });
 
-    val Sum = log (bind (sum (E (I), { I }), { J })) + Top;
-    store (Out, reduce (yo_op_max, Sum (J), { J }));
+    val_t total = log (bind (sum (e (i), { i }), { j })) + top;
 
-    std::vector<float> Data (N);
-    double Want = 0;
+    store (out, reduce (yo_op_max, total (j), { j }));
 
-    for (float &V : Data)
+    float data[n], got = 0;
+    double want = 0;
+
+    for (float &v : data)
     {
-        V = float (getRandom () % 1000) / 100;
-        Want += std::exp (double (V));
+        float x0 = rnd () % 1000;
+
+        v = x0 / 100;
+        want += std::exp (double{ v });
     }
 
-    buf A = makeBuffer (yo_f32, { N }, Data.data ());
-    buf B = Ctx->bufnew (yo_f32, {});
+    yo_buf_t *a = newbuf (yo_f32, { n }, data);
+    yo_buf_t *b = newbuf (yo_f32, {});
 
-    float Got = 0;
-    CHECK (K.launch ({ A, B }) && B.read (&Got));
-    CHECK (std::fabs (Got - std::log (Want)) < 1e-4);
+    CHECK (launch (f, { a, b }) && bufget (b, &got));
+    CHECK (std::fabs (got - std::log (want)) < 1e-4);
 }
 
 MAIN (TEST (positions), TEST (kinds), TEST (sizes), TEST (large),
-      TEST (several), TEST (nested), TEST (unused), TEST (nans), TEST (argMax),
+      TEST (several), TEST (nested), TEST (unused), TEST (nans), TEST (argmax),
       TEST (singles))

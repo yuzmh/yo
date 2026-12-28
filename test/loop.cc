@@ -5,75 +5,62 @@
 
 #include "test.h"
 
-/* Return the axis I plus X.  */
-static val
-plus (val I, int64_t X)
-{
-    return add (I, I.num (X));
-}
-
-/* A sum over neighbors, STEPS times.  With SWAP, the kernel copies the
-   result back in each iteration, and otherwise it computes in place.  */
+/* Check a sum over neighbors, STEPS times.  With SWAP, the kernel copies
+   the result back in each iteration, and otherwise it computes in place.  */
 static void
-stencil (int64_t Steps, bool Swap)
+stencil (long long steps, bool swap)
 {
-    enum
+    constexpr int m = 30, n = 41, size = m * n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { m, n });
+
+    val_t y = swap ? arg (f, yo_i32, { m, n }) : x;
+    val_t i = axis (f, m - 2) + 1, j = axis (f, n - 2) + 1;
+
+    uint32_t (*a)[n] = some (yo_i32, size), (*b)[n] = allocate (4 * size);
+    yo_buf_t *in = newbuf (yo_i32, { m, n }, a);
+    yo_buf_t *out = newbuf (yo_i32, { m, n }, a);
+
+    memcpy (b, a, 4 * size);
+    CHECK (loop (f, steps));
+
+    val_t v = x (i + -1, j) + x (i + 1, j);
+
+    v = v + (x (i, j + -1) + x (i, j + 1));
+    store (y (i, j), v);
+
+    if (swap)
+        store (x, y);
+
+    yo_endloop (f);
+
+    for (int64_t s = 0; s < steps; s++)
     {
-        SizeM = 30,
-        SizeN = 41
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeM, SizeN });
-
-    val Y = Swap ? K.arg (yo_i32, { SizeM, SizeN }) : X;
-    val I = plus (K.axis (SizeM - 2), 1), J = plus (K.axis (SizeN - 2), 1);
-    uint32_t (*A)[SizeN] = some (yo_i32, SizeM * SizeN),
-             (*B)[SizeN] = allocate (4 * SizeM * SizeN);
-
-    buf In = makeBuffer (yo_i32, { SizeM, SizeN }, A), Out;
-
-    Out = makeBuffer (yo_i32, { SizeM, SizeN }, A);
-    memcpy (B, A, 4 * SizeM * SizeN);
-
-    CHECK (K.loop (Steps));
-    val V = add (X (plus (I, -1), J), X (plus (I, 1), J));
-    V = add (V, add (X (I, plus (J, -1)), X (I, plus (J, 1))));
-    store (Y (I, J), V);
-
-    if (Swap)
-        store (X, Y);
-
-    K.endloop ();
-
-    for (int64_t S = 0; S < Steps; S++)
-    {
-        for (int P = 1; P < SizeM - 1; P++)
+        for (int p = 1; p < m - 1; p++)
         {
-            for (int Q = 1; Q < SizeN - 1; Q++)
-                B[P][Q] = A[P - 1][Q] + A[P + 1][Q] + A[P][Q - 1] + A[P][Q + 1];
+            for (int q = 1; q < n - 1; q++)
+                b[p][q] = a[p - 1][q] + a[p + 1][q] + a[p][q - 1] + a[p][q + 1];
         }
 
-        memcpy (A, B, 4 * SizeM * SizeN);
+        memcpy (a, b, 4 * size);
     }
 
-    if (Swap ? RUN (K, In, Out) : RUN (K, In))
+    if (swap ? RUN (f, in, out) : RUN (f, in))
     {
-        if (!EXPECT (In, yo_i32, SizeM * SizeN, A)
-            || (Swap && !EXPECT (Out, yo_i32, SizeM * SizeN, A)))
-            printf ("  %lld steps\n", (long long)Steps);
+        if (!EXPECT (in, yo_i32, size, a)
+            || (swap && !EXPECT (out, yo_i32, size, a)))
+            printf ("  %lld steps\n", steps);
     }
 }
 
+/* Check the stencil with several numbers of steps.  */
 static void
 stencils ()
 {
-    static const int64_t Steps[] = { 0, 1, 2, 3, 10 };
-
-    for (size_t I = 0; I < std::size (Steps); I++)
+    for (int64_t steps : { 0, 1, 2, 3, 10 })
     {
-        stencil (Steps[I], true);
-        stencil (Steps[I], false);
+        stencil (steps, true);
+        stencil (steps, false);
     }
 }
 
@@ -81,50 +68,46 @@ stencils ()
 static void
 exchange ()
 {
-    enum
+    constexpr int n = 100;
+
+    for (long long steps = 0; steps < 6; steps++)
     {
-        SizeN = 100
-    };
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, yo_f32, { n });
 
-    for (int64_t Steps = 0; Steps < 6; Steps++)
-    {
-        fn K = Ctx->kernel ();
-        val X = K.arg (yo_f32, { SizeN });
+        val_t now = var (f, yo_f32, { n }), next = var (f, yo_f32, { n });
 
-        val Now = K.var (yo_f32, { SizeN });
+        val_t i = axis (f, n), last = i.num (n - 1);
+        float *a = some (yo_f32, n), b[n] = {};
+        yo_buf_t *c = newbuf (yo_f32, { n }, a);
 
-        val Next = K.var (yo_f32, { SizeN }), Old;
-        val I = K.axis (SizeN), Last = I.num (SizeN - 1);
-        float *A = some (yo_f32, SizeN), B[SizeN];
-        buf C = makeBuffer (yo_f32, { SizeN }, A);
+        store (now, x);
+        store (next, x.num (0));
+        CHECK (loop (f, steps));
 
-        store (Now, X);
-        store (Next, X.num (0));
-        CHECK (K.loop (Steps));
-        Old = add (Now, X.num (0));
-        store (Now (I), add (Next (I), Old (sub (Last, I))));
-        store (Next, Old);
-        K.endloop ();
-        store (X, sub (Now, Next));
+        val_t old = now + x.num (0);
 
-        memset (B, 0, sizeof B);
+        store (now (i), next (i) + old (last - i));
+        store (next, old);
+        yo_endloop (f);
+        store (x, now - next);
 
-        for (int64_t S = 0; S < Steps; S++)
+        for (int64_t s = 0; s < steps; s++)
         {
-            float C1[SizeN];
+            float sums[n];
 
-            for (int E = 0; E < SizeN; E++)
-                C1[E] = B[E] + A[SizeN - 1 - E];
+            for (int e = 0; e < n; e++)
+                sums[e] = b[e] + a[n - 1 - e];
 
-            memcpy (B, A, sizeof B);
-            memcpy (A, C1, sizeof C1);
+            memcpy (b, a, sizeof b);
+            memcpy (a, sums, sizeof sums);
         }
 
-        for (int E = 0; E < SizeN; E++)
-            A[E] -= B[E];
+        for (int e = 0; e < n; e++)
+            a[e] -= b[e];
 
-        if (!RUN (K, C) || !NEAR (C, yo_f32, SizeN, A, 1e-300))
-            printf ("  %lld steps\n", (long long)Steps);
+        if (!RUN (f, c) || !NEAR (c, yo_f32, n, a, 1e-300))
+            printf ("  %lld steps\n", steps);
     }
 }
 
@@ -132,31 +115,28 @@ exchange ()
 static void
 never ()
 {
-    enum
+    constexpr int n = 20;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
+
+    val_t y = arg (f, yo_i32, { n });
+
+    int32_t *a = some (yo_i32, n), b[n];
+    yo_buf_t *c = newbuf (yo_i32, { n }, a), *d = newbuf (yo_i32, { n });
+
+    val_t step = loop (f, 0);
+
+    store (x, cast (step, yo_i32));
+    yo_endloop (f);
+    store (y, x + x.num (1));
+
+    for (int e = 0; e < n; e++)
+        b[e] = 1u + a[e];
+
+    if (RUN (f, c, d))
     {
-        SizeN = 20
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
-
-    val Y = K.arg (yo_i32, { SizeN }), N;
-    int32_t *A = some (yo_i32, SizeN), B[SizeN];
-    buf C = makeBuffer (yo_i32, { SizeN }, A);
-    buf D = makeBuffer (yo_i32, { SizeN }, nullptr);
-
-    N = K.loop (0);
-    store (X, cast (N, yo_i32));
-    K.endloop ();
-    store (Y, add (X, X.num (1)));
-
-    for (int E = 0; E < SizeN; E++)
-        B[E] = (int32_t)((uint32_t)A[E] + 1);
-
-    if (RUN (K, C, D))
-    {
-        EXPECT (C, yo_i32, SizeN, A);
-        EXPECT (D, yo_i32, SizeN, B);
+        EXPECT (c, yo_i32, n, a);
+        EXPECT (d, yo_i32, n, b);
     }
 }
 
@@ -164,48 +144,43 @@ never ()
 static void
 nested ()
 {
-    enum
+    constexpr int m = 6, n = 9, l = 35, size = m * n * l;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { m, n, l });
+
+    val_t y = arg (f, yo_i32, { l });
+
+    val_t i = axis (f, l);
+    int32_t a[size], b[l] = { 0 };
+    yo_buf_t *c = newbuf (yo_i32, { m, n, l }), *d = newbuf (yo_i32, { l });
+
+    store (y, y.num (0));
+
+    val_t p = loop (f, m);
+    val_t q = loop (f, n);
+    val_t v = cast (p, yo_i32) * y.num (100) + cast (q, yo_i32);
+
+    store (y, y + v);
+    store (x (p, q, i), y (i));
+    yo_endloop (f);
+    store (y (i), y (i) - cast (i, yo_i32));
+    yo_endloop (f);
+
+    for (int e = 0; e < size; e++)
     {
-        SizeM = 6,
-        SizeN = 9,
-        SizeL = 35
-    };
+        int s = e % l;
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeM, SizeN, SizeL });
+        b[s] += e / l / n * 100 + e / l % n;
+        a[e] = b[s];
 
-    val Y = K.arg (yo_i32, { SizeL });
-
-    val I = K.axis (SizeL), P, Q, V;
-    int32_t A[SizeM][SizeN][SizeL], B[SizeL] = { 0 };
-    buf C = makeBuffer (yo_i32, { SizeM, SizeN, SizeL }, nullptr);
-    buf D = makeBuffer (yo_i32, { SizeL }, nullptr);
-
-    store (Y, Y.num (0));
-    P = K.loop (SizeM);
-    Q = K.loop (SizeN);
-    V = add (mul (cast (P, yo_i32), Y.num (100)), cast (Q, yo_i32));
-    store (Y, add (Y, V));
-    store (X (P, Q, I), Y (I));
-    K.endloop ();
-    store (Y (I), sub (Y (I), cast (I, yo_i32)));
-    K.endloop ();
-
-    for (int E = 0; E < SizeM * SizeN * SizeL; E++)
-    {
-        int S = E % SizeL;
-
-        B[S] += E / SizeL / SizeN * 100 + E / SizeL % SizeN;
-        (&A[0][0][0])[E] = B[S];
-
-        if (E / SizeL % SizeN == SizeN - 1)
-            B[S] -= S;
+        if (e / l % n == n - 1)
+            b[s] -= s;
     }
 
-    if (RUN (K, C, D))
+    if (RUN (f, c, d))
     {
-        EXPECT (C, yo_i32, SizeM * SizeN * SizeL, A);
-        EXPECT (D, yo_i32, SizeL, B);
+        EXPECT (c, yo_i32, size, a);
+        EXPECT (d, yo_i32, l, b);
     }
 }
 
@@ -214,48 +189,46 @@ nested ()
 static void
 several ()
 {
-    enum
+    constexpr int n = 44;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x[4];
+    int32_t *a[4], old[n];
+    bufs_t b;
+
+    for (int i = 0; i < 4; i++)
     {
-        SizeN = 44
-    };
+        x[i] = arg (f, yo_i32, { n });
 
-    fn K = Ctx->kernel ();
-    val X[4], Old;
-    int32_t *A[4], T[SizeN];
-    buf B[4];
-
-    for (int I = 0; I < 4; I++)
-    {
-        X[I] = K.arg (yo_i32, { SizeN });
-
-        A[I] = some (yo_i32, SizeN);
-        B[I] = makeBuffer (yo_i32, { SizeN }, A[I]);
+        a[i] = some (yo_i32, n);
+        b.push_back (newbuf (yo_i32, { n }, a[i]));
     }
 
     /* The first three rotate, and the last stays.  */
-    CHECK (K.loop (5));
-    Old = bxor (X[0], X[0].num (0));
-    store (X[0], X[1]);
-    store (X[1], X[2]);
-    store (X[2], add (Old, X[3]));
-    K.endloop ();
+    CHECK (loop (f, 5));
 
-    for (int S = 0; S < 5; S++)
+    val_t first = x[0] ^ x[0].num (0);
+
+    store (x[0], x[1]);
+    store (x[1], x[2]);
+    store (x[2], first + x[3]);
+    yo_endloop (f);
+
+    for (int s = 0; s < 5; s++)
     {
-        memcpy (T, A[0], sizeof T);
-        memcpy (A[0], A[1], sizeof T);
-        memcpy (A[1], A[2], sizeof T);
+        memcpy (old, a[0], sizeof old);
+        memcpy (a[0], a[1], sizeof old);
+        memcpy (a[1], a[2], sizeof old);
 
-        for (int E = 0; E < SizeN; E++)
-            A[2][E] = (int32_t)((uint32_t)T[E] + (uint32_t)A[3][E]);
+        for (int e = 0; e < n; e++)
+            a[2][e] = 0u + old[e] + a[3][e];
     }
 
-    if (RUN (K, B[0], B[1], B[2], B[3]))
+    if (run (__FILE__, __LINE__, f, b))
     {
-        for (int I = 0; I < 4; I++)
+        for (int i = 0; i < 4; i++)
         {
-            if (!EXPECT (B[I], yo_i32, SizeN, A[I]))
-                printf ("  argument %d\n", I);
+            if (!EXPECT (b[i], yo_i32, n, a[i]))
+                printf ("  argument %d\n", i);
         }
     }
 }
@@ -265,104 +238,91 @@ several ()
 static void
 power ()
 {
-    enum
+    constexpr int n = 12, size = n * n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_u64, { n, n });
+
+    val_t y = arg (f, yo_u64, { n, n });
+
+    val_t i = axis (f, n), j = axis (f, n), l = axis (f, n);
+
+    uint64_t (*a)[n] = some (yo_u64, size), b[n][n], c[n][n];
+    yo_buf_t *out = newbuf (yo_u64, { n, n });
+
+    store (y, x);
+    CHECK (loop (f, 7));
+    store (y (i, j), sum (y (i, l) * x (l, j), { l }));
+    yo_endloop (f);
+
+    memcpy (b, a, sizeof b);
+
+    for (int s = 0; s < 7; s++)
     {
-        SizeN = 12
-    };
+        memset (c, 0, sizeof c);
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_u64, { SizeN, SizeN });
+        for (int e = 0; e < size * n; e++)
+            c[e / size][e / n % n] += b[e / size][e % n] * a[e % n][e / n % n];
 
-    val Y = K.arg (yo_u64, { SizeN, SizeN });
-
-    val I = K.axis (SizeN), J = K.axis (SizeN), L = K.axis (SizeN);
-    uint64_t (*A)[SizeN] = some (yo_u64, SizeN * SizeN), B[SizeN][SizeN],
-             C[SizeN][SizeN];
-
-    buf Out = makeBuffer (yo_u64, { SizeN, SizeN }, nullptr);
-
-    store (Y, X);
-    CHECK (K.loop (7));
-    store (Y (I, J), reduce (yo_op_add, mul (Y (I, L), X (L, J)), { L }));
-    K.endloop ();
-
-    memcpy (B, A, sizeof B);
-
-    for (int S = 0; S < 7; S++)
-    {
-        memset (C, 0, sizeof C);
-
-        for (int E = 0; E < SizeN * SizeN * SizeN; E++)
-            C[E / SizeN / SizeN][E / SizeN % SizeN]
-                += B[E / SizeN / SizeN][E % SizeN]
-                   * A[E % SizeN][E / SizeN % SizeN];
-
-        memcpy (B, C, sizeof B);
+        memcpy (b, c, sizeof b);
     }
 
-    if (RUN (K, makeBuffer (yo_u64, { SizeN, SizeN }, A), Out))
-        EXPECT (Out, yo_u64, SizeN * SizeN, B);
+    if (RUN (f, newbuf (yo_u64, { n, n }, a), out))
+        EXPECT (out, yo_u64, size, b);
 }
 
 /* Prefix sums: positions depend on the iteration.  */
 static void
 prefix ()
 {
-    enum
-    {
-        SizeN = 60
-    };
+    constexpr int n = 60;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i64, { n });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i64, { SizeN }), N;
-    int64_t *A = some (yo_i64, SizeN);
-    buf B = makeBuffer (yo_i64, { SizeN }, A);
+    uint64_t *a = some (yo_i64, n);
+    yo_buf_t *b = newbuf (yo_i64, { n }, a);
+    val_t step = loop (f, n - 1);
 
-    N = K.loop (SizeN - 1);
-    store (X (plus (N, 1)), add (X (plus (N, 1)), X (N)));
-    K.endloop ();
+    store (x (step + 1), x (step + 1) + x (step));
+    yo_endloop (f);
 
-    for (int E = 1; E < SizeN; E++)
-        A[E] = (int64_t)((uint64_t)A[E] + (uint64_t)A[E - 1]);
+    for (int e = 1; e < n; e++)
+        a[e] += a[e - 1];
 
-    if (RUN (K, B))
-        EXPECT (B, yo_i64, SizeN, A);
+    if (RUN (f, b))
+        EXPECT (b, yo_i64, n, a);
 }
 
 /* Two loops, with work between them, and constants inside.  */
 static void
 two ()
 {
-    enum
-    {
-        SizeN = 50
-    };
+    constexpr int n = 50;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), V, C;
-    int32_t *A = some (yo_i32, SizeN), Ones[SizeN];
-    buf B = makeBuffer (yo_i32, { SizeN }, A);
+    uint32_t *a = some (yo_i32, n);
+    int32_t ones[n];
+    yo_buf_t *b = newbuf (yo_i32, { n }, a);
 
-    for (int E = 0; E < SizeN; E++)
-        Ones[E] = E;
+    for (int e = 0; e < n; e++)
+        ones[e] = e;
 
-    V = K.var (yo_i32, { SizeN });
+    val_t v = var (f, yo_i32, { n });
 
-    store (V, V.num (1));
-    CHECK (K.loop (3));
-    C = K.data (yo_i32, { SizeN }, Ones);
-    store (V, add (V, C));
-    K.endloop ();
-    store (V, mul (V, V.num (2)));
-    CHECK (K.loop (4));
-    store (X, add (X, V));
-    K.endloop ();
+    store (v, v.num (1));
+    CHECK (loop (f, 3));
+    store (v, v + data (f, yo_i32, { n }, ones));
+    yo_endloop (f);
+    store (v, v * v.num (2));
+    CHECK (loop (f, 4));
+    store (x, x + v);
+    yo_endloop (f);
 
-    for (int E = 0; E < SizeN; E++)
-        A[E] = (int32_t)((uint32_t)A[E] + 4 * 2 * (1 + 3 * (uint32_t)E));
+    for (int e = 0; e < n; e++)
+        a[e] += 4 * 2 * (1 + 3 * e);
 
-    if (RUN (K, B))
-        EXPECT (B, yo_i32, SizeN, A);
+    if (RUN (f, b))
+        EXPECT (b, yo_i32, n, a);
 }
 
 MAIN (TEST (stencils), TEST (exchange), TEST (never), TEST (nested),
