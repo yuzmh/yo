@@ -7,105 +7,117 @@
    ones.  Both have to compute the same.  */
 
 #include "test.h"
-#include <functional>
 
-/* A kernel that grows, and its arguments.  */
-struct Builder
+/* A kernel that grows, and its arguments.  TYPE is for the builders that
+   work with several types.  */
+struct builder_t
 {
-    fn K;
-    std::vector<std::pair<yo_type_t, std::vector<int64_t>>> Args;
-
-    val
-    add (yo_type_t Ty, std::vector<int64_t> Shape)
-    {
-        Args.push_back ({ Ty, Shape });
-
-        return K.arg (Ty, Shape);
-    }
+    yo_fn_t *f;
+    yo_type_t type;
+    std::vector<yo_type_t> types;
+    std::vector<dims_t> shapes;
 };
 
-struct Lengths
+/* The lengths of one launch.  */
+struct lengths_t
 {
-    int64_t N, M, L;
+    int64_t n, m, l;
 };
 
-using BuildFn = std::function<void (Builder &, int64_t, int64_t, int64_t)>;
+typedef void build_t (builder_t &b, int64_t n, int64_t m, int64_t l);
+
+/* Add to the kernel of B an argument, and note its type and SHAPE.  */
+static val_t
+arg (builder_t &b, yo_type_t type, const dims_t &shape)
+{
+    b.types.push_back (type);
+    b.shapes.push_back (shape);
+
+    return arg (b.f, type, shape);
+}
 
 /* Return small whole numbers, for which the order of a sum does not
    matter.  */
-static Memory
-numbers (yo_type_t Ty, int64_t Count)
+static void *
+numbers (yo_type_t t, int64_t n)
 {
-    if (!isReal (Ty))
-        return some (Ty, Count);
+    if (!isreal (t))
+        return some (t, n);
 
-    Memory Out = allocate (bytes (Ty, Count));
+    void *out = allocate (bytes (t, n));
 
-    for (int64_t I = 0; I < Count; ++I)
-        save (Out, Ty, I, Num{ 0, (long double)(between (-4, 4)) });
+    for (int64_t i = 0; i < n; i++)
+    {
+        long double x = between (-4, 4);
 
-    return Out;
+        save (out, t, i, { 0, x });
+    }
+
+    return out;
 }
 
 /* Compare the kernel that BUILD adds for all lengths of ALL.  */
 static void
-compare (const char *What, const BuildFn &Build, std::vector<Lengths> All)
+both (const char *what, build_t *build, const std::vector<lengths_t> &all,
+      yo_type_t type = 0)
 {
-    Builder Open{ Ctx->kernel (), {} };
-    int64_t N = Open.K.dyn (), M = Open.K.dyn (), L = Open.K.dyn ();
+    builder_t open = { yo_kernel (ctx, nullptr), type, {}, {} };
+    int64_t n = yo_dyn (open.f), m = yo_dyn (open.f), l = yo_dyn (open.f);
 
     /* Every length needs a place, even if this kernel does not use it.  */
-    Open.add (yo_u8, { N, M, L });
+    arg (open, yo_u8, { n, m, l });
 
-    Build (Open, N, M, L);
+    build (open, n, m, l);
 
-    if (!CHECK (Open.K.compile ()))
+    if (!CHECK (!yo_compile (open.f)))
     {
-        printf ("  %s: %s\n", What, yo_error ());
+        printf ("  %s: %s\n", what, yo_error ());
 
         return;
     }
 
-    for (Lengths Now : All)
+    for (const lengths_t &now : all)
     {
-        Builder Fixed{ Ctx->kernel (), {} };
-        Fixed.add (yo_u8, { Now.N, Now.M, Now.L });
+        builder_t fixed = { yo_kernel (ctx, nullptr), type, {}, {} };
 
-        Build (Fixed, Now.N, Now.M, Now.L);
+        arg (fixed, yo_u8, { now.n, now.m, now.l });
 
-        listof<buf> A, B;
+        build (fixed, now.n, now.m, now.l);
 
-        for (auto &[Ty, Shape] : Fixed.Args)
+        bufs_t a, b;
+
+        for (size_t i = 0; i < fixed.types.size (); i++)
         {
-            int64_t Count = 1;
+            yo_type_t t = fixed.types[i];
+            const dims_t &shape = fixed.shapes[i];
+            void *from = numbers (t, product (shape));
 
-            for (int64_t Length : Shape)
-                Count *= Length;
-
-            void *Data = numbers (Ty, Count);
-            A.push_back (Ctx->bufnew (Ty, Shape));
-            CHECK (A.back ().write (Data));
-            B.push_back (Ctx->bufnew (Ty, Shape));
-            CHECK (B.back ().write (Data));
+            a.push_back (bufnew (ctx, t, shape));
+            CHECK (bufput (a.back (), from));
+            b.push_back (bufnew (ctx, t, shape));
+            CHECK (bufput (b.back (), from));
         }
 
-        bool Good = CHECK (Fixed.K.launch (A)) && CHECK (Open.K.launch (B));
+        bool good = CHECK (launch (fixed.f, a)) && CHECK (launch (open.f, b));
 
-        for (size_t I = 0; I < A.size () && Good; ++I)
+        for (size_t i = 0; i < a.size () && good; i++)
         {
-            size_t Size = A[I].size ();
-            std::vector<char> X (Size), Y (Size);
-            Good = CHECK (A[I].read (X.data ()))
-                   && CHECK (B[I].read (Y.data ())) && CHECK (X == Y);
+            size_t size = bufsize (a[i]);
 
-            if (!Good)
-                printf ("  argument %zu\n", I);
+            std::vector<char> x (size), y (size);
+
+            good = CHECK (bufget (a[i], x.data ()))
+                   && CHECK (bufget (b[i], y.data ())) && CHECK (x == y);
+
+            if (!good)
+                printf ("  argument %zu\n", i);
         }
 
-        if (!Good)
+        if (!good)
         {
-            printf ("  %s with lengths %lld, %lld, %lld: %s\n", What,
-                    (long long)Now.N, (long long)Now.M, (long long)Now.L,
+            long long p = now.n, q = now.m, r = now.l;
+
+            printf ("  %s with lengths %lld, %lld, %lld: %s\n", what, p, q, r,
                     yo_error ());
 
             return;
@@ -113,230 +125,272 @@ compare (const char *What, const BuildFn &Build, std::vector<Lengths> All)
     }
 }
 
-static const std::vector<Lengths> Usual
+static const std::vector<lengths_t> usual
     = { { 1, 1, 1 },    { 7, 8, 9 },     { 16, 1, 33 },
         { 2, 65, 3 },   { 48, 48, 48 },  { 100, 40, 7 },
         { 3, 200, 70 }, { 130, 67, 35 }, { 257, 129, 90 } };
-static const std::vector<Lengths> Long
+
+static const std::vector<lengths_t> thin
     = { { 1, 1, 1 },     { 31, 1, 2 },     { 1000, 2, 1 },
         { 3, 20011, 1 }, { 100003, 1, 1 }, { 1 << 20, 1, 1 } };
 
+/* y = 3 x + y.  */
+static void
+sumoftwo (builder_t &b, int64_t n, int64_t, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n }), y = arg (b, yo_f32, { n });
+
+    store (y, x * x.num (3) + y);
+}
+
+/* A matrix times a row, plus a column and the difference of the
+   positions.  */
+static void
+rowsandcolumns (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i32, { n, m }), row = arg (b, yo_i32, { m });
+
+    val_t col = arg (b, yo_i32, { n }), out = arg (b, yo_i32, { n, m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (out (i, j), x (i, j) * row (j) + (col (i) + cast (j - i, yo_i32)));
+}
+
+/* Rows of a known length.  */
+static void
+knownrows (builder_t &b, int64_t n, int64_t, int64_t)
+{
+    val_t x = arg (b, yo_f64, { n, 13 }), out = arg (b, yo_f64, { n, 13 });
+
+    store (out, x * x);
+}
+
+/* Elements of several types, one result turned.  */
+static void
+mixed (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i8, { n, m }), y = arg (b, yo_i64, { n, m });
+
+    val_t z = arg (b, yo_u16, { m, n });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (y (i, j), cast (x (i, j), yo_i64) * y (i, j));
+    store (z (j, i), cast (y (i, j), yo_u16));
+}
+
+/* Computations element by element.  */
 static void
 elements ()
 {
-    compare (
-        "sum of two",
-        [] (Builder &B, int64_t N, int64_t, int64_t)
-        {
-            val X = B.add (yo_f32, { N }), Y = B.add (yo_f32, { N });
+    both ("sum of two", sumoftwo, thin);
+    both ("rows and columns", rowsandcolumns, usual);
+    both ("known rows", knownrows, usual);
+    both ("types", mixed, usual);
+}
 
-            store (Y, add (mul (X, X.num (3)), Y));
-        },
-        Long);
+/* A stencil of four neighbors, copied back into its grid.  */
+static void
+stencil (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i32, { n + 2, m + 2 }), y = arg (b, yo_i32, { n, m });
 
-    compare (
-        "rows and columns",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i32, { N, M }), Row = B.add (yo_i32, { M });
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t one = i.num (1), two = i.num (2);
+    val_t p = i + one, q = j + one;
 
-            val Col = B.add (yo_i32, { N }), Out = B.add (yo_i32, { N, M });
+    store (y (i, j), (x (i, q) + x (i + two, q)) + (x (p, j) + x (p, j + two)));
+    store (x (p, q), y (i, j));
+}
 
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (Out (I, J), add (mul (X (I, J), Row (J)),
-                                    add (Col (I), cast (sub (J, I), yo_i32))));
-        },
-        Usual);
+/* Rows in reverse order, plus the number of rows.  */
+static void
+reversed (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n, m }), y = arg (b, yo_f32, { n, m });
 
-    compare (
-        "known rows",
-        [] (Builder &B, int64_t N, int64_t, int64_t)
-        {
-            val X = B.add (yo_f64, { N, 13 }), Out = B.add (yo_f64, { N, 13 });
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t last = len (b.f, m) - j.num (1);
 
-            store (Out, mul (X, X));
-        },
-        Usual);
-
-    compare (
-        "types",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i8, { N, M }), Y = B.add (yo_i64, { N, M });
-
-            val Z = B.add (yo_u16, { M, N });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (Y (I, J), mul (cast (X (I, J), yo_i64), Y (I, J)));
-            store (Z (J, I), cast (Y (I, J), yo_u16));
-        },
-        Usual);
+    store (y (i, j), x (i, last - j) + cast (len (b.f, n), yo_f32));
 }
 
 /* Lengths with constants, and the length itself as a number.  */
 static void
 parts ()
 {
-    compare (
-        "stencil",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i32, { N + 2, M + 2 }),
-                Y = B.add (yo_i32, { N, M });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            val One = I.num (1), Two = I.num (2);
-            val P = add (I, One), Q = add (J, One);
-            store (Y (I, J), add (add (X (I, Q), X (add (I, Two), Q)),
-                                  add (X (P, J), X (P, add (J, Two)))));
-
-            store (X (P, Q), Y (I, J));
-        },
-        Usual);
-
-    compare (
-        "reversed",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_f32, { N, M }), Y = B.add (yo_f32, { N, M });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            val Last = sub (B.K.len (M), J.num (1));
-            store (Y (I, J),
-                   add (X (I, sub (Last, J)), cast (B.K.len (N), yo_f32)));
-        },
-        Usual);
+    both ("stencil", stencil, usual);
+    both ("reversed", reversed, usual);
 }
 
+/* The product of two vectors.  */
+static void
+dot (builder_t &b, int64_t n, int64_t, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n }), y = arg (b, yo_f32, { n });
+
+    val_t s = arg (b, yo_f32, {});
+
+    val_t i = axis (b.f, n);
+
+    store (s, sum (x (i) * y (i), { i }));
+}
+
+/* Sums along rows and columns, and the largest element.  */
+static void
+alongandacross (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n, m }), rows = arg (b, yo_f32, { n });
+
+    val_t cols = arg (b, yo_f32, { m }), most = arg (b, yo_f32, {});
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (rows (i), sum (x (i, j), { j }));
+    store (cols (j), sum (x (i, j), { i }));
+    store (most, reduce (yo_op_max, x (i, j), { i, j }));
+}
+
+/* Each element less the sum of its row.  */
+static void
+lessrowsum (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i32, { n, m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t k = axis (b.f, m);
+
+    store (x (i, j), x (i, j) - sum (x (i, k), { k }));
+}
+
+/* Sums and maxima.  */
 static void
 reductions ()
 {
-    compare (
-        "sum",
-        [] (Builder &B, int64_t N, int64_t, int64_t)
-        {
-            val X = B.add (yo_f32, { N }), Y = B.add (yo_f32, { N }),
-                S = B.add (yo_f32, {});
-
-            val I = B.K.axis (N);
-            store (S, sum (mul (X (I), Y (I)), { I }));
-        },
-        Long);
-
-    compare (
-        "along and across",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_f32, { N, M }), Rows = B.add (yo_f32, { N });
-
-            val Cols = B.add (yo_f32, { M }), Most = B.add (yo_f32, {});
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (Rows (I), sum (X (I, J), { J }));
-            store (Cols (J), sum (X (I, J), { I }));
-            store (Most, reduce (yo_op_max, X (I, J), { I, J }));
-        },
-        Usual);
-
-    compare (
-        "less than the sum of a row",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i32, { N, M });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            val K = B.K.axis (M);
-            store (X (I, J), sub (X (I, J), sum (X (I, K), { K })));
-        },
-        Usual);
+    both ("sum", dot, thin);
+    both ("along and across", alongandacross, usual);
+    both ("less than the sum of a row", lessrowsum, usual);
 }
 
+/* The product of an N x L and an L x M matrix of the type of B.  */
+static void
+matrices (builder_t &b, int64_t n, int64_t m, int64_t l)
+{
+    yo_type_t t = b.type, to = t;
+
+    if (t == yo_i8)
+        to = yo_i32;
+
+    val_t x = arg (b, t, { n, l }), y = arg (b, t, { l, m });
+
+    val_t z = arg (b, to, { n, m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t k = axis (b.f, l);
+    val_t v = x (i, k), w = y (k, j);
+
+    if (t == yo_i8)
+    {
+        v = cast (v, yo_i32);
+        w = cast (w, yo_i32);
+    }
+
+    store (z (i, j), sum (v * w, { k }));
+}
+
+/* The product of two turned matrices, added to the result.  */
+static void
+turnedmatrices (builder_t &b, int64_t n, int64_t m, int64_t l)
+{
+    val_t x = arg (b, yo_f32, { l, n }), y = arg (b, yo_f32, { m, l });
+
+    val_t z = arg (b, yo_f32, { n, m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t k = axis (b.f, l);
+
+    store (z (i, j), z (i, j) + sum (x (k, i) * y (j, k), { k }));
+}
+
+/* A product with one unknown length.  */
+static void
+onedynamic (builder_t &b, int64_t n, int64_t, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n, 64 }), y = arg (b, yo_f32, { 64, 96 });
+
+    val_t z = arg (b, yo_f32, { n, 96 });
+
+    val_t i = axis (b.f, n), j = axis (b.f, 96);
+    val_t k = axis (b.f, 64);
+
+    store (z (i, j), sum (x (i, k) * y (k, j), { k }));
+}
+
+/* A matrix and its transpose times vectors.  */
+static void
+matvec (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_f32, { n, m }), y = arg (b, yo_f32, { m });
+
+    val_t z = arg (b, yo_f32, { n }), w = arg (b, yo_f32, { m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (z (i), sum (x (i, j) * y (j), { j }));
+    store (w (j), sum (x (i, j) * z (i), { i }));
+}
+
+/* Matrix products.  */
 static void
 products ()
 {
-    for (yo_type_t Ty : { yo_f32, yo_f64, yo_i32, yo_i8 })
-    {
-        compare (
-            "product",
-            [&] (Builder &B, int64_t N, int64_t M, int64_t L)
-            {
-                val X = B.add (Ty, { N, L }), Y = B.add (Ty, { L, M });
+    for (yo_type_t t : { yo_f32, yo_f64, yo_i32, yo_i8 })
+        both ("product", matrices, usual, t);
 
-                val Z = B.add (Ty == yo_i8 ? yo_i32 : Ty, { N, M });
-
-                val I = B.K.axis (N), J = B.K.axis (M);
-                val K = B.K.axis (L);
-                val V = X (I, K), W = Y (K, J);
-
-                if (Ty == yo_i8)
-                    V = cast (V, yo_i32), W = cast (W, yo_i32);
-
-                store (Z (I, J), sum (mul (V, W), { K }));
-            },
-            Usual);
-    }
-
-    compare (
-        "turned product",
-        [] (Builder &B, int64_t N, int64_t M, int64_t L)
-        {
-            val X = B.add (yo_f32, { L, N }), Y = B.add (yo_f32, { M, L });
-
-            val Z = B.add (yo_f32, { N, M });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            val K = B.K.axis (L);
-            store (Z (I, J),
-                   add (Z (I, J), sum (mul (X (K, I), Y (J, K)), { K })));
-        },
-        Usual);
-
-    compare (
-        "one dynamic length",
-        [] (Builder &B, int64_t N, int64_t, int64_t)
-        {
-            val X = B.add (yo_f32, { N, 64 }), Y = B.add (yo_f32, { 64, 96 });
-
-            val Z = B.add (yo_f32, { N, 96 });
-
-            val I = B.K.axis (N), J = B.K.axis (96);
-            val K = B.K.axis (64);
-            store (Z (I, J), sum (mul (X (I, K), Y (K, J)), { K }));
-        },
-        Usual);
-
-    compare (
-        "matrix and vector",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_f32, { N, M }), Y = B.add (yo_f32, { M });
-
-            val Z = B.add (yo_f32, { N }), W = B.add (yo_f32, { M });
-
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (Z (I), sum (mul (X (I, J), Y (J)), { J }));
-            store (W (J), sum (mul (X (I, J), Z (I)), { I }));
-        },
-        Usual);
+    both ("turned product", turnedmatrices, usual);
+    both ("one dynamic length", onedynamic, usual);
+    both ("matrix and vector", matvec, usual);
 }
 
+/* A tensor with its dimensions in reverse order.  */
+static void
+transposition (builder_t &b, int64_t n, int64_t m, int64_t l)
+{
+    val_t x = arg (b, b.type, { n, m, l }), y = arg (b, b.type, { l, m, n });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+    val_t k = axis (b.f, l);
+
+    store (y (k, j, i), x (i, j, k));
+}
+
+/* Transpositions of several types.  */
 static void
 turns ()
 {
-    for (yo_type_t Ty : { yo_u8, yo_f32, yo_f64 })
-    {
-        compare (
-            "transposition",
-            [&] (Builder &B, int64_t N, int64_t M, int64_t L)
-            {
-                val X = B.add (Ty, { N, M, L }), Y = B.add (Ty, { L, M, N });
+    for (yo_type_t t : { yo_u8, yo_f32, yo_f64 })
+        both ("transposition", transposition, usual, t);
+}
 
-                val I = B.K.axis (N), J = B.K.axis (M);
-                val K = B.K.axis (L);
-                store (Y (K, J, I), X (I, J, K));
-            },
-            Usual);
-    }
+/* A large transposition.  */
+static void
+largeturn (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_f32, { m, n }), y = arg (b, yo_f32, { n, m });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (y (i, j), x (j, i));
+}
+
+/* A large result of another type than the operand.  */
+static void
+largesum (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_u8, { n, m }), y = arg (b, yo_i32, { n, m });
+
+    store (y, cast (x, yo_i32) * 3 + 1);
 }
 
 /* Results that are too large for the caches, in rows of whole lines or
@@ -344,337 +398,375 @@ turns ()
 static void
 large ()
 {
-    compare ("large transposition",
-             [] (Builder &B, int64_t N, int64_t M, int64_t)
-             {
-                 val X = B.add (yo_f32, { M, N }), Y = B.add (yo_f32, { N, M });
+    both ("large transposition", largeturn,
+          { { 2064, 2048, 1 },
+            { 2048, 2057, 1 },
+            { 4500, 1008, 1 },
+            { 100, 96, 1 } });
 
-                 val I = B.K.axis (N), J = B.K.axis (M);
-                 store (Y (I, J), X (J, I));
-             },
-             { { 2064, 2048, 1 },
-               { 2048, 2057, 1 },
-               { 4500, 1008, 1 },
-               { 100, 96, 1 } });
+    both ("large sum", largesum,
+          { { 3001, 4096, 1 }, { 3000, 4099, 1 }, { 7, 64, 1 } });
+}
 
-    compare ("large sum",
-             [] (Builder &B, int64_t N, int64_t M, int64_t)
-             {
-                 val X = B.add (yo_u8, { N, M }), Y = B.add (yo_i32, { N, M });
+/* Return element I of the memory P of small whole numbers.  */
+static int
+whole (const void *p, yo_type_t t, int64_t i)
+{
+    num_t v = load (p, t, i);
+    int64_t integer = v.i;
 
-                 store (Y, cast (X, yo_i32) * 3 + 1);
-             },
-             { { 3001, 4096, 1 }, { 3000, 4099, 1 }, { 7, 64, 1 } });
+    if (isreal (t))
+        return v.f;
+
+    return integer;
 }
 
 /* Products whose last blocks are not whole, against plain loops.  */
 static void
 edges ()
 {
-    for (Lengths Now : std::vector<Lengths>{ { 13, 300, 200 },
-                                             { 100, 100, 100 },
-                                             { 131, 77, 301 },
-                                             { 3, 5, 700 },
-                                             { 200, 130, 129 } })
+    static const lengths_t all[] = { { 13, 300, 200 },
+                                     { 100, 100, 100 },
+                                     { 131, 77, 301 },
+                                     { 3, 5, 700 },
+                                     { 200, 130, 129 } };
+
+    for (const auto &[n, m, l] : all)
     {
-        for (yo_type_t Ty : { yo_f32, yo_i8 })
+        for (yo_type_t t : { yo_f32, yo_i8 })
         {
-            yo_type_t To = Ty == yo_i8 ? yo_i32 : Ty;
-            auto [N, M, L] = Now;
-            auto *X = static_cast<char *> (numbers (Ty, N * L));
-            auto *Y = static_cast<char *> (numbers (Ty, L * M));
-            std::vector<int> Want (size_t (N * M));
-            auto Get = [&] (const char *P, int64_t I)
-            {
-                return Ty == yo_i8
-                           ? int (P[I])
-                           : int (reinterpret_cast<const float *> (P)[I]);
-            };
+            yo_type_t to = t;
 
-            for (int64_t I = 0; I < N; ++I)
-                for (int64_t K = 0; K < L; ++K)
-                    for (int64_t J = 0; J < M; ++J)
-                        Want[size_t (I * M + J)]
-                            += Get (X, I * L + K) * Get (Y, K * M + J);
+            if (t == yo_i8)
+                to = yo_i32;
 
-            for (bool IsOpen : { false, true })
+            void *x = numbers (t, n * l), *y = numbers (t, l * m);
+
+            std::vector<int> want (n * m);
+
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t k = 0; k < l; k++)
+                    for (int64_t j = 0; j < m; j++)
+                        want[i * m + j] += whole (x, t, i * l + k)
+                                           * whole (y, t, k * m + j);
+
+            for (bool isopen : { false, true })
             {
                 /* The second kernel adds to its result.  */
-                for (bool Adds : { false, true })
+                for (bool adds : { false, true })
                 {
-                    fn K = Ctx->kernel ();
-                    int64_t A = N, B = M, C = L;
+                    yo_fn_t *f = yo_kernel (ctx, nullptr);
+                    int64_t a = n, b = m, c = l;
 
-                    if (IsOpen)
+                    if (isopen)
                     {
-                        A = K.dyn ();
-                        B = K.dyn ();
-                        C = K.dyn ();
+                        a = yo_dyn (f);
+                        b = yo_dyn (f);
+                        c = yo_dyn (f);
                     }
 
-                    val P = K.arg (Ty, { A, C }), Q = K.arg (Ty, { C, B });
+                    val_t p = arg (f, t, { a, c }), q = arg (f, t, { c, b });
 
-                    val Z = K.arg (To, { A, B });
+                    val_t z = arg (f, to, { a, b });
 
-                    val I = K.axis (A), J = K.axis (B), H = K.axis (C);
-                    val V = sum (mul (cast (P (I, H), To), cast (Q (H, J), To)),
-                                 { H });
+                    val_t i = axis (f, a), j = axis (f, b), h = axis (f, c);
+                    val_t v = sum (cast (p (i, h), to) * cast (q (h, j), to),
+                                   { h });
 
-                    store (Z (I, J), Adds ? add (Z (I, J), V) : V);
+                    store (z (i, j), adds ? z (i, j) + v : v);
 
-                    buf Bufs[] = { Ctx->bufnew (Ty, { N, L }),
-                                   Ctx->bufnew (Ty, { L, M }),
-                                   Ctx->bufnew (To, { N, M }) };
+                    bufs_t bufs = { bufnew (ctx, t, { n, l }),
+                                    bufnew (ctx, t, { l, m }),
+                                    bufnew (ctx, to, { n, m }) };
 
-                    CHECK (Bufs[0].write (X) && Bufs[1].write (Y)
-                           && Bufs[2].fill (0));
+                    CHECK (bufput (bufs[0], x) && bufput (bufs[1], y)
+                           && !yo_buffill (bufs[2], 0));
 
-                    for (int Run = 0; Run < 2; ++Run)
-                        CHECK (K (Bufs[0], Bufs[1], Bufs[2]));
+                    for (int time = 0; time < 2; time++)
+                        CHECK (launch (f, bufs));
 
-                    std::vector<char> Got (Bufs[2].size ());
-                    CHECK (Bufs[2].read (Got.data ()));
-                    bool Good = true;
+                    std::vector<char> got (bufsize (bufs[2]));
 
-                    for (size_t At = 0; At < Want.size (); ++At)
+                    CHECK (bufget (bufs[2], got.data ()));
+
+                    bool good = true;
+
+                    for (size_t e = 0; e < want.size (); e++)
+                        good &= whole (got.data (), to, e)
+                                == want[e] * (adds ? 2 : 1);
+
+                    if (!CHECK (good))
                     {
-                        int Now
-                            = To == yo_i32
-                                  ? reinterpret_cast<int *> (Got.data ())[At]
-                                  : int (reinterpret_cast<float *> (
-                                        Got.data ())[At]);
+                        long long u = n, w = m, r = l;
 
-                        Good &= Now == Want[At] * (Adds ? 2 : 1);
-                    }
-
-                    if (!CHECK (Good))
                         printf ("  %lld x %lld x %lld, dynamic %d, adds %d\n",
-                                (long long)N, (long long)M, (long long)L,
-                                IsOpen, Adds);
+                                u, w, r, isopen, adds);
+                    }
                 }
             }
         }
     }
 }
 
+/* Return N random bits of one byte each.  */
+static void *
+randombits (int64_t n)
+{
+    void *p = allocate (bytes (yo_bool, n));
+
+    for (int64_t i = 0; i < n; i++)
+    {
+        uint64_t bit = between (0, 1);
+
+        save (p, yo_bool, i, { bit, 0 });
+    }
+
+    return p;
+}
+
 /* Products of bits whose sums do not end at a whole word.  */
 static void
 words ()
 {
-    constexpr int64_t N = 130, M = 128;
+    constexpr int n = 130, m = 128;
 
-    for (int64_t L : { 64, 100, 700, 1000 })
+    for (int l : { 64, 100, 700, 1000 })
     {
-        std::vector<uint8_t> X (size_t (N * L)), Y (size_t (L * M));
+        void *a = randombits (n * l), *b = randombits (l * m);
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t p = arg (f, yo_bool, { n, l }), q = arg (f, yo_bool, { l, m });
 
-        for (std::vector<uint8_t> *All : { &X, &Y })
-            for (uint8_t &V : *All)
-                V = uint8_t (between (0, 1));
+        val_t z = arg (f, yo_i32, { n, m });
 
-        Memory A = allocate (bytes (yo_bool, N * L)),
-               B = allocate (bytes (yo_bool, L * M));
+        val_t i = axis (f, n), j = axis (f, m), h = axis (f, l);
 
-        for (int64_t I = 0; I < N * L; ++I)
-            save (A, yo_bool, I, Num{ X[size_t (I)], 0 });
+        store (z (i, j), sum (cast (p (i, h) & q (h, j), yo_i32), { h }));
 
-        for (int64_t I = 0; I < L * M; ++I)
-            save (B, yo_bool, I, Num{ Y[size_t (I)], 0 });
+        bufs_t bufs = { bufnew (ctx, yo_bool, { n, l }),
+                        bufnew (ctx, yo_bool, { l, m }),
+                        bufnew (ctx, yo_i32, { n, m }) };
 
-        fn K = Ctx->kernel ();
-        val P = K.arg (yo_bool, { N, L }), Q = K.arg (yo_bool, { L, M });
+        CHECK (bufput (bufs[0], a) && bufput (bufs[1], b));
+        CHECK (launch (f, bufs));
 
-        val Z = K.arg (yo_i32, { N, M });
+        int got[n * m];
 
-        val I = K.axis (N), J = K.axis (M), H = K.axis (L);
-        store (Z (I, J), sum (cast (P (I, H) & Q (H, J), yo_i32), { H }));
-        buf Bufs[] = { Ctx->bufnew (yo_bool, { N, L }),
-                       Ctx->bufnew (yo_bool, { L, M }),
-                       Ctx->bufnew (yo_i32, { N, M }) };
+        CHECK (bufget (bufs[2], got));
 
-        CHECK (Bufs[0].write (A) && Bufs[1].write (B));
-        CHECK (K (Bufs[0], Bufs[1], Bufs[2]));
-        std::vector<int> Got (size_t (N * M));
-        CHECK (Bufs[2].read (Got.data ()));
-        bool Good = true;
+        bool good = true;
 
-        for (int64_t R = 0; R < N; ++R)
-            for (int64_t C = 0; C < M; ++C)
+        for (int r = 0; r < n; r++)
+        {
+            for (int c = 0; c < m; c++)
             {
-                int Want = 0;
+                int want = 0;
 
-                for (int64_t T = 0; T < L; ++T)
-                    Want += X[size_t (R * L + T)] & Y[size_t (T * M + C)];
+                for (int t = 0; t < l; t++)
+                    want += whole (a, yo_bool, r * l + t)
+                            & whole (b, yo_bool, t * m + c);
 
-                Good &= Got[size_t (R * M + C)] == Want;
+                good &= got[r * m + c] == want;
             }
+        }
 
-        CHECK (Good);
+        CHECK (good);
     }
 }
 
+/* The counts of the bytes of a matrix.  */
+static void
+histogram (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_u8, { n, m }), bins = arg (b, yo_i32, { 256 });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    update (yo_op_add, bins (cast (x (i, j), yo_index)), bins.num (1));
+}
+
+/* Sums of numbers in groups.  */
+static void
+groups (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_u32, { n }), y = arg (b, yo_i32, { m });
+
+    val_t i = axis (b.f, n);
+    val_t at = cast (x (i), yo_index) % len (b.f, m);
+
+    updateif (yo_op_add, at >= 0, y (at), cast (x (i), yo_i32));
+}
+
+/* Updates of elements.  */
 static void
 updates ()
 {
-    compare (
-        "histogram",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_u8, { N, M }), Bins = B.add (yo_i32, { 256 });
+    both ("histogram", histogram, usual);
+    both ("sums of groups", groups, usual);
+}
 
-            val I = B.K.axis (N), J = B.K.axis (M);
-            update (yo_op_add, Bins (cast (X (I, J), yo_index)), Bins.num (1));
-        },
-        Usual);
+/* A loop with two variables that change each other.  */
+static void
+exchange (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i32, { n, m });
 
-    compare (
-        "sums of groups",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_u32, { N }), Y = B.add (yo_i32, { M });
+    val_t v = var (b.f, yo_i32, { n, m });
 
-            val I = B.K.axis (N);
-            val At = rem (cast (X (I), yo_index), B.K.len (M));
-            updateif (yo_op_add, ge (At, At.num (0)), Y (At),
-                      cast (X (I), yo_i32));
-        },
-        Usual);
+    val_t w = var (b.f, yo_i32, { m, n });
+
+    val_t i = axis (b.f, n), j = axis (b.f, m);
+
+    store (v, x);
+
+    val_t step = loop (b.f, 5);
+
+    store (w (j, i), v (i, j) + cast (step, yo_i32));
+    store (v (i, j), w (j, i) * v.num (3));
+    yo_endloop (b.f);
+    store (x, x + v);
+}
+
+/* A loop with an unknown end, and a condition after it.  */
+static void
+halving (builder_t &b, int64_t n, int64_t, int64_t)
+{
+    val_t x = arg (b, yo_i64, { n });
+
+    val_t i = axis (b.f, n);
+
+    store (x (i), x (i) & x.num (1023));
+    whilst (reduce (yo_op_max, x (i), { i }) > 3);
+    store (x, x >> x.num (1));
+    yo_endloop (b.f);
+
+    yo_if (b.f, eq (reduce (yo_op_max, x (i), { i }), x.num (3)).v);
+    store (x (i), x (len (b.f, n) - i.num (1) - i) + x (i));
+    yo_endif (b.f);
 }
 
 /* Memory that only the launch can place, in loops and in conditions.  */
 static void
 loops ()
 {
-    compare (
-        "exchange",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i32, { N, M });
+    both ("exchange", exchange, usual);
+    both ("while", halving, usual);
+}
 
-            val V = B.K.var (yo_i32, { N, M });
+/* Elements of one and four bits.  */
+static void
+packed (builder_t &b, int64_t n, int64_t m, int64_t)
+{
+    val_t x = arg (b, yo_i32, { n, m }), y = arg (b, yo_bool, { n, m });
 
-            val W = B.K.var (yo_i32, { M, N });
+    val_t z = arg (b, yo_uint (4), { m, n }), s = arg (b, yo_i32, { n });
 
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (V, X);
-            B.K.loop (5,
-                      [&] (val Step)
-                      {
-                          store (W (J, I), add (V (I, J), cast (Step, yo_i32)));
-                          store (V (I, J), mul (W (J, I), V.num (3)));
-                      });
+    val_t i = axis (b.f, n), j = axis (b.f, m);
 
-            store (X, add (X, V));
-        },
-        Usual);
-
-    compare (
-        "while",
-        [] (Builder &B, int64_t N, int64_t, int64_t)
-        {
-            val X = B.add (yo_i64, { N });
-
-            val I = B.K.axis (N);
-            store (X (I), band (X (I), X.num (1023)));
-            auto Most = [&]
-            {
-                return reduce (yo_op_max, X (I), { I });
-            };
-
-            B.K.whilst (gt (Most (), X.num (3)),
-                        [&] (val) { store (X, shr (X, X.num (1))); });
-
-            B.K.when (eq (Most (), X.num (3)),
-                      [&]
-                      {
-                          store (X (I),
-                                 add (X (sub (sub (B.K.len (N), I.num (1)), I)),
-                                      X (I)));
-                      });
-        },
-        Usual);
+    store (y (i, j), (x (i, j) > 0) ^ y (i, j));
+    store (z (j, i), cast (x (i, j), yo_uint (4)));
+    store (s (i), sum (cast (y (i, j), yo_i32), { j }));
 }
 
 /* Elements that are smaller than a byte.  */
 static void
 bits ()
 {
-    compare (
-        "bits",
-        [] (Builder &B, int64_t N, int64_t M, int64_t)
-        {
-            val X = B.add (yo_i32, { N, M }), Y = B.add (yo_bool, { N, M });
+    both ("bits", packed, usual);
+}
 
-            val Z = B.add (yo_uint (4), { M, N }), S = B.add (yo_i32, { N });
+/* Launch F with buffers of A and of B x C elements.  It has to work, or to
+   fail with TEXT in the error.  */
+static void
+launched (yo_fn_t *f, int64_t a, int64_t b, int64_t c, const char *text)
+{
+    bool good
+        = launch (f, { newbuf (yo_i32, { a }), newbuf (yo_i32, { b, c }) });
 
-            val I = B.K.axis (N), J = B.K.axis (M);
-            store (Y (I, J), bxor (gt (X (I, J), X.num (0)), Y (I, J)));
-            store (Z (J, I), cast (X (I, J), yo_uint (4)));
-            store (S (I), sum (cast (Y (I, J), yo_i32), { J }));
-        },
-        Usual);
+    if (!CHECK (text ? !good && strstr (yo_error (), text) : good))
+        printf ("  %s\n", yo_error ());
+}
+
+typedef void mistake_t (yo_fn_t *f, int64_t n, val_t x);
+
+/* Check that a kernel with the mistake of BUILD is refused.  */
+static void
+refused (const char *text, mistake_t *build)
+{
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    int64_t n = yo_dyn (f);
+
+    build (f, n, arg (f, yo_i32, { n }));
+
+    if (!CHECK (yo_compile (f) && strstr (yo_error (), text)))
+        printf ("  %s\n", yo_error ());
+}
+
+/* A position beyond the end.  */
+static void
+beyond (yo_fn_t *f, int64_t n, val_t x)
+{
+    val_t i = axis (f, n);
+
+    store (x (i + i.num (1)), x (i));
+}
+
+/* An axis of a length that cannot be.  */
+static void
+twice (yo_fn_t *f, int64_t n, val_t)
+{
+    axis (f, 2 * n);
+}
+
+/* A length that no argument has.  */
+static void
+unused (yo_fn_t *f, int64_t, val_t)
+{
+    yo_dyn (f);
+}
+
+/* Shapes that differ for some lengths.  */
+static void
+longer (yo_fn_t *f, int64_t n, val_t x)
+{
+    store (x, x + var (f, yo_i32, { n + 1 }));
 }
 
 /* What the launch or the builder has to refuse.  */
 static void
 mistakes ()
 {
-    fn K = Ctx->kernel ();
-    int64_t N = K.dyn (), M = K.dyn ();
-    val X = K.arg (yo_i32, { N }), Y = K.arg (yo_i32, { N + 1, M });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    int64_t n = yo_dyn (f), m = yo_dyn (f);
+    val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n + 1, m });
 
-    val I = K.axis (N), J = K.axis (M);
-    CHECK (X.count () == -1 && X.dim (0) == N && Y.dim (1) == M);
-    store (X (I), sum (X (J), { J }));
-    auto Launch = [&] (int64_t A, int64_t B, int64_t C, const char *Text)
-    {
-        bool Good = K (makeBuffer (yo_i32, { A }, nullptr),
-                       makeBuffer (yo_i32, { B, C }, nullptr));
+    val_t i = axis (f, n), j = axis (f, m);
 
-        if (!CHECK (Text ? !Good && strstr (yo_error (), Text) : Good))
-            printf ("  %s\n", yo_error ());
-    };
+    CHECK (x.count () == -1 && x.dim (0) == n && y.dim (1) == m);
+    store (x (i), sum (x (j), { j }));
 
-    Launch (4, 5, 1, nullptr);
-    Launch (4, 4, 1, "should have 5");
-    Launch (4, 1, 1, "too short");
-    Launch (4, 5, 5, "reaches position 4 of a dimension of length 4");
-    Launch (9, 10, 1, nullptr);
+    launched (f, 4, 5, 1, nullptr);
+    launched (f, 4, 4, 1, "should have 5");
+    launched (f, 4, 1, 1, "too short");
+    launched (f, 4, 5, 5, "reaches position 4 of a dimension of length 4");
+    launched (f, 9, 10, 1, nullptr);
 
     /* The kernel can be saved like others.  */
-    fn Saved = Ctx->load (K.save ());
+    std::string all = tobytes (f);
+    yo_fn_t *again = yo_fnload (ctx, all.data (), all.size ());
 
-    if (CHECK (Saved))
+    if (CHECK (again))
     {
-        CHECK (Saved (makeBuffer (yo_i32, { 3 }, nullptr),
-                      makeBuffer (yo_i32, { 4, 1 }, nullptr)));
+        CHECK (launch (again,
+                       { newbuf (yo_i32, { 3 }), newbuf (yo_i32, { 4, 1 }) }));
 
-        CHECK (!Saved (makeBuffer (yo_i32, { 3 }, nullptr),
-                       makeBuffer (yo_i32, { 4, 9 }, nullptr)));
+        CHECK (!launch (again,
+                        { newbuf (yo_i32, { 3 }), newbuf (yo_i32, { 4, 9 }) }));
     }
 
-    auto Refused = [] (const char *Text, auto &&Build)
-    {
-        fn K = Ctx->kernel ();
-        int64_t N = K.dyn ();
-        Build (K, N, K.arg (yo_i32, { N }));
-
-        if (!CHECK (!K.compile () && strstr (yo_error (), Text)))
-            printf ("  %s\n", yo_error ());
-    };
-
-    Refused ("reaches position N0",
-             [] (fn K, int64_t N, val X)
-             {
-                 val I = K.axis (N);
-                 store (X (add (I, I.num (1))), X (I));
-             });
-
-    Refused ("positive", [] (fn K, int64_t N, val) { K.axis (2 * N); });
-
-    Refused ("no argument", [] (fn K, int64_t, val) { K.dyn (); });
-
-    Refused ("different shapes", [] (fn K, int64_t N, val X)
-             { store (X, add (X, K.var (yo_i32, { N + 1 }))); });
+    refused ("reaches position N0", beyond);
+    refused ("positive", twice);
+    refused ("no argument", unused);
+    refused ("different shapes", longer);
 }
 
 MAIN (TEST (elements), TEST (parts), TEST (reductions), TEST (products),

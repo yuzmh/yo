@@ -10,107 +10,105 @@
 #include <sys/stat.h>
 
 /* The folder of a test, and the only file in it.  */
-static char Home[64], File[PATH_MAX];
+static char home[64], file[PATH_MAX];
 
-/* Use a new folder for the cache.  */
+/* Use a new folder for the cache, or end the program.  */
 static void
 enter ()
 {
-    strcpy (Home, "/tmp/yo-cache.XXXXXX");
+    strcpy (home, "/tmp/yo-cache.XXXXXX");
 
-    if (!mkdtemp (Home))
+    if (!mkdtemp (home))
     {
         perror ("mkdtemp");
         exit (1);
     }
 
-    setenv ("YO_HOME", Home, 1);
+    setenv ("YO_HOME", home, 1);
     unsetenv ("YO_CACHE");
 }
 
-/* Return the number of files in the folder, and note the name of the last.  */
+/* Return the number of kernels in the folder, and note the name of the
+   last.  */
 static int
 files ()
 {
-    DIR *Dir = opendir (Home);
-    struct dirent *Item;
-    int Count = 0;
+    DIR *dir = opendir (home);
+    struct dirent *item;
+    int count = 0;
 
-    while (Dir && (Item = readdir (Dir)))
+    while (dir && (item = readdir (dir)))
     {
-        if (strncmp (Item->d_name, "llvmcache-", 10))
+        if (strncmp (item->d_name, "llvmcache-", 10))
             continue;
 
-        snprintf (File, sizeof File, "%s/%s", Home, Item->d_name);
-        Count++;
+        snprintf (file, sizeof file, "%s/%s", home, item->d_name);
+        count++;
     }
 
-    if (Dir)
-        closedir (Dir);
+    if (dir)
+        closedir (dir);
 
-    return Count;
+    return count;
 }
 
-/* Remove the folder.  */
+/* Remove the folder and its files.  */
 static void
 leave ()
 {
     while (files ())
-        unlink (File);
+        unlink (file);
 
-    snprintf (File, sizeof File, "%s/llvmcache.timestamp", Home);
-    unlink (File);
-    CHECK (!rmdir (Home));
+    snprintf (file, sizeof file, "%s/llvmcache.timestamp", home);
+    unlink (file);
+    CHECK (!rmdir (home));
 }
 
 /* Compute 3 x + PLUS in a new context.  Return whether it is right.  */
 static bool
-works (int32_t Plus)
+works (int32_t plus)
 {
-    enum
-    {
-        SizeN = 9
-    };
+    constexpr int n = 9;
+    yo_ctx_t *c = yo_open (device);
+    yo_fn_t *f = yo_kernel (c, nullptr);
+    val_t x = arg (f, yo_i32, { n });
 
-    std::unique_ptr<ctx> C = ctx::open (Device);
-    fn K = C->kernel ();
-    val X = K.arg (yo_i32, { SizeN });
+    yo_buf_t *b = bufnew (c, yo_i32, { n });
 
-    buf B = C->bufnew (yo_i32, { SizeN });
+    int32_t a[n];
 
-    int32_t A[SizeN];
-    bool Good;
+    for (int i = 0; i < n; i++)
+        a[i] = i;
 
-    for (int I = 0; I < SizeN; I++)
-        A[I] = I;
+    store (x, x * x.num (3) + x.num (plus));
 
-    store (X, add (mul (X, X.num (3)), X.num (Plus)));
+    bool good = b && bufput (b, a) && launch (f, { b }) && bufget (b, a);
 
-    Good = B && B.write (A) && K.launch ({ B }) && B.read (A);
-
-    if (!Good)
+    if (!good)
         printf ("cannot run: %s\n", yo_error ());
 
-    for (int I = 0; I < SizeN; I++)
-        Good = Good && A[I] == 3 * I + Plus;
+    for (int i = 0; i < n; i++)
+        good = good && a[i] == 3 * i + plus;
 
-    return Good;
+    yo_close (c);
+
+    return good;
 }
 
 /* Two contexts share a file, which is written once.  */
 static void
 shared ()
 {
-    struct stat First, Second;
+    struct stat first, second;
 
     enter ();
     CHECK (works (1));
     CHECK (files () == 1);
-    CHECK (!stat (File, &First));
+    CHECK (!stat (file, &first));
     CHECK (works (1));
     CHECK (files () == 1);
-    CHECK (!stat (File, &Second));
-    CHECK (First.st_ino == Second.st_ino && First.st_size == Second.st_size);
+    CHECK (!stat (file, &second));
+    CHECK (first.st_ino == second.st_ino && first.st_size == second.st_size);
 
     /* A small difference makes another kernel.  */
     CHECK (works (2));
@@ -125,66 +123,67 @@ again ()
 {
     enter ();
 
-    for (int I = 0; I < 3; I++)
+    for (int i = 0; i < 3; i++)
     {
-        fn K = Ctx->kernel ();
-        val X = K.arg (yo_f32, { 5 });
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        val_t x = arg (f, yo_f32, { 5 });
 
-        store (X, neg (X));
-        CHECK (K.compile ());
+        store (x, -x);
+        CHECK (!yo_compile (f));
     }
 
     CHECK (files () == 1);
     leave ();
 }
 
-/* Read the file into P, or write it from there.  */
+/* Write SIZE bytes of P into the file if PUT is true, and read them from it
+   otherwise.  */
 static void
-transfer (char *P, size_t Size, bool IsWrite)
+transfer (char *p, size_t size, bool put)
 {
-    FILE *F = fopen (File, IsWrite ? "wb" : "rb");
+    FILE *stream = fopen (file, put ? "wb" : "rb");
 
-    CHECK (
-        F
-        && Size == (IsWrite ? fwrite (P, 1, Size, F) : fread (P, 1, Size, F)));
+    CHECK (stream
+           && size
+                  == (put ? fwrite (p, 1, size, stream)
+                          : fread (p, 1, size, stream)));
 
-    if (F)
-        fclose (F);
+    if (stream)
+        fclose (stream);
 }
 
 /* A file with any damage is as good as none, and is replaced.  */
 static void
 damaged ()
 {
-    struct stat Info;
-    size_t Size;
-    char *P, *Q;
+    struct stat info;
 
     enter ();
     CHECK (works (1));
-    CHECK (files () == 1 && !stat (File, &Info));
-    Size = (size_t)Info.st_size;
-    P = allocate (Size + 9);
-    Q = allocate (Size + 9);
-    transfer (P, Size, false);
+    CHECK (files () == 1 && !stat (file, &info));
 
-    for (int I = 0; I < 24; I++)
+    size_t size = info.st_size;
+    char *p = allocate (size + 9), *q = allocate (size + 9);
+
+    transfer (p, size, false);
+
+    for (int i = 0; i < 24; i++)
     {
-        size_t Now = I < 4 ? Size * (size_t)I / 4 : I == 4 ? Size + 9 : Size;
+        size_t now = i < 4 ? size * i / 4 : i == 4 ? size + 9 : size;
 
-        memcpy (Q, P, Size);
+        memcpy (q, p, size);
 
-        if (I > 4 && I < 14)
-            Q[I * 3 - 15] ^= 0x10;
+        if (i > 4 && i < 14)
+            q[i * 3 - 15] ^= 0x10;
 
-        if (I >= 14)
-            Q[getRandom () % Size] ^= 1;
+        if (i >= 14)
+            q[rnd () % size] ^= 1;
 
-        transfer (Q, Now, true);
+        transfer (q, now, true);
 
         if (!CHECK (works (1)) || !CHECK (files () == 1)
-            || !CHECK (!stat (File, &Info) && (size_t)Info.st_size == Size))
-            printf ("  damage %d\n", I);
+            || !CHECK (!stat (file, &info) && info.st_size == off_t (size)))
+            printf ("  damage %d\n", i);
     }
 
     leave ();
@@ -194,20 +193,23 @@ damaged ()
 static void
 full ()
 {
-    char Old[PATH_MAX];
-    struct stat Info;
+    char old[PATH_MAX];
+    struct stat info;
 
     enter ();
-    snprintf (Old, sizeof Old, "%s/llvmcache-old", Home);
-    FILE *F = fopen (Old, "wb");
-    CHECK (F && !fclose (F) && !truncate (Old, off_t (600) << 20));
+    snprintf (old, sizeof old, "%s/llvmcache-old", home);
+
+    FILE *stream = fopen (old, "wb");
+
+    CHECK (stream && !fclose (stream) && !truncate (old, off_t (600) << 20));
     CHECK (works (1));
     CHECK (files () == 1);
-    CHECK (stat (Old, &Info));
+    CHECK (stat (old, &info));
     CHECK (works (1));
     leave ();
 }
 
+/* YO_CACHE=0 writes no file.  */
 static void
 off ()
 {
@@ -227,15 +229,15 @@ unusable ()
     setenv ("YO_HOME", "/dev/null/none", 1);
     CHECK (works (1));
 
-    setenv ("YO_HOME", Home, 1);
-    CHECK (!chmod (Home, 0500));
+    setenv ("YO_HOME", home, 1);
+    CHECK (!chmod (home, 0500));
     CHECK (works (1));
 
     /* What others can write is not safe to run.  */
-    CHECK (!chmod (Home, 0777));
+    CHECK (!chmod (home, 0777));
     CHECK (works (1));
     CHECK (files () == 0);
-    CHECK (!chmod (Home, 0700));
+    CHECK (!chmod (home, 0700));
     leave ();
 }
 
@@ -243,7 +245,7 @@ unusable ()
 static void
 parallel ()
 {
-    if (isGPU ())
+    if (isgpu ())
     {
         skip ("processes that are copies of one with an open GPU");
 
@@ -252,21 +254,21 @@ parallel ()
 
     enter ();
 
-    for (int I = 0; I < 4; I++)
+    for (int i = 0; i < 4; i++)
     {
-        pid_t Child = fork ();
+        pid_t child = fork ();
 
-        CHECK (Child >= 0);
+        CHECK (child >= 0);
 
-        if (!Child)
+        if (!child)
             _exit (!works (1) || !works (2));
     }
 
-    for (int I = 0; I < 4; I++)
+    for (int i = 0; i < 4; i++)
     {
-        int Status;
+        int status;
 
-        CHECK (wait (&Status) > 0 && Status == 0);
+        CHECK (wait (&status) > 0 && status == 0);
     }
 
     CHECK (files () == 2);

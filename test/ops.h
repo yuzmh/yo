@@ -1,4 +1,4 @@
-/* ops.h - Operators for tests and measurements.
+/* ops.h - Operators for the tests.
 
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT
@@ -9,75 +9,91 @@
 #define OPS_H
 
 #include "yo.h"
-#include <memory>
 #include <string>
-#include <type_traits>
 #include <vector>
 
-struct dims : std::vector<int64_t>
+struct val_t;
+typedef std::vector<int64_t> dims_t;
+typedef std::vector<val_t> vals_t;
+typedef std::vector<yo_buf_t *> bufs_t;
+
+/* A number without a type, which gets that of the other operand.  */
+struct lit_t
 {
-    using std::vector<int64_t>::vector;
+    bool isreal;
+    int64_t i;
+    double x;
 
-    dims (const std::vector<int64_t> &in) : std::vector<int64_t> (in)
+    lit_t (int n) : isreal (false), i (n), x (0)
     {
     }
 
-    dims (const int64_t *in, size_t n) : std::vector<int64_t> (in, in + n)
+    lit_t (long n) : isreal (false), i (n), x (0)
     {
     }
 
-    template <size_t N> dims (const int64_t (&in)[N]) : dims (in, in + N)
+    lit_t (double n) : isreal (true), i (0), x (n)
     {
     }
 };
 
+inline std::vector<yo_val_t> ids (const vals_t &in);
+
 /* A value.  An element also knows its tensor and its position there, so that
    it can be the target of a store.  */
-struct val
+struct val_t
 {
     yo_fn_t *f = nullptr;
-    yo_val_t v = {};
-    yo_val_t a = {};
+    yo_val_t v = {}, a = {};
     std::vector<yo_val_t> at = {};
 
+    /* Return whether there is a value.  */
     explicit
     operator bool () const
     {
         return v.id;
     }
 
+    /* Return the type, or 0 without a value.  */
     yo_type_t
     type () const
     {
-        return f ? yo_typeof (f, v) : 0;
+        return yo_typeof (f, v);
     }
 
+    /* Return the number of dimensions, or -1 without a value.  */
     int
     rank () const
     {
-        return f ? yo_rank (f, v) : -1;
+        return yo_rank (f, v);
     }
 
+    /* Return the length of dimension I, or -1 if there is none.  */
     int64_t
     dim (int i) const
     {
-        return f ? yo_dim (f, v, i) : -1;
+        return yo_dim (f, v, i);
     }
 
     /* The element at some positions.  */
-    val
-    get (const std::vector<yo_val_t> &all) const
+    val_t
+    get (const vals_t &in) const
     {
-        return { f, yo_loadv (f, v, int (all.size ()), all.data ()), v, all };
+        std::vector<yo_val_t> all = ids (in);
+
+        return { f, yo_loadv (f, v, all.size (), all.data ()), v, all };
     }
 
+    /* Return the element at the positions IN.  */
     template <typename... T>
-    val
+    val_t
     operator() (T... in) const
     {
-        return get ({ val (in).v... });
+        return get ({ val_t (in)... });
     }
 
+    /* Return the number of elements, 0 without a value, or -1 if a
+       length is known only at the launch.  */
     int64_t
     count () const
     {
@@ -89,616 +105,324 @@ struct val
         return n;
     }
 
-    template <typename T>
-    val
-    num (T n) const
-    {
-        if constexpr (std::is_floating_point_v<T>)
-            return { f, yo_real (f, type (), n) };
-        else
-            return { f, yo_int (f, type (), int64_t (n)) };
-    }
+    /* Return the number N in the type of this value.  */
+    val_t num (lit_t n) const;
 };
 
-/* A list, also from an array and a length.  */
-template <typename T> struct listof : std::vector<T>
-{
-    using std::vector<T>::vector;
-
-    listof (const T *in, size_t n) : std::vector<T> (in, in + n)
-    {
-    }
-
-    template <size_t N> listof (const T (&in)[N]) : listof (in, N)
-    {
-    }
-};
-
-using vals = listof<val>;
-
+/* Return the numbers by which the library knows the values IN.  */
 inline std::vector<yo_val_t>
-ids (const vals &in)
+ids (const vals_t &in)
 {
     std::vector<yo_val_t> out;
 
-    for (const val &x : in)
+    for (const val_t &x : in)
         out.push_back (x.v);
 
     return out;
 }
 
-/* Four names of C are operators in C++.  */
-#define x(name, op)                                                            \
-    inline val name (val a)                                                    \
-    {                                                                          \
-        return { a.f, yo_unary (a.f, op, a.v) };                               \
-    }
-#define y(name) x (name, yo_op_##name)
-x (bnot, yo_op_not) y (neg) y (abs) y (popcount) y (sqrt) y (exp) y (log)
-    y (sin) y (cos) y (tanh) y (floor) y (ceil) y (round) y (trunc) y (rsqrt)
-        y (cbrt) y (exp2) y (expm1) y (log2) y (log10) y (log1p) y (tan)
-            y (asin) y (acos) y (atan) y (sinh) y (cosh) y (asinh) y (acosh)
-                y (atanh) y (erf) y (erfc) y (clz) y (ctz) y (isnan) y (isinf)
-                    y (isfinite)
-#undef x
-#define x(name, op)                                                            \
-    inline val name (val a, val b)                                             \
-    {                                                                          \
-        yo_fn_t *f = a.f ? a.f : b.f;                                          \
-        return { f, yo_binary (f, op, a.v, b.v) };                             \
-    }
-                        x (band, yo_op_and) x (bor, yo_op_or)
-                            x (bxor, yo_op_xor) y (add) y (mul) y (min) y (max)
-                                y (sub) y (div) y (rem) y (shl) y (shr)
-                                    y (mulhi) y (pow) y (atan2) y (copysign)
-                                        y (eq) y (ne) y (lt) y (le)
-#undef x
-#undef y
+/* Kernels and functions.  */
 
-                                            inline val gt (val a, val b)
+inline val_t
+num (yo_fn_t *f, yo_type_t type, lit_t n)
 {
-    return lt (b, a);
+    return { f, n.isreal ? yo_real (f, type, n.x) : yo_int (f, type, n.i) };
 }
 
-inline val
-ge (val a, val b)
+inline val_t
+val_t::num (lit_t n) const
 {
-    return le (b, a);
+    return ::num (f, type (), n);
 }
 
-inline val
-unary (yo_unop_t op, val a)
+/* Add to F an argument of TYPE with SHAPE, or one number.  */
+inline val_t
+arg (yo_fn_t *f, yo_type_t type, const dims_t &shape = {})
+{
+    return { f, yo_argv (f, type, shape.size (), shape.data ()) };
+}
+
+/* Add to F memory of one launch, of TYPE with SHAPE.  */
+inline val_t
+var (yo_fn_t *f, yo_type_t type, const dims_t &shape = {})
+{
+    return { f, yo_varv (f, type, shape.size (), shape.data ()) };
+}
+
+/* Return the elements FROM as a constant of F, of TYPE with SHAPE.  */
+inline val_t
+data (yo_fn_t *f, yo_type_t type, const dims_t &shape, const void *from)
+{
+    return { f, yo_datav (f, from, type, shape.size (), shape.data ()) };
+}
+
+/* Return a new axis of F with length N.  */
+inline val_t
+axis (yo_fn_t *f, int64_t n)
+{
+    return { f, yo_axis (f, n) };
+}
+
+/* Return the length N of F as a value.  */
+inline val_t
+len (yo_fn_t *f, int64_t n)
+{
+    return { f, yo_len (f, n) };
+}
+
+/* Begin a loop of F that runs N times, and return the number of the
+   iteration.  */
+inline val_t
+loop (yo_fn_t *f, int64_t n)
+{
+    return { f, yo_loop (f, n) };
+}
+
+/* Begin a loop that runs while COND is true, at most MOST times, and
+   return the number of the iteration.  */
+inline val_t
+whilst (val_t cond, int64_t most = INT64_MAX)
+{
+    return { cond.f, yo_while (cond.f, cond.v, most) };
+}
+
+/* Call F, inside of the function of the first value.  */
+inline val_t
+call (yo_fn_t *f, const vals_t &in)
+{
+    yo_fn_t *caller = in.empty () ? nullptr : in[0].f;
+    std::vector<yo_val_t> all = ids (in);
+
+    return { caller, yo_callv (caller, f, all.size (), all.data ()) };
+}
+
+/* Values.  */
+
+/* Return OP of A.  */
+inline val_t
+unary (yo_unop_t op, val_t a)
 {
     return { a.f, yo_unary (a.f, op, a.v) };
 }
 
-inline val
-binary (yo_binop_t op, val a, val b)
+/* Return A OP B.  One of them may have no function, as a missing value
+   has none.  */
+inline val_t
+binary (yo_binop_t op, val_t a, val_t b)
 {
-    return { a.f, yo_binary (a.f, op, a.v, b.v) };
+    yo_fn_t *f = a.f ? a.f : b.f;
+
+    return { f, yo_binary (f, op, a.v, b.v) };
 }
 
-inline val
-select (val cond, val a, val b)
+/* Define NAME (A), which returns the operation OP of A.  */
+#define unop(name, op)                                                         \
+    inline val_t name (val_t a)                                                \
+    {                                                                          \
+        return unary (op, a);                                                  \
+    }
+
+unop (operator-,
+      yo_op_neg) unop (operator~,
+                       yo_op_not) unop (neg, yo_op_neg) unop (abs, yo_op_abs)
+    unop (sqrt, yo_op_sqrt) unop (exp, yo_op_exp) unop (log, yo_op_log)
+#undef unop
+
+/* Define NAME (X, Y), which returns A OP B, also with a number without a type
+   on either side.  */
+#define operation(name, op, a, b)                                              \
+    inline val_t name (val_t x, val_t y)                                       \
+    {                                                                          \
+        return binary (op, a, b);                                              \
+    }                                                                          \
+    inline val_t name (val_t x, lit_t n)                                       \
+    {                                                                          \
+        return name (x, x.num (n));                                            \
+    }                                                                          \
+    inline val_t name (lit_t n, val_t y)                                       \
+    {                                                                          \
+        return name (y.num (n), y);                                            \
+    }
+
+        operation (operator+, yo_op_add, x,
+                   y) operation (operator-, yo_op_sub, x,
+                                 y) operation (operator*, yo_op_mul, x, y)
+            operation (operator/, yo_op_div, x,
+                       y) operation (operator%, yo_op_rem, x,
+                                     y) operation (operator&, yo_op_and, x, y)
+                operation (operator|, yo_op_or, x,
+                           y) operation (operator^, yo_op_xor, x, y)
+                    operation (operator<<, yo_op_shl, x,
+                               y) operation (operator>>, yo_op_shr, x, y)
+                        operation (operator<, yo_op_lt, x,
+                                   y) operation (operator<=, yo_op_le, x, y)
+                            operation (operator>, yo_op_lt, y, x)
+                                operation (operator>=, yo_op_le, y, x)
+                                    operation (eq, yo_op_eq, x, y)
+                                        operation (ne, yo_op_ne, x, y)
+                                            operation (min, yo_op_min, x, y)
+                                                operation (max, yo_op_max, x, y)
+#undef operation
+
+    /* Return A where COND is true, and B elsewhere.  */
+    inline val_t select (val_t cond, val_t a, val_t b)
 {
     yo_fn_t *f = cond.f ? cond.f : a.f;
 
     return { f, yo_select (f, cond.v, a.v, b.v) };
 }
 
-inline val
-fma (val a, val b, val c)
+/* Return A * B + C, rounded once.  */
+inline val_t
+fma (val_t a, val_t b, val_t c)
 {
     return { a.f, yo_fma (a.f, a.v, b.v, c.v) };
 }
 
-inline val
-clamp (val a, val low, val high)
+/* Return A, but at least LOW and at most HIGH.  */
+inline val_t
+clamp (val_t a, val_t low, val_t high)
 {
     return { a.f, yo_clamp (a.f, a.v, low.v, high.v) };
 }
 
-inline val
-cast (val a, yo_type_t type)
+/* Return the number A in TYPE.  */
+inline val_t
+cast (val_t a, yo_type_t type)
 {
     return { a.f, yo_cast (a.f, a.v, type) };
 }
 
-inline val
-bitcast (val a, yo_type_t type)
+/* Return the bits of A as TYPE.  */
+inline val_t
+bitcast (val_t a, yo_type_t type)
 {
     return { a.f, yo_bitcast (a.f, a.v, type) };
 }
 
-inline val
-bind (val v, const vals &axes)
+/* Return the tensor whose element at AXES is V.  */
+inline val_t
+bind (val_t v, const vals_t &axes)
 {
-    return { v.f, yo_bindv (v.f, v.v, int (axes.size ()), ids (axes).data ()) };
+    std::vector<yo_val_t> all = ids (axes);
+
+    return { v.f, yo_bindv (v.f, v.v, all.size (), all.data ()) };
 }
 
-inline val
-reduce (yo_binop_t op, val v, const vals &axes)
+/* Return V combined with OP over AXES.  */
+inline val_t
+reduce (yo_binop_t op, val_t v, const vals_t &axes)
 {
-    return { v.f, yo_reducev (v.f, op, v.v, int (axes.size ()),
-                              ids (axes).data ()) };
+    std::vector<yo_val_t> all = ids (axes);
+
+    return { v.f, yo_reducev (v.f, op, v.v, all.size (), all.data ()) };
 }
 
-inline val
-sum (val v, const vals &axes)
+/* Return the sum of V over AXES.  */
+inline val_t
+sum (val_t v, const vals_t &axes)
 {
     return reduce (yo_op_add, v, axes);
 }
 
+/* Stores.  */
+
+/* Return the tensor that a store to TO changes.  */
+inline yo_val_t
+target (const val_t &to)
+{
+    return to.at.empty () ? to.v : to.a;
+}
+
+/* Store V into TO, which is an element or a whole tensor.  */
 inline void
-store (val to, val v)
+store (val_t to, val_t v)
 {
-    yo_storev (to.f, to.at.empty () ? to.v : to.a, v.v, int (to.at.size ()),
-               to.at.data ());
+    yo_storev (to.f, target (to), v.v, to.at.size (), to.at.data ());
 }
 
+/* Store V into TO where COND is true.  */
 inline void
-storeif (val cond, val to, val v)
+storeif (val_t cond, val_t to, val_t v)
 {
-    yo_storeifv (to.f, cond.v, to.at.empty () ? to.v : to.a, v.v,
-                 int (to.at.size ()), to.at.data ());
+    yo_storeifv (to.f, cond.v, target (to), v.v, to.at.size (), to.at.data ());
 }
 
+/* Combine TO with V by OP.  */
 inline void
-update (yo_binop_t op, val to, val v)
+update (yo_binop_t op, val_t to, val_t v)
 {
-    yo_updatev (to.f, op, to.at.empty () ? to.v : to.a, v.v,
-                int (to.at.size ()), to.at.data ());
+    yo_updatev (to.f, op, target (to), v.v, to.at.size (), to.at.data ());
 }
 
+/* Combine TO with V by OP where COND is true.  */
 inline void
-updateif (yo_binop_t op, val cond, val to, val v)
+updateif (yo_binop_t op, val_t cond, val_t to, val_t v)
 {
-    yo_updateifv (to.f, op, cond.v, to.at.empty () ? to.v : to.a, v.v,
-                  int (to.at.size ()), to.at.data ());
+    yo_updateifv (to.f, op, cond.v, target (to), v.v, to.at.size (),
+                  to.at.data ());
 }
 
-inline val
-operator- (val a)
+/* Buffers.  All of these return whether they worked.  */
+
+/* Return a new buffer of C with TYPE and SHAPE, or nullptr.  */
+inline yo_buf_t *
+bufnew (yo_ctx_t *c, yo_type_t type, const dims_t &shape)
 {
-    return neg (a);
+    return yo_bufnewv (c, type, shape.size (), shape.data ());
 }
 
-inline val
-operator~(val a)
+/* Return the bytes of B, or 0 for nullptr.  */
+inline size_t
+bufsize (yo_buf_t *b)
 {
-    return bnot (a);
+    return b ? yo_bufsize (b) : 0;
 }
 
-#define x(symbol, name)                                                        \
-    inline val operator symbol (val a, val b)                                  \
-    {                                                                          \
-        return name (a, b);                                                    \
-    }                                                                          \
-    template <typename T,                                                      \
-              typename = std::enable_if_t<std::is_arithmetic_v<T>>>            \
-    val operator symbol (val a, T b)                                           \
-    {                                                                          \
-        return name (a, a.num (b));                                            \
-    }                                                                          \
-    template <typename T,                                                      \
-              typename = std::enable_if_t<std::is_arithmetic_v<T>>>            \
-    val operator symbol (T a, val b)                                           \
-    {                                                                          \
-        return name (b.num (a), b);                                            \
-    }
-x (+, add) x (-, sub) x (*, mul) x (/, div) x (%, rem) x (&, band) x (|, bor)
-    x (^, bxor) x (<<, shl) x (>>, shr) x (<, lt) x (<=, le) x (>, gt)
-        x (>=, ge)
-#undef x
-
-            struct buf
+/* Fill B with the bytes at FROM, and return whether it worked.  */
+inline bool
+bufput (yo_buf_t *b, const void *from)
 {
-    yo_buf_t *b = nullptr;
+    return !yo_bufwrite (b, 0, from, bufsize (b));
+}
 
-    explicit
-    operator bool () const
-    {
-        return b;
-    }
+/* Copy all of B to TO, and return whether it worked.  */
+inline bool
+bufget (yo_buf_t *b, void *to)
+{
+    return !yo_bufread (b, 0, to, bufsize (b));
+}
 
-    bool
-    operator== (buf o) const
-    {
-        return b == o.b;
-    }
+/* Run F with the buffers ALL, and return whether it worked.  */
+inline bool
+launch (yo_fn_t *f, const bufs_t &all)
+{
+    return !yo_launchv (f, all.size (), all.data ());
+}
 
-    size_t
-    size () const
-    {
-        return b ? yo_bufsize (b) : 0;
-    }
+/* Kernels as bytes.  */
 
-    bool
-    write (const void *from)
-    {
-        return write (from, 0, size ());
-    }
-
-    bool
-    write (const void *from, size_t at, size_t n)
-    {
-        return !yo_bufwrite (b, at, from, n);
-    }
-
-    bool
-    read (void *to) const
-    {
-        return read (to, 0, size ());
-    }
-
-    bool
-    read (void *to, size_t at, size_t n) const
-    {
-        return !yo_bufread (b, at, to, n);
-    }
-
-    bool
-    copy (buf from)
-    {
-        return copy (from, 0, 0, size ());
-    }
-
-    bool
-    copy (buf from, size_t fromat, size_t at, size_t n)
-    {
-        return !yo_bufcopy (b, at, from.b, fromat, n);
-    }
-
-    bool
-    fill (uint8_t byte)
-    {
-        return !yo_buffill (b, byte);
-    }
-
-    buf
-    sub (int64_t first, int64_t count) const
-    {
-        return { yo_bufsub (b, first, count) };
-    }
-
-    void *
-    data () const
-    {
-        return yo_bufdata (b);
-    }
-
-    void *
-    ptr () const
-    {
-        return yo_bufptr (b);
-    }
-
-    yo_type_t
-    type () const
-    {
-        return b ? yo_buftype (b) : 0;
-    }
-
-    int
-    rank () const
-    {
-        return b ? yo_bufrank (b) : -1;
-    }
-
-    int64_t
-    dim (int i) const
-    {
-        return b ? yo_bufdim (b, i) : -1;
-    }
-
-    int64_t
-    count () const
-    {
-        return b ? yo_bufcount (b) : 0;
-    }
-
-    void
-    free ()
-    {
-        yo_buffree (b);
-        b = nullptr;
-    }
-};
-
+/* Add the SIZE bytes at BYTES to the string USER, for the library, and
+   return 0.  */
 inline int
 append (void *user, const void *bytes, size_t size)
 {
-    static_cast<std::string *> (user)->append (
-        static_cast<const char *> (bytes), size);
+    std::string *all = static_cast<std::string *> (user);
+
+    all->append (static_cast<const char *> (bytes), size);
 
     return 0;
 }
 
-struct fn
+/* Return the compiled kernel F as bytes, or "" if it cannot be saved.  */
+inline std::string
+tobytes (yo_fn_t *f)
 {
-    yo_fn_t *f = nullptr;
+    std::string all;
 
-    explicit
-    operator bool () const
-    {
-        return f;
-    }
+    yo_fnsave (f, append, &all);
 
-    val
-    arg (yo_type_t type, const dims &shape = {})
-    {
-        return { f, yo_argv (f, type, int (shape.size ()), shape.data ()) };
-    }
-
-    val
-    var (yo_type_t type, const dims &shape = {})
-    {
-        return { f, yo_varv (f, type, int (shape.size ()), shape.data ()) };
-    }
-
-    val
-    data (yo_type_t type, const dims &shape, const void *from)
-    {
-        return { f,
-                 yo_datav (f, from, type, int (shape.size ()), shape.data ()) };
-    }
-
-    template <typename T>
-    val
-    num (yo_type_t type, T n)
-    {
-        if constexpr (std::is_floating_point_v<T>)
-            return { f, yo_real (f, type, n) };
-        else
-            return { f, yo_int (f, type, int64_t (n)) };
-    }
-
-    val
-    axis (int64_t n)
-    {
-        return { f, yo_axis (f, n) };
-    }
-
-    int64_t
-    dyn ()
-    {
-        return yo_dyn (f);
-    }
-
-    val
-    len (int64_t n)
-    {
-        return { f, yo_len (f, n) };
-    }
-
-    void
-    ret (val v)
-    {
-        yo_return (f, v.v);
-    }
-
-    val
-    loop (int64_t n)
-    {
-        return { f, yo_loop (f, n) };
-    }
-
-    template <typename T>
-    void
-    loop (int64_t n, T &&body)
-    {
-        body (loop (n));
-        endloop ();
-    }
-
-    val
-    whilst (val cond, int64_t most = INT64_MAX)
-    {
-        return { f, yo_while (f, cond.v, most) };
-    }
-
-    void
-    endloop ()
-    {
-        yo_endloop (f);
-    }
-
-    void
-    endwhile (val cond)
-    {
-        yo_endwhile (f, cond.v);
-    }
-
-    void
-    begin (val cond)
-    {
-        yo_if (f, cond.v);
-    }
-
-    void
-    other ()
-    {
-        yo_else (f);
-    }
-
-    void
-    end ()
-    {
-        yo_endif (f);
-    }
-
-    template <typename T>
-    void
-    whilst (val cond, T &&body)
-    {
-        body (whilst (cond));
-        endloop ();
-    }
-
-    template <typename T>
-    void
-    when (val cond, T &&then)
-    {
-        begin (cond);
-        then ();
-        end ();
-    }
-
-    template <typename T, typename U>
-    void
-    when (val cond, T &&then, U &&otherwise)
-    {
-        begin (cond);
-        then ();
-        other ();
-        otherwise ();
-        end ();
-    }
-
-    val
-    call (const vals &in)
-    {
-        yo_fn_t *caller = in.empty () ? nullptr : in[0].f;
-
-        return { caller,
-                 yo_callv (caller, f, int (in.size ()), ids (in).data ()) };
-    }
-
-    template <typename... T>
-    val
-    operator() (val a, T... rest)
-    {
-        return call ({ a, val (rest)... });
-    }
-
-    template <typename... T>
-    bool
-    operator() (buf a, T... rest)
-    {
-        return launch ({ a, buf (rest)... });
-    }
-
-    bool
-    compile ()
-    {
-        return !yo_compile (f);
-    }
-
-    bool
-    launch (const listof<buf> &in)
-    {
-        std::vector<yo_buf_t *> all;
-
-        for (buf b : in)
-            all.push_back (b.b);
-
-        return !yo_launchv (f, int (all.size ()), all.data ());
-    }
-
-    std::string
-    text () const
-    {
-        std::string all;
-
-        yo_fndump (f, append, &all);
-
-        return all;
-    }
-
-    std::string
-    save ()
-    {
-        std::string all;
-
-        yo_fnsave (f, append, &all);
-
-        return all;
-    }
-
-    unsigned
-    steps () const
-    {
-        return yo_fnsteps (f);
-    }
-
-    size_t
-    tmp () const
-    {
-        return yo_fntmp (f);
-    }
-};
-
-struct ctx
-{
-    yo_ctx_t *c;
-
-    explicit ctx (yo_ctx_t *c) : c (c)
-    {
-    }
-
-    ctx (const ctx &) = delete;
-
-    ~ctx ()
-    {
-        yo_close (c);
-    }
-
-    static std::unique_ptr<ctx>
-    open (const char *name, unsigned threads = 0, unsigned flags = 0)
-    {
-        yo_ctx_t *c = yo_openx (name, threads, flags);
-
-        return c ? std::make_unique<ctx> (c) : nullptr;
-    }
-
-    fn
-    kernel (const char *name = nullptr)
-    {
-        return { yo_kernel (c, name) };
-    }
-
-    fn
-    func (const char *name = nullptr)
-    {
-        return { yo_func (c, name) };
-    }
-
-    fn
-    load (const std::string &bytes)
-    {
-        return { yo_fnload (c, bytes.data (), bytes.size ()) };
-    }
-
-    buf
-    bufnew (yo_type_t type, const dims &shape)
-    {
-        return { yo_bufnewv (c, type, int (shape.size ()), shape.data ()) };
-    }
-
-    buf
-    bufwrap (yo_type_t type, const dims &shape, void *ptr)
-    {
-        return { yo_bufwrapv (c, ptr, type, int (shape.size ()),
-                              shape.data ()) };
-    }
-
-    bool
-    sync ()
-    {
-        return !yo_sync (c);
-    }
-
-    bool
-    idle ()
-    {
-        return yo_idle (c);
-    }
-
-    bool
-    supports (yo_type_t type)
-    {
-        return yo_supports (c, type);
-    }
-};
+    return all;
+}
 
 #endif /* OPS_H */

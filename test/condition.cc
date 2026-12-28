@@ -9,38 +9,37 @@
 static void
 whiles ()
 {
-    enum
+    constexpr int n = 1000;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), limit = arg (f, yo_i32);
+    val_t count = arg (f, yo_i32), i = axis (f, n);
+
+    store (count, count.num (0));
+
+    val_t step = whilst (sum (x (i), { i }) < limit);
+
+    store (x, x + x);
+    store (count, cast (step + step.num (1), yo_i32));
+    yo_endloop (f);
+
+    for (int32_t top : { 0, 1000, 1001, 5000, 1 << 20 })
     {
-        SizeN = 1000
-    };
+        int32_t a[n], runs = 0, factor = 1;
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), Limit = K.arg (yo_i32);
-    val Count = K.arg (yo_i32), I = K.axis (SizeN);
-    store (Count, Count.num (0));
-    val Step = K.whilst (lt (sum (X (I), { I }), Limit));
-    store (X, add (X, X));
-    store (Count, cast (add (Step, Step.num (1)), yo_i32));
-    K.endloop ();
+        for (int32_t &v : a)
+            v = 1;
 
-    for (int32_t Most : { 0, 1000, 1001, 5000, 1 << 20 })
-    {
-        std::vector<int32_t> A (SizeN, 1);
-        int32_t Runs = 0, Factor = 1;
+        for (; factor * n < top; factor *= 2)
+            runs++;
 
-        for (; Factor * SizeN < Most; Factor *= 2)
-            ++Runs;
+        yo_buf_t *b = newbuf (yo_i32, { n }, a), *c = newbuf (yo_i32, {});
 
-        buf B = makeBuffer (yo_i32, { SizeN }, A.data ());
-        buf C = makeBuffer (yo_i32, {}, nullptr);
+        for (int32_t &v : a)
+            v = factor;
 
-        for (int32_t &V : A)
-            V = Factor;
-
-        if (!RUN (K, B, makeBuffer (yo_i32, {}, &Most), C)
-            || !EXPECT (B, yo_i32, SizeN, A.data ())
-            || !EXPECT (C, yo_i32, 1, &Runs))
-            printf ("  up to %d\n", Most);
+        if (!RUN (f, b, newbuf (yo_i32, {}, &top), c)
+            || !EXPECT (b, yo_i32, n, a) || !EXPECT (c, yo_i32, 1, &runs))
+            printf ("  up to %d\n", top);
     }
 }
 
@@ -49,126 +48,122 @@ whiles ()
 static void
 converges ()
 {
-    enum
+    constexpr int n = 300;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (f, yo_f64, { n }), out = arg (f, yo_f64, { n });
+
+    val_t runs = arg (f, yo_i32), i = axis (f, n);
+    val_t now = var (f, yo_f64, { n });
+
+    store (now, a);
+
+    val_t step = loop (f, 100);
+    val_t next = (now + a / now) * a.num (0.5);
+    val_t change = reduce (yo_op_max, abs (next - now) (i), { i });
+
+    store (now, next);
+    store (runs, cast (step, yo_i32));
+    yo_endwhile (f, (change > change.num (1e-12)).v);
+    store (out, now);
+
+    double in[n], want[n];
+
+    for (int p = 0; p < n; p++)
     {
-        SizeN = 300
-    };
-
-    fn K = Ctx->kernel ();
-    val A = K.arg (yo_f64, { SizeN }), Out = K.arg (yo_f64, { SizeN });
-
-    val Runs = K.arg (yo_i32), I = K.axis (SizeN);
-    val Now = K.var (yo_f64, { SizeN });
-
-    store (Now, A);
-    val Step = K.loop (100);
-    val Next = mul (add (Now, div (A, Now)), A.num (0.5));
-    val Change = reduce (yo_op_max, abs (sub (Next, Now)) (I), { I });
-
-    store (Now, Next);
-    store (Runs, cast (Step, yo_i32));
-    K.endwhile (gt (Change, Change.num (1e-12)));
-    store (Out, Now);
-
-    double In[SizeN], Want[SizeN];
-
-    for (int P = 0; P < SizeN; ++P)
-    {
-        In[P] = 1 + P;
-        Want[P] = std::sqrt (In[P]);
+        in[p] = 1 + p;
+        want[p] = std::sqrt (in[p]);
     }
 
-    buf B = makeBuffer (yo_f64, { SizeN }, nullptr);
-    buf C = makeBuffer (yo_i32, {}, nullptr);
-    RUN (K, makeBuffer (yo_f64, { SizeN }, In), B, C);
-    NEAR (B, yo_f64, SizeN, Want, 1e-10);
-    int32_t Number = 0;
-    CHECK (C.read (&Number) && Number > 5 && Number < 20);
+    yo_buf_t *b = newbuf (yo_f64, { n }), *c = newbuf (yo_i32, {});
+
+    int32_t number = 0;
+
+    RUN (f, newbuf (yo_f64, { n }, in), b, c);
+    NEAR (b, yo_f64, n, want, 1e-10);
+    CHECK (bufget (c, &number) && number > 5 && number < 20);
 }
 
-/* Blocks that change memory in one case, in both, or exchange it.  */
+/* Check blocks that change memory in one case, in both, or exchange it, for
+   the conditions FIRST and SECOND.  */
 static void
-blocks (int32_t First, int32_t Second)
+cases (int32_t first, int32_t second)
 {
-    enum
+    constexpr int n = 77;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n });
+
+    val_t p = arg (f, yo_i32), q = arg (f, yo_i32);
+    val_t i = axis (f, n), zero = p.num (0);
+    val_t last = i.num (n - 1);
+
+    yo_if (f, (p > zero).v);
+
+    val_t old = x + zero;
+
+    store (x, y);
+    store (y, old);
+    yo_if (f, (q > zero).v);
+    store (x (i), y (last - i) + x (i));
+    yo_else (f);
+    store (y, x * y);
+    yo_endif (f);
+    yo_endif (f);
+
+    yo_if (f, eq (p, q).v);
+    yo_else (f);
+    store (y (i), y (last - i) - q);
+    yo_endif (f);
+    store (x (i), x (i) + y (last - i));
+
+    int32_t a[n], b[n], c[n];
+
+    for (int j = 0; j < n; j++)
     {
-        SizeN = 77
-    };
-
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), Y = K.arg (yo_i32, { SizeN });
-
-    val P = K.arg (yo_i32), Q = K.arg (yo_i32);
-    val I = K.axis (SizeN), Zero = P.num (0);
-    val Last = I.num (SizeN - 1);
-
-    K.when (gt (P, Zero),
-            [&]
-            {
-                val Old = add (X, Zero);
-                store (X, Y);
-                store (Y, Old);
-                K.when (
-                    gt (Q, Zero),
-                    [&] { store (X (I), add (Y (sub (Last, I)), X (I))); },
-                    [&] { store (Y, mul (X, Y)); });
-            });
-
-    K.begin (eq (P, Q));
-    K.other ();
-    store (Y (I), sub (Y (sub (Last, I)), Q));
-    K.end ();
-    store (X (I), add (X (I), Y (sub (Last, I))));
-
-    int32_t A[SizeN], B[SizeN], C[SizeN];
-
-    for (int J = 0; J < SizeN; ++J)
-    {
-        A[J] = 3 * J + 1;
-        B[J] = 100 - J * J;
+        a[j] = 3 * j + 1;
+        b[j] = 100 - j * j;
     }
 
-    buf In = makeBuffer (yo_i32, { SizeN }, A),
-        Out = makeBuffer (yo_i32, { SizeN }, B);
+    yo_buf_t *in = newbuf (yo_i32, { n }, a), *out = newbuf (yo_i32, { n }, b);
 
-    if (First > 0)
+    if (first > 0)
     {
-        std::swap (A, B);
+        std::swap (a, b);
 
-        for (int J = 0; J < SizeN; ++J)
+        for (int j = 0; j < n; j++)
         {
-            if (Second > 0)
-                A[J] += B[SizeN - 1 - J];
+            if (second > 0)
+                a[j] += b[n - 1 - j];
             else
-                B[J] *= A[J];
+                b[j] *= a[j];
         }
     }
 
-    if (First != Second)
+    if (first != second)
     {
-        memcpy (C, B, sizeof C);
+        memcpy (c, b, sizeof c);
 
-        for (int J = 0; J < SizeN; ++J)
-            B[J] = C[SizeN - 1 - J] - Second;
+        for (int j = 0; j < n; j++)
+            b[j] = c[n - 1 - j] - second;
     }
 
-    for (int J = 0; J < SizeN; ++J)
-        A[J] += B[SizeN - 1 - J];
+    for (int j = 0; j < n; j++)
+        a[j] += b[n - 1 - j];
 
     /* Twice, as a launch must leave the memory in its places.  */
-    if (!RUN (K, In, Out, makeBuffer (yo_i32, {}, &First),
-              makeBuffer (yo_i32, {}, &Second))
-        || !EXPECT (In, yo_i32, SizeN, A) || !EXPECT (Out, yo_i32, SizeN, B))
-        printf ("  with %d and %d\n", First, Second);
+    if (!RUN (f, in, out, newbuf (yo_i32, {}, &first),
+              newbuf (yo_i32, {}, &second))
+        || !EXPECT (in, yo_i32, n, a) || !EXPECT (out, yo_i32, n, b))
+        printf ("  with %d and %d\n", first, second);
 }
 
+/* Check the blocks with each kind of condition.  */
 static void
 branches ()
 {
-    for (int32_t First : { 0, 1, 5 })
+    for (int32_t first : { 0, 1, 5 })
     {
-        for (int32_t Second : { 0, 1 })
-            blocks (First, Second);
+        for (int32_t second : { 0, 1 })
+            cases (first, second);
     }
 }
 
@@ -177,203 +172,229 @@ branches ()
 static void
 nested ()
 {
-    enum
+    constexpr int n = 40;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i64, { n }), out = arg (f, yo_i64, { n });
+
+    val_t v = var (f, yo_i64), count = var (f, yo_i64);
+    val_t one = v.num (1), two = v.num (2);
+    val_t j = loop (f, n);
+
+    store (v, x (j));
+    store (count, v.num (0));
+    whilst (ne (v, one));
+    yo_if (f, eq (v % two, one).v);
+    store (v, v * v.num (3) + one);
+    yo_else (f);
+    store (v, v / two);
+    yo_endif (f);
+    store (count, count + one);
+    yo_endloop (f);
+
+    yo_if (f, (count > v.num (10)).v);
+    loop (f, 3);
+    store (count, count + count);
+    yo_endloop (f);
+    yo_endif (f);
+
+    store (out (j), count);
+    yo_endloop (f);
+
+    int64_t a[n], want[n];
+
+    for (int64_t k = 0; k < n; k++)
     {
-        SizeN = 40
-    };
+        a[k] = k + 1;
+        want[k] = 0;
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i64, { SizeN }), Out = K.arg (yo_i64, { SizeN });
+        for (int64_t m = a[k]; m != 1; want[k]++)
+            m = m % 2 ? 3 * m + 1 : m / 2;
 
-    val V = K.var (yo_i64), Count = K.var (yo_i64);
-    val One = V.num (1), Two = V.num (2);
-
-    K.loop (SizeN,
-            [&] (val J)
-            {
-                store (V, X (J));
-                store (Count, V.num (0));
-                K.whilst (ne (V, One),
-                          [&] (val)
-                          {
-                              K.when (
-                                  eq (rem (V, Two), One), [&]
-                                  { store (V, add (mul (V, V.num (3)), One)); },
-                                  [&] { store (V, div (V, Two)); });
-
-                              store (Count, add (Count, One));
-                          });
-
-                K.when (gt (Count, V.num (10)),
-                        [&]
-                        {
-                            K.loop (3, [&] (val)
-                                    { store (Count, add (Count, Count)); });
-                        });
-
-                store (Out (J), Count);
-            });
-
-    int64_t A[SizeN], Want[SizeN];
-
-    for (int64_t J = 0; J < SizeN; ++J)
-    {
-        A[J] = J + 1;
-        Want[J] = 0;
-
-        for (int64_t N = A[J]; N != 1; ++Want[J])
-            N = N % 2 ? 3 * N + 1 : N / 2;
-
-        if (Want[J] > 10)
-            Want[J] *= 8;
+        if (want[k] > 10)
+            want[k] *= 8;
     }
 
-    buf B = makeBuffer (yo_i64, { SizeN }, nullptr);
-    RUN (K, makeBuffer (yo_i64, { SizeN }, A), B);
-    EXPECT (B, yo_i64, SizeN, Want);
+    yo_buf_t *b = newbuf (yo_i64, { n });
+
+    RUN (f, newbuf (yo_i64, { n }, a), b);
+    EXPECT (b, yo_i64, n, want);
 
     /* A saved kernel has its conditions too.  */
-    std::string Bytes = K.save ();
-    fn Again = Ctx->load (Bytes);
-    B.fill (0);
-    RUN (Again, makeBuffer (yo_i64, { SizeN }, A), B);
-    EXPECT (B, yo_i64, SizeN, Want);
+    std::string all = tobytes (f);
+    yo_fn_t *again = yo_fnload (ctx, all.data (), all.size ());
+
+    yo_buffill (b, 0);
+    RUN (again, newbuf (yo_i64, { n }, a), b);
+    EXPECT (b, yo_i64, n, want);
 }
 
 /* Stores and updates for some indices only.  */
 static void
 masks ()
 {
-    enum
-    {
-        SizeN = 5000,
-        Bins = 16
-    };
+    constexpr int n = 5000, bins = 16;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n });
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { SizeN }), Y = K.arg (yo_i32, { SizeN });
+    val_t sums = arg (f, yo_i32, { bins }), last = arg (f, yo_i32, { bins });
 
-    val Sums = K.arg (yo_i32, { Bins }), Any = K.arg (yo_i32, { Bins });
+    val_t top = arg (f, yo_i32), i = axis (f, n);
+    val_t v = x (i), zero = v.num (0), at = cast (v, yo_index);
+    val_t inside = (v >= zero) & (v < v.num (bins));
 
-    val All = K.arg (yo_i32), I = K.axis (SizeN);
-    val V = X (I), Zero = V.num (0), At = cast (V, yo_index);
-    val Inside = band (ge (V, Zero), lt (V, V.num (Bins)));
+    storeif (x > zero, y, x + y);
+    storeif (v < zero, y (i), y (i) - v.num (7));
+    updateif (yo_op_add, inside, sums (at), y (i));
+    storeif (inside, last (at), v);
+    updateif (yo_op_max, v < zero, top, v);
+    updateif (yo_op_add, inside, y (i), v.num (100));
 
-    storeif (gt (X, Zero), Y, add (X, Y));
-    storeif (lt (V, Zero), Y (I), sub (Y (I), V.num (7)));
-    updateif (yo_op_add, Inside, Sums (At), Y (I));
-    storeif (Inside, Any (At), V);
-    updateif (yo_op_max, lt (V, Zero), All, V);
-    updateif (yo_op_add, Inside, Y (I), V.num (100));
+    int32_t a[n], b[n], wantsums[bins], wantlast[bins], most = -1000;
 
-    std::vector<int32_t> A (SizeN), B (SizeN);
-    int32_t WantSums[Bins], WantAny[Bins], Most = -1000;
+    for (int j = 0; j < bins; j++)
+        wantsums[j] = wantlast[j] = -j;
 
-    for (int J = 0; J < Bins; ++J)
-        WantSums[J] = WantAny[J] = -J;
-
-    for (int J = 0; J < SizeN; ++J)
+    for (int j = 0; j < n; j++)
     {
         /* Far outside of the bins, too.  */
-        A[J] = int32_t (between (0, 3) ? between (-20, 30)
-                                       : between (-1e9, 1e9));
+        a[j] = between (0, 3) ? between (-20, 30)
+                              : between (-1000000000, 1000000000);
 
-        B[J] = J;
+        b[j] = j;
     }
 
-    buf BufY = makeBuffer (yo_i32, { SizeN }, B.data ());
-    buf BufSums = makeBuffer (yo_i32, { Bins }, WantSums);
-    buf BufAny = makeBuffer (yo_i32, { Bins }, WantAny);
-    buf BufAll = makeBuffer (yo_i32, {}, &Most);
+    yo_buf_t *ys = newbuf (yo_i32, { n }, b);
+    yo_buf_t *sumbuf = newbuf (yo_i32, { bins }, wantsums);
+    yo_buf_t *lastbuf = newbuf (yo_i32, { bins }, wantlast);
+    yo_buf_t *topbuf = newbuf (yo_i32, {}, &most);
 
-    for (int J = 0; J < SizeN; ++J)
+    for (int j = 0; j < n; j++)
     {
-        int32_t N = A[J];
-        B[J] += N > 0 ? N : N < 0 ? -7 : 0;
+        int32_t m = a[j];
 
-        if (N < 0)
-            Most = std::max (Most, N);
+        b[j] += m > 0 ? m : m < 0 ? -7 : 0;
 
-        if (N < 0 || N >= Bins)
+        if (m < 0)
+            most = m > most ? m : most;
+
+        if (m < 0 || m >= bins)
             continue;
 
-        WantSums[N] += B[J];
-        WantAny[N] = N;
-        B[J] += 100;
+        wantsums[m] += b[j];
+        wantlast[m] = m;
+        b[j] += 100;
     }
 
-    RUN (K, makeBuffer (yo_i32, { SizeN }, A.data ()), BufY, BufSums, BufAny,
-         BufAll);
-
-    EXPECT (BufY, yo_i32, SizeN, B.data ());
-    EXPECT (BufSums, yo_i32, Bins, WantSums);
-    EXPECT (BufAny, yo_i32, Bins, WantAny);
-    EXPECT (BufAll, yo_i32, 1, &Most);
+    RUN (f, newbuf (yo_i32, { n }, a), ys, sumbuf, lastbuf, topbuf);
+    EXPECT (ys, yo_i32, n, b);
+    EXPECT (sumbuf, yo_i32, bins, wantsums);
+    EXPECT (lastbuf, yo_i32, bins, wantlast);
+    EXPECT (topbuf, yo_i32, 1, &most);
 }
 
+/* A wrong use of blocks in F, with an argument X and an axis I.  */
+typedef void mistake_t (yo_fn_t *f, val_t x, val_t i);
+
 /* Check that BUILD is refused with an error that has TEXT in it.  */
-template <typename Fn>
 static void
-refused (const char *Text, Fn &&Build)
+refused (const char *text, mistake_t *build)
 {
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { 8 });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { 8 });
 
-    Build (K, X, K.axis (8));
+    build (f, x, axis (f, 8));
 
-    if (!CHECK (!K.compile ()) || !CHECK (strstr (yo_error (), Text)))
+    if (!CHECK (yo_compile (f)) || !CHECK (strstr (yo_error (), text)))
         printf ("  %s\n", yo_error ());
 }
 
+/* A condition with a bool for each index.  */
+static void
+manybools (yo_fn_t *f, val_t x, val_t i)
+{
+    yo_if (f, eq (x (i), x (i)).v);
+}
+
+/* A condition that is a number.  */
+static void
+nobool (yo_fn_t *f, val_t x, val_t)
+{
+    yo_if (f, x.num (1).v);
+}
+
+/* A loop whose condition is a constant.  */
+static void
+endless (yo_fn_t *, val_t x, val_t)
+{
+    whilst (x.num (0) < x.num (1));
+}
+
+/* A loop whose condition is from before it.  */
+static void
+stale (yo_fn_t *, val_t x, val_t i)
+{
+    val_t old = sum (x (i), { i });
+
+    store (x, x.num (0));
+    whilst (old < x.num (1));
+}
+
+/* The end of a condition that is none.  */
+static void
+noif (yo_fn_t *f, val_t, val_t)
+{
+    loop (f, 2);
+    yo_endif (f);
+}
+
+/* The end of a loop that is none.  */
+static void
+noloop (yo_fn_t *f, val_t x, val_t i)
+{
+    yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
+    yo_endloop (f);
+}
+
+/* A condition without an end.  */
+static void
+noend (yo_fn_t *f, val_t x, val_t i)
+{
+    yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
+}
+
+/* A value of a block that has ended.  */
+static void
+ended (yo_fn_t *f, val_t x, val_t i)
+{
+    yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
+
+    val_t v = x + x;
+
+    yo_else (f);
+    store (x, v);
+    yo_endif (f);
+}
+
+/* A condition without a value.  */
+static void
+missing (yo_fn_t *f, val_t, val_t)
+{
+    yo_if (f, {});
+}
+
+/* Check that wrong blocks are refused.  */
 static void
 mistakes ()
 {
-    using T = val;
-    refused ("single bool",
-             [] (fn K, T X, T I) { K.begin (eq (X (I), X (I))); });
-
-    refused ("single bool", [] (fn K, T X, T) { K.begin (X.num (1)); });
-
-    refused ("does not depend",
-             [] (fn K, T X, T) { K.whilst (lt (X.num (0), X.num (1))); });
-
-    refused ("does not depend",
-             [] (fn K, T X, T I)
-             {
-                 T Old = sum (X (I), { I });
-
-                 store (X, X.num (0));
-                 K.whilst (lt (Old, X.num (1)));
-             });
-
-    refused ("no condition",
-             [] (fn K, T, T)
-             {
-                 K.loop (2);
-                 K.end ();
-             });
-
-    refused ("no loop",
-             [] (fn K, T X, T I)
-             {
-                 K.begin (gt (sum (X (I), { I }), X.num (1)));
-                 K.endloop ();
-             });
-
-    refused ("no end", [] (fn K, T X, T I)
-             { K.begin (gt (sum (X (I), { I }), X.num (1))); });
-
-    refused ("after its end",
-             [] (fn K, T X, T I)
-             {
-                 K.begin (gt (sum (X (I), { I }), X.num (1)));
-                 T V = add (X, X);
-                 K.other ();
-                 store (X, V);
-                 K.end ();
-             });
-
-    refused ("missing", [] (fn K, T, T) { K.begin ({}); });
+    refused ("single bool", manybools);
+    refused ("single bool", nobool);
+    refused ("does not depend", endless);
+    refused ("does not depend", stale);
+    refused ("no condition", noif);
+    refused ("no loop", noloop);
+    refused ("no end", noend);
+    refused ("after its end", ended);
+    refused ("missing", missing);
 }
 
 MAIN (TEST (whiles), TEST (converges), TEST (branches), TEST (nested),

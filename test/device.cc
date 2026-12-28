@@ -5,305 +5,351 @@
 
 #include "test.h"
 
-/* X[I] = X[I] * 3 + 1 for N numbers.  */
-static fn
-makeScale (ctx &C, int64_t N)
+/* Return a kernel of C that computes x[i] = x[i] * 3 + 1 for N numbers.  */
+static yo_fn_t *
+scale (yo_ctx_t *c, int64_t n)
 {
-    fn K = C.kernel ();
-    val X = K.arg (yo_i32, { N }), I = K.axis (N);
-    store (X (I), X (I) * 3 + 1);
+    yo_fn_t *f = yo_kernel (c, nullptr);
+    val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
 
-    return K;
+    store (x (i), x (i) * 3 + 1);
+
+    return f;
 }
 
+/* What a device tells about itself.  */
 static void
 info ()
 {
-    const yo_info_t *Info = yo_device (Ctx->c);
-    CHECK (*Info->name && *Info->chip);
-    CHECK (Info->isgpu == isGPU () && Info->cores > 0 && Info->vector > 0);
-    CHECK (Info->memory > (size_t (64) << 20));
-    CHECK (isGPU () == (yo_queue (Ctx->c) != nullptr));
+    const yo_info_t *d = yo_device (ctx);
+
+    CHECK (*d->name && *d->chip);
+    CHECK (d->isgpu == isgpu () && d->cores > 0 && d->vector > 0);
+    CHECK (d->memory > size_t (64) << 20);
+    CHECK (isgpu () == (yo_queue (ctx) != nullptr));
 
     CHECK (yo_count ("cpu") == 1 && !yo_count ("toaster"));
-    CHECK (!isGPU () || yo_count ("rocm") > 0);
+    CHECK (!isgpu () || yo_count ("rocm") > 0);
 
-    CHECK (Ctx->supports (yo_f32) && Ctx->supports (yo_i64)
-           && Ctx->supports (yo_bool));
+    CHECK (yo_supports (ctx, yo_f32) && yo_supports (ctx, yo_i64)
+           && yo_supports (ctx, yo_bool));
 
-    CHECK (!Ctx->supports (yo_f128) && !Ctx->supports (yo_type_t (0)));
+    CHECK (!yo_supports (ctx, yo_f128) && !yo_supports (ctx, 0));
 }
 
 /* Any number of threads computes the same.  */
 static void
 threads ()
 {
-    enum
+    constexpr int n = 300'000;
+
+    std::vector<int32_t> want (n), got (n);
+
+    for (int i = 0; i < n; i++)
+        want[i] = 3 * i + 1;
+
+    for (unsigned count : { 1u, 2u, 3u, 1000u })
     {
-        N = 300'000
-    };
+        yo_ctx_t *c = yo_openx (device, count, yo_nocache);
 
-    std::vector<int32_t> Want (N);
-
-    for (int I = 0; I < N; ++I)
-        Want[size_t (I)] = 3 * I + 1;
-
-    for (unsigned Count : { 1u, 2u, 3u, 1000u })
-    {
-        auto C = ctx::open (Device, Count, yo_nocache);
-
-        if (!CHECK (C))
+        if (!CHECK (c))
             return;
 
-        if (!isGPU ())
-            CHECK (yo_device (C->c)->cores <= Count);
+        if (!isgpu ())
+            CHECK (yo_device (c)->cores <= count);
 
-        fn K = makeScale (*C, N);
-        buf B = C->bufnew (yo_i32, { N });
+        yo_fn_t *f = scale (c, n);
+        yo_buf_t *b = bufnew (c, yo_i32, { n });
 
-        std::vector<int32_t> Data (N);
-
-        for (int Time = 0; Time < 20; ++Time)
+        for (int time = 0; time < 20; time++)
         {
-            for (int I = 0; I < N; ++I)
-                Data[size_t (I)] = I;
+            for (int i = 0; i < n; i++)
+                got[i] = i;
 
-            CHECK (B.write (Data.data ()) && K (B) && B.read (Data.data ()));
-            CHECK (Data == Want);
+            CHECK (bufput (b, got.data ()) && launch (f, { b })
+                   && bufget (b, got.data ()));
+
+            CHECK (got == want);
         }
 
-        CHECK (C->sync () && C->idle ());
+        CHECK (!yo_sync (c) && yo_idle (c));
+        yo_close (c);
     }
 }
 
+/* Writes, reads and copies of parts of buffers.  */
 static void
 parts ()
 {
-    int32_t Data[6][16], Out[6][16];
+    int32_t data[6][16], out[6][16];
 
-    for (int I = 0; I < 96; ++I)
-        Data[I / 16][I % 16] = I;
+    for (int i = 0; i < 96; i++)
+        data[i / 16][i % 16] = i;
 
-    buf A = makeBuffer (yo_i32, { 6, 16 }, Data);
-    buf B = makeBuffer (yo_i32, { 6, 16 }, nullptr);
-    CHECK (A.type () == yo_i32 && A.rank () == 2 && A.dim (1) == 16);
-    CHECK (A.dim (2) == -1 && A.dim (-1) == -1 && buf ().rank () == -1);
-    CHECK (A.ptr () && (isGPU () || A.data () == A.ptr ()));
+    yo_buf_t *a = newbuf (yo_i32, { 6, 16 }, data);
+    yo_buf_t *b = newbuf (yo_i32, { 6, 16 });
 
-    CHECK (B.fill (0xff) && B.read (Out));
-    CHECK (Out[0][0] == -1 && Out[5][15] == -1);
-    CHECK (B.copy (A) && B.read (Out) && !memcmp (Data, Out, sizeof (Data)));
+    CHECK (yo_buftype (a) == yo_i32 && yo_bufrank (a) == 2
+           && yo_bufdim (a, 1) == 16);
+
+    CHECK (yo_bufdim (a, 2) == -1 && yo_bufdim (a, -1) == -1);
+    CHECK (yo_bufptr (a) && (isgpu () || yo_bufdata (a) == yo_bufptr (a)));
+
+    CHECK (!yo_buffill (b, 0xff) && bufget (b, out));
+    CHECK (out[0][0] == -1 && out[5][15] == -1);
+    CHECK (!yo_bufcopy (b, 0, a, 0, bufsize (b)) && bufget (b, out)
+           && !memcmp (data, out, sizeof data));
 
     /* Rows 1 and 2 of A become rows 3 and 4 of B.  */
-    CHECK (B.copy (A, 64, 3 * 64, 2 * 64));
-    int32_t Few[2] = { 70, 80 };
-    CHECK (B.write (Few, 5 * 64 + 8, sizeof (Few)));
-    CHECK (B.read (Out, 3 * 64, 3 * 64));
-    CHECK (Out[0][0] == 16 && Out[1][15] == 47);
-    CHECK (Out[2][1] == 81 && Out[2][2] == 70 && Out[2][3] == 80);
+    CHECK (!yo_bufcopy (b, 3 * 64, a, 64, 2 * 64));
+
+    int32_t few[2] = { 70, 80 };
+
+    CHECK (!yo_bufwrite (b, 5 * 64 + 8, few, sizeof few));
+    CHECK (!yo_bufread (b, 3 * 64, out, 3 * 64));
+    CHECK (out[0][0] == 16 && out[1][15] == 47);
+    CHECK (out[2][1] == 81 && out[2][2] == 70 && out[2][3] == 80);
 
     /* Mistakes.  */
-    CHECK (!B.write (Few, sizeof (Data) - 4, sizeof (Few)));
-    CHECK (!B.read (Out, sizeof (Data) + 1, 0));
-    CHECK (!B.read (Out, 8, SIZE_MAX));
-    CHECK (!B.write (nullptr) && !buf ().fill (0) && !B.copy (buf ()));
-    CHECK (!A.copy (A, 0, 32, 64));
-    CHECK (A.copy (A, 0, 64, 64) && A.read (Out) && Out[1][3] == 3);
-    A.free (), B.free ();
+    CHECK (yo_bufwrite (b, sizeof data - 4, few, sizeof few));
+    CHECK (yo_bufread (b, sizeof data + 1, out, 0));
+    CHECK (yo_bufread (b, 8, out, SIZE_MAX));
+    CHECK (!bufput (b, nullptr) && yo_buffill (nullptr, 0)
+           && yo_bufcopy (b, 0, nullptr, 0, bufsize (b)));
+
+    CHECK (yo_bufcopy (a, 32, a, 0, 64));
+    CHECK (!yo_bufcopy (a, 64, a, 0, 64) && bufget (a, out) && out[1][3] == 3);
+    yo_buffree (a);
+    yo_buffree (b);
 }
 
+/* Parts of buffers that share their memory.  */
 static void
 slices ()
 {
-    enum
-    {
-        N = 64
-    };
+    constexpr int n = 64;
+    int32_t data[4 * n];
 
-    std::vector<int32_t> Data (4 * N);
+    for (int i = 0; i < 4 * n; i++)
+        data[i] = i;
 
-    for (int I = 0; I < 4 * N; ++I)
-        Data[size_t (I)] = I;
+    yo_buf_t *all = newbuf (yo_i32, { 4, n }, data);
+    yo_buf_t *part = yo_bufsub (all, 1, 2);
 
-    buf All = makeBuffer (yo_i32, { 4, N }, Data.data ());
-    buf Part = All.sub (1, 2);
-
-    if (!CHECK (Part))
+    if (!CHECK (part))
         return;
 
-    CHECK (Part.dim (0) == 2 && Part.dim (1) == N && Part.size () == 8 * N);
+    CHECK (yo_bufdim (part, 0) == 2 && yo_bufdim (part, 1) == n
+           && bufsize (part) == 8 * n);
 
     /* A kernel changes only the part.  */
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i32, { 2, N });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i32, { 2, n });
 
-    store (X, -X);
-    RUN (K, Part);
+    store (x, -x);
+    RUN (f, part);
 
-    for (int I = N; I < 3 * N; ++I)
-        Data[size_t (I)] = -I;
+    for (int i = n; i < 3 * n; i++)
+        data[i] = -i;
 
-    EXPECT (All, yo_i32, 4 * N, Data.data ());
+    EXPECT (all, yo_i32, 4 * n, data);
 
     /* Two parts may be arguments of one launch, unless they overlap.  */
-    fn Copy = Ctx->kernel ();
-    val From = Copy.arg (yo_i32, { 2, N }), To = Copy.arg (yo_i32, { 2, N });
+    yo_fn_t *copy = yo_kernel (ctx, nullptr);
+    val_t from = arg (copy, yo_i32, { 2, n }),
+          to = arg (copy, yo_i32, { 2, n });
 
-    store (To, From);
-    buf Last = All.sub (2, 2), First = All.sub (0, 2);
-    RUN (Copy, First, Last);
-    CHECK (!Copy.launch ({ Part, Last }));
+    store (to, from);
 
-    for (int I = 0; I < 2 * N; ++I)
-        Data[size_t (I + 2 * N)] = Data[size_t (I)];
+    yo_buf_t *last = yo_bufsub (all, 2, 2), *first = yo_bufsub (all, 0, 2);
 
-    EXPECT (All, yo_i32, 4 * N, Data.data ());
+    RUN (copy, first, last);
+    CHECK (!launch (copy, { part, last }));
 
-    CHECK (!All.sub (3, 2) && !All.sub (-1, 1) && !All.sub (0, 0));
-    CHECK (!All.sub (1, INT64_MAX));
-    buf Bytes = Ctx->bufnew (yo_u8, { 100 });
+    for (int i = 0; i < 2 * n; i++)
+        data[i + 2 * n] = data[i];
 
-    CHECK (!Bytes.sub (1, 5) && Bytes.sub (64, 36));
-    buf Bits = Ctx->bufnew (yo_bool, { 1024 });
+    EXPECT (all, yo_i32, 4 * n, data);
 
-    CHECK (!Bits.sub (8, 8) && Bits.sub (512, 8).size () == 1);
-    Part.free ();
-    EXPECT (All, yo_i32, 4 * N, Data.data ());
+    CHECK (!yo_bufsub (all, 3, 2) && !yo_bufsub (all, -1, 1)
+           && !yo_bufsub (all, 0, 0));
+
+    CHECK (!yo_bufsub (all, 1, INT64_MAX));
+
+    yo_buf_t *small = newbuf (yo_u8, { 100 });
+
+    CHECK (!yo_bufsub (small, 1, 5) && yo_bufsub (small, 64, 36));
+
+    yo_buf_t *bits = newbuf (yo_bool, { 1024 });
+
+    CHECK (!yo_bufsub (bits, 8, 8) && bufsize (yo_bufsub (bits, 512, 8)) == 1);
+    yo_buffree (part);
+    EXPECT (all, yo_i32, 4 * n, data);
 }
 
+/* Return a buffer of N numbers at PTR, or nullptr.  */
+static yo_buf_t *
+bufwrap (void *ptr, int64_t n)
+{
+    return yo_bufwrapv (ctx, ptr, yo_i32, 1, &n);
+}
+
+/* Buffers in memory of the caller.  */
 static void
 wrapped ()
 {
-    enum
-    {
-        N = 1000
-    };
+    constexpr int n = 1000;
 
     /* The memory of another buffer stands for that of the caller.  */
-    buf Owner = Ctx->bufnew (yo_i32, { N });
+    yo_buf_t *owner = newbuf (yo_i32, { n });
 
-    buf B = Ctx->bufwrap (yo_i32, { N }, Owner.ptr ());
-    std::vector<int32_t> Data (N, 5), Want (N, 16);
-    CHECK (B && Owner.write (Data.data ()));
-    RUN (makeScale (*Ctx, N), B);
-    B.free ();
-    EXPECT (Owner, yo_i32, N, Want.data ());
-    auto *Odd = static_cast<char *> (Owner.ptr ()) + 4;
-    CHECK (!Ctx->bufwrap (yo_i32, { N }, Odd)
-           && !Ctx->bufwrap (yo_i32, { N }, nullptr));
+    yo_buf_t *b = bufwrap (yo_bufptr (owner), n);
+
+    std::vector<int32_t> data (n, 5), want (n, 16);
+
+    CHECK (b && bufput (owner, data.data ()));
+    RUN (scale (ctx, n), b);
+    yo_buffree (b);
+    EXPECT (owner, yo_i32, n, want.data ());
+
+    char *odd = static_cast<char *> (yo_bufptr (owner)) + 4;
+
+    CHECK (!bufwrap (odd, n) && !bufwrap (nullptr, n));
 }
 
+/* A kernel as bytes, and what damage does to them.  */
 static void
 saved ()
 {
-    enum
-    {
-        N = 500
-    };
-
     /* This one has a constant, temporary memory, a loop and several steps.  */
-    float Weights[N];
-    std::vector<float> Data (N), Have (N);
+    constexpr int n = 500;
+    float weights[n], in[n], have[n], loaded[n];
 
-    for (int I = 0; I < N; ++I)
-        Weights[I] = float (I % 5), Data[size_t (I)] = float (I);
+    for (int i = 0; i < n; i++)
+    {
+        weights[i] = i % 5;
+        in[i] = i;
+    }
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { N }), Y = K.arg (yo_f32, { N });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { n }), y = arg (f, yo_f32, { n });
 
-    val W = K.data (yo_f32, { N }, Weights);
-    val V = K.var (yo_f32, { N });
+    val_t w = data (f, yo_f32, { n }, weights);
+    val_t v = var (f, yo_f32, { n });
 
-    store (V, X * W);
-    K.loop (3,
-            [&] (val)
-            {
-                val I = K.axis (N);
-                store (V (I), V (I) + V (K.num (yo_index, N - 1) - I));
-            });
+    store (v, x * w);
+    loop (f, 3);
 
-    store (Y, V + K.num (yo_f32, 0.5));
-    CHECK (!K.steps () && K.text ().find ("yo.") != std::string::npos);
+    val_t i = axis (f, n);
 
-    std::string Bytes = K.save ();
+    store (v (i), v (i) + v (num (f, yo_index, n - 1) - i));
+    yo_endloop (f);
+    store (y, v + num (f, yo_f32, 0.5));
 
-    if (!CHECK (!Bytes.empty ()))
+    std::string text;
+
+    CHECK (!yo_fndump (f, append, &text));
+    CHECK (!yo_fnsteps (f) && text.find ("yo.") != std::string::npos);
+
+    std::string all = tobytes (f);
+
+    if (!CHECK (!all.empty ()))
         return;
 
-    CHECK (K.steps () > 1 && K.tmp () >= sizeof (Weights));
-    buf In = makeBuffer (yo_f32, { N }, Data.data ());
-    buf Out = makeBuffer (yo_f32, { N }, nullptr);
-    RUN (K, In, Out);
-    CHECK (Out.read (Have.data ()));
+    CHECK (yo_fnsteps (f) > 1 && yo_fntmp (f) >= sizeof weights);
 
-    auto Other = ctx::open (Device);
-    fn Again = Other->load (Bytes);
+    yo_buf_t *a = newbuf (yo_f32, { n }, in), *b = newbuf (yo_f32, { n });
 
-    if (!CHECK (Again))
+    RUN (f, a, b);
+    CHECK (bufget (b, have));
+
+    yo_ctx_t *other = yo_open (device);
+    yo_fn_t *again = yo_fnload (other, all.data (), all.size ());
+
+    if (!CHECK (again))
     {
         printf ("%s\n", yo_error ());
 
         return;
     }
 
-    CHECK (Again.steps () == K.steps () && Again.save () == Bytes);
-    buf A = Other->bufnew (yo_f32, { N }), B = Other->bufnew (yo_f32, { N });
+    CHECK (yo_fnsteps (again) == yo_fnsteps (f) && tobytes (again) == all);
 
-    std::vector<float> Loaded (N);
-    CHECK (A.write (Data.data ()) && Again (A, B) && B.read (Loaded.data ()));
-    CHECK (Loaded == Have);
-    CHECK (!Again.launch ({ A }) && !Again.launch ({ B, B }));
-    CHECK (!Again.axis (3));
+    a = bufnew (other, yo_f32, { n });
+
+    b = bufnew (other, yo_f32, { n });
+
+    CHECK (bufput (a, in) && launch (again, { a, b }) && bufget (b, loaded));
+    CHECK (!memcmp (loaded, have, sizeof have));
+    CHECK (!launch (again, { a }) && !launch (again, { b, b }));
+    CHECK (!axis (again, 3));
 
     /* Any damage is found.  */
-    for (size_t At = 0; At < Bytes.size (); At += Bytes.size () / 97 + 1)
+    for (size_t at = 0; at < all.size (); at += all.size () / 97 + 1)
     {
-        std::string Bad = Bytes;
-        Bad[At] = char (Bad[At] ^ 4);
-        CHECK (!Other->load (Bad));
-        Bad.resize (At);
-        CHECK (!Other->load (Bad));
+        std::string bad = all;
+
+        bad[at] ^= 4;
+        CHECK (!yo_fnload (other, bad.data (), bad.size ()));
+        bad.resize (at);
+        CHECK (!yo_fnload (other, bad.data (), bad.size ()));
     }
+
+    yo_close (other);
+}
+
+/* Check the name of the type T.  */
+static void
+named (yo_type_t t, const char *want)
+{
+    char text[16];
+
+    CHECK (!strcmp (yo_typename (t, text), want));
+    CHECK (yo_typeby (text) == t);
 }
 
 /* What objects tell about themselves.  */
 static void
 queries ()
 {
-    fn K = Ctx->kernel ();
-    CHECK (!*yo_fnname (K.f) && !yo_fnargs (K.f) && !yo_argtype (K.f, 0));
-    val A = K.arg (yo_i32, { 3, 5 }), B = K.arg (yo_f32);
-    CHECK (yo_fnargs (K.f) == 2 && yo_argtype (K.f, 1) == yo_f32);
-    CHECK (yo_argrank (K.f, 0) == 2 && yo_argdim (K.f, 0, 1) == 5);
-    CHECK (yo_argrank (K.f, 2) == -1 && yo_argdim (K.f, 0, 2) == -1);
-    CHECK (A.count () == 15 && B.count () == 1);
-    CHECK (!val ().count ());
-    buf M = Ctx->bufnew (yo_bool, { 4, 9 });
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
 
-    CHECK (M.count () == 36 && M.dim (0) == 4);
+    CHECK (!*yo_fnname (f) && !yo_fnargs (f) && !yo_argtype (f, 0));
 
-    store (A, K.num (yo_i32, 7));
-    CHECK (yo_argisout (K.f, 0) && !yo_argisout (K.f, 1));
-    std::vector<int32_t> Want (15, 7);
-    buf Out = makeBuffer (yo_i32, { 3, 5 }, nullptr);
-    RUN (K, Out, makeBuffer (yo_f32, {}, Want.data ()));
-    EXPECT (Out, yo_i32, 15, Want.data ());
+    val_t a = arg (f, yo_i32, { 3, 5 }), b = arg (f, yo_f32);
 
-    fn Bad = Ctx->kernel ("scale");
-    store (Bad.arg (yo_f32, { 2 }), Bad.num (yo_i32, 1));
-    CHECK (!Bad.compile () && !strcmp (yo_fnname (Bad.f), "scale"));
+    CHECK (yo_fnargs (f) == 2 && yo_argtype (f, 1) == yo_f32);
+    CHECK (yo_argrank (f, 0) == 2 && yo_argdim (f, 0, 1) == 5);
+    CHECK (yo_argrank (f, 2) == -1 && yo_argdim (f, 0, 2) == -1);
+    CHECK (a.count () == 15 && b.count () == 1);
+    CHECK (!val_t ().count ());
+
+    yo_buf_t *bits = newbuf (yo_bool, { 4, 9 });
+
+    CHECK (yo_bufcount (bits) == 36 && yo_bufdim (bits, 0) == 4);
+
+    store (a, num (f, yo_i32, 7));
+    CHECK (yo_argisout (f, 0) && !yo_argisout (f, 1));
+
+    std::vector<int32_t> want (15, 7);
+    yo_buf_t *out = newbuf (yo_i32, { 3, 5 });
+
+    RUN (f, out, newbuf (yo_f32, {}, want.data ()));
+    EXPECT (out, yo_i32, 15, want.data ());
+
+    yo_fn_t *bad = yo_kernel (ctx, "scale");
+
+    store (arg (bad, yo_f32, { 2 }), num (bad, yo_i32, 1));
+    CHECK (yo_compile (bad) && !strcmp (yo_fnname (bad), "scale"));
     CHECK (!strncmp (yo_error (), "scale: a value has", 18));
 
-    auto Name = [] (yo_type_t T, const char *Want)
-    {
-        char Text[16];
-        CHECK (!strcmp (yo_typename (T, Text), Want));
-        CHECK (yo_typeby (Text) == T);
-    };
-
-    Name (yo_i32, "i32"), Name (yo_bool, "bool"), Name (yo_bf16, "bf16");
-    Name (yo_index, "index"), Name (0, "invalid"), Name (yo_uint (7), "u7");
-    Name (yo_f8e4m3fn, "f8e4m3fn");
+    named (yo_i32, "i32");
+    named (yo_bool, "bool");
+    named (yo_bf16, "bf16");
+    named (yo_index, "index");
+    named (0, "invalid");
+    named (yo_uint (7), "u7");
+    named (yo_f8e4m3fn, "f8e4m3fn");
     CHECK (!yo_typeby ("u007") && !yo_typeby ("i") && !yo_typeby (nullptr));
 }
 
@@ -311,29 +357,27 @@ queries ()
 static void
 trimmed ()
 {
-    enum
+    constexpr int n = 700'000;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_i64, { n }), i = axis (f, n), j = axis (f, n);
+    val_t v = bind (x (i) * 3, { i });
+
+    store (x (j), v (j) + v (num (f, yo_index, n - 1) - j));
+
+    std::vector<int64_t> data (n, 1), want (n, 6);
+
+    for (int time = 0; time < 3; time++)
     {
-        N = 700'000
-    };
+        yo_buf_t *b = newbuf (yo_i64, { n }, data.data ());
 
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_i64, { N }), I = K.axis (N), J = K.axis (N);
-    val V = bind (X (I) * 3, { I });
-
-    store (X (J), V (J) + V (K.num (yo_index, N - 1) - J));
-    std::vector<int64_t> Data (N, 1), Want (N, 6);
-
-    for (int Time = 0; Time < 3; ++Time)
-    {
-        buf B = makeBuffer (yo_i64, { N }, Data.data ());
-        RUN (K, B);
-        yo_trim (Ctx->c);
-        EXPECT (B, yo_i64, N, Want.data ());
-        CHECK (B.write (Data.data ()));
-        RUN (K, B);
-        EXPECT (B, yo_i64, N, Want.data ());
-        B.free ();
-        yo_trim (Ctx->c);
+        RUN (f, b);
+        yo_trim (ctx);
+        EXPECT (b, yo_i64, n, want.data ());
+        CHECK (bufput (b, data.data ()));
+        RUN (f, b);
+        EXPECT (b, yo_i64, n, want.data ());
+        yo_buffree (b);
+        yo_trim (ctx);
     }
 }
 

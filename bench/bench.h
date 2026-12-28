@@ -5,7 +5,7 @@
 
    A program is a list of cases.  Usage:
 
-     bench-Matrix [DEVICE [NAME]]
+     bench-matrix [DEVICE [NAME]]
 
    With NAME, only cases with this text in their name run.  On the processor,
    all cases run in a process with one thread, and then in one with a thread
@@ -21,7 +21,7 @@
                  Yo is faster
      rate        billions of operations or of bytes in a second
 
-   The competitors are the loops of Loops.cpp, which both compilers translate
+   The competitors are the loops of loops.c, which both compilers translate
    with OpenMP, and OpenBLAS.  All get the same input memory.  Times are the
    best of many, after a first run that warms the memory.
 
@@ -29,541 +29,552 @@
    BENCH_FLOPS and BENCH_BYTES are the limits of the GPU in a second, by
    default those of an RX 6600.  */
 
-#ifndef YO_BENCH_BENCH_H
-#define YO_BENCH_BENCH_H
+#ifndef BENCH_H
+#define BENCH_H
 
-#include "Memory.h"
-#include "yo/Yo.h"
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include "yo.h"
 #include <dlfcn.h>
-#include <memory>
-#include <string>
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
-#include <thread>
+#include <time.h>
 #include <unistd.h>
-#include <vector>
-
-using namespace yo;
 
 /* Who computes.  */
-enum Competitor
+enum who
 {
-    Yo,
-    GCC,
-    Clang,
-    BLAS,
-    NumCompetitors
+    ours,
+    bygcc,
+    byclang,
+    byblas,
+    nwho
 };
 
-/* The device, its context, the text that names must have, and the threads.  */
-inline std::string DeviceName = "cpu";
-inline std::unique_ptr<Context> Ctx;
-inline std::string Filter;
-inline int NumThreads;
-inline int Failures;
-
-/* The libraries with the loops.  */
-inline void *Libraries[NumCompetitors];
-
-inline bool
-isGPU ()
+/* The best time of each in seconds.  */
+struct best
 {
-    return DeviceName != "cpu";
+    double best[nwho];
+};
+
+typedef struct best best_t;
+
+/* An argument of a kernel.  */
+struct param
+{
+    yo_type_t type;
+    int64_t count;
+    size_t size;
+    bool written;
+    yo_buf_t *buf, *spare;
+
+    /* The memory of the competitors.  */
+    void *theirs;
+};
+
+typedef struct param param_t;
+
+/* What is measured: a kernel, and the loops that do the same.  */
+struct bench
+{
+    const char *name, *loop;
+    char sizes[48];
+    yo_fn_t *f;
+
+    /* The sizes for the loops, at first those of the line.  */
+    int64_t n[8];
+
+    /* Operations of one launch, and bytes that it has to move.  Without
+       operations, the rate is that of the bytes.  */
+    double ops, bytes;
+
+    /* The largest error, as a part of the largest result.  */
+    double tol;
+
+    /* Leave out the plain loops, which take too long.  */
+    bool onlyblas;
+
+    param_t args[9];
+    int nargs;
+};
+
+typedef struct bench bench_t;
+
+/* A loop of loops.c, with the sizes N and the arguments P.  */
+typedef void loop_t (const int64_t *n, void *const *p);
+
+/* The device, its context, the text that names must have, the threads, and
+   the libraries with the loops.  */
+static const char *device = "cpu", *filter = "";
+static yo_ctx_t *ctx;
+static int threads, failures;
+static void *libs[nwho];
+
+/* Return whether the device is a GPU.  */
+static inline bool
+isgpu (void)
+{
+    return strcmp (device, "cpu");
 }
 
-[[noreturn]] inline void
-die (const std::string &What)
+/* Print WHAT with the last error, and end the program.  */
+static inline void
+die (const char *what)
 {
-    fprintf (stderr, "%s: %s\n", What.c_str (), getLastError ());
+    fprintf (stderr, "%s: %s\n", what, yo_error ());
     exit (1);
 }
 
 /* Return the time in seconds.  */
-inline double
-now ()
+static inline double
+now (void)
 {
-    return std::chrono::duration<double> (
-               std::chrono::steady_clock::now ().time_since_epoch ())
-        .count ();
+    struct timespec t;
+
+    clock_gettime (CLOCK_MONOTONIC, &t);
+
+    return t.tv_sec + 1e-9 * t.tv_nsec;
 }
 
-inline double
-getSetting (const char *Name, double Default)
+/* Return the number in the variable NAME, or ELSE.  */
+static inline double
+setting (const char *name, double other)
 {
-    const char *Text = getenv (Name);
+    const char *text = getenv (name);
 
-    return Text && *Text ? atof (Text) : Default;
+    return text && *text ? atof (text) : other;
 }
 
-/* Random numbers, which are the same in each run.  */
-inline uint64_t
-getRandom ()
+/* Return random numbers, which are the same in each run.  */
+static inline uint64_t
+rnd (void)
 {
-    static uint64_t State = 1;
-    uint64_t Z = State += 0x9e3779b97f4a7c15u;
-    Z = (Z ^ Z >> 30) * 0xbf58476d1ce4e5b9u;
-    Z = (Z ^ Z >> 27) * 0x94d049bb133111ebu;
+    static uint64_t state = 1;
+    uint64_t z = state += 0x9e3779b97f4a7c15u;
 
-    return Z ^ Z >> 31;
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ z >> 27) * 0x94d049bb133111ebu;
+
+    return z ^ z >> 31;
 }
 
-/* Join sizes, such as "16x32"  */
-inline std::string
-sizes (std::initializer_list<int64_t> Dims)
+/* Return times that nothing has reached yet.  */
+static inline best_t
+notimes (void)
 {
-    std::string Text;
+    best_t t;
 
-    for (int64_t Dim : Dims)
-        Text += (Text.empty () ? "" : "x") + std::to_string (Dim);
+    for (int who = 0; who < nwho; who++)
+        t.best[who] = HUGE_VAL;
 
-    return Text;
+    return t;
 }
 
-/* The best time of each competitor.  */
-struct Times
+/* Fill the memory of the competitors for A with random numbers.  */
+static inline void
+fill (const param_t *a)
 {
-    double Best[NumCompetitors] = { HUGE_VAL, HUGE_VAL, HUGE_VAL, HUGE_VAL };
+    float *f = a->theirs;
+    double *d = a->theirs;
+    uint64_t *u = a->theirs;
 
-    double &
-    operator[] (int Who)
+    if (a->type == yo_f32)
     {
-        return Best[Who];
+        for (int64_t i = 0; i < a->count; i++)
+            f[i] = (rnd () >> 40) / 8388608.0f - 1;
     }
-};
+    else if (a->type == yo_f64)
+    {
+        for (int64_t i = 0; i < a->count; i++)
+            d[i] = (rnd () >> 11) / 4503599627370496.0 - 1;
+    }
+    else
+    {
+        for (size_t i = 0; i < a->size / 8; i++)
+            u[i] = rnd ();
+    }
+}
 
-/* An argument of a kernel.  */
-struct Argument
+/* Return whether what Yo wrote into A is the result of a competitor, with an
+   error of at most TOL times the largest number.  */
+static inline bool
+isright (const param_t *a, double tol)
 {
-    ElementType Ty;
-    int64_t Count = 1;
-    size_t Size = 0;
-    bool Written;
-    Buffer Ours, Spare;
+    void *have = malloc (a->size);
 
-    /* The memory of the competitors.  */
-    void *Theirs = nullptr;
+    if (!have || yo_bufread (a->buf, 0, have, a->size))
+        die ("cannot read");
 
-    void
-    fill ()
+    bool single = a->type == yo_f32;
+    bool good = true;
+
+    if (!single && a->type != yo_f64)
     {
-        if (Ty == F32)
+        good = !memcmp (have, a->theirs, a->size);
+    }
+    else
+    {
+        const float *f = have, *g = a->theirs;
+        const double *d = have, *e = a->theirs;
+        double most = 0, error = 0;
+
+        for (int64_t i = 0; i < a->count; i++)
         {
-            for (int64_t I = 0; I < Count; ++I)
-                static_cast<float *> (Theirs)[I]
-                    = float (getRandom () >> 40) / 8388608.0f - 1;
+            double x = single ? f[i] : d[i], y = single ? g[i] : e[i];
+
+            most = fmax (most, fabs (y));
+
+            if (x != y)
+                error = isnan (x - y) ? HUGE_VAL : fmax (error, fabs (x - y));
         }
-        else if (Ty == F64)
-        {
-            for (int64_t I = 0; I < Count; ++I)
-                static_cast<double *> (Theirs)[I]
-                    = double (getRandom () >> 11) / 4503599627370496.0 - 1;
-        }
-        else
-        {
-            for (size_t I = 0; I < Size / 8; ++I)
-                static_cast<uint64_t *> (Theirs)[I] = getRandom ();
-        }
+
+        good = error <= tol * most;
     }
 
-    double
-    getElement (const void *Memory, int64_t I) const
-    {
-        return Ty == F32 ? double (static_cast<const float *> (Memory)[I])
-                         : static_cast<const double *> (Memory)[I];
-    }
+    free (have);
 
-    /* Compare what Yo wrote with the result of a competitor.  */
-    bool
-    isRight (double Tolerance)
-    {
-        std::vector<char> Have (Size);
+    return good;
+}
 
-        if (!Ours.read (Have.data ()))
-            die ("cannot read");
-
-        if (Ty != F32 && Ty != F64)
-            return !memcmp (Have.data (), Theirs, Size);
-
-        double Most = 0, Error = 0;
-
-        for (int64_t I = 0; I < Count; ++I)
-        {
-            double X = getElement (Have.data (), I), Y = getElement (Theirs, I);
-            Most = std::fmax (Most, std::fabs (Y));
-
-            if (X != Y)
-                Error = std::isnan (X - Y)
-                            ? HUGE_VAL
-                            : std::fmax (Error, std::fabs (X - Y));
-        }
-
-        return Error <= Tolerance * Most;
-    }
-};
-
-/* What is measured: a kernel, and the loops that do the same.  */
-class Case
+/* Begin the case NAME with the loops LOOP and the sizes DIMS.  Return whether
+   the user wants it.  */
+static inline bool
+beginv (bench_t *c, const char *name, const char *loop, int rank,
+        const int64_t *dims)
 {
-  public:
-    Kernel K;
+    int at = 0;
 
-    /* The sizes for the loops.  */
-    int64_t N[8] = {};
+    *c = (bench_t){ .name = name, .loop = loop, .tol = 1e-5 };
 
-    /* Operations of one launch, and bytes that it has to move.  Without
-       operations, the rate is that of the bytes.  */
-    double NumOps = 0, NumBytes = 0;
+    if (!strstr (name, filter))
+        return false;
 
-    /* The largest error, as a part of the largest result.  */
-    double Tolerance = 1e-5;
-
-    /* Leave out the plain loops, which take too long.  */
-    bool OnlyBLAS = false;
-
-    Case (std::string CaseName, std::string Loop, std::string SizeText)
-        : Name (std::move (CaseName)), Loop (std::move (Loop)),
-          SizeText (std::move (SizeText))
+    for (int i = 0; i < rank; i++)
     {
-        if (isWanted ())
-            K = Ctx->createKernel ();
+        c->n[i] = dims[i];
+        at += snprintf (c->sizes + at, sizeof c->sizes - at, "%s%lld",
+                        i ? "x" : "", (long long)dims[i]);
     }
 
-    ~Case ()
-    {
-        for (Argument &A : Args)
-        {
-            if (isGPU ())
-                free (A.Theirs);
+    c->f = yo_kernel (ctx, name);
 
-            A.Ours.release ();
-            A.Spare.release ();
-        }
-    }
+    return true;
+}
 
-    Case (const Case &) = delete;
-    Case &operator= (const Case &) = delete;
+#define begin(c, name, loop, ...) beginv (c, name, loop, yo_dims (__VA_ARGS__))
 
-    /* Return whether the user wants this case.  */
-    bool
-    isWanted () const
-    {
-        return Name.find (Filter) != std::string::npos;
-    }
-
-    /* Add an argument that the kernel reads, or one that it writes, too.  */
-    Tensor
-    in (ElementType Ty, ListRef<int64_t> Dims)
-    {
-        return addArgument (Ty, Dims, false);
-    }
-
-    Tensor
-    out (ElementType Ty, ListRef<int64_t> Dims)
-    {
-        return addArgument (Ty, Dims, true);
-    }
-
-    /* Check and measure the kernel, and print its line.  */
-    void
-    finish ()
-    {
-        if (!K.compile ())
-        {
-            printf ("# FAILED: %s %s: %s\n", Name.c_str (), SizeText.c_str (),
-                    getLastError ());
-
-            ++Failures;
-
-            return;
-        }
-
-        verify ();
-
-        /* Rounds, so that a short disturbance does not hit only one of them. */
-        Times Best;
-
-        for (int Round = 0; Round < 2; ++Round)
-        {
-            for (int Who = Yo; Who < NumCompetitors; ++Who)
-            {
-                if (Who == Yo || (!isGPU () && getLoop (Who)))
-                    Best[Who] = measure (Who, Best[Who]);
-            }
-        }
-
-        print (Best);
-    }
-
-    /* Print the line with the times BEST.  */
-    void
-    print (Times Best) const
-    {
-        auto Column = [] (double Seconds)
-        {
-            if (Seconds < HUGE_VAL)
-                printf (" %11.3f", Seconds * 1e6);
-            else
-                printf (" %11s", "-");
-        };
-
-        double Limit = HUGE_VAL;
-
-        if (isGPU ())
-            Limit = std::fmax (NumOps / getSetting ("BENCH_FLOPS", 8.9e12),
-                               NumBytes / getSetting ("BENCH_BYTES", 224e9));
-
-        double Other = isGPU ()
-                           ? Limit
-                           : std::min ({ Best[GCC], Best[Clang], Best[BLAS] });
-
-        printf ("%-14s %-13s %3s", Name.c_str (), SizeText.c_str (),
-                isGPU () ? "gpu" : std::to_string (NumThreads).c_str ());
-
-        for (double Seconds : Best.Best)
-            Column (Seconds);
-
-        Column (Limit);
-
-        if (Other < HUGE_VAL)
-            printf (" %6.2f", Other / Best[Yo]);
-        else
-            printf (" %6s", "-");
-
-        if (NumOps > 0 || NumBytes > 0)
-            printf (" %8.2f %s\n",
-                    (NumOps > 0 ? NumOps : NumBytes) / Best[Yo] * 1e-9,
-                    NumOps > 0 ? "Gop/s" : "GB/s");
-        else
-            printf (" %8s\n", "-");
-
-        fflush (stdout);
-    }
-
-  private:
-    std::string Name, Loop, SizeText;
-    std::vector<Argument> Args;
-
-    Tensor
-    addArgument (ElementType Ty, ListRef<int64_t> Dims, bool Written)
-    {
-        bool NeedsSpare = Written || isGPU ();
-        Argument A;
-        A.Ty = Ty;
-        A.Written = Written;
-
-        for (int64_t Dim : Dims)
-            A.Count *= Dim;
-
-        A.Ours = Ctx->createBuffer (Ty, Dims);
-
-        if (NeedsSpare)
-            A.Spare = Ctx->createBuffer (Ty, Dims);
-
-        if (!A.Ours || (NeedsSpare && !A.Spare))
-            die ("no memory");
-
-        A.Size = A.Ours.getSize ();
-
-        /* On the processor, all read the same memory.  */
-        if (isGPU ())
-            A.Theirs = aligned_alloc (64, (A.Size + 63) / 64 * 64);
-        else
-            A.Theirs = (Written ? A.Spare : A.Ours).getData ();
-
-        if (!A.Theirs)
-            die ("no memory");
-
-        A.fill ();
-
-        if (NeedsSpare && !A.Ours.write (A.Theirs))
-            die ("cannot write");
-
-        Args.push_back (A);
-
-        return K.addArgument (Ty, Dims);
-    }
-
-    /* Return the loops that WHO computes with, or null.  */
-    LoopFn *
-    getLoop (int Who) const
-    {
-        if (Loop.empty () || !Libraries[Who] || (OnlyBLAS && Who != BLAS))
-            return nullptr;
-
-        std::string Symbol = Loop + (Who == BLAS ? "BLAS" : "");
-
-        return reinterpret_cast<LoopFn *> (
-            dlsym (Libraries[Who], Symbol.c_str ()));
-    }
-
-    /* Let WHO compute COUNT times, and return the seconds.  */
-    double
-    spend (int Who, int64_t Count)
-    {
-        LoopFn *F = Who == Yo ? nullptr : getLoop (Who);
-        std::vector<Buffer> Buffers;
-        std::vector<AnyPointer> Pointers;
-
-        for (Argument &A : Args)
-        {
-            Buffers.push_back (A.Ours);
-            Pointers.push_back ({ A.Theirs });
-        }
-
-        double Start = now ();
-
-        for (int64_t I = 0; I < Count; ++I)
-        {
-            if (F)
-                F (N, Pointers.data ());
-            else if (!K.launch ({ Buffers.data (), Buffers.size () }))
-                die (Name);
-        }
-
-        if (!F && !Ctx->wait ())
-            die (Name);
-
-        return now () - Start;
-    }
-
-    /* Return the best time of WHO, but not more than BEST.  */
-    double
-    measure (int Who, double Best)
-    {
-        double Total = 0, Limit = getSetting ("BENCH_MS", 12) * 1e-3;
-        int64_t Count = 1;
-
-        /* The threads of the last competitor may still wait actively.  */
-        std::this_thread::sleep_for (std::chrono::milliseconds (4));
-
-        for (int Runs = 0; Runs < 3 || Total < Limit; ++Runs)
-        {
-            double Seconds = spend (Who, Count);
-            Total += Seconds;
-
-            if (Runs)
-                Best = std::fmin (Best, Seconds / double (Count));
-
-            /* A sample is much longer than it takes to read the clock.  */
-            if (Seconds < 2e-5)
-            {
-                Count *= 2;
-                Runs = 0;
-            }
-
-            if (Total > 40 * Limit && Runs)
-                break;
-        }
-
-        return Best;
-    }
-
-    /* Run once with Yo and once with a competitor, and compare.  */
-    void
-    verify ()
-    {
-        int Who = getLoop (GCC) ? GCC : BLAS;
-        spend (Yo, 1);
-
-        if (!getLoop (Who))
-            return;
-
-        spend (Who, 1);
-
-        for (size_t I = 0; I < Args.size (); ++I)
-        {
-            if (!Args[I].Written || Args[I].isRight (Tolerance))
-                continue;
-
-            printf ("# WRONG: %s %s, argument %d\n", Name.c_str (),
-                    SizeText.c_str (), int (I));
-
-            ++Failures;
-        }
-    }
-};
-
-inline void
-openLibraries ()
+/* Add to the case C an argument of TYPE, which the kernel writes if WRITTEN
+   is true, and return it.  */
+static inline yo_val_t
+addv (bench_t *c, yo_type_t type, bool written, int rank, const int64_t *shape)
 {
-    Libraries[GCC] = dlopen (YO_BENCH_GCC, RTLD_NOW | RTLD_LOCAL);
+    param_t *a = &c->args[c->nargs++];
+    bool needsspare = written || isgpu ();
 
-    if (!Libraries[GCC])
-        printf ("# no loops of GCC\n");
+    *a = (param_t){ .type = type, .count = 1, .written = written };
 
-    if (isGPU ())
+    for (int i = 0; i < rank; i++)
+        a->count *= shape[i];
+
+    a->buf = yo_bufnewv (ctx, type, rank, shape);
+
+    if (needsspare)
+        a->spare = yo_bufnewv (ctx, type, rank, shape);
+
+    if (!a->buf || (needsspare && !a->spare))
+        die ("no memory");
+
+    a->size = yo_bufsize (a->buf);
+
+    /* On the processor, all read the same memory.  */
+    if (isgpu ())
+        a->theirs = aligned_alloc (64, (a->size + 63) / 64 * 64);
+    else
+        a->theirs = yo_bufdata (written ? a->spare : a->buf);
+
+    if (!a->theirs)
+        die ("no memory");
+
+    fill (a);
+
+    if (needsspare && yo_bufwrite (a->buf, 0, a->theirs, a->size))
+        die ("cannot write");
+
+    return yo_argv (c->f, type, rank, shape);
+}
+
+/* Add an argument that the kernel reads, or one that it writes, too.  */
+#define in(c, type, ...) addv (c, type, false, yo_dims (__VA_ARGS__))
+#define out(c, type, ...) addv (c, type, true, yo_dims (__VA_ARGS__))
+
+/* Return the loops of the case C that WHO computes with, or NULL.  */
+static inline loop_t *
+findloop (const bench_t *c, int who)
+{
+    char symbol[64];
+
+    if (!*c->loop || !libs[who] || (c->onlyblas && who != byblas))
+        return NULL;
+
+    snprintf (symbol, sizeof symbol, "%s%s", c->loop,
+              who == byblas ? "blas" : "");
+
+    return dlsym (libs[who], symbol);
+}
+
+/* Let WHO compute the case C COUNT times, and return the seconds.  */
+static inline double
+spend (const bench_t *c, int who, int64_t count)
+{
+    loop_t *loop = who == ours ? NULL : findloop (c, who);
+    yo_buf_t *bufs[9];
+    void *memory[9];
+
+    for (int i = 0; i < c->nargs; i++)
+    {
+        bufs[i] = c->args[i].buf;
+        memory[i] = c->args[i].theirs;
+    }
+
+    double start = now ();
+
+    for (int64_t i = 0; i < count; i++)
+    {
+        if (loop)
+            loop (c->n, memory);
+        else if (yo_launchv (c->f, c->nargs, bufs))
+            die (c->name);
+    }
+
+    if (!loop && yo_sync (ctx))
+        die (c->name);
+
+    return now () - start;
+}
+
+/* Return the best time of WHO, but not more than BEST.  */
+static inline double
+measure (const bench_t *c, int who, double best)
+{
+    double total = 0, limit = setting ("BENCH_MS", 12) * 1e-3;
+    int64_t count = 1;
+
+    /* The threads of the last competitor may still wait actively.  */
+    nanosleep (&(struct timespec){ .tv_nsec = 4000000 }, NULL);
+
+    for (int runs = 0; runs < 3 || total < limit; runs++)
+    {
+        double seconds = spend (c, who, count);
+
+        total += seconds;
+
+        if (runs)
+            best = fmin (best, seconds / count);
+
+        /* A sample is much longer than it takes to read the clock.  */
+        if (seconds < 2e-5)
+        {
+            count *= 2;
+            runs = 0;
+        }
+
+        if (total > 40 * limit && runs)
+            break;
+    }
+
+    return best;
+}
+
+/* Run once with Yo and once with a competitor, and compare.  */
+static inline void
+verify (const bench_t *c)
+{
+    int who = findloop (c, bygcc) ? bygcc : byblas;
+
+    spend (c, ours, 1);
+
+    if (!findloop (c, who))
         return;
 
-    if (NumThreads == 1 || YO_BENCH_CLANG_HAS_THREADS)
-        Libraries[Clang] = dlopen (YO_BENCH_CLANG, RTLD_NOW | RTLD_LOCAL);
+    spend (c, who, 1);
 
-    auto *HasBLAS = static_cast<bool *> (
-        Libraries[GCC] ? dlsym (Libraries[GCC], "HasBLAS") : nullptr);
+    for (int i = 0; i < c->nargs; i++)
+    {
+        if (!c->args[i].written || isright (&c->args[i], c->tol))
+            continue;
 
-    Libraries[BLAS] = HasBLAS && *HasBLAS ? Libraries[GCC] : nullptr;
+        printf ("# WRONG: %s %s, argument %d\n", c->name, c->sizes, i);
+        failures++;
+    }
 }
 
-/* Run ALL with COUNT threads in a process of its own, as the libraries
-   read their settings only once.  Return whether it worked.  */
-inline bool
-runChild (void (*All) (), int Count)
+/* Print the line of the case C with the times T.  */
+static inline void
+report (const bench_t *c, best_t t)
 {
-    fflush (stdout);
-    pid_t Child = fork ();
+    double limit = HUGE_VAL;
+    char count[16] = "gpu";
 
-    if (Child > 0)
+    if (isgpu ())
+        limit = fmax (c->ops / setting ("BENCH_FLOPS", 8.9e12),
+                      c->bytes / setting ("BENCH_BYTES", 224e9));
+    else
+        snprintf (count, sizeof count, "%d", threads);
+
+    double other = isgpu () ? limit
+                            : fmin (t.best[bygcc],
+                                    fmin (t.best[byclang], t.best[byblas]));
+
+    printf ("%-14s %-13s %3s", c->name, c->sizes, count);
+
+    for (int who = 0; who <= nwho; who++)
     {
-        int Status = 1;
+        double seconds = who < nwho ? t.best[who] : limit;
 
-        return waitpid (Child, &Status, 0) == Child && !Status;
+        if (seconds < HUGE_VAL)
+            printf (" %11.3f", seconds * 1e6);
+        else
+            printf (" %11s", "-");
     }
 
-    std::string Text = std::to_string (Count);
-    setenv ("YO_THREADS", Text.c_str (), 1);
-    setenv ("OPENBLAS_NUM_THREADS", Text.c_str (), 1);
-    setenv ("OMP_NUM_THREADS", Text.c_str (), 1);
+    if (other < HUGE_VAL)
+        printf (" %6.2f", other / t.best[ours]);
+    else
+        printf (" %6s", "-");
+
+    double work = c->ops > 0 ? c->ops : c->bytes;
+
+    if (work > 0)
+        printf (" %8.2f %s\n", work / t.best[ours] * 1e-9,
+                c->ops > 0 ? "Gop/s" : "GB/s");
+    else
+        printf (" %8s\n", "-");
+
+    fflush (stdout);
+}
+
+/* Check and measure the case C, print its line, and free it.  */
+static inline void
+finish (bench_t *c)
+{
+    best_t t = notimes ();
+
+    if (yo_compile (c->f))
+    {
+        printf ("# FAILED: %s %s: %s\n", c->name, c->sizes, yo_error ());
+        failures++;
+    }
+    else
+    {
+        verify (c);
+
+        /* Rounds, so that a short disturbance does not hit only one of
+           them.  */
+        for (int round = 0; round < 2; round++)
+        {
+            for (int who = ours; who < nwho; who++)
+            {
+                if (who == ours || (!isgpu () && findloop (c, who)))
+                    t.best[who] = measure (c, who, t.best[who]);
+            }
+        }
+
+        report (c, t);
+    }
+
+    for (int i = 0; i < c->nargs; i++)
+    {
+        if (isgpu ())
+            free (c->args[i].theirs);
+
+        yo_buffree (c->args[i].buf);
+        yo_buffree (c->args[i].spare);
+    }
+
+    yo_fnfree (c->f);
+}
+
+/* Load the libraries with the loops that fit the threads.  */
+static inline void
+openlibs (void)
+{
+    libs[bygcc] = dlopen (GCCLOOPS, RTLD_NOW | RTLD_LOCAL);
+
+    if (!libs[bygcc])
+        printf ("# no loops of gcc\n");
+
+    if (isgpu ())
+        return;
+
+    if (threads == 1 || CLANGTHREADS)
+        libs[byclang] = dlopen (CLANGLOOPS, RTLD_NOW | RTLD_LOCAL);
+
+    bool *found = libs[bygcc] ? dlsym (libs[bygcc], "hasblas") : NULL;
+
+    libs[byblas] = found && *found ? libs[bygcc] : NULL;
+}
+
+/* Run ALL with COUNT threads in a process of its own, as the libraries read
+   their settings only once.  Return whether it worked.  */
+static inline bool
+runchild (void (*all) (void), int count)
+{
+    char text[16];
+
+    fflush (stdout);
+
+    pid_t child = fork ();
+
+    if (child > 0)
+    {
+        int status = 1;
+
+        return waitpid (child, &status, 0) == child && !status;
+    }
+
+    snprintf (text, sizeof text, "%d", count);
+    setenv ("YO_THREADS", text, 1);
+    setenv ("OPENBLAS_NUM_THREADS", text, 1);
+    setenv ("OMP_NUM_THREADS", text, 1);
 
     /* Threads that wait actively for long would disturb the next one.  */
     setenv ("KMP_BLOCKTIME", "1", 1);
 
-    NumThreads = Count;
-    Ctx = Context::create (DeviceName.c_str ());
+    threads = count;
+    ctx = yo_open (device);
 
-    if (!Ctx)
-        die (DeviceName);
+    if (!ctx)
+        die (device);
 
-    openLibraries ();
-    All ();
-    Ctx.reset ();
+    openlibs ();
+    all ();
+    yo_close (ctx);
     fflush (stdout);
-    _exit (Failures != 0);
+    _exit (failures != 0);
 }
 
 /* The main function of a program with the cases ALL.  */
-inline int
-runBenchmarks (int Argc, char **Argv, void (*All) ())
+static inline int
+runbench (int argc, char **argv, void (*all) (void))
 {
-    if (Argc > 1)
-        DeviceName = Argv[1];
+    if (argc > 1)
+        device = argv[1];
 
-    if (Argc > 2)
-        Filter = Argv[2];
+    if (argc > 2)
+        filter = argv[2];
 
     printf ("%-14s %-13s %3s %11s %11s %11s %11s %11s %6s %8s\n", "# case",
             "size", "T", "yo", "gcc", "clang", "blas", "limit", "ratio",
             "rate");
 
-    if (isGPU ())
-        return !runChild (All, YO_BENCH_CORES);
+    if (isgpu ())
+        return !runchild (all, CORES);
 
-    bool Good = runChild (All, 1);
+    bool good = runchild (all, 1);
 
-    return !((YO_BENCH_CORES == 1 || runChild (All, YO_BENCH_CORES)) && Good);
+    return !((CORES == 1 || runchild (all, CORES)) && good);
 }
 
-#endif /* YO_BENCH_BENCH_H */
+#endif /* BENCH_H */

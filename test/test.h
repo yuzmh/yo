@@ -17,7 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <memory>
+#include <iterator>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -25,160 +25,178 @@
 #include "ops.h"
 
 /* A function of a test program.  TEST names it once.  */
-struct TestCase
+struct test_t
 {
-    const char *Name;
-    void (*Run) ();
+    const char *name;
+
+    void (*run) ();
 };
 
+/* Name the function F for MAIN.  */
 #define TEST(f) { #f, f }
 
 /* The most seconds of one function, before it counts as endless.  */
-static constexpr unsigned MostSeconds = 300;
+static constexpr unsigned mostseconds = 300;
 
 /* The device, its context, and the number of failed checks.  */
-static const char *Device = "cpu";
-static std::unique_ptr<ctx> Ctx;
-static int Failures;
+static const char *device = "cpu";
+static yo_ctx_t *ctx;
+static int failures;
 
 /* Memory of the function that runs.  */
-static void *Blocks[4096];
-static size_t NumBlocks;
+static void *blocks[4096];
+static size_t nblocks;
 
 /* Count and print a failure unless GOOD.  Return GOOD.  */
 #define CHECK(x) check (bool (x), #x, __FILE__, __LINE__)
 
+/* The same, for GOOD, with the text WHAT of the condition at LINE of FILE.  */
 static inline bool
-check (bool Good, const char *What, const char *File, int Line)
+check (bool good, const char *what, const char *file, int line)
 {
-    if (!Good)
+    if (!good)
     {
-        printf ("%s:%d: failed: %s\n", File, Line, What);
-        Failures++;
+        printf ("%s:%d: failed: %s\n", file, line, what);
+        failures++;
     }
 
-    return Good;
+    return good;
 }
 
 /* Print that this device cannot do WHAT.  */
 static inline void
-skip (const char *What)
+skip (const char *what)
 {
-    printf ("skipped on %s: %s\n", Device, What);
+    printf ("skipped on %s: %s\n", device, what);
 }
 
+/* Return whether the device is a GPU.  */
 static inline bool
-isGPU ()
+isgpu ()
 {
-    return strcmp (Device, "cpu") != 0;
+    return strcmp (device, "cpu");
 }
 
 /* Memory that becomes a pointer to any type.  */
-struct Memory
+struct mem_t
 {
-    void *Data;
+    void *data;
 
-    template <typename SizeT>
-    operator SizeT *() const
+    /* Return the memory as a pointer to T.  */
+    template <typename T>
+    operator T *() const
     {
-        return static_cast<SizeT *> (Data);
+        return static_cast<T *> (data);
     }
 };
 
 /* Return SIZE bytes of zeros, which are freed after the function.  */
-static inline Memory
-allocate (size_t Size)
+static inline mem_t
+allocate (size_t size)
 {
-    void *P = calloc (1, Size ? Size : 1);
+    void *p = calloc (1, size ? size : 1);
 
-    if (!P || NumBlocks == std::size (Blocks))
+    if (!p || nblocks == std::size (blocks))
     {
         printf ("no memory for a test\n");
         exit (1);
     }
 
-    Blocks[NumBlocks++] = P;
+    blocks[nblocks++] = p;
 
-    return { P };
+    return { p };
+}
+
+/* Free the memory that the function took.  */
+static inline void
+release ()
+{
+    while (nblocks)
+        free (blocks[--nblocks]);
 }
 
 /* Random numbers, which are the same in each run.  */
-static uint64_t State = 1;
+static uint64_t state = 1;
 
+/* Return the next random number.  */
 static inline uint64_t
-getRandom ()
+rnd ()
 {
-    uint64_t Z = State += 0x9e3779b97f4a7c15u;
+    uint64_t z = state += 0x9e3779b97f4a7c15u;
 
-    Z = (Z ^ Z >> 30) * 0xbf58476d1ce4e5b9u;
-    Z = (Z ^ Z >> 27) * 0x94d049bb133111ebu;
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ z >> 27) * 0x94d049bb133111ebu;
 
-    return Z ^ Z >> 31;
+    return z ^ z >> 31;
 }
 
-/* Return a number from LO to HI.  */
+/* Return a number from LOW to HIGH.  */
 static inline int64_t
-between (int64_t Lo, int64_t Hi)
+between (int64_t low, int64_t high)
 {
-    return Lo + (int64_t)(getRandom () % (uint64_t)(Hi - Lo + 1));
+    uint64_t n = high - low + 1;
+
+    return low + rnd () % n;
 }
 
 /* Return N elements of type T, with small numbers that floats can add and
    multiply without rounding.  */
-static inline Memory
-some (yo_type_t T, int64_t N)
+static inline mem_t
+some (yo_type_t t, int64_t n)
 {
-    Memory P = allocate (bytes (T, N));
+    mem_t p = allocate (bytes (t, n));
 
-    for (int64_t I = 0; I < N; I++)
+    for (int64_t i = 0; i < n; i++)
     {
-        int64_t X = between (-8, 8);
-        Num V = { wrap (T, getRandom ()), (long double)X };
+        long double x = between (-8, 8);
 
-        save (P, T, I, V);
+        save (p, t, i, { wrap (t, rnd ()), x });
     }
 
-    return P;
+    return p;
 }
 
+/* Return the number of elements of a tensor with SHAPE.  */
 static inline int64_t
-product (const dims &Shape)
+product (const dims_t &shape)
 {
-    int64_t N = 1;
+    int64_t n = 1;
 
-    for (int64_t X : Shape)
-        N *= X;
+    for (int64_t x : shape)
+        n *= x;
 
-    return N;
+    return n;
 }
 
-/* Return a new buffer with the elements DATA, or without values for
+/* Return a new buffer with the elements FROM, or without values for
    nullptr.  */
-static inline buf
-makeBuffer (yo_type_t T, const dims &Shape, const void *Data)
+static inline yo_buf_t *
+newbuf (yo_type_t t, const dims_t &shape, const void *from = nullptr)
 {
-    buf B = Ctx->bufnew (T, Shape);
+    yo_buf_t *b = bufnew (ctx, t, shape);
 
-    if (!B || (Data && !B.write (Data)))
+    if (!b || (from && !bufput (b, from)))
     {
         printf ("no buffer: %s\n", yo_error ());
         exit (1);
     }
 
-    return B;
+    return b;
 }
 
-/* Run K, and count a failure if this is not possible.  */
+/* Run K with the buffers, and count a failure if this is not possible.  Return
+   whether it worked.  */
 #define RUN(k, ...) run (__FILE__, __LINE__, k, { __VA_ARGS__ })
 
+/* The same, at LINE of FILE.  */
 static inline bool
-run (const char *File, int Line, fn K, const listof<buf> &B)
+run (const char *file, int line, yo_fn_t *k, const bufs_t &all)
 {
-    if (K.launch (B))
+    if (launch (k, all))
         return true;
 
-    printf ("%s:%d: cannot run: %s\n", File, Line, yo_error ());
-    Failures++;
+    printf ("%s:%d: cannot run: %s\n", file, line, yo_error ());
+    failures++;
 
     return false;
 }
@@ -187,152 +205,153 @@ run (const char *File, int Line, fn K, const listof<buf> &B)
    TOL times their size, or times 1 for smaller ones.  Zero is an exact
    comparison.  */
 static inline bool
-compare (const char *File, int Line, yo_type_t T, int64_t N, const void *Have,
-         const void *Want, double Tol)
+compare (const char *file, int line, yo_type_t t, int64_t n, const void *have,
+         const void *want, double tol)
 {
-    int64_t Wrong = 0;
+    long long wrong = 0, count = n;
 
-    for (int64_t I = 0; I < N; I++)
+    for (long long i = 0; i < count; i++)
     {
-        Num A = load (Have, T, I), B = load (Want, T, I);
+        num_t a = load (have, t, i), b = load (want, t, i);
 
-        if (same (T, A, B, Tol))
+        if (same (t, a, b, tol))
             continue;
 
-        if (!Wrong++)
+        if (!wrong++)
         {
-            printf ("%s:%d: element %lld is ", File, Line, (long long)I);
-            show (T, A);
+            printf ("%s:%d: element %lld is ", file, line, i);
+            show (t, a);
             printf (", not ");
-            show (T, B);
+            show (t, b);
         }
     }
 
-    if (Wrong)
+    if (wrong)
     {
-        printf ("; %lld of %lld are wrong\n", (long long)Wrong, (long long)N);
-        Failures++;
+        printf ("; %lld of %lld are wrong\n", wrong, count);
+        failures++;
     }
 
-    return !Wrong;
+    return !wrong;
 }
 
-/* Check that the buffer B contains WANT, exactly or with the tolerance
-   TOL.  */
+/* Check that the buffer B holds the N elements WANT of type T, exactly or
+   with the tolerance TOL.  Return whether it does.  */
 #define EXPECT(b, t, n, want) expect (__FILE__, __LINE__, b, t, n, want, 0)
 #define NEAR(b, t, n, want, tol) expect (__FILE__, __LINE__, b, t, n, want, tol)
 
+/* The same, at LINE of FILE.  */
 static inline bool
-expect (const char *File, int Line, buf B, yo_type_t T, int64_t N,
-        const void *Want, double Tol)
+expect (const char *file, int line, yo_buf_t *b, yo_type_t t, int64_t n,
+        const void *want, double tol)
 {
-    void *Have = malloc (B.size ());
-    bool Good;
+    void *have = malloc (bufsize (b));
+    bool good = have && bufsize (b) == bytes (t, n) && bufget (b, have);
 
-    if (!Have || B.size () != bytes (T, N) || !B.read (Have))
+    if (good)
     {
-        printf ("%s:%d: cannot read: %s\n", File, Line, yo_error ());
-        Failures++;
-        free (Have);
-
-        return false;
+        good = compare (file, line, t, n, have, want, tol);
+    }
+    else
+    {
+        printf ("%s:%d: cannot read: %s\n", file, line, yo_error ());
+        failures++;
     }
 
-    Good = compare (File, Line, T, N, Have, Want, Tol);
-    free (Have);
+    free (have);
 
-    return Good;
+    return good;
 }
 
 /* Run T in this process, and return whether it failed.  */
 static inline bool
-runHere (const TestCase *T)
+runhere (const test_t &t)
 {
-    Failures = 0;
-    Ctx = ctx::open (Device);
+    failures = 0;
+    ctx = yo_open (device);
 
-    if (!Ctx)
+    if (!ctx)
     {
-        printf ("cannot open %s: %s\n", Device, yo_error ());
+        printf ("cannot open %s: %s\n", device, yo_error ());
 
         return true;
     }
 
-    T->Run ();
-    Ctx.reset ();
+    t.run ();
+    yo_close (ctx);
+    release ();
 
-    while (NumBlocks)
-        free (Blocks[--NumBlocks]);
-
-    return Failures;
+    return failures;
 }
 
 /* Run T in a new process where the system can copy this one, and return
    whether it failed.  */
 static inline bool
-runAlone (const TestCase *T)
+runalone (const test_t &t)
 {
-    int Status = 0;
-    pid_t Child = fork ();
+    int status = 0;
+    pid_t child = fork ();
 
-    if (!Child)
+    if (!child)
     {
-        alarm (MostSeconds);
-        exit (runHere (T));
+        alarm (mostseconds);
+        exit (runhere (t));
     }
 
-    if (Child < 0 || waitpid (Child, &Status, 0) != Child)
+    if (child < 0 || waitpid (child, &status, 0) != child)
     {
         perror ("cannot run a test");
 
         return true;
     }
 
-    if (WIFSIGNALED (Status))
-        printf ("%s: ended by signal %d\n", T->Name, WTERMSIG (Status));
-    else if (Status)
-        printf ("%s: failed\n", T->Name);
+    if (WIFSIGNALED (status))
+        printf ("%s: ended by signal %d\n", t.name, WTERMSIG (status));
+    else if (status)
+        printf ("%s: failed\n", t.name);
 
-    return Status;
+    return status;
 }
 
+/* Run the N tests ALL as the arguments ARGV of the program say, and
+   return its exit code.  */
 static inline int
-runAll (int Argc, char **Argv, const TestCase *All, size_t N)
+runall (int argc, char **argv, const test_t *all, size_t n)
 {
-    const char *Only = Argc > 2 ? Argv[2] : nullptr;
-    int Wrong = 0, Count = 0;
+    const char *only = argc > 2 ? argv[2] : nullptr;
+    int wrong = 0, count = 0;
 
-    if (Argc > 1)
-        Device = Argv[1];
+    if (argc > 1)
+        device = argv[1];
 
     /* Nothing is lost in a crash.  */
     setvbuf (stdout, nullptr, _IONBF, 0);
 
-    for (size_t I = 0; I < N; I++)
+    for (size_t i = 0; i < n; i++)
     {
-        if (Only && strcmp (Only, All[I].Name))
+        if (only && strcmp (only, all[i].name))
             continue;
 
-        Wrong += Only ? runHere (&All[I]) : runAlone (&All[I]);
-        Count++;
+        wrong += only ? runhere (all[i]) : runalone (all[i]);
+        count++;
     }
 
-    if (!Count)
-        printf ("there is no test %s\n", Only);
+    if (!count)
+        printf ("there is no test %s\n", only);
 
-    if (Wrong)
-        printf ("%d of %d tests failed\n", Wrong, Count);
+    if (wrong)
+        printf ("%d of %d tests failed\n", wrong, count);
 
-    return Wrong || !Count;
+    return wrong || !count;
 }
 
 /* The main function of a program with the tests in the arguments.  */
 #define MAIN(...)                                                              \
-    int main (int Argc, char **Argv)                                           \
+    int main (int argc, char **argv)                                           \
     {                                                                          \
-        static const TestCase Tests[] = { __VA_ARGS__ };                       \
+        static const test_t tests[] = { __VA_ARGS__ };                         \
                                                                                \
-        return runAll (Argc, Argv, Tests, std::size (Tests));                  \
+        return runall (argc, argv, tests, std::size (tests));                  \
     }
 
 #endif /* TEST_H */

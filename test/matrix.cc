@@ -6,166 +6,177 @@
 #include "test.h"
 
 /* A product of an M x K and a K x N matrix, or of BATCH of them.  */
-struct Shape
+struct shape_t
 {
-    int64_t Batch, M, K, N;
-    bool TurnA, TurnB;
+    int64_t batch, m, k, n;
+    bool turna, turnb;
 };
 
 /* Return the matrix X, whose rows I and columns J may be swapped by TURN.  */
-static val
-at (val X, val B, val I, val J, bool Turn)
+static val_t
+at (val_t x, val_t b, val_t i, val_t j, bool turn)
 {
-    return Turn ? X (B, J, I) : X (B, I, J);
+    return turn ? x (b, j, i) : x (b, i, j);
 }
 
-static val
-makeArgument (fn K, yo_type_t T, int64_t B, int64_t M, int64_t N, bool Turn)
+/* Add to F an argument of type T for B matrices of M x N, stored as N x
+   M with TURN.  */
+static val_t
+argument (yo_fn_t *f, yo_type_t t, int64_t b, int64_t m, int64_t n, bool turn)
 {
-    return Turn ? K.arg (T, { B, N, M }) : K.arg (T, { B, M, N });
+    return turn ? arg (f, t, { b, n, m }) : arg (f, t, { b, m, n });
 }
 
 /* Return the M x N matrix number C of X without a turn.  */
-static Num *
-straight (yo_type_t T, const void *X, int64_t C, int64_t M, int64_t N,
-          bool Turn)
+static num_t *
+straight (yo_type_t t, const void *x, int64_t c, int64_t m, int64_t n,
+          bool turn)
 {
-    Num *Y = allocate (sizeof *Y * (size_t)(M * N));
+    num_t *y = allocate (sizeof *y * m * n);
 
-    for (int64_t E = 0; E < M * N; E++)
-        Y[E] = load (X, T, C * M * N + (Turn ? E % N * M + E / N : E));
+    for (int64_t e = 0; e < m * n; e++)
+        y[e] = load (x, t, c * m * n + (turn ? e % n * m + e / n : e));
 
-    return Y;
+    return y;
 }
 
 /* Compute the product WANT of A and B in the type TO.  Integers wrap
    around.  */
 static void
-reference (const Shape *S, yo_type_t T, yo_type_t To, const void *A,
-           const void *B, void *Want)
+reference (const shape_t &s, yo_type_t t, yo_type_t to, const void *a,
+           const void *b, void *want)
 {
-    for (int64_t C = 0; C < S->Batch; C++)
+    for (int64_t c = 0; c < s.batch; c++)
     {
-        Num *X = straight (T, A, C, S->M, S->K, S->TurnA);
-        Num *Y = straight (T, B, C, S->K, S->N, S->TurnB);
+        num_t *x = straight (t, a, c, s.m, s.k, s.turna);
+        num_t *y = straight (t, b, c, s.k, s.n, s.turnb);
 
-        for (int64_t E = 0; E < S->M * S->N; E++)
+        for (int64_t e = 0; e < s.m * s.n; e++)
         {
-            const Num *P = X + E / S->N * S->K, *Q = Y + E % S->N;
-            double Sum = 0;
-            uint64_t Bits = 0;
+            const num_t *p = x + e / s.n * s.k, *q = y + e % s.n;
+            double sum = 0;
+            uint64_t bits = 0;
 
-            for (int64_t K = 0; K < S->K && isReal (T); K++)
-                Sum += (double)P[K].F * (double)Q[K * S->N].F;
+            for (int64_t k = 0; k < s.k; k++)
+            {
+                double u = p[k].f, v = q[k * s.n].f;
 
-            for (int64_t K = 0; K < S->K && !isReal (T); K++)
-                Bits += P[K].I * Q[K * S->N].I;
+                if (isreal (t))
+                    sum += u * v;
+                else
+                    bits += p[k].i * q[k * s.n].i;
+            }
 
-            save (Want, To, C * S->M * S->N + E, Num{ wrap (To, Bits), Sum });
+            save (want, to, c * s.m * s.n + e, { wrap (to, bits), sum });
         }
     }
 }
 
 /* Multiply matrices of type T, with the sum in the type TO.  */
 static void
-multiply (Shape S, yo_type_t T, yo_type_t To)
+multiply (shape_t s, yo_type_t t, yo_type_t to)
 {
-    int64_t Na = S.Batch * S.M * S.K, Nb = S.Batch * S.K * S.N;
-    int64_t Nc = S.Batch * S.M * S.N;
-    fn K = Ctx->kernel ();
-    val X = makeArgument (K, T, S.Batch, S.M, S.K, S.TurnA);
-    val Y = makeArgument (K, T, S.Batch, S.K, S.N, S.TurnB);
-    val Z = K.arg (To, { S.Batch, S.M, S.N });
+    int64_t na = s.batch * s.m * s.k, nb = s.batch * s.k * s.n;
+    int64_t nc = s.batch * s.m * s.n;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t x = argument (f, t, s.batch, s.m, s.k, s.turna);
+    val_t y = argument (f, t, s.batch, s.k, s.n, s.turnb);
+    val_t z = arg (f, to, { s.batch, s.m, s.n });
 
-    val B = K.axis (S.Batch), I = K.axis (S.M);
-    val J = K.axis (S.N), L = K.axis (S.K);
-    val P = cast (at (X, B, I, L, S.TurnA), To);
-    val Q = cast (at (Y, B, L, J, S.TurnB), To);
-    void *Da = some (T, Na), *Db = some (T, Nb),
-         *Want = allocate (bytes (To, Nc));
+    val_t b = axis (f, s.batch), i = axis (f, s.m);
+    val_t j = axis (f, s.n), l = axis (f, s.k);
+    val_t p = cast (at (x, b, i, l, s.turna), to);
+    val_t q = cast (at (y, b, l, j, s.turnb), to);
+    void *da = some (t, na), *db = some (t, nb),
+         *want = allocate (bytes (to, nc));
 
-    const int64_t Sa[3] = { S.Batch, X.dim (1), X.dim (2) };
-    const int64_t Sb[3] = { S.Batch, Y.dim (1), Y.dim (2) };
-    buf C[3] = { makeBuffer (T, Sa, Da), makeBuffer (T, Sb, Db),
-                 makeBuffer (To, { S.Batch, S.M, S.N }, nullptr) };
+    yo_buf_t *ab = newbuf (t, { s.batch, x.dim (1), x.dim (2) }, da);
+    yo_buf_t *bb = newbuf (t, { s.batch, y.dim (1), y.dim (2) }, db);
+    yo_buf_t *cb = newbuf (to, { s.batch, s.m, s.n });
 
-    store (Z (B, I, J), reduce (yo_op_add, mul (P, Q), { L }));
-    reference (&S, T, To, Da, Db, Want);
+    store (z (b, i, j), sum (p * q, { l }));
+    reference (s, t, to, da, db, want);
 
-    if (!RUN (K, C[0], C[1], C[2]) || !NEAR (C[2], To, Nc, Want, 1e-300))
+    if (!RUN (f, ab, bb, cb) || !NEAR (cb, to, nc, want, 1e-300))
+    {
+        long long batch = s.batch, m = s.m, k = s.k, n = s.n;
+
         printf ("  %lld times %lld x %lld x %lld, turned %d %d, 0x%x to 0x%x\n",
-                (long long)S.Batch, (long long)S.M, (long long)S.K,
-                (long long)S.N, S.TurnA, S.TurnB, T, To);
+                batch, m, k, n, s.turna, s.turnb, t, to);
+    }
 
-    for (int E = 0; E < 3; E++)
-        C[E].free ();
+    yo_buffree (ab);
+    yo_buffree (bb);
+    yo_buffree (cb);
 }
 
+/* Square matrices of small sizes.  */
 static void
 squares ()
 {
-    for (int64_t N = 1; N <= 20; N++)
-        multiply (Shape{ 1, N, N, N, false, false }, yo_f32, yo_f32);
+    for (int64_t n = 1; n <= 20; n++)
+        multiply ({ 1, n, n, n, false, false }, yo_f32, yo_f32);
 
-    multiply (Shape{ 1, 31, 31, 31, false, false }, yo_f32, yo_f32);
-    multiply (Shape{ 1, 64, 64, 64, false, false }, yo_f32, yo_f32);
-    multiply (Shape{ 1, 100, 100, 100, false, false }, yo_f32, yo_f32);
+    for (int64_t n : { 31, 64, 100 })
+        multiply ({ 1, n, n, n, false, false }, yo_f32, yo_f32);
 }
 
+/* Matrices with long and short sides.  */
 static void
 oblong ()
 {
-    static const Shape Shapes[]
+    static const shape_t shapes[]
         = { { 1, 257, 129, 77, false, false }, { 1, 1, 100, 1, false, false },
             { 1, 1, 33, 65, false, false },    { 1, 65, 33, 1, false, false },
             { 1, 40, 1, 40, false, false },    { 1, 3, 500, 7, false, false },
             { 1, 6, 9, 300, false, false },    { 1, 300, 9, 6, false, false } };
 
-    for (size_t I = 0; I < std::size (Shapes); I++)
-        multiply (Shapes[I], yo_f32, yo_f32);
+    for (const shape_t &s : shapes)
+        multiply (s, yo_f32, yo_f32);
 }
 
 /* Large enough for all levels of the cache, and for threads.  */
 static void
 large ()
 {
-    multiply (Shape{ 1, 390, 410, 371, false, false }, yo_f32, yo_f32);
+    multiply ({ 1, 390, 410, 371, false, false }, yo_f32, yo_f32);
 }
 
+/* Operands whose rows and columns are swapped.  */
 static void
 turned ()
 {
-    for (int I = 1; I < 4; I++)
+    for (int i = 1; i < 4; i++)
     {
-        multiply (Shape{ 1, 9, 13, 21, (I & 1) != 0, (I & 2) != 0 }, yo_f32,
-                  yo_f32);
+        bool a = i & 1, b = i & 2;
 
-        multiply (Shape{ 1, 70, 90, 50, (I & 1) != 0, (I & 2) != 0 }, yo_f32,
-                  yo_f32);
+        multiply ({ 1, 9, 13, 21, a, b }, yo_f32, yo_f32);
+        multiply ({ 1, 70, 90, 50, a, b }, yo_f32, yo_f32);
     }
 }
 
+/* Many products at once.  */
 static void
 batches ()
 {
-    multiply (Shape{ 5, 7, 11, 13, false, false }, yo_f32, yo_f32);
-    multiply (Shape{ 3, 50, 60, 70, false, true }, yo_f32, yo_f32);
-    multiply (Shape{ 200, 4, 4, 4, false, false }, yo_f32, yo_f32);
+    multiply ({ 5, 7, 11, 13, false, false }, yo_f32, yo_f32);
+    multiply ({ 3, 50, 60, 70, false, true }, yo_f32, yo_f32);
+    multiply ({ 200, 4, 4, 4, false, false }, yo_f32, yo_f32);
 }
 
+/* Pairs of types of the operands and of the sum.  */
 static void
 types ()
 {
-    static const yo_type_t Pairs[][2]
+    static const yo_type_t pairs[][2]
         = { { yo_f64, yo_f64 }, { yo_u8, yo_i32 },  { yo_i8, yo_i32 },
             { yo_i32, yo_i32 }, { yo_f16, yo_f32 }, { yo_bf16, yo_f32 },
             { yo_f16, yo_f16 }, { yo_i16, yo_i64 } };
 
-    for (size_t I = 0; I < std::size (Pairs); I++)
+    for (const auto &pair : pairs)
     {
-        multiply (Shape{ 1, 5, 6, 7, false, false }, Pairs[I][0], Pairs[I][1]);
-        multiply (Shape{ 1, 45, 38, 51, false, false }, Pairs[I][0],
-                  Pairs[I][1]);
+        multiply ({ 1, 5, 6, 7, false, false }, pair[0], pair[1]);
+        multiply ({ 1, 45, 38, 51, false, false }, pair[0], pair[1]);
     }
 }
 
@@ -173,48 +184,41 @@ types ()
 static void
 joined ()
 {
-    enum
+    constexpr int m = 37, k = 24, n = 53;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (f, yo_f32, { m + 2, k + 3 });
+
+    val_t b = arg (f, yo_f32, { k, n });
+
+    val_t bias = arg (f, yo_f32, { n });
+
+    val_t z = arg (f, yo_f32, { m, n });
+
+    val_t i = axis (f, m), j = axis (f, n), l = axis (f, k);
+    val_t part = a (i + 2, l + 1);
+    val_t total = sum (part * b (l, j), { l });
+
+    float (*x)[k + 3] = some (yo_f32, (m + 2) * (k + 3));
+    float (*y)[n] = some (yo_f32, k * n), *w = some (yo_f32, n);
+    float (*c)[n] = some (yo_f32, m * n);
+    yo_buf_t *out = newbuf (yo_f32, { m, n }, c);
+
+    total = max (total + bias (j), 0);
+    store (z (i, j), total + z (i, j));
+
+    for (int e = 0; e < m * n; e++)
     {
-        SizeM = 37,
-        SizeK = 24,
-        SizeN = 53
-    };
+        float s = w[e % n];
 
-    fn K = Ctx->kernel ();
-    val A = K.arg (yo_f32, { SizeM + 2, SizeK + 3 });
+        for (int p = 0; p < k; p++)
+            s += x[e / n + 2][p + 1] * y[p][e % n];
 
-    val B = K.arg (yo_f32, { SizeK, SizeN });
-
-    val Bias = K.arg (yo_f32, { SizeN });
-
-    val Z = K.arg (yo_f32, { SizeM, SizeN });
-
-    val I = K.axis (SizeM), J = K.axis (SizeN), L = K.axis (SizeK);
-    val Part = A (add (I, I.num (2)), add (L, L.num (1)));
-    val Sum = reduce (yo_op_add, mul (Part, B (L, J)), { L });
-
-    float (*X)[SizeK + 3] = some (yo_f32, (SizeM + 2) * (SizeK + 3));
-    float (*Y)[SizeN] = some (yo_f32, SizeK * SizeN), *W = some (yo_f32, SizeN);
-    float (*C)[SizeN] = some (yo_f32, SizeM * SizeN);
-    buf Out = makeBuffer (yo_f32, { SizeM, SizeN }, C);
-
-    Sum = max (add (Sum, Bias (J)), Sum.num (0));
-    store (Z (I, J), add (Sum, Z (I, J)));
-
-    for (int E = 0; E < SizeM * SizeN; E++)
-    {
-        float S = W[E % SizeN];
-
-        for (int P = 0; P < SizeK; P++)
-            S += X[E / SizeN + 2][P + 1] * Y[P][E % SizeN];
-
-        C[E / SizeN][E % SizeN] += S > 0 ? S : 0;
+        c[e / n][e % n] += s > 0 ? s : 0;
     }
 
-    if (RUN (K, makeBuffer (yo_f32, { SizeM + 2, SizeK + 3 }, X),
-             makeBuffer (yo_f32, { SizeK, SizeN }, Y),
-             makeBuffer (yo_f32, { SizeN }, W), Out))
-        NEAR (Out, yo_f32, SizeM * SizeN, C, 1e-300);
+    if (RUN (f, newbuf (yo_f32, { m + 2, k + 3 }, x),
+             newbuf (yo_f32, { k, n }, y), newbuf (yo_f32, { n }, w), out))
+        NEAR (out, yo_f32, m * n, c, 1e-300);
 }
 
 /* a b c, with the first product only inside of the kernel, and a square,
@@ -222,65 +226,55 @@ joined ()
 static void
 chain ()
 {
-    enum
-    {
-        SizeN = 34
-    };
+    constexpr int n = 34;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (f, yo_f64, { n, n });
 
-    fn K = Ctx->kernel ();
-    val A = K.arg (yo_f64, { SizeN, SizeN });
+    val_t z = arg (f, yo_f64, { n, n });
 
-    val Z = K.arg (yo_f64, { SizeN, SizeN });
+    val_t i = axis (f, n), j = axis (f, n), l = axis (f, n);
+    val_t two = bind (sum (a (i, l) * a (l, j), { l }), { i, j });
 
-    val I = K.axis (SizeN), J = K.axis (SizeN), L = K.axis (SizeN);
-    val Two
-        = bind (reduce (yo_op_add, mul (A (I, L), A (L, J)), { L }), { I, J });
+    shape_t s = { 1, n, n, n, false, false };
+    void *x = some (yo_f64, n * n), *y = allocate (8 * n * n),
+         *w = allocate (8 * n * n);
 
-    Shape S = { 1, SizeN, SizeN, SizeN, false, false };
-    void *X = some (yo_f64, SizeN * SizeN), *Y = allocate (8 * SizeN * SizeN),
-         *W = allocate (8 * SizeN * SizeN);
+    yo_buf_t *out = newbuf (yo_f64, { n, n });
 
-    buf Out = makeBuffer (yo_f64, { SizeN, SizeN }, nullptr);
+    store (z (i, j), sum (two (i, l) * a (l, j), { l }));
+    reference (s, yo_f64, yo_f64, x, x, y);
+    reference (s, yo_f64, yo_f64, y, x, w);
 
-    store (Z (I, J), reduce (yo_op_add, mul (Two (I, L), A (L, J)), { L }));
-    reference (&S, yo_f64, yo_f64, X, X, Y);
-    reference (&S, yo_f64, yo_f64, Y, X, W);
-
-    if (RUN (K, makeBuffer (yo_f64, { SizeN, SizeN }, X), Out))
-        NEAR (Out, yo_f64, SizeN * SizeN, W, 1e-300);
+    if (RUN (f, newbuf (yo_f64, { n, n }, x), out))
+        NEAR (out, yo_f64, n * n, w, 1e-300);
 }
 
 /* A matrix and a vector.  */
 static void
 vector ()
 {
-    enum
-    {
-        SizeM = 129,
-        SizeN = 67
-    };
+    constexpr int m = 129, n = 67;
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (f, yo_f32, { m, n });
 
-    fn K = Ctx->kernel ();
-    val A = K.arg (yo_f32, { SizeM, SizeN });
+    val_t x = arg (f, yo_f32, { n });
 
-    val X = K.arg (yo_f32, { SizeN });
+    val_t y = arg (f, yo_f32, { m });
 
-    val Y = K.arg (yo_f32, { SizeM });
+    val_t i = axis (f, m), j = axis (f, n);
 
-    val I = K.axis (SizeM), J = K.axis (SizeN);
-    float (*P)[SizeN] = some (yo_f32, SizeM * SizeN), *Q = some (yo_f32, SizeN),
-          Want[SizeM] = { 0 };
+    float (*p)[n] = some (yo_f32, m * n), *q = some (yo_f32, n),
+          want[m] = { 0 };
 
-    buf Out = makeBuffer (yo_f32, { SizeM }, nullptr);
+    yo_buf_t *out = newbuf (yo_f32, { m });
 
-    store (Y (I), reduce (yo_op_add, mul (A (I, J), X (J)), { J }));
+    store (y (i), sum (a (i, j) * x (j), { j }));
 
-    for (int E = 0; E < SizeM * SizeN; E++)
-        Want[E / SizeN] += P[E / SizeN][E % SizeN] * Q[E % SizeN];
+    for (int e = 0; e < m * n; e++)
+        want[e / n] += p[e / n][e % n] * q[e % n];
 
-    if (RUN (K, makeBuffer (yo_f32, { SizeM, SizeN }, P),
-             makeBuffer (yo_f32, { SizeN }, Q), Out))
-        NEAR (Out, yo_f32, SizeM, Want, 1e-300);
+    if (RUN (f, newbuf (yo_f32, { m, n }, p), newbuf (yo_f32, { n }, q), out))
+        NEAR (out, yo_f32, m, want, 1e-300);
 }
 
 MAIN (TEST (squares), TEST (oblong), TEST (large), TEST (turned),

@@ -6,45 +6,45 @@
 #include "test.h"
 
 /* Return a definition of a b + c on scalars of type T.  */
-static fn
-makeFMA (yo_type_t T)
+static yo_fn_t *
+makefma (yo_type_t t)
 {
-    fn D = Ctx->func ();
-    val A = D.arg (T, {}), B = D.arg (T, {});
+    yo_fn_t *d = yo_func (ctx, nullptr);
+    val_t a = arg (d, t), b = arg (d, t);
+    val_t c = arg (d, t);
 
-    val C = D.arg (T, {});
+    yo_return (d, (a * b + c).v);
 
-    D.ret (add (mul (A, B), C));
-
-    return D;
+    return d;
 }
 
 /* Return a definition of the product of an M x K and a K x N matrix.  */
-static fn
-makeMul (int64_t M, int64_t K, int64_t N)
+static yo_fn_t *
+makemul (int64_t m, int64_t k, int64_t n)
 {
-    fn D = Ctx->func ();
-    val A = D.arg (yo_f32, { M, K });
+    yo_fn_t *d = yo_func (ctx, nullptr);
+    val_t a = arg (d, yo_f32, { m, k });
 
-    val B = D.arg (yo_f32, { K, N });
+    val_t b = arg (d, yo_f32, { k, n });
 
-    val I = D.axis (M), J = D.axis (N), L = D.axis (K);
-    val V = reduce (yo_op_add, mul (A (I, L), B (L, J)), { L });
+    val_t i = axis (d, m), j = axis (d, n), l = axis (d, k);
+    val_t v = sum (a (i, l) * b (l, j), { l });
 
-    D.ret (bind (V, { I, J }));
+    yo_return (d, bind (v, { i, j }).v);
 
-    return D;
+    return d;
 }
 
+/* Store in C the product of the M x K matrix A and the K x N matrix B.  */
 static void
-multiply (int M, int K, int N, const float *A, const float *B, float *C)
+multiply (int m, int k, int n, const float *a, const float *b, float *c)
 {
-    for (int E = 0; E < M * N; E++)
+    for (int e = 0; e < m * n; e++)
     {
-        C[E] = 0;
+        c[e] = 0;
 
-        for (int L = 0; L < K; L++)
-            C[E] += A[E / N * K + L] * B[L * N + E % N];
+        for (int l = 0; l < k; l++)
+            c[e] += a[e / n * k + l] * b[l * n + e % n];
     }
 }
 
@@ -52,116 +52,108 @@ multiply (int M, int K, int N, const float *A, const float *B, float *C)
 static void
 scalars ()
 {
-    enum
-    {
-        SizeN = 45
-    };
+    constexpr int n = 45;
+    yo_fn_t *fma = makefma (yo_f32), *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { n });
 
-    fn Fma = makeFMA (yo_f32);
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { SizeN });
+    val_t y = arg (f, yo_f32, { n });
 
-    val Y = K.arg (yo_f32, { SizeN });
-
-    val I = K.axis (SizeN), V = X (I);
-    float *A = some (yo_f32, SizeN), B[SizeN];
-    buf C = makeBuffer (yo_f32, { SizeN }, nullptr);
+    val_t i = axis (f, n), v = x (i);
+    float *a = some (yo_f32, n), want[n];
+    yo_buf_t *c = newbuf (yo_f32, { n });
 
     /* ((x + 2) x - 3) x + i.  */
-    V = Fma (X.num (1), V, X.num (2));
-    V = Fma (V, X (I), X.num (-3));
-    V = Fma (V, X (I), cast (I, yo_f32));
-    store (Y (I), V);
+    v = call (fma, { x.num (1), v, x.num (2) });
 
-    for (int E = 0; E < SizeN; E++)
-        B[E] = ((A[E] + 2) * A[E] - 3) * A[E] + (float)E;
+    v = call (fma, { v, x (i), x.num (-3) });
 
-    if (RUN (K, makeBuffer (yo_f32, { SizeN }, A), C))
-        NEAR (C, yo_f32, SizeN, B, 1e-300);
+    v = call (fma, { v, x (i), cast (i, yo_f32) });
+
+    store (y (i), v);
+
+    for (int e = 0; e < n; e++)
+    {
+        float position = e;
+
+        want[e] = ((a[e] + 2) * a[e] - 3) * a[e] + position;
+    }
+
+    if (RUN (f, newbuf (yo_f32, { n }, a), c))
+        NEAR (c, yo_f32, n, want, 1e-300);
 }
 
 /* A definition with tensors, called several times with its own results.  */
 static void
 tensors ()
 {
-    enum
-    {
-        SizeN = 21
-    };
+    constexpr int n = 21, size = n * n;
+    yo_fn_t *mul = makemul (n, n, n), *f = yo_kernel (ctx, nullptr);
+    val_t x = arg (f, yo_f32, { n, n });
 
-    fn Mul = makeMul (SizeN, SizeN, SizeN);
-    fn K = Ctx->kernel ();
-    val X = K.arg (yo_f32, { SizeN, SizeN });
+    val_t y = arg (f, yo_f32, { n, n }), two = call (mul, { x, x });
 
-    val Y = K.arg (yo_f32, { SizeN, SizeN }), Two = Mul (X, X);
-    float *A = some (yo_f32, SizeN * SizeN), B[SizeN * SizeN], C[SizeN * SizeN];
-    buf Out = makeBuffer (yo_f32, { SizeN, SizeN }, nullptr);
+    float *a = some (yo_f32, size), b[size], c[size];
+    yo_buf_t *out = newbuf (yo_f32, { n, n });
 
-    store (Y, add (Mul (Two, X), Two));
-    multiply (SizeN, SizeN, SizeN, A, A, B);
-    multiply (SizeN, SizeN, SizeN, B, A, C);
+    store (y, call (mul, { two, x }) + two);
+    multiply (n, n, n, a, a, b);
+    multiply (n, n, n, b, a, c);
 
-    for (int E = 0; E < SizeN * SizeN; E++)
-        C[E] += B[E];
+    for (int e = 0; e < size; e++)
+        c[e] += b[e];
 
-    if (RUN (K, makeBuffer (yo_f32, { SizeN, SizeN }, A), Out))
-        NEAR (Out, yo_f32, SizeN * SizeN, C, 1e-300);
+    if (RUN (f, newbuf (yo_f32, { n, n }, a), out))
+        NEAR (out, yo_f32, size, c, 1e-300);
 }
 
-/* c = max (a b / 2 + 1, 0) for an M x N matrix A and a square matrix B.  */
+/* Store in C the result max (A B / 2 + 1, 0) for an M x N matrix A and a
+   square matrix B.  */
 static void
-relu (int M, int N, const float *A, const float *B, float *C)
+relu (int m, int n, const float *a, const float *b, float *c)
 {
-    multiply (M, N, N, A, B, C);
+    multiply (m, n, n, a, b, c);
 
-    for (int E = 0; E < M * N; E++)
-        C[E] = C[E] / 2 + 1 > 0 ? C[E] / 2 + 1 : 0;
+    for (int e = 0; e < m * n; e++)
+        c[e] = c[e] / 2 + 1 > 0 ? c[e] / 2 + 1 : 0;
 }
 
 /* A network: a definition that calls two others, in one kernel twice.  */
 static void
 nested ()
 {
-    enum
-    {
-        SizeB = 9,
-        SizeM = 24,
-        SizeN = 24
-    };
+    constexpr int rows = 9, m = 24, n = 24;
+    yo_fn_t *mul = makemul (rows, m, n), *fma = makefma (yo_f32);
+    yo_fn_t *layer = yo_func (ctx, nullptr);
+    val_t x = arg (layer, yo_f32, { rows, m });
 
-    fn Mul = makeMul (SizeB, SizeM, SizeN), Fma = makeFMA (yo_f32),
-       Layer = Ctx->func ();
+    val_t w = arg (layer, yo_f32, { m, n });
 
-    val X = Layer.arg (yo_f32, { SizeB, SizeM });
+    val_t i = axis (layer, rows), j = axis (layer, n);
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    float *a = some (yo_f32, rows * m), *b = some (yo_f32, m * n);
+    float c[rows * n], d[rows * n];
+    yo_buf_t *out = newbuf (yo_f32, { rows, n });
 
-    val W = Layer.arg (yo_f32, { SizeM, SizeN });
+    val_t v = call (mul, { x, w }) (i, j);
 
-    val I = Layer.axis (SizeB), J = Layer.axis (SizeN), V, Y, Z;
-    fn K = Ctx->kernel ();
-    float *A = some (yo_f32, SizeB * SizeM), *B = some (yo_f32, SizeM * SizeN),
-          C[SizeB * SizeN];
+    v = call (fma, { v, v.num (0.5), v.num (1) });
 
-    float D[SizeB * SizeN];
-    buf Out = makeBuffer (yo_f32, { SizeB, SizeN }, nullptr);
+    yo_return (layer, bind (max (v, 0), { i, j }).v);
 
-    V = Mul (X, W) (I, J);
-    V = Fma (V, V.num (0.5), V.num (1));
-    Layer.ret (bind (max (V, V.num (0)), { I, J }));
+    val_t y = arg (f, yo_f32, { rows, m });
 
-    Y = K.arg (yo_f32, { SizeB, SizeM });
+    val_t z = arg (f, yo_f32, { m, n });
 
-    Z = K.arg (yo_f32, { SizeM, SizeN });
+    val_t o = arg (f, yo_f32, { rows, n });
 
-    V = K.arg (yo_f32, { SizeB, SizeN });
+    store (o, call (layer, { call (layer, { y, z }), z }));
 
-    store (V, Layer (Layer (Y, Z), Z));
+    relu (rows, m, a, b, c);
+    relu (rows, n, c, b, d);
 
-    relu (SizeB, SizeM, A, B, C);
-    relu (SizeB, SizeN, C, B, D);
-
-    if (RUN (K, makeBuffer (yo_f32, { SizeB, SizeM }, A),
-             makeBuffer (yo_f32, { SizeM, SizeN }, B), Out))
-        NEAR (Out, yo_f32, SizeB * SizeN, D, 1e-300);
+    if (RUN (f, newbuf (yo_f32, { rows, m }, a), newbuf (yo_f32, { m, n }, b),
+             out))
+        NEAR (out, yo_f32, rows * n, d, 1e-300);
 }
 
 /* A definition without axes in its arguments, whose axes meet those of the
@@ -169,102 +161,93 @@ nested ()
 static void
 capture ()
 {
-    enum
-    {
-        SizeN = 30,
-        SizeM = 8
-    };
-
-    fn D = Ctx->func ();
-    val X = D.arg (yo_i32, {}), L = D.axis (SizeM);
-    fn K = Ctx->kernel ();
-    val Y = K.arg (yo_i32, { SizeN }), I = K.axis (SizeN);
-    val N = cast (I, yo_i32);
-    int32_t Want[SizeN];
-    buf B = makeBuffer (yo_i32, { SizeN }, nullptr);
+    constexpr int n = 30, m = 8;
+    yo_fn_t *d = yo_func (ctx, nullptr);
+    val_t x = arg (d, yo_i32), l = axis (d, m);
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    val_t y = arg (f, yo_i32, { n }), i = axis (f, n);
+    val_t number = cast (i, yo_i32);
+    int32_t want[n];
+    yo_buf_t *b = newbuf (yo_i32, { n });
 
     /* The sum of x^2 + l is 8 x^2 + 28.  */
-    D.ret (reduce (yo_op_add, add (mul (X, X), cast (L, yo_i32)), { L }));
-    store (Y (I), D (add (D (N), N)));
+    yo_return (d, sum (x * x + cast (l, yo_i32), { l }).v);
+    store (y (i), call (d, { call (d, { number }) + number }));
 
-    for (int E = 0; E < SizeN; E++)
+    for (int e = 0; e < n; e++)
     {
-        int32_t V = 8 * E * E + 28 + E;
+        int32_t v = 8 * e * e + 28 + e;
 
-        Want[E] = 8 * V * V + 28;
+        want[e] = 8 * v * v + 28;
     }
 
-    if (RUN (K, B))
-        EXPECT (B, yo_i32, SizeN, Want);
+    if (RUN (f, b))
+        EXPECT (b, yo_i32, n, want);
 }
 
 /* A deep chain of definitions, each of which calls the one before twice.  */
 static void
 deep ()
 {
-    enum
+    constexpr int n = 10;
+    yo_fn_t *before = yo_func (ctx, nullptr);
+    val_t x = arg (before, yo_u32, { n });
+
+    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    uint32_t *a = some (yo_u32, n), want[n];
+
+    yo_return (before, (x + x.num (1)).v);
+
+    for (int s = 0; s < 6; s++)
     {
-        SizeN = 10
-    };
+        yo_fn_t *d = yo_func (ctx, nullptr);
 
-    fn Before = Ctx->func ();
-    val X = Before.arg (yo_u32, { SizeN });
+        x = arg (d, yo_u32, { n });
 
-    fn K = Ctx->kernel ();
-    uint32_t *A = some (yo_u32, SizeN), B[SizeN];
-    buf C;
-
-    Before.ret (add (X, X.num (1)));
-
-    for (int S = 0; S < 6; S++)
-    {
-        fn D = Ctx->func ();
-
-        X = D.arg (yo_u32, { SizeN });
-
-        D.ret (Before (Before (X)));
-        Before = D;
+        yo_return (d, call (before, { call (before, { x }) }).v);
+        before = d;
     }
 
-    for (int E = 0; E < SizeN; E++)
-        B[E] = A[E] + 64;
+    for (int e = 0; e < n; e++)
+        want[e] = a[e] + 64;
 
-    X = K.arg (yo_u32, { SizeN });
+    x = arg (f, yo_u32, { n });
 
-    store (X, Before (X));
-    C = makeBuffer (yo_u32, { SizeN }, A);
+    store (x, call (before, { x }));
 
-    if (RUN (K, C))
-        EXPECT (C, yo_u32, SizeN, B);
+    yo_buf_t *c = newbuf (yo_u32, { n }, a);
+
+    if (RUN (f, c))
+        EXPECT (c, yo_u32, n, want);
 }
 
 /* A definition in two kernels, in a loop, and with a constant inside.  */
 static void
 shared ()
 {
-    static const float Table[4] = { 1, -2, 3, 4 };
-    fn D = Ctx->func ();
-    val X = D.arg (yo_f32, { 4 }), Y;
+    static const float table[4] = { 1, -2, 3, 4 };
+    yo_fn_t *d = yo_func (ctx, nullptr);
+    val_t x = arg (d, yo_f32, { 4 });
 
-    D.ret (add (X, D.data (yo_f32, { 4 }, Table)));
+    yo_return (d, (x + data (d, yo_f32, { 4 }, table)).v);
 
-    for (int S = 1; S < 3; S++)
+    for (int s = 1; s < 3; s++)
     {
-        fn K = Ctx->kernel ();
-        float A[4] = { 5, 6, 7, 8 }, B[4];
-        buf C = makeBuffer (yo_f32, { 4 }, A);
+        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        float a[4] = { 5, 6, 7, 8 }, want[4];
+        float times = s;
+        yo_buf_t *c = newbuf (yo_f32, { 4 }, a);
+        val_t y = arg (f, yo_f32, { 4 });
 
-        Y = K.arg (yo_f32, { 4 });
+        CHECK (loop (f, 3 * s));
+        store (y, call (d, { y }));
+        yo_endloop (f);
 
-        CHECK (K.loop (3 * S));
-        store (Y, D (Y));
-        K.endloop ();
+        for (int e = 0; e < 4; e++)
+            want[e] = a[e] + 3 * times * table[e];
 
-        for (int E = 0; E < 4; E++)
-            B[E] = A[E] + 3 * (float)S * Table[E];
-
-        if (RUN (K, C))
-            EXPECT (C, yo_f32, 4, B);
+        if (RUN (f, c))
+            EXPECT (c, yo_f32, 4, want);
     }
 }
 
