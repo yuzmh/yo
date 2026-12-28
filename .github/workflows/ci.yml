@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, os: ubuntu-24.04, preset: release }
+          - { name: Linux, os: ubuntu-24.04, preset: release, static: "ON" }
           - { name: Linux with checks, os: ubuntu-24.04, preset: debug }
           - { name: Linux on ARM, os: ubuntu-24.04-arm, preset: release }
           - { name: macOS, os: macos-15, preset: release }
@@ -52,4 +52,6 @@ jobs:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
+      # One of the builds has the parts of LLVM in it, like a wheel.
+      - run: cmake --preset ${{ matrix.preset }} -DYO_STATIC_LLVM=${{ matrix.static || 'OFF' }}
       - run: cmake --workflow --preset ${{ matrix.preset }}

@@ -187,8 +187,8 @@ instructions for it computes with `f32` and rounds.
 
 ## Installation
 
-A release has wheels for Linux with glibc 2.39 or newer. They contain LLVM and MLIR, so nothing else
-is needed:
+A release has wheels for Linux with glibc 2.39 or newer. They contain what Yo uses of LLVM and MLIR,
+so nothing else is needed:
 
 ```sh
 pip install yothon-0.3.0-*.whl

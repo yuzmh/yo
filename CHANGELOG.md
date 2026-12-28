@@ -15,7 +15,7 @@ here, with what to write instead.
   kernel.
 - `yo.axes(x)` takes the lengths of an array, and a `@yo.func` returns values that depend on axes.
 - `x.at(i - 1, edge="wrap")` reads next to an array, and `yo.until(...)` ends a loop.
-- Wheels for Linux contain LLVM and MLIR.
+- Wheels for Linux contain the parts of LLVM and MLIR that Yo uses, and nothing else of them.
 
 **C**
 

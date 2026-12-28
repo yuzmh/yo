@@ -39,6 +39,7 @@ minimum-version = "0.11"
 build-dir = "build/wheel-{wheel_tag}"
 cmake.version = "CMakeLists.txt"
 ninja.version = ">=1.11"
+build.targets = ["yothon"]
 install.components = ["wheel"]
 wheel.packages = []
 sdist.exclude = [".github", "bench", "doc", "test"]

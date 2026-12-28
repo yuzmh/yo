@@ -6,8 +6,8 @@ or to change it.
 ## Wheels
 
 Each [release](https://github.com/yuzmh/yo/releases) has wheels for Python 3.13 and 3.14, on x86-64
-and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain LLVM and
-MLIR:
+and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain what Yo uses
+of LLVM and MLIR, for that processor and for GPUs of AMD:
 
 ```sh
 pip install ./yothon-0.3.0-cp313-cp313-manylinux_2_39_x86_64.whl
@@ -88,9 +88,13 @@ what is missing, and all else works.
 | `-DLLVM_DIR=/path`             |           | the folder with `LLVMConfig.cmake` of LLVM 23            |
 | `-DCMAKE_CXX_COMPILER=clang++` |           | another compiler                                         |
 | `-DYO_NATIVE=ON`               | `OFF`     | build Yo only for processors like this one               |
+| `-DYO_STATIC_LLVM=ON`          | `OFF`     | put what Yo uses of LLVM and MLIR into it                |
 | `-DYO_PYTHON=OFF`              | `ON`      | do not build the module for Python                       |
 | `-DYO_DEVICES="cpu;rocm:0"`    | `cpu`     | the devices of the tests and measurements                |
 | `-DCMAKE_INSTALL_PREFIX=/path` |           | where to install                                         |
+
+`YO_STATIC_LLVM` needs the static libraries of LLVM and MLIR, which the packages for Ubuntu have. If
+those of one are missing, as for LLVM on Arch Linux, its shared library is used.
 
 MLIR finds some types by names that the compiler writes, and those of GCC and Clang differ. So only
 the compiler that built MLIR makes a library that works, and CMake checks this.

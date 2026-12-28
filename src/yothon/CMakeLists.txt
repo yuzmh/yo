@@ -17,6 +17,10 @@ target_link_libraries(yothon PRIVATE
 target_compile_options(yothon PRIVATE -Wno-unused-parameter)
 # Integers of a scan wrap around.
 set_source_files_properties(scan.c PROPERTIES COMPILE_OPTIONS -fwrapv)
+if(YO_LLD)
+  target_link_options(yothon PRIVATE
+    -fuse-ld=lld "$<$<CONFIG:Release>:-Wl,--icf=all>")
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(yothon PRIVATE
     "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>"

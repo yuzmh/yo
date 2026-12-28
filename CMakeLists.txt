@@ -23,6 +23,7 @@ option(YO_INCLUDE_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(YO_INCLUDE_BENCHMARKS "Build the measurements" ${PROJECT_IS_TOP_LEVEL})
 option(YO_PYTHON "Build the module yothon for Python" ${PROJECT_IS_TOP_LEVEL})
 option(YO_WHEEL "Build the module for a wheel, with Yo as a part of it" OFF)
+option(YO_STATIC_LLVM "Put the used parts of LLVM and MLIR into Yo" ${YO_WHEEL})
 set(YO_DEVICES "cpu" CACHE STRING
     "The devices of the tests and measurements, such as \"cpu;rocm:0\"")
 
@@ -60,6 +61,7 @@ find_path(YO_MLIR_INCLUDE_DIR mlir/IR/MLIRContext.h
 message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} and ${YO_LIBMLIR}")
 
 include(flags)
+include(llvm)
 
 # The library.
 
@@ -107,9 +109,9 @@ foreach(TARGET Yo YoStatic)
   set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX)
 endforeach()
 target_link_libraries(Yo PRIVATE
-  ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
+  ${YO_LLVM_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
 target_link_libraries(YoStatic INTERFACE
-  ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
+  ${YO_LLVM_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(Yo PROPERTIES
   VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 yo_link_library(Yo)

@@ -14,7 +14,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
-  # A wheel contains Yo, LLVM and MLIR, and works on any Linux with glibc 2.39.
+  # A wheel contains Yo with the parts of LLVM and MLIR that it uses, and works on any Linux with glibc 2.39.
   wheel:
     name: Wheel for Python ${{ matrix.python }} on ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -35,6 +35,7 @@ jobs:
       - run: auditwheel repair --plat manylinux_2_39_${{ matrix.arch }} --wheel-dir wheels dist/*.whl
       - name: Test the wheel
         run: |
+          ls -l wheels
           python -m pip install wheels/*.whl
           python test/python/check.py cpu
       - uses: actions/upload-artifact@v7
