@@ -292,17 +292,20 @@ YoBuildStore(YO_AT(X, I), YO_AT(X, YoBuildSub(YoConstInt(I, 99), I)));
 
 If two indices lead to the same place, one of their values stays, and it is not certain which.
 
-There is no `if` around a store. `YoBuildSelect(Condition, A, B)` chooses between two values, and
-both are computed. To keep an element as it is, store its old value:
+To choose for each element, `YoBuildSelect(Condition, A, B)` takes one of two values, and
+`YoBuildStoreIf(Condition, Place, V)` only stores where the condition is true:
 
 ```c
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, F32, 100);
-YoTensorRef Zero = YoConstInt(X, 0);
+YoTensorRef I = YoCreateAxis(K, 100);
+YoTensorRef V = YO_AT(X, I), Zero = YoConstInt(V, 0);
 
 /* Replace all negative numbers by 0. */
-YoBuildStore(X, YoBuildSelect(YoBuildLt(X, Zero), Zero, X));
+YoBuildStoreIf(YoBuildLt(V, Zero), V, Zero);
 ```
+
+`YoBuildUpdateIf` does the same for the updates of the next section.
 
 ## Updates
 
@@ -403,6 +406,67 @@ single elements. For those, use an axis.
 A loop of C around the calls works too. It runs while the kernel is built, and adds its body several
 times. This is right for a few different steps, as in the [prefix sum](cookbook.md#prefix-sums).
 
+## Conditions
+
+A loop can also go on while something is true, and a block of steps can be left out. Both conditions
+are a single value of `YoBoolType()`, without axes:
+
+```c
+YoFunctionRef K = YoCreateKernel(C);
+YoTensorRef X = YO_ARGUMENT(K, F32, 100);
+YoTensorRef Halvings = YoAddArgument(K, I32, NULL, 0);
+YoTensorRef I = YoCreateAxis(K, 100);
+YoTensorRef V = YO_AT(X, I);
+YoBuildStore(Halvings, YoConstInt(Halvings, 0));
+
+/* Halve all numbers until none is above 1, but at most 50 times. */
+YoTensorRef Most = YO_REDUCE(YoMax, V, I);
+YoBeginWhile(K, YoBuildGt(Most, YoConstInt(V, 1)), 50);
+YoBuildStore(X, YoBuildMul(X, YoConstReal(X, 0.5)));
+YoBuildStore(Halvings, YoBuildAdd(Halvings, YoConstInt(Halvings, 1)));
+YoEndLoop(K);
+
+/* Without any halving, all numbers become 1. */
+YoBeginIf(K, YoBuildEq(Halvings, YoConstInt(Halvings, 0)));
+YoBuildStore(X, YoConstInt(X, 1));
+YoEndIf(K);
+```
+
+The condition of `YoBeginWhile` is computed again before each iteration, from what the memory in it
+contains then. `YoEndLoopWhile(K, Condition)` tests at the end instead, and its condition may use
+values of the iteration. `YoBeginElse(K)` starts the other case of a block.
+
+What does not run costs nothing. But each condition needs a result before the next step can start,
+so a launch on a GPU waits for it. To choose for single elements, take `YoBuildSelect` or
+`YoBuildStoreIf`.
+
+## Dynamic sizes
+
+All lengths are known numbers unless you ask for something else, and the code for them is the
+fastest. If a length changes from launch to launch, `YoCreateDynamicSize` leaves it open. Then one
+compiled kernel runs for buffers of any size:
+
+```c
+YoFunctionRef K = YoCreateKernel(C);
+int64_t N = YoCreateDynamicSize(K);
+YoTensorRef X = YO_ARGUMENT(K, F32, N, 8), Y = YO_ARGUMENT(K, F32, 8);
+YoTensorRef I = YoCreateAxis(K, N), J = YoCreateAxis(K, 8);
+
+/* The mean of each column. */
+YoTensorRef Sum = YO_SUM(YO_AT(X, I, J), I);
+YoBuildStore(YO_AT(Y, J), YoBuildDiv(Sum, YoBuildCast(YoGetSizeValue(K, N), F32)));
+```
+
+- `N` goes wherever a length goes: into shapes, axes and variables. A constant can be added, as in
+  `N - 2`, but there is no other arithmetic with it.
+- `YoGetSizeValue` is the length as a number to compute with.
+- Each launch finds `N` in the shapes of its buffers, so an argument has to have it. All places with
+  the same `N` need the same length, and the launch fails otherwise.
+- `YoIsDynamicSize` tells which lengths are dynamic.
+
+Known and dynamic lengths can be mixed, as here. [Performance](performance.md#known-and-dynamic-sizes)
+tells what a dynamic length costs.
+
 ## Functions
 
 A function computes one value from others, and kernels and other functions call it:
@@ -495,8 +559,8 @@ variables](compiler.md#environment-variables) show what the compiler makes of it
 
 ## Limits
 
-- Shapes and the lengths of axes and loops are fixed when the kernel is built. For another size,
-  build another kernel.
+- Lengths are known when the kernel is built, or come from the shapes of the buffers. They cannot
+  depend on what a buffer contains.
 - There are at most 8 dimensions, and none of length 0.
-- There is no operation for prefix sums, sorting, or loops whose length depends on data.
+- There is no operation for prefix sums or sorting.
 - A context has one device. Kernels live as long as their context.

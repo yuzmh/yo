@@ -409,3 +409,7 @@ launch uses the group, others run on their calling threads alone.
 To use a processor and a GPU together, or several GPUs, open one context for each. Objects of one
 context cannot be used in another: build the kernel in each context, and copy the data through
 memory of the program with `YoReadBuffer` and `YoWriteBuffer`.
+
+Keep the number of *processes* that use one GPU small. With eight at once, we saw copies that never
+arrived, also in a program that only used HIP and not Yo. Tests of Yo on a GPU therefore run one
+after another.

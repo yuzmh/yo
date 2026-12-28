@@ -46,6 +46,8 @@ Two types are equal if the numbers are. 0 is no type.
 | ------------------------------------------- | ------------------------------------------------------------ |
 | `YoSignedType(Width)`                       | integers in two's complement, from 1 to 128 bits             |
 | `YoUnsignedType(Width)`                     | integers without a sign, from 1 to 128 bits                  |
+| `YoI8Type()` `YoI16Type()` `YoI32Type()` `YoI64Type()` | the same as `YoSignedType(8)` and so on           |
+| `YoU8Type()` `YoU16Type()` `YoU32Type()` `YoU64Type()` | the same as `YoUnsignedType(8)` and so on         |
 | `YoBoolType()`                              | 0 or 1; the same as `YoUnsignedType(1)`                      |
 | `YoF16Type()` `YoF32Type()` `YoF64Type()` `YoF128Type()` | floats of IEEE 754                              |
 | `YoF80Type()`                               | floats of x87                                                |
@@ -72,6 +74,12 @@ unsigned YoGetTypeWidth(YoType Ty);
 ```
 
 Return the kind of a type, and its width in bits.
+
+```c
+char *YoPrintTypeToString(YoType Ty);
+```
+
+Return the type as text, as `f32` or `ui8`. Free it with `YoDisposeMemory`.
 
 | `YoTypeKind`            | Number | `YoTypeKind`            | Number |
 | ----------------------- | ------ | ----------------------- | ------ |
@@ -235,11 +243,12 @@ Set all bytes of the buffer to `Byte`.
 YoType YoGetBufferType(YoBufferRef B);
 int YoGetBufferRank(YoBufferRef B);
 int64_t YoGetBufferDim(YoBufferRef B, int I);
+int64_t YoGetBufferNumElements(YoBufferRef B);
 size_t YoGetBufferSize(YoBufferRef B);
 ```
 
-Return the type, the number of dimensions, the length of dimension `I`, and the size in bytes. For
-`NULL`, these are 0, -1, -1 and 0. The length is also -1 if there is no dimension `I`.
+Return the type, the number of dimensions, the length of dimension `I`, the number of elements, and
+the size in bytes. For `NULL`, these are 0, -1, -1, 0 and 0. The length is also -1 if there is no dimension `I`.
 
 ```c
 void *YoGetBufferData(YoBufferRef B);
@@ -310,6 +319,27 @@ Return the result of the function `F` for at least one argument. The types and s
 arguments are exactly those of `F`. A function cannot call itself, and a kernel cannot be called.
 
 ```c
+int64_t YoCreateDynamicSize(YoFunctionRef K);
+YoBool YoIsDynamicSize(int64_t Size);
+YoTensorRef YoGetSizeValue(YoFunctionRef K, int64_t Size);
+```
+
+`YoCreateDynamicSize` returns a length that only the launch knows. It can be used wherever a length
+can, also with a constant added, as in `N - 2`, but in no other computation. Each launch finds it in
+the shapes of the buffers, so at least one argument needs it. `YoIsDynamicSize` returns whether a
+length is one of these, and `YoGetSizeValue` returns any length as a position to compute with.
+
+```c
+unsigned YoGetNumArguments(YoFunctionRef F);
+YoTensorRef YoGetArgument(YoFunctionRef F, unsigned I);
+void YoSetFunctionName(YoFunctionRef F, const char *Name);
+const char *YoGetFunctionName(YoFunctionRef F);
+```
+
+Return the number of arguments, and argument `I`, which is `NULL` if there is none. The name is part
+of the texts of errors. It is empty at first, and need not be unique.
+
+```c
 YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty, const int64_t *Shape,
                              unsigned Rank);
 ```
@@ -325,6 +355,25 @@ void YoEndLoop(YoFunctionRef K);
 Begin a loop that runs `Count` times, one iteration after another, and return the number of the
 iteration as a position, starting with 0. `Count` may be 0. `YoEndLoop` ends the innermost loop.
 Values of the loop cannot be used after it.
+
+```c
+YoTensorRef YoBeginWhile(YoFunctionRef K, YoTensorRef Condition,
+                         int64_t MaxCount);
+void YoEndLoopWhile(YoFunctionRef K, YoTensorRef Condition);
+```
+
+`YoBeginWhile` begins a loop that goes on while `Condition` is true, but at most `MaxCount` times.
+The condition is a single value of `YoBoolType()`, and is computed again before each iteration.
+`YoEndLoopWhile` ends any loop, which then only goes on after an iteration if `Condition` is true.
+
+```c
+void YoBeginIf(YoFunctionRef K, YoTensorRef Condition);
+void YoBeginElse(YoFunctionRef K);
+void YoEndIf(YoFunctionRef K);
+```
+
+Begin a block that only runs if `Condition`, a single value, is true. After `YoBeginElse`, the block
+only runs if it is false.
 
 ```c
 YoBool YoCompileKernel(YoFunctionRef K);
@@ -379,10 +428,12 @@ body of a loaded kernel is not known, so its text only has the arguments.
 YoType YoTypeOf(YoTensorRef A);
 int YoGetRank(YoTensorRef A);
 int64_t YoGetDim(YoTensorRef A, int I);
+int64_t YoGetNumElements(YoTensorRef A);
 ```
 
-Return the type of the elements, the number of dimensions, and the length of dimension `I`. For
-`NULL`, these are 0, -1 and -1. The length is also -1 if there is no dimension `I`.
+Return the type of the elements, the number of dimensions, the length of dimension `I`, and the
+number of elements. For `NULL`, these are 0, -1, -1 and 0. The length is also -1 if there is no
+dimension `I`, and the number of elements is -1 if a length is dynamic.
 
 ```c
 YoTensorRef YoConstInt(YoTensorRef Like, int64_t V);
@@ -443,6 +494,15 @@ void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V);
 Combine the element `Place` of memory with the scalar `V`, by one of the operations from `YoAdd` to
 `YoXor`, for all indices. Any number of indices may lead to the same place, and `V` may depend on
 other axes than the place.
+
+```c
+void YoBuildStoreIf(YoTensorRef Condition, YoTensorRef Place, YoTensorRef V);
+void YoBuildUpdateIf(YoBinaryOp Op, YoTensorRef Condition, YoTensorRef Place,
+                     YoTensorRef V);
+```
+
+Do the same only for the indices where `Condition` is true. For `YoBuildUpdateIf`, the position of
+the others may be out of the shape.
 
 ## Operations
 

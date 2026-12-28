@@ -147,8 +147,8 @@ throws no exceptions of its own.
 | Name                                                          | C                                          |
 | ------------------------------------------------------------- | ------------------------------------------ |
 | `getSigned(Width)` `getUnsigned(Width)`                       | `YoSignedType` `YoUnsignedType`            |
-| `I8` `I16` `I32` `I64`                                        | `YoSignedType(8)` and so on                |
-| `U8` `U16` `U32` `U64`                                        | `YoUnsignedType(8)` and so on              |
+| `I8` `I16` `I32` `I64`                                        | `YoI8Type()` and so on                     |
+| `U8` `U16` `U32` `U64`                                        | `YoU8Type()` and so on                     |
 | `Bool`                                                        | `YoBoolType()`                             |
 | `F16` `F32` `F64` `F80` `F128` `BF16`                         | `YoF16Type()` and so on                    |
 | `Index`                                                       | `YoIndexType()`                            |
@@ -162,6 +162,8 @@ throws no exceptions of its own.
 | `getKind()`                                    | the kind: `Invalid`, `Unsigned`, `Signed`, `IEEE`, `Brain`, `Position`, `E5M2`, `E4M3`, `E3M4`, `E4M3FN`, `E5M2FNUZ`, `E4M3FNUZ`, `E4M3B11FNUZ`, `E8M0FNU`, `E3M2FN`, `E2M3FN` or `E2M1FN` |
 | `getWidth()`                                   | the width in bits                                              |
 | `isInteger()`, `isFloat()`, `isPosition()`     | whether it is an integer, a float or `Index`                   |
+| `isSigned()`, `isUnsigned()`                   | whether it is an integer with or without a sign                |
+| `getText()`                                    | the type as text, as `f32` or `ui8`                            |
 | `getRaw()`, `getFromRaw(Raw)`                  | the `YoType` of the C interface, and the way back              |
 
 [C reference](reference.md#types) describes the types themselves.
@@ -206,6 +208,7 @@ These functions do not belong to a class:
 | --------------------- | ------------------------------------------------------------------------------------ |
 | `getLastError()`      | Return the text of the last error of this thread, or `""`.                           |
 | `getNumDevices(Kind)` | Return how many devices of the kind `"cpu"` or `"rocm"` there are.                   |
+| `isDynamicSize(Size)` | Return whether a length is one of `Kernel::createDynamicSize`.                       |
 
 `MaxRank` is the largest number of dimensions, which is 8.
 
@@ -220,6 +223,7 @@ These functions do not belong to a class:
 | `fill(Byte)`                                      | Set all bytes.                                                |
 | `slice(First, Count)`                             | Return a part of the first dimension that shares the memory. It begins at a multiple of 64 bytes. |
 | `getType()`, `getRank()`, `getDim(I)`, `getSize()` | Return the type, the number of dimensions, a length, and the size in bytes. |
+| `getShape()`, `getNumElements()`                  | Return all lengths, and the number of elements.               |
 | `getData()`, `getData<T>()`                       | Return the memory, or null on a GPU.                          |
 | `getDevicePointer()`                              | Return the address of the memory for the device.              |
 | `release()`                                       | Free the memory before the end of the context, and make this handle null. Launches that use it still finish. |
@@ -250,6 +254,8 @@ A `Kernel` is a `Function`, and has all of its members.
 | `getInt(Ty, V)`, `getFloat(Ty, V)` | Return a number of the type `Ty`.                                          |
 | `setResult(V)`                    | Make `V` the result. Kernels have none.                                     |
 | `call(Args)`, `F(A, B, ...)`      | Return the result for at least one argument.                                |
+| `getNumArguments()`, `getArgument(I)` | Return the arguments so far.                                            |
+| `setName(Name)`, `getName()`      | Set or return the name that errors tell.                                    |
 | `getText()`                       | Return the function as text, in the form of MLIR.                           |
 
 | Member of `Kernel`                | Description                                                                 |
@@ -257,6 +263,12 @@ A `Kernel` is a `Function`, and has all of its members.
 | `createVariable(Ty, Shape = {})`  | Add memory that lives for one launch.                                       |
 | `loop(Count, Body)`               | Add a loop with what `Body` adds.                                           |
 | `beginLoop(Count)`, `endLoop()`   | The same in two calls. The first one returns the number of the iteration.   |
+| `loopWhile(Condition, Body)`      | Add a loop that goes on while the condition is true.                        |
+| `beginWhile(Condition, MaxCount)`, `endLoopWhile(Condition)` | A loop with a test before each iteration, or after it. |
+| `when(Condition, Then, Else)`     | Add steps for the case that a single condition is true, and maybe others.   |
+| `beginIf(Condition)`, `beginElse()`, `endIf()` | The same in single calls.                                      |
+| `createDynamicSize()`             | Return a length that only the launch knows.                                 |
+| `getSizeValue(Size)`              | Return a length, known or dynamic, as a number to compute with.             |
 | `compile()`                       | Compile the kernel, or find it in the caches.                               |
 | `launch(Buffers)`, `K(A, B, ...)` | Run the kernel with one buffer for each argument.                           |
 | `save()`                          | Return the compiled kernel as a `std::vector<char>`, which is empty on errors. |
@@ -279,6 +291,7 @@ if (Loaded)
 | ------------------------------ | ------------------------------------------------------------------------------ |
 | `X(I, J, ...)`, `at(Positions)` | Return the element at the positions, which is also a place to store to.       |
 | `getType()`, `getRank()`, `getDim(I)` | Return the type, the number of dimensions, and a length.                |
+| `getShape()`, `getNumElements()` | Return all lengths, and the number of elements, or -1 if a length is dynamic. |
 | `getInt(V)`, `getFloat(V)`     | Return a number of the type of this value.                                     |
 | `getNumber(V)`                 | Call one of the two, depending on the type of `V`. Operators use this.          |
 
@@ -290,6 +303,7 @@ if (Loaded)
 | ---------------------------------------------- | ----------------------------------------------------------------- |
 | `store(Place, V)`                              | Store into memory of a kernel, or into an element of it.          |
 | `update(Op, Place, V)`                         | Combine an element with `V`, for any number of indices.           |
+| `storeIf(Condition, Place, V)`, `updateIf(Op, Condition, Place, V)` | The same only where the condition is true.   |
 | `reduce(Op, V, Axes)`, `sum(V, Axes)`          | Combine `V` over axes.                                            |
 | `bind(V, Axes)`                                | Return the tensor whose element at the axes is `V`.               |
 | `select(Condition, A, B)`                      | Return `A` where the condition is true, and `B` elsewhere.        |
@@ -347,7 +361,8 @@ Every feature is in both interfaces.
 | `B.write` and `B.read` with an offset         | `YoWriteBufferPart`, `YoReadBufferPart`                       |
 | `B.copy`, `B.fill`, `B.slice`                 | `YoCopyBuffer`, `YoFillBuffer`, `YoSliceBuffer`               |
 | `B.getType()`, `B.getRank()`, `B.getDim(I)`   | `YoGetBufferType`, `YoGetBufferRank`, `YoGetBufferDim`        |
-| `B.getSize()`                                 | `YoGetBufferSize`                                             |
+| `B.getSize()`, `B.getNumElements()`           | `YoGetBufferSize`, `YoGetBufferNumElements`                   |
+| `V.getNumElements()`, `Ty.getText()`          | `YoGetNumElements`, `YoPrintTypeToString`                     |
 | `B.getData()`, `B.getDevicePointer()`         | `YoGetBufferData`, `YoGetBufferDevicePointer`                 |
 | `C.createFunction()`, `C.createKernel()`      | `YoCreateFunction`, `YoCreateKernel`                          |
 | `F.addArgument`, `F.createConstant`           | `YoAddArgument` or `YO_ARGUMENT`, `YoCreateConstant`          |
@@ -358,6 +373,12 @@ Every feature is in both interfaces.
 | (the string or the vector frees itself) | `YoDisposeMemory` |
 | `K.createVariable`                            | `YoCreateVariable` or `YO_VARIABLE`                           |
 | `K.beginLoop`, `K.endLoop`, `K.loop`          | `YoBeginLoop`, `YoEndLoop`                                    |
+| `K.beginWhile`, `K.endLoopWhile`, `K.loopWhile` | `YoBeginWhile`, `YoEndLoopWhile`                            |
+| `K.beginIf`, `K.beginElse`, `K.endIf`, `K.when` | `YoBeginIf`, `YoBeginElse`, `YoEndIf`                       |
+| `K.createDynamicSize()`, `isDynamicSize(N)`   | `YoCreateDynamicSize`, `YoIsDynamicSize`                      |
+| `K.getSizeValue(N)`                           | `YoGetSizeValue`                                              |
+| `F.getNumArguments()`, `F.getArgument(I)`     | `YoGetNumArguments`, `YoGetArgument`                          |
+| `F.setName(Name)`, `F.getName()`              | `YoSetFunctionName`, `YoGetFunctionName`                      |
 | `K.compile()`, `K(A, B)`                      | `YoCompileKernel`, `YoLaunchKernel` or `YO_LAUNCH`            |
 | `K.save()`, `C.loadKernel(Bytes)`             | `YoSaveKernel`, `YoLoadKernel`                                |
 | `K.getNumSteps()`, `K.getTempSize()`          | `YoGetNumSteps`, `YoGetTempSize`                              |
@@ -366,6 +387,7 @@ Every feature is in both interfaces.
 | `X(I, J)`                                     | `YoBuildAt` or `YO_AT`                                        |
 | `bind`, `reduce`, `sum`                       | `YoBuildBind`, `YoBuildReduce`, `YoBuildSum`, or `YO_BIND`, `YO_REDUCE`, `YO_SUM` |
 | `store`, `update`                             | `YoBuildStore`, `YoBuildUpdate`                               |
+| `storeIf`, `updateIf`                         | `YoBuildStoreIf`, `YoBuildUpdateIf`                           |
 | `select`, `fma`, `clamp`                      | `YoBuildSelect`, `YoBuildFMA`, `YoBuildClamp`                 |
 | `cast`, `bitCast`                             | `YoBuildCast`, `YoBuildBitCast`                               |
 | `unary`, `binary`                             | `YoBuildUnary`, `YoBuildBinary`                               |

@@ -66,7 +66,8 @@ store(B(I), 2 * A(I) + B(I));
 | Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
 | Floats     | `F16`, `BF16`, `F32`, `F64`, `F80`, `F128`, and eleven formats of 4, 6 and 8 bits            |
 | Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
-| Structure  | loops, variables, constants, and functions that kernels call                                 |
+| Structure  | loops, `while`, `if`, variables, constants, and functions that kernels call                  |
+| Sizes      | known for the fastest code, or dynamic for one kernel that takes any size                    |
 | Memory     | buffers, memory of the program without a copy, slices, partial copies                        |
 | Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
 | Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |

@@ -16,8 +16,31 @@ a kernel.
 - **Later processes find kernels on disk**, in `$HOME/.yo`. If this folder cannot be used, each
   process compiles again. `YO_LOG=1` prints whether a kernel was found. `YoSaveKernel` keeps kernels
   in a place of your own, see [Devices and memory](devices.md#save-a-kernel).
-- **Each size is another kernel.** If sizes change often, use a few fixed ones, and fill up the rest
-  of the data.
+- **Each known size is another kernel.** If a size changes often, make it
+  [dynamic](guide.md#dynamic-sizes).
+
+## Known and dynamic sizes
+
+Known lengths are the default, and the fastest: the compiler chooses blocks and threads for exactly
+this kernel. With a dynamic length, it makes code that is good for long ones, and the launch computes
+how much each thread gets. These are times on a Ryzen 5 5500 and a Radeon RX 6600, in
+microseconds:
+
+| Kernel                               | Processor, known | Processor, dynamic | GPU, known | GPU, dynamic |
+| ------------------------------------ | ---------------- | ------------------ | ---------- | ------------ |
+| product of 64 x 64, `F32`            | 1.4              | 4.2                | 18         | 26           |
+| product of 256 x 256                 | 64               | 65                 | 33         | 53           |
+| product of 1024 x 1024               | 3420             | 4530               | 617        | 589          |
+| matrix of 1024 x 1024 times vector   | 9.0              | 9.4                | 28         | 34           |
+| sum of products of 4 million         | 630              | 612                | 71         | 79           |
+| transposition of 2048 x 2048         | 612              | 1510               | 67         | 67           |
+| `tanh` of 1024 x 1024                | 202              | 185                | 32         | 42           |
+
+- Most large kernels take about the same time. Small products and transpositions take longer.
+- Only leave those lengths open that change. `N` rows of 64 known columns are better than `N` rows of
+  `M` columns.
+- Elements of less than a byte run on one thread if their length is dynamic.
+- On a processor, products of bits and of small integers have special code for known lengths only.
 
 ## Put more into one kernel
 

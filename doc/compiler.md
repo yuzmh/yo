@@ -36,7 +36,9 @@ compare come from the registers and caches of the device.
   into its reader. Something expensive that a long reduction and others need, like the `exp` of a
   softmax, is kept instead. So is all that a product would compute again and again in its innermost
   loop.
-- **Shared reductions.** Long reductions and large updates are split, so that threads can share them.
+- **Shared reductions.** A long reduction with few results is cut into pieces, so that threads can
+  share it. On a GPU, 32 items add every 32nd element of a row, and read whole cache lines together.
+  Large updates are split too.
 - **Joined sums.** A sum over several axes that lie next to each other in all operands is one longer
   sum.
 - **Words of bits.** A sum of logic on single bits counts whole words of 64, whatever dimension the
@@ -64,6 +66,14 @@ body is already large.
 
 If the operands of a step are much larger than the last cache, and the step never reads its result
 again, the result is written past the caches. This saves reading the old contents of the memory.
+
+## Dynamic sizes
+
+A dynamic length is an argument of the steps that need it. Blocks, vectors and unrolled loops keep
+their fixed size, and loops for the rest follow them. Where a decision needs a length, the compiler
+takes 1024. The kernel keeps a formula for all that depends on the length: units of work, the size of
+temporary memory, and lengths that follow from others, like the number of pieces of a sum. A launch
+fills them in, and keeps the result until the shapes change.
 
 ## Launches
 
