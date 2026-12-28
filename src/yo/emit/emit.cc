@@ -17,7 +17,6 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "mlir/Conversion/ArithCommon/AttrToLLVMConverter.h"
@@ -229,21 +228,6 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
     pm.addPass (createReconcileUnrealizedCastsPass ());
 
     return all.run (mod);
-}
-
-/* Start the parts of LLVM that all targets need.  Only one thread may do
-   that.  */
-void
-start_llvm ()
-{
-    LLVMInitializeAMDGPUTargetInfo ();
-    LLVMInitializeAMDGPUTarget ();
-    LLVMInitializeAMDGPUTargetMC ();
-    LLVMInitializeAMDGPUAsmPrinter ();
-
-    llvm::InitializeNativeTarget ();
-    llvm::InitializeNativeTargetAsmPrinter ();
-    llvm::InitializeNativeTargetAsmParser ();
 }
 
 /* Return a machine for TARGET, or null on errors.  */
@@ -566,7 +550,7 @@ emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
         return failure ();
 
     dump (mod, "llvm");
-    start_llvm ();
+    yo_startllvm ();
 
     void *slot = &job;
     int64_t units = int64_t (count);

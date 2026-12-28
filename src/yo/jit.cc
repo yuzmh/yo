@@ -4,8 +4,10 @@
    SPDX-License-Identifier: MIT.  */
 
 #include <dlfcn.h>
+#include <pthread.h>
 
 #include "core.h"
+#include "llvm-c/Target.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/Support/TargetSelect.h"
@@ -13,12 +15,33 @@
 
 using namespace llvm;
 
+/* Start the parts of LLVM for GPUs of AMD and for this processor.  */
+static void
+start (void)
+{
+    LLVMInitializeAMDGPUTargetInfo ();
+    LLVMInitializeAMDGPUTarget ();
+    LLVMInitializeAMDGPUTargetMC ();
+    LLVMInitializeAMDGPUAsmPrinter ();
+
+    InitializeNativeTarget ();
+    InitializeNativeTargetAsmPrinter ();
+    InitializeNativeTargetAsmParser ();
+}
+
+void
+yo_startllvm (void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+    pthread_once (&once, start);
+}
+
 /* Set JIT to a new loader of code for this processor.  */
 static Error
 openjit (void **jit)
 {
-    InitializeNativeTarget ();
-    InitializeNativeTargetAsmPrinter ();
+    yo_startllvm ();
 
     auto made = orc::LLJITBuilder ().create ();
 

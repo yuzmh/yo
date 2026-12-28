@@ -498,6 +498,10 @@ void yo_irfree (yo_ctx_t *c);
 /* Tell T what LLVM knows about this processor.  */
 void yo_describecpu (yo_target_t *t);
 
+/* Start the parts of LLVM that all devices need.  Any thread may call this, and
+   only the first call does something.  */
+void yo_startllvm (void);
+
 /* Load the code of IMAGE for the processor, or return NULL after an error.  The
    first call makes the loader JIT.  */
 yo_code_t *yo_jitcode (void **jit, const yo_image_t *image);
