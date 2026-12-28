@@ -1,1 +1,28 @@
-BasedOnStyle: LLVM
+BasedOnStyle: GNU
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+ColumnLimit: 80
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: true
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterExternBlock: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeWhile: false
+  BeforeLambdaBody: true
+  IndentBraces: false
+IndentExternBlock: NoIndent
+NamespaceIndentation: None
+PointerAlignment: Right
+SeparateDefinitionBlocks: Always
+SortIncludes: CaseSensitive
+AllowShortFunctionsOnASingleLine: None
+AllowShortLambdasOnASingleLine: Inline

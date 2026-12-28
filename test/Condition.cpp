@@ -10,26 +10,26 @@
 /// Double all numbers while their sum is below a limit.
 static void whiles() {
   enum { SizeN = 1000 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN}), Limit = K.addArgument(I32);
-  Tensor Count = K.addArgument(I32), I = K.createAxis(SizeN);
-  store(Count, Count.getInt(0));
-  Tensor Step = K.beginWhile(lt(sum(X(I), {I}), Limit));
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i32, {SizeN}), Limit = K.arg(yo_i32);
+  val Count = K.arg(yo_i32), I = K.axis(SizeN);
+  store(Count, Count.num(0));
+  val Step = K.whilst(lt(sum(X(I), {I}), Limit));
   store(X, add(X, X));
-  store(Count, cast(add(Step, Step.getInt(1)), I32));
-  K.endLoop();
+  store(Count, cast(add(Step, Step.num(1)), yo_i32));
+  K.endloop();
 
   for (int32_t Most : {0, 1000, 1001, 5000, 1 << 20}) {
     std::vector<int32_t> A(SizeN, 1);
     int32_t Runs = 0, Factor = 1;
     for (; Factor * SizeN < Most; Factor *= 2)
       ++Runs;
-    Buffer B = makeBuffer(I32, {SizeN}, A.data());
-    Buffer C = makeBuffer(I32, {}, nullptr);
+    buf B = makeBuffer(yo_i32, {SizeN}, A.data());
+    buf C = makeBuffer(yo_i32, {}, nullptr);
     for (int32_t &V : A)
       V = Factor;
-    if (!RUN(K, B, makeBuffer(I32, {}, &Most), C) ||
-        !EXPECT(B, I32, SizeN, A.data()) || !EXPECT(C, I32, 1, &Runs))
+    if (!RUN(K, B, makeBuffer(yo_i32, {}, &Most), C) ||
+        !EXPECT(B, yo_i32, SizeN, A.data()) || !EXPECT(C, yo_i32, 1, &Runs))
       printf("  up to %d\n", Most);
   }
 }
@@ -38,17 +38,17 @@ static void whiles() {
 /// tests after each iteration, and exchanges its variables.
 static void converges() {
   enum { SizeN = 300 };
-  Kernel K = Ctx->createKernel();
-  Tensor A = K.addArgument(F64, {SizeN}), Out = K.addArgument(F64, {SizeN});
-  Tensor Runs = K.addArgument(I32), I = K.createAxis(SizeN);
-  Tensor Now = K.createVariable(F64, {SizeN});
+  fn K = Ctx->kernel();
+  val A = K.arg(yo_f64, {SizeN}), Out = K.arg(yo_f64, {SizeN});
+  val Runs = K.arg(yo_i32), I = K.axis(SizeN);
+  val Now = K.var(yo_f64, {SizeN});
   store(Now, A);
-  Tensor Step = K.beginLoop(100);
-  Tensor Next = mul(add(Now, div(A, Now)), A.getFloat(0.5));
-  Tensor Change = reduce(BinaryOp::Max, abs(sub(Next, Now))(I), {I});
+  val Step = K.loop(100);
+  val Next = mul(add(Now, div(A, Now)), A.num(0.5));
+  val Change = reduce(yo_op_max, abs(sub(Next, Now))(I), {I});
   store(Now, Next);
-  store(Runs, cast(Step, I32));
-  K.endLoopWhile(gt(Change, Change.getFloat(1e-12)));
+  store(Runs, cast(Step, yo_i32));
+  K.endwhile(gt(Change, Change.num(1e-12)));
   store(Out, Now);
 
   double In[SizeN], Want[SizeN];
@@ -56,10 +56,10 @@ static void converges() {
     In[P] = 1 + P;
     Want[P] = std::sqrt(In[P]);
   }
-  Buffer B = makeBuffer(F64, {SizeN}, nullptr);
-  Buffer C = makeBuffer(I32, {}, nullptr);
-  RUN(K, makeBuffer(F64, {SizeN}, In), B, C);
-  NEAR(B, F64, SizeN, Want, 1e-10);
+  buf B = makeBuffer(yo_f64, {SizeN}, nullptr);
+  buf C = makeBuffer(yo_i32, {}, nullptr);
+  RUN(K, makeBuffer(yo_f64, {SizeN}, In), B, C);
+  NEAR(B, yo_f64, SizeN, Want, 1e-10);
   int32_t Number = 0;
   CHECK(C.read(&Number) && Number > 5 && Number < 20);
 }
@@ -67,24 +67,24 @@ static void converges() {
 /// Blocks that change memory in one case, in both, or exchange it.
 static void blocks(int32_t First, int32_t Second) {
   enum { SizeN = 77 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN}), Y = K.addArgument(I32, {SizeN});
-  Tensor P = K.addArgument(I32), Q = K.addArgument(I32);
-  Tensor I = K.createAxis(SizeN), Zero = P.getInt(0);
-  Tensor Last = I.getInt(SizeN - 1);
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i32, {SizeN}), Y = K.arg(yo_i32, {SizeN});
+  val P = K.arg(yo_i32), Q = K.arg(yo_i32);
+  val I = K.axis(SizeN), Zero = P.num(0);
+  val Last = I.num(SizeN - 1);
 
   K.when(gt(P, Zero), [&] {
-    Tensor Old = add(X, Zero);
+    val Old = add(X, Zero);
     store(X, Y);
     store(Y, Old);
     K.when(
         gt(Q, Zero), [&] { store(X(I), add(Y(sub(Last, I)), X(I))); },
         [&] { store(Y, mul(X, Y)); });
   });
-  K.beginIf(eq(P, Q));
-  K.beginElse();
+  K.begin(eq(P, Q));
+  K.other();
   store(Y(I), sub(Y(sub(Last, I)), Q));
-  K.endIf();
+  K.end();
   store(X(I), add(X(I), Y(sub(Last, I))));
 
   int32_t A[SizeN], B[SizeN], C[SizeN];
@@ -92,7 +92,7 @@ static void blocks(int32_t First, int32_t Second) {
     A[J] = 3 * J + 1;
     B[J] = 100 - J * J;
   }
-  Buffer In = makeBuffer(I32, {SizeN}, A), Out = makeBuffer(I32, {SizeN}, B);
+  buf In = makeBuffer(yo_i32, {SizeN}, A), Out = makeBuffer(yo_i32, {SizeN}, B);
   if (First > 0) {
     std::swap(A, B);
     for (int J = 0; J < SizeN; ++J) {
@@ -111,9 +111,9 @@ static void blocks(int32_t First, int32_t Second) {
     A[J] += B[SizeN - 1 - J];
 
   // Twice, as a launch must leave the memory in its places.
-  if (!RUN(K, In, Out, makeBuffer(I32, {}, &First),
-           makeBuffer(I32, {}, &Second)) ||
-      !EXPECT(In, I32, SizeN, A) || !EXPECT(Out, I32, SizeN, B))
+  if (!RUN(K, In, Out, makeBuffer(yo_i32, {}, &First),
+           makeBuffer(yo_i32, {}, &Second)) ||
+      !EXPECT(In, yo_i32, SizeN, A) || !EXPECT(Out, yo_i32, SizeN, B))
     printf("  with %d and %d\n", First, Second);
 }
 
@@ -128,23 +128,23 @@ static void branches() {
 /// Collatz need as many iterations as the data says.
 static void nested() {
   enum { SizeN = 40 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I64, {SizeN}), Out = K.addArgument(I64, {SizeN});
-  Tensor V = K.createVariable(I64), Count = K.createVariable(I64);
-  Tensor One = V.getInt(1), Two = V.getInt(2);
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i64, {SizeN}), Out = K.arg(yo_i64, {SizeN});
+  val V = K.var(yo_i64), Count = K.var(yo_i64);
+  val One = V.num(1), Two = V.num(2);
 
-  K.loop(SizeN, [&](Tensor J) {
+  K.loop(SizeN, [&](val J) {
     store(V, X(J));
-    store(Count, V.getInt(0));
-    K.loopWhile(ne(V, One), [&](Tensor) {
+    store(Count, V.num(0));
+    K.whilst(ne(V, One), [&](val) {
       K.when(
           eq(rem(V, Two), One),
-          [&] { store(V, add(mul(V, V.getInt(3)), One)); },
+          [&] { store(V, add(mul(V, V.num(3)), One)); },
           [&] { store(V, div(V, Two)); });
       store(Count, add(Count, One));
     });
-    K.when(gt(Count, V.getInt(10)), [&] {
-      K.loop(3, [&](Tensor) { store(Count, add(Count, Count)); });
+    K.when(gt(Count, V.num(10)), [&] {
+      K.loop(3, [&](val) { store(Count, add(Count, Count)); });
     });
     store(Out(J), Count);
   });
@@ -158,34 +158,34 @@ static void nested() {
     if (Want[J] > 10)
       Want[J] *= 8;
   }
-  Buffer B = makeBuffer(I64, {SizeN}, nullptr);
-  RUN(K, makeBuffer(I64, {SizeN}, A), B);
-  EXPECT(B, I64, SizeN, Want);
+  buf B = makeBuffer(yo_i64, {SizeN}, nullptr);
+  RUN(K, makeBuffer(yo_i64, {SizeN}, A), B);
+  EXPECT(B, yo_i64, SizeN, Want);
 
   // A saved kernel has its conditions too.
-  std::vector<char> Bytes = K.save();
-  Kernel Again = Ctx->loadKernel(Bytes);
+  std::string Bytes = K.save();
+  fn Again = Ctx->load(Bytes);
   B.fill(0);
-  RUN(Again, makeBuffer(I64, {SizeN}, A), B);
-  EXPECT(B, I64, SizeN, Want);
+  RUN(Again, makeBuffer(yo_i64, {SizeN}, A), B);
+  EXPECT(B, yo_i64, SizeN, Want);
 }
 
 /// Stores and updates for some indices only.
 static void masks() {
   enum { SizeN = 5000, Bins = 16 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN}), Y = K.addArgument(I32, {SizeN});
-  Tensor Sums = K.addArgument(I32, {Bins}), Any = K.addArgument(I32, {Bins});
-  Tensor All = K.addArgument(I32), I = K.createAxis(SizeN);
-  Tensor V = X(I), Zero = V.getInt(0), At = cast(V, Index);
-  Tensor Inside = bitAnd(ge(V, Zero), lt(V, V.getInt(Bins)));
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i32, {SizeN}), Y = K.arg(yo_i32, {SizeN});
+  val Sums = K.arg(yo_i32, {Bins}), Any = K.arg(yo_i32, {Bins});
+  val All = K.arg(yo_i32), I = K.axis(SizeN);
+  val V = X(I), Zero = V.num(0), At = cast(V, yo_index);
+  val Inside = band(ge(V, Zero), lt(V, V.num(Bins)));
 
-  storeIf(gt(X, Zero), Y, add(X, Y));
-  storeIf(lt(V, Zero), Y(I), sub(Y(I), V.getInt(7)));
-  updateIf(BinaryOp::Add, Inside, Sums(At), Y(I));
-  storeIf(Inside, Any(At), V);
-  updateIf(BinaryOp::Max, lt(V, Zero), All, V);
-  updateIf(BinaryOp::Add, Inside, Y(I), V.getInt(100));
+  storeif(gt(X, Zero), Y, add(X, Y));
+  storeif(lt(V, Zero), Y(I), sub(Y(I), V.num(7)));
+  updateif(yo_op_add, Inside, Sums(At), Y(I));
+  storeif(Inside, Any(At), V);
+  updateif(yo_op_max, lt(V, Zero), All, V);
+  updateif(yo_op_add, Inside, Y(I), V.num(100));
 
   std::vector<int32_t> A(SizeN), B(SizeN);
   int32_t WantSums[Bins], WantAny[Bins], Most = -1000;
@@ -196,10 +196,10 @@ static void masks() {
     A[J] = int32_t(between(0, 3) ? between(-20, 30) : between(-1e9, 1e9));
     B[J] = J;
   }
-  Buffer BufY = makeBuffer(I32, {SizeN}, B.data());
-  Buffer BufSums = makeBuffer(I32, {Bins}, WantSums);
-  Buffer BufAny = makeBuffer(I32, {Bins}, WantAny);
-  Buffer BufAll = makeBuffer(I32, {}, &Most);
+  buf BufY = makeBuffer(yo_i32, {SizeN}, B.data());
+  buf BufSums = makeBuffer(yo_i32, {Bins}, WantSums);
+  buf BufAny = makeBuffer(yo_i32, {Bins}, WantAny);
+  buf BufAll = makeBuffer(yo_i32, {}, &Most);
   for (int J = 0; J < SizeN; ++J) {
     int32_t N = A[J];
     B[J] += N > 0 ? N : N < 0 ? -7 : 0;
@@ -211,52 +211,52 @@ static void masks() {
     WantAny[N] = N;
     B[J] += 100;
   }
-  RUN(K, makeBuffer(I32, {SizeN}, A.data()), BufY, BufSums, BufAny, BufAll);
-  EXPECT(BufY, I32, SizeN, B.data());
-  EXPECT(BufSums, I32, Bins, WantSums);
-  EXPECT(BufAny, I32, Bins, WantAny);
-  EXPECT(BufAll, I32, 1, &Most);
+  RUN(K, makeBuffer(yo_i32, {SizeN}, A.data()), BufY, BufSums, BufAny, BufAll);
+  EXPECT(BufY, yo_i32, SizeN, B.data());
+  EXPECT(BufSums, yo_i32, Bins, WantSums);
+  EXPECT(BufAny, yo_i32, Bins, WantAny);
+  EXPECT(BufAll, yo_i32, 1, &Most);
 }
 
 /// Check that \p Build is refused with an error that has \p Text in it.
 template <typename Fn> static void refused(const char *Text, Fn &&Build) {
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {8});
-  Build(K, X, K.createAxis(8));
-  if (!CHECK(!K.compile()) || !CHECK(strstr(getLastError(), Text)))
-    printf("  %s\n", getLastError());
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i32, {8});
+  Build(K, X, K.axis(8));
+  if (!CHECK(!K.compile()) || !CHECK(strstr(yo_error(), Text)))
+    printf("  %s\n", yo_error());
 }
 
 static void mistakes() {
-  using T = Tensor;
-  refused("single Bool", [](Kernel K, T X, T I) { K.beginIf(eq(X(I), X(I))); });
-  refused("single Bool", [](Kernel K, T X, T) { K.beginIf(X.getInt(1)); });
+  using T = val;
+  refused("single bool", [](fn K, T X, T I) { K.begin(eq(X(I), X(I))); });
+  refused("single bool", [](fn K, T X, T) { K.begin(X.num(1)); });
   refused("does not depend",
-          [](Kernel K, T X, T) { K.beginWhile(lt(X.getInt(0), X.getInt(1))); });
-  refused("does not depend", [](Kernel K, T X, T I) {
+          [](fn K, T X, T) { K.whilst(lt(X.num(0), X.num(1))); });
+  refused("does not depend", [](fn K, T X, T I) {
     T Old = sum(X(I), {I});
-    store(X, X.getInt(0));
-    K.beginWhile(lt(Old, X.getInt(1)));
+    store(X, X.num(0));
+    K.whilst(lt(Old, X.num(1)));
   });
-  refused("no condition", [](Kernel K, T, T) {
-    K.beginLoop(2);
-    K.endIf();
+  refused("no condition", [](fn K, T, T) {
+    K.loop(2);
+    K.end();
   });
-  refused("no loop", [](Kernel K, T X, T I) {
-    K.beginIf(gt(sum(X(I), {I}), X.getInt(1)));
-    K.endLoop();
+  refused("no loop", [](fn K, T X, T I) {
+    K.begin(gt(sum(X(I), {I}), X.num(1)));
+    K.endloop();
   });
-  refused("no end", [](Kernel K, T X, T I) {
-    K.beginIf(gt(sum(X(I), {I}), X.getInt(1)));
+  refused("no end", [](fn K, T X, T I) {
+    K.begin(gt(sum(X(I), {I}), X.num(1)));
   });
-  refused("after its end", [](Kernel K, T X, T I) {
-    K.beginIf(gt(sum(X(I), {I}), X.getInt(1)));
+  refused("after its end", [](fn K, T X, T I) {
+    K.begin(gt(sum(X(I), {I}), X.num(1)));
     T V = add(X, X);
-    K.beginElse();
+    K.other();
     store(X, V);
-    K.endIf();
+    K.end();
   });
-  refused("null", [](Kernel K, T, T) { K.beginIf({}); });
+  refused("missing", [](fn K, T, T) { K.begin({}); });
 }
 
 MAIN(TEST(whiles), TEST(converges), TEST(branches), TEST(nested), TEST(masks),

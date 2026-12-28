@@ -5,7 +5,7 @@
 #
 #===------------------------------------------------------------------------===#
 
-set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -67,7 +67,8 @@ add_compile_options(-Wall -Wextra
 add_link_options("$<$<CONFIG:Debug>:-fsanitize=address,undefined>")
 
 # What only the library has.
-set(YO_LIBRARY_FLAGS -fno-exceptions -Wno-unused-parameter)
+set(YO_LIBRARY_FLAGS
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-Wno-unused-parameter>")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   list(APPEND YO_LIBRARY_FLAGS -Wno-maybe-uninitialized)
 endif()
@@ -82,7 +83,7 @@ find_program(YO_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}")
 function(yo_link_library TARGET)
   if(APPLE)
     target_link_options(${TARGET} PRIVATE
-      -Wl,-exported_symbol,_Yo*,-exported_symbol,__ZN*2yo*
+      -Wl,-exported_symbol,_yo_*
       "$<$<CONFIG:Release>:-Wl,-dead_strip,-x>")
     return()
   endif()

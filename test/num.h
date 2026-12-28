@@ -18,9 +18,8 @@
 #include <cstring>
 #include <iterator>
 
-#include "yo/Yo.h"
+#include "yo.hh"
 
-using namespace yo;
 using std::isfinite;
 using std::isinf;
 using std::isnan;
@@ -33,23 +32,23 @@ struct Num {
   long double F;
 };
 
-static inline bool isReal(ElementType T) {
-  return T.getKind() >= ElementType::IEEE && T != Index;
+static inline bool isReal(yo_type_t T) {
+  return (T >> 24) >= 3 && T != yo_index;
 }
 
-static inline bool hasSign(ElementType T) {
-  return T.getKind() != ElementType::Unsigned;
+static inline bool hasSign(yo_type_t T) {
+  return (T >> 24) != 1;
 }
 
 /// Return the bits below the width of T.
-static inline uint64_t mask(ElementType T) {
-  return ~(uint64_t)0 >> (64 - T.getWidth());
+static inline uint64_t mask(yo_type_t T) {
+  return ~(uint64_t)0 >> (64 - yo_width(T));
 }
 
 /// Return X as an integer of type T.
-static inline uint64_t wrap(ElementType T, uint64_t X) {
+static inline uint64_t wrap(yo_type_t T, uint64_t X) {
   uint64_t Low = X & mask(T);
-  bool Minus = hasSign(T) && Low >> (T.getWidth() - 1);
+  bool Minus = hasSign(T) && Low >> (yo_width(T) - 1);
 
   return Minus ? Low | ~mask(T) : Low;
 }
@@ -99,31 +98,31 @@ static inline unsigned toHalf(long double X, int Man) {
 }
 
 /// Return X, rounded once to the float type T.
-static inline long double fit(ElementType T, long double X) {
-  if (T == F80)
+static inline long double fit(yo_type_t T, long double X) {
+  if (T == yo_f80)
     return X;
-  if (T == F64)
+  if (T == yo_f64)
     return (double)X;
-  if (T == F32)
+  if (T == yo_f32)
     return (float)X;
 
-  int Man = T == F16 ? 10 : 7;
+  int Man = T == yo_f16 ? 10 : 7;
 
   return fromHalf(toHalf(X, Man), Man);
 }
 
 /// Return the distance of 1 to the next float of type T.
-static inline double epsilon(ElementType T) {
-  return T == F80   ? 0x1p-63
-         : T == F64 ? 0x1p-52
-         : T == F32 ? 0x1p-23
-         : T == F16 ? 0x1p-10
+static inline double epsilon(yo_type_t T) {
+  return T == yo_f80   ? 0x1p-63
+         : T == yo_f64 ? 0x1p-52
+         : T == yo_f32 ? 0x1p-23
+         : T == yo_f16 ? 0x1p-10
                     : 0x1p-7;
 }
 
 /// Return the distance of X to the next float of type T.
-static inline long double ulp(ElementType T, long double X) {
-  int Least = T == F80 ? -16382 : T == F64 ? -1022 : T == F16 ? -14 : -126;
+static inline long double ulp(yo_type_t T, long double X) {
+  int Least = T == yo_f80 ? -16382 : T == yo_f64 ? -1022 : T == yo_f16 ? -14 : -126;
   int Exp = X == 0 || ilogbl(X) < Least ? Least : ilogbl(X);
 
   return ldexpl(epsilon(T), Exp);
@@ -132,22 +131,22 @@ static inline long double ulp(ElementType T, long double X) {
 // Memory.
 
 /// Return the bits that an element of type T takes.
-static inline unsigned room(ElementType T) {
+static inline unsigned room(yo_type_t T) {
   unsigned Bits = 1;
 
-  while (Bits < T.getWidth())
+  while (Bits < yo_width(T))
     Bits *= 2;
 
   return Bits;
 }
 
 /// Return the bytes of N elements of type T.
-static inline size_t bytes(ElementType T, int64_t N) {
+static inline size_t bytes(yo_type_t T, int64_t N) {
   return ((size_t)N * room(T) + 7) / 8;
 }
 
 /// Return element I of the memory P.
-static inline Num load(const void *P, ElementType T, int64_t I) {
+static inline Num load(const void *P, yo_type_t T, int64_t I) {
   size_t Bit = (size_t)I * room(T);
   uint64_t X = 0;
   size_t Size = (room(T) + 7) / 8;
@@ -155,7 +154,7 @@ static inline Num load(const void *P, ElementType T, int64_t I) {
   float F;
   double D;
 
-  if (T == F80) {
+  if (T == yo_f80) {
     memcpy(&V.F, (const char *)P + Bit / 8, 10);
     return V;
   }
@@ -163,21 +162,21 @@ static inline Num load(const void *P, ElementType T, int64_t I) {
   memcpy(&X, (const char *)P + Bit / 8, Size < 8 ? Size : 8);
   V.I = wrap(T, X >> Bit % 8);
 
-  if (T == F64) {
+  if (T == yo_f64) {
     memcpy(&D, &X, sizeof D);
     V.F = D;
-  } else if (T == F32) {
+  } else if (T == yo_f32) {
     memcpy(&F, &X, sizeof F);
     V.F = F;
   } else if (isReal(T)) {
-    V.F = fromHalf((unsigned)X, T == F16 ? 10 : 7);
+    V.F = fromHalf((unsigned)X, T == yo_f16 ? 10 : 7);
   }
 
   return V;
 }
 
 /// Make V element I of the memory P.
-static inline void save(void *P, ElementType T, int64_t I, Num V) {
+static inline void save(void *P, yo_type_t T, int64_t I, Num V) {
   unsigned Bits = room(T);
   size_t Bit = (size_t)I * Bits;
   char *At = (char *)P + Bit / 8;
@@ -185,17 +184,17 @@ static inline void save(void *P, ElementType T, int64_t I, Num V) {
   double D = (double)V.F;
   uint64_t X = V.I;
 
-  if (T == F80) {
+  if (T == yo_f80) {
     memcpy(At, &V.F, 10);
     return;
   }
 
-  if (T == F64)
+  if (T == yo_f64)
     memcpy(&X, &D, sizeof D);
-  else if (T == F32)
+  else if (T == yo_f32)
     memcpy(&X, &F, sizeof F);
   else if (isReal(T))
-    X = toHalf(V.F, T == F16 ? 10 : 7);
+    X = toHalf(V.F, T == yo_f16 ? 10 : 7);
 
   if (Bits < 8) {
     unsigned Keep = ((1u << Bits) - 1) << Bit % 8;
@@ -208,7 +207,7 @@ static inline void save(void *P, ElementType T, int64_t I, Num V) {
 
 /// Return whether A is B, or differs by at most TOL * max (1, |B|). Exact
 /// comparisons see the sign of zeros.
-static inline bool same(ElementType T, Num A, Num B, double Tol) {
+static inline bool same(yo_type_t T, Num A, Num B, double Tol) {
   if (!isReal(T))
     return A.I == B.I;
   if (isnan(A.F) || isnan(B.F))
@@ -219,7 +218,7 @@ static inline bool same(ElementType T, Num A, Num B, double Tol) {
   return fabsl(A.F - B.F) <= Tol * fmaxl(1, fabsl(B.F)) && !isinf(A.F);
 }
 
-static inline void show(ElementType T, Num V) {
+static inline void show(yo_type_t T, Num V) {
   if (isReal(T))
     printf("%.17Lg", V.F);
   else if (hasSign(T))
@@ -230,98 +229,98 @@ static inline void show(ElementType T, Num V) {
 
 // Operations.
 
-static inline Num unreal(UnaryOp Op, ElementType T, long double X) {
+static inline Num unreal(yo_unop_t Op, yo_type_t T, long double X) {
   long double Y = 0;
 
   switch (Op) {
-  case UnaryOp::Neg:
+  case yo_op_neg:
     Y = -X;
     break;
-  case UnaryOp::Abs:
+  case yo_op_abs:
     Y = fabsl(X);
     break;
-  case UnaryOp::Sqrt:
-    Y = T == F64 ? sqrt((double)X) : sqrtl(X);
+  case yo_op_sqrt:
+    Y = T == yo_f64 ? sqrt((double)X) : sqrtl(X);
     break;
-  case UnaryOp::Exp:
+  case yo_op_exp:
     Y = expl(X);
     break;
-  case UnaryOp::Log:
+  case yo_op_log:
     Y = logl(X);
     break;
-  case UnaryOp::Sin:
+  case yo_op_sin:
     Y = sinl(X);
     break;
-  case UnaryOp::Cos:
+  case yo_op_cos:
     Y = cosl(X);
     break;
-  case UnaryOp::Tanh:
+  case yo_op_tanh:
     Y = tanhl(X);
     break;
-  case UnaryOp::Floor:
+  case yo_op_floor:
     Y = floorl(X);
     break;
-  case UnaryOp::Ceil:
+  case yo_op_ceil:
     Y = ceill(X);
     break;
-  case UnaryOp::Round:
+  case yo_op_round:
     Y = rintl(X);
     break;
-  case UnaryOp::Trunc:
+  case yo_op_trunc:
     Y = truncl(X);
     break;
-  case UnaryOp::Rsqrt:
+  case yo_op_rsqrt:
     Y = 1 / sqrtl(X);
     break;
-  case UnaryOp::Cbrt:
+  case yo_op_cbrt:
     Y = cbrtl(X);
     break;
-  case UnaryOp::Exp2:
+  case yo_op_exp2:
     Y = exp2l(X);
     break;
-  case UnaryOp::Expm1:
+  case yo_op_expm1:
     Y = expm1l(X);
     break;
-  case UnaryOp::Log2:
+  case yo_op_log2:
     Y = log2l(X);
     break;
-  case UnaryOp::Log10:
+  case yo_op_log10:
     Y = log10l(X);
     break;
-  case UnaryOp::Log1p:
+  case yo_op_log1p:
     Y = log1pl(X);
     break;
-  case UnaryOp::Tan:
+  case yo_op_tan:
     Y = tanl(X);
     break;
-  case UnaryOp::Asin:
+  case yo_op_asin:
     Y = asinl(X);
     break;
-  case UnaryOp::Acos:
+  case yo_op_acos:
     Y = acosl(X);
     break;
-  case UnaryOp::Atan:
+  case yo_op_atan:
     Y = atanl(X);
     break;
-  case UnaryOp::Sinh:
+  case yo_op_sinh:
     Y = sinhl(X);
     break;
-  case UnaryOp::Cosh:
+  case yo_op_cosh:
     Y = coshl(X);
     break;
-  case UnaryOp::Asinh:
+  case yo_op_asinh:
     Y = asinhl(X);
     break;
-  case UnaryOp::Acosh:
+  case yo_op_acosh:
     Y = acoshl(X);
     break;
-  case UnaryOp::Atanh:
+  case yo_op_atanh:
     Y = atanhl(X);
     break;
-  case UnaryOp::Erf:
+  case yo_op_erf:
     Y = erfl(X);
     break;
-  case UnaryOp::Erfc:
+  case yo_op_erfc:
     Y = erfcl(X);
     break;
   default:
@@ -332,33 +331,33 @@ static inline Num unreal(UnaryOp Op, ElementType T, long double X) {
 }
 
 /// Return OP of A, of type T.
-static inline Num computeUnary(UnaryOp Op, ElementType T, Num A) {
+static inline Num computeUnary(yo_unop_t Op, yo_type_t T, Num A) {
   uint64_t X = A.I;
-  unsigned Bits = T.getWidth();
+  unsigned Bits = yo_width(T);
 
-  if (Op >= UnaryOp::IsNaN)
-    return Num{Op == UnaryOp::IsNaN   ? isnan(A.F)
-               : Op == UnaryOp::IsInf ? isinf(A.F) != 0
+  if (Op >= yo_op_isnan)
+    return Num{Op == yo_op_isnan   ? isnan(A.F)
+               : Op == yo_op_isinf ? isinf(A.F) != 0
                                       : isfinite(A.F),
                0};
   if (isReal(T))
     return unreal(Op, T, A.F);
 
   switch (Op) {
-  case UnaryOp::Neg:
+  case yo_op_neg:
     X = -X;
     break;
-  case UnaryOp::Not:
+  case yo_op_not:
     X = ~X;
     break;
-  case UnaryOp::Abs:
+  case yo_op_abs:
     X = hasSign(T) && (int64_t)X < 0 ? -X : X;
     break;
-  case UnaryOp::Clz:
+  case yo_op_clz:
     X &= mask(T);
     X = X ? (uint64_t)__builtin_clzll(X) - (64 - Bits) : Bits;
     break;
-  case UnaryOp::Ctz:
+  case yo_op_ctz:
     X &= mask(T);
     X = X ? (uint64_t)__builtin_ctzll(X) : Bits;
     break;
@@ -371,73 +370,73 @@ static inline Num computeUnary(UnaryOp Op, ElementType T, Num A) {
 }
 
 /// Return X OP Y for floats, before the result is rounded to 16 or 32 bits.
-static inline long double computeBinaryReal(BinaryOp Op, ElementType T,
+static inline long double computeBinaryReal(yo_binop_t Op, yo_type_t T,
                                             long double X, long double Y) {
   // More digits in between would round results with 64 bits twice.
-  bool IsDouble = T == F64;
+  bool IsDouble = T == yo_f64;
   double A = (double)X, B = (double)Y;
 
-  if ((Op == BinaryOp::Min || Op == BinaryOp::Max) && (isnan(X) || isnan(Y)))
+  if ((Op == yo_op_min || Op == yo_op_max) && (isnan(X) || isnan(Y)))
     return NAN;
 
   switch (Op) {
-  case BinaryOp::Add:
+  case yo_op_add:
     return IsDouble ? A + B : X + Y;
-  case BinaryOp::Sub:
+  case yo_op_sub:
     return IsDouble ? A - B : X - Y;
-  case BinaryOp::Mul:
+  case yo_op_mul:
     return IsDouble ? A * B : X * Y;
-  case BinaryOp::Div:
+  case yo_op_div:
     return IsDouble ? A / B : X / Y;
-  case BinaryOp::Rem:
+  case yo_op_rem:
     return fmodl(X, Y);
-  case BinaryOp::Pow:
+  case yo_op_pow:
     return powl(X, Y);
-  case BinaryOp::Atan2:
+  case yo_op_atan2:
     return atan2l(X, Y);
-  case BinaryOp::CopySign:
+  case yo_op_copysign:
     return copysignl(X, Y);
-  case BinaryOp::Min:
+  case yo_op_min:
     return X < Y ? X : Y;
   default:
     return X > Y ? X : Y;
   }
 }
 
-static inline uint64_t binint(BinaryOp Op, ElementType T, uint64_t X,
+static inline uint64_t binint(yo_binop_t Op, yo_type_t T, uint64_t X,
                               uint64_t Y) {
   int64_t A = (int64_t)X, B = (int64_t)Y;
   bool Sign = hasSign(T), Less = Sign ? A < B : X < Y;
 
   switch (Op) {
-  case BinaryOp::Add:
+  case yo_op_add:
     return X + Y;
-  case BinaryOp::Sub:
+  case yo_op_sub:
     return X - Y;
-  case BinaryOp::Mul:
+  case yo_op_mul:
     return X * Y;
-  case BinaryOp::Min:
+  case yo_op_min:
     return Less ? X : Y;
-  case BinaryOp::Max:
+  case yo_op_max:
     return Less ? Y : X;
-  case BinaryOp::And:
+  case yo_op_and:
     return X & Y;
-  case BinaryOp::Or:
+  case yo_op_or:
     return X | Y;
-  case BinaryOp::Xor:
+  case yo_op_xor:
     return X ^ Y;
-  case BinaryOp::MulHi:
-    return Sign ? (uint64_t)((__int128)A * B >> T.getWidth())
-                : (uint64_t)((unsigned __int128)X * Y >> T.getWidth());
-  case BinaryOp::Shl:
+  case yo_op_mulhi:
+    return Sign ? (uint64_t)((__int128)A * B >> yo_width(T))
+                : (uint64_t)((unsigned __int128)X * Y >> yo_width(T));
+  case yo_op_shl:
     return X << Y;
-  case BinaryOp::Shr:
+  case yo_op_shr:
     return Sign ? (uint64_t)(A >> B) : X >> Y;
 
   // Division by -1 is separate, as C does not define all of them.
-  case BinaryOp::Div:
+  case yo_op_div:
     return !Sign ? X / Y : B == -1 ? -X : (uint64_t)(A / B);
-  case BinaryOp::Rem:
+  case yo_op_rem:
     return !Sign ? X % Y : B == -1 ? 0 : (uint64_t)(A % B);
   default:
     return 0;
@@ -445,18 +444,18 @@ static inline uint64_t binint(BinaryOp Op, ElementType T, uint64_t X,
 }
 
 /// Return whether OP, which is a comparison, is true for A and B.
-static inline bool compares(BinaryOp Op, ElementType T, Num A, Num B) {
+static inline bool compares(yo_binop_t Op, yo_type_t T, Num A, Num B) {
   bool Less = isReal(T)    ? A.F < B.F
               : hasSign(T) ? (int64_t)A.I < (int64_t)B.I
                            : A.I < B.I;
   bool Equal = isReal(T) ? A.F == B.F : A.I == B.I;
 
   switch (Op) {
-  case BinaryOp::Eq:
+  case yo_op_eq:
     return Equal;
-  case BinaryOp::Ne:
+  case yo_op_ne:
     return !Equal;
-  case BinaryOp::Lt:
+  case yo_op_lt:
     return Less;
   default:
     return Less || Equal;
@@ -464,8 +463,8 @@ static inline bool compares(BinaryOp Op, ElementType T, Num A, Num B) {
 }
 
 /// Return A OP B, for operands of type T.
-static inline Num computeBinary(BinaryOp Op, ElementType T, Num A, Num B) {
-  if (Op >= BinaryOp::Eq)
+static inline Num computeBinary(yo_binop_t Op, yo_type_t T, Num A, Num B) {
+  if (Op >= yo_op_eq)
     return Num{compares(Op, T, A, B), 0};
   if (isReal(T))
     return Num{0, fit(T, computeBinaryReal(Op, T, A.F, B.F))};
@@ -475,15 +474,15 @@ static inline Num computeBinary(BinaryOp Op, ElementType T, Num A, Num B) {
 
 /// Return whether the integer type T has the float X after rounding to
 /// zero.
-static inline bool hasReal(ElementType T, long double X) {
-  int Bits = (int)T.getWidth() - hasSign(T);
+static inline bool hasReal(yo_type_t T, long double X) {
+  int Bits = (int)yo_width(T) - hasSign(T);
   long double Y = truncl(X), End = ldexpl(1, Bits);
 
   return Y < End && Y >= (hasSign(T) ? -End : 0);
 }
 
 /// Convert A from the type T to the type TO, which has to have it.
-static inline Num computeCast(ElementType T, ElementType To, Num A) {
+static inline Num computeCast(yo_type_t T, yo_type_t To, Num A) {
   if (isReal(T) && isReal(To))
     return Num{0, fit(To, A.F)};
   if (isReal(T))

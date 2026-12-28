@@ -13,7 +13,7 @@
 #===------------------------------------------------------------------------===#
 
 cmake_minimum_required(VERSION 3.25)
-project(Yo VERSION 0.2.0 LANGUAGES C CXX
+project(Yo VERSION 0.3.0 LANGUAGES C CXX
         DESCRIPTION "Builds, compiles and runs compute kernels")
 
 set(YO_LLVM_VERSION 23)
@@ -69,16 +69,20 @@ include(YoCompiler)
 include(YoTableGen)
 
 file(GLOB_RECURSE YO_SOURCES CONFIGURE_DEPENDS
-  "${PROJECT_SOURCE_DIR}/src/yo/*.cpp" "${PROJECT_SOURCE_DIR}/src/yo-c/*.cpp")
+  "${PROJECT_SOURCE_DIR}/src/yo/*.c" "${PROJECT_SOURCE_DIR}/src/yo/*.cc")
 file(GLOB_RECURSE YO_HEADERS CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/src/*.h" "${PROJECT_SOURCE_DIR}/include/*.h")
+
+math(EXPR YO_VERSION_NUMBER "${PROJECT_VERSION_MAJOR} * 10000 + \
+${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
 
 # Both libraries consist of the same objects.
 add_library(YoObjects OBJECT ${YO_SOURCES} ${YO_GENERATED})
 target_compile_options(YoObjects PRIVATE ${YO_LIBRARY_FLAGS})
-target_compile_definitions(YoObjects PRIVATE _GNU_SOURCE)
+target_compile_definitions(YoObjects PRIVATE _GNU_SOURCE
+  "YO_VERSION=${YO_VERSION_NUMBER}")
 target_include_directories(YoObjects PRIVATE
-  "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
+  "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src/yo"
   "${YO_GENERATED_DIR}")
 target_include_directories(YoObjects SYSTEM PRIVATE
   ${LLVM_INCLUDE_DIRS} ${YO_MLIR_INCLUDE_DIR})
@@ -86,8 +90,8 @@ target_include_directories(YoObjects SYSTEM PRIVATE
 # Most of the time goes into the headers of MLIR.
 if(CMAKE_BUILD_TYPE STREQUAL "Quick")
   target_precompile_headers(YoObjects PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/Pipeline.h>"
-    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/IR/YoDialect.h>"
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/pass/pass.h>"
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/ir/ir.h>"
     <mlir/Dialect/Linalg/IR/Linalg.h>
     <mlir/Dialect/Linalg/Transforms/Transforms.h>
     <mlir/Dialect/Math/IR/Math.h>
@@ -103,7 +107,6 @@ foreach(TARGET Yo YoStatic)
   target_include_directories(${TARGET} PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-  target_compile_features(${TARGET} PUBLIC cxx_std_20)
   set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX)
 endforeach()
 target_link_libraries(Yo PRIVATE ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
@@ -148,8 +151,7 @@ endif()
 # Installation
 #===------------------------------------------------------------------------===#
 
-install(DIRECTORY include/yo include/yo-c
-        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES include/yo.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(TARGETS Yo YoStatic EXPORT YoTargets)
 set(YO_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/yo")
 install(EXPORT YoTargets NAMESPACE Yo:: DESTINATION "${YO_CMAKE_DIR}")

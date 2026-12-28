@@ -15,15 +15,15 @@
 /// The most arguments of a kernel here.
 #define MOST 64
 
-static const ElementType Types[] = {Bool,         I8,
-                                    I16,          I32,
-                                    I64,          U8,
-                                    U16,          U32,
-                                    U64,          F16,
-                                    BF16,         F32,
-                                    F64,          getUnsigned(4),
-                                    getSigned(3), getUnsigned(17),
-                                    getSigned(33)};
+static const yo_type_t Types[] = {yo_bool,         yo_i8,
+                                    yo_i16,          yo_i32,
+                                    yo_i64,          yo_u8,
+                                    yo_u16,          yo_u32,
+                                    yo_u64,          yo_f16,
+                                    yo_bf16,         yo_f32,
+                                    yo_f64,          yo_uint(4),
+                                    yo_sint(3), yo_uint(17),
+                                    yo_sint(33)};
 
 /// The operands: any numbers, a divisor for A, and a distance for shifts.
 struct Operands {
@@ -39,79 +39,79 @@ static const struct Entry {
   // or 0. With ISULP, it is the distance at the result instead.
   double Tol;
   bool IsUlp;
-} Entries[] = {{"neg", int(UnaryOp::Neg), -1, true, true, 0, false},
-               {"not", int(UnaryOp::Not), -1, true, false, 0, false},
-               {"abs", int(UnaryOp::Abs), -1, true, true, 0, false},
-               {"popcnt", int(UnaryOp::PopCount), -1, true, false, 0, false},
-               {"sqrt", int(UnaryOp::Sqrt), -1, false, true, 0, false},
-               {"exp", int(UnaryOp::Exp), -1, false, true, 5, true},
-               {"log", int(UnaryOp::Log), -1, false, true, 4, false},
-               {"sin", int(UnaryOp::Sin), -1, false, true, 4, false},
-               {"cos", int(UnaryOp::Cos), -1, false, true, 4, false},
-               {"tanh", int(UnaryOp::Tanh), -1, false, true, 5, true},
-               {"floor", int(UnaryOp::Floor), -1, false, true, 0, false},
-               {"ceil", int(UnaryOp::Ceil), -1, false, true, 0, false},
-               {"round", int(UnaryOp::Round), -1, false, true, 0, false},
-               {"trunc", int(UnaryOp::Trunc), -1, false, true, 0, false},
-               {"rsqrt", int(UnaryOp::Rsqrt), -1, false, true, 4, true},
-               {"cbrt", int(UnaryOp::Cbrt), -1, false, true, 4, true},
-               {"exp2", int(UnaryOp::Exp2), -1, false, true, 4, true},
-               {"expm1", int(UnaryOp::Expm1), -1, false, true, 5, true},
-               {"log2", int(UnaryOp::Log2), -1, false, true, 4, false},
-               {"log10", int(UnaryOp::Log10), -1, false, true, 4, false},
-               {"log1p", int(UnaryOp::Log1p), -1, false, true, 4, false},
-               {"tan", int(UnaryOp::Tan), -1, false, true, 4, false},
-               {"asin", int(UnaryOp::Asin), -1, false, true, 5, false},
-               {"acos", int(UnaryOp::Acos), -1, false, true, 5, false},
-               {"atan", int(UnaryOp::Atan), -1, false, true, 4, false},
-               {"sinh", int(UnaryOp::Sinh), -1, false, true, 5, true},
-               {"cosh", int(UnaryOp::Cosh), -1, false, true, 5, true},
-               {"asinh", int(UnaryOp::Asinh), -1, false, true, 4, false},
-               {"acosh", int(UnaryOp::Acosh), -1, false, true, 4, false},
-               {"atanh", int(UnaryOp::Atanh), -1, false, true, 4, false},
-               {"erf", int(UnaryOp::Erf), -1, false, true, 5, false},
-               {"erfc", int(UnaryOp::Erfc), -1, false, true, 5, false},
-               {"clz", int(UnaryOp::Clz), -1, true, false, 0, false},
-               {"ctz", int(UnaryOp::Ctz), -1, true, false, 0, false},
-               {"isnan", int(UnaryOp::IsNaN), -1, false, true, 0, false},
-               {"isinf", int(UnaryOp::IsInf), -1, false, true, 0, false},
-               {"isfinite", int(UnaryOp::IsFinite), -1, false, true, 0, false},
-               {"mulhi", -1, int(BinaryOp::MulHi), true, false, 0, false},
-               {"pow", -1, int(BinaryOp::Pow), false, true, 5, true},
-               {"atan2", -1, int(BinaryOp::Atan2), false, true, 5, false},
-               {"copysign", -1, int(BinaryOp::CopySign), false, true, 0, false},
-               {"add", -1, int(BinaryOp::Add), true, true, 0, false},
-               {"mul", -1, int(BinaryOp::Mul), true, true, 0, false},
-               {"min", -1, int(BinaryOp::Min), true, true, 0, false},
-               {"max", -1, int(BinaryOp::Max), true, true, 0, false},
-               {"and", -1, int(BinaryOp::And), true, false, 0, false},
-               {"or", -1, int(BinaryOp::Or), true, false, 0, false},
-               {"xor", -1, int(BinaryOp::Xor), true, false, 0, false},
-               {"sub", -1, int(BinaryOp::Sub), true, true, 0, false},
-               {"div", -1, int(BinaryOp::Div), true, true, 0, false},
-               {"rem", -1, int(BinaryOp::Rem), true, true, 0, false},
-               {"shl", -1, int(BinaryOp::Shl), true, false, 0, false},
-               {"shr", -1, int(BinaryOp::Shr), true, false, 0, false},
-               {"eq", -1, int(BinaryOp::Eq), true, true, 0, false},
-               {"ne", -1, int(BinaryOp::Ne), true, true, 0, false},
-               {"lt", -1, int(BinaryOp::Lt), true, true, 0, false},
-               {"le", -1, int(BinaryOp::Le), true, true, 0, false}};
+} Entries[] = {{"neg", int(yo_op_neg), -1, true, true, 0, false},
+               {"not", int(yo_op_not), -1, true, false, 0, false},
+               {"abs", int(yo_op_abs), -1, true, true, 0, false},
+               {"popcnt", int(yo_op_popcount), -1, true, false, 0, false},
+               {"sqrt", int(yo_op_sqrt), -1, false, true, 0, false},
+               {"exp", int(yo_op_exp), -1, false, true, 5, true},
+               {"log", int(yo_op_log), -1, false, true, 4, false},
+               {"sin", int(yo_op_sin), -1, false, true, 4, false},
+               {"cos", int(yo_op_cos), -1, false, true, 4, false},
+               {"tanh", int(yo_op_tanh), -1, false, true, 5, true},
+               {"floor", int(yo_op_floor), -1, false, true, 0, false},
+               {"ceil", int(yo_op_ceil), -1, false, true, 0, false},
+               {"round", int(yo_op_round), -1, false, true, 0, false},
+               {"trunc", int(yo_op_trunc), -1, false, true, 0, false},
+               {"rsqrt", int(yo_op_rsqrt), -1, false, true, 4, true},
+               {"cbrt", int(yo_op_cbrt), -1, false, true, 4, true},
+               {"exp2", int(yo_op_exp2), -1, false, true, 4, true},
+               {"expm1", int(yo_op_expm1), -1, false, true, 5, true},
+               {"log2", int(yo_op_log2), -1, false, true, 4, false},
+               {"log10", int(yo_op_log10), -1, false, true, 4, false},
+               {"log1p", int(yo_op_log1p), -1, false, true, 4, false},
+               {"tan", int(yo_op_tan), -1, false, true, 4, false},
+               {"asin", int(yo_op_asin), -1, false, true, 5, false},
+               {"acos", int(yo_op_acos), -1, false, true, 5, false},
+               {"atan", int(yo_op_atan), -1, false, true, 4, false},
+               {"sinh", int(yo_op_sinh), -1, false, true, 5, true},
+               {"cosh", int(yo_op_cosh), -1, false, true, 5, true},
+               {"asinh", int(yo_op_asinh), -1, false, true, 4, false},
+               {"acosh", int(yo_op_acosh), -1, false, true, 4, false},
+               {"atanh", int(yo_op_atanh), -1, false, true, 4, false},
+               {"erf", int(yo_op_erf), -1, false, true, 5, false},
+               {"erfc", int(yo_op_erfc), -1, false, true, 5, false},
+               {"clz", int(yo_op_clz), -1, true, false, 0, false},
+               {"ctz", int(yo_op_ctz), -1, true, false, 0, false},
+               {"isnan", int(yo_op_isnan), -1, false, true, 0, false},
+               {"isinf", int(yo_op_isinf), -1, false, true, 0, false},
+               {"isfinite", int(yo_op_isfinite), -1, false, true, 0, false},
+               {"mulhi", -1, int(yo_op_mulhi), true, false, 0, false},
+               {"pow", -1, int(yo_op_pow), false, true, 5, true},
+               {"atan2", -1, int(yo_op_atan2), false, true, 5, false},
+               {"copysign", -1, int(yo_op_copysign), false, true, 0, false},
+               {"add", -1, int(yo_op_add), true, true, 0, false},
+               {"mul", -1, int(yo_op_mul), true, true, 0, false},
+               {"min", -1, int(yo_op_min), true, true, 0, false},
+               {"max", -1, int(yo_op_max), true, true, 0, false},
+               {"and", -1, int(yo_op_and), true, false, 0, false},
+               {"or", -1, int(yo_op_or), true, false, 0, false},
+               {"xor", -1, int(yo_op_xor), true, false, 0, false},
+               {"sub", -1, int(yo_op_sub), true, true, 0, false},
+               {"div", -1, int(yo_op_div), true, true, 0, false},
+               {"rem", -1, int(yo_op_rem), true, true, 0, false},
+               {"shl", -1, int(yo_op_shl), true, false, 0, false},
+               {"shr", -1, int(yo_op_shr), true, false, 0, false},
+               {"eq", -1, int(yo_op_eq), true, true, 0, false},
+               {"ne", -1, int(yo_op_ne), true, true, 0, false},
+               {"lt", -1, int(yo_op_lt), true, true, 0, false},
+               {"le", -1, int(yo_op_le), true, true, 0, false}};
 
 /// Return the type of the results of E on numbers of type T.
-static ElementType getResultType(const Entry *E, ElementType T) {
-  return E->Binary >= int(BinaryOp::Eq) || E->Unary >= int(UnaryOp::IsNaN)
-             ? Bool
+static yo_type_t getResultType(const Entry *E, yo_type_t T) {
+  return E->Binary >= int(yo_op_eq) || E->Unary >= int(yo_op_isnan)
+             ? yo_bool
              : T;
 }
 
 /// Return number I of the values of T that are likely to go wrong.
-static Num edge(ElementType T, int64_t I) {
+static Num edge(yo_type_t T, int64_t I) {
   static const double Reals[EDGES] = {
       0,        -0.0,      1,   -1,      0.5,  1.5,   2.5, -2.5,
       INFINITY, -INFINITY, NAN, 0x1p-24, 3.75, -1e-3, 100, 65504};
   static const int64_t Ints[EDGES - 4] = {0,  1, 2,  -1, 3,  7,
                                           -3, 5, -7, 10, 85, 113};
-  uint64_t Top = (uint64_t)1 << (T.getWidth() - 1);
+  uint64_t Top = (uint64_t)1 << (yo_width(T) - 1);
   uint64_t Ends[4] = {Top, Top - 1, Top + 1, Top - 2};
 
   if (isReal(T))
@@ -121,22 +121,22 @@ static Num edge(ElementType T, int64_t I) {
 }
 
 /// Return any number of type T. Floats are not too large for functions.
-static Num any(ElementType T) {
+static Num any(yo_type_t T) {
   long double X = (long double)between(-1000000, 1000000) / (1 << 16);
 
   return Num{wrap(T, getRandom()), fit(T, X)};
 }
 
-static Operands makeOperands(ElementType T) {
+static Operands makeOperands(yo_type_t T) {
   size_t Size = bytes(T, SizeN);
   Operands O = {allocate(Size), allocate(Size), allocate(Size), allocate(Size)};
-  uint64_t Least = wrap(T, (uint64_t)1 << (T.getWidth() - 1));
+  uint64_t Least = wrap(T, (uint64_t)1 << (yo_width(T) - 1));
 
   for (int64_t I = 0; I < SizeN; I++) {
     bool IsEdge = I < EDGES * EDGES;
     Num A = IsEdge ? edge(T, I / EDGES) : any(T);
     Num B = IsEdge ? edge(T, I % EDGES) : any(T);
-    Num D = B, S = {wrap(T, getRandom() % T.getWidth()), 0};
+    Num D = B, S = {wrap(T, getRandom() % yo_width(T)), 0};
 
     // These divisions are mistakes of the program.
     if (!isReal(T) && (!D.I || (hasSign(T) && ~D.I == 0 && A.I == Least)))
@@ -155,9 +155,9 @@ static Operands makeOperands(ElementType T) {
 
 /// Return the second operand of E.
 static int second(const Entry *E) {
-  if (E->Binary == int(BinaryOp::Div) || E->Binary == int(BinaryOp::Rem))
+  if (E->Binary == int(yo_op_div) || E->Binary == int(yo_op_rem))
     return 2;
-  if (E->Binary == int(BinaryOp::Shl) || E->Binary == int(BinaryOp::Shr))
+  if (E->Binary == int(yo_op_shl) || E->Binary == int(yo_op_shr))
     return 3;
 
   return 1;
@@ -165,7 +165,7 @@ static int second(const Entry *E) {
 
 /// Check that the floats in B differ by at most E->tol from WANT, in units
 /// of the last digit.
-static void checkUlps(const Entry *E, ElementType T, Buffer B, int64_t N,
+static void checkUlps(const Entry *E, yo_type_t T, buf B, int64_t N,
                       const void *Want) {
   void *Have = allocate(bytes(T, N));
   long double Worst = 0;
@@ -184,83 +184,83 @@ static void checkUlps(const Entry *E, ElementType T, Buffer B, int64_t N,
 
   if (!CHECK(Good && Worst <= E->Tol))
     printf("  %s of type 0x%x, with an error of %.2Lf ulp\n", E->Name,
-           T.getRaw(), Worst);
+           T, Worst);
 }
 
-static void checkEntry(const Entry *E, ElementType T, Buffer B,
+static void checkEntry(const Entry *E, yo_type_t T, buf B,
                        const Operands *O) {
   const void *const From[] = {O->A, O->B, O->Divisor, O->Distance};
-  ElementType To = getResultType(E, T);
+  yo_type_t To = getResultType(E, T);
   void *Want = allocate(bytes(To, SizeN));
 
   // The interface does not order the two zeros.
   bool Zeros =
-      E->Binary == int(BinaryOp::Min) || E->Binary == int(BinaryOp::Max);
+      E->Binary == int(yo_op_min) || E->Binary == int(yo_op_max);
   double Tol = Zeros ? 1e-300 : E->Tol * epsilon(T);
 
   for (int64_t I = 0; I < SizeN; I++) {
     Num X = load(O->A, T, I), Y = load(From[second(E)], T, I);
 
     save(Want, To, I,
-         E->Unary >= 0 ? computeUnary((UnaryOp)E->Unary, T, X)
-                       : computeBinary((BinaryOp)E->Binary, T, X, Y));
+         E->Unary >= 0 ? computeUnary((yo_unop_t)E->Unary, T, X)
+                       : computeBinary((yo_binop_t)E->Binary, T, X, Y));
   }
 
   if (E->IsUlp)
     checkUlps(E, T, B, SizeN, Want);
   else if (!NEAR(B, To, SizeN, Want, isReal(To) ? Tol : 0))
-    printf("  %s of type 0x%x\n", E->Name, T.getRaw());
+    printf("  %s of type 0x%x\n", E->Name, T);
 }
 
 /// Run the N entries LIST at once. Return whether that was possible.
-static bool runList(ElementType T, const Entry *const *List, int N,
-                    const Buffer *In, const Operands *O) {
-  Kernel K = Ctx->createKernel();
-  Tensor Args[4], NumOuts[MOST];
-  Buffer B[MOST];
+static bool runList(yo_type_t T, const Entry *const *List, int N,
+                    const buf *In, const Operands *O) {
+  fn K = Ctx->kernel();
+  val Args[4], NumOuts[MOST];
+  buf B[MOST];
   bool Good;
 
   for (int I = 0; I < 4; I++) {
-    Args[I] = K.addArgument(T, {SizeN});
+    Args[I] = K.arg(T, {SizeN});
     B[I] = In[I];
   }
 
   for (int I = 0; I < N; I++) {
-    ElementType To = getResultType(List[I], T);
+    yo_type_t To = getResultType(List[I], T);
 
-    NumOuts[I] = K.addArgument(To, {SizeN});
+    NumOuts[I] = K.arg(To, {SizeN});
     B[4 + I] = makeBuffer(To, {SizeN}, nullptr);
   }
 
   for (int I = 0; I < N; I++) {
     const Entry *E = List[I];
 
-    store(NumOuts[I], E->Unary >= 0 ? unary((UnaryOp)E->Unary, Args[0])
-                                    : binary((BinaryOp)E->Binary, Args[0],
+    store(NumOuts[I], E->Unary >= 0 ? unary((yo_unop_t)E->Unary, Args[0])
+                                    : binary((yo_binop_t)E->Binary, Args[0],
                                              Args[second(E)]));
   }
 
   Good = K.launch({B, size_t(4 + N)});
-  if (!Good && N == 1 && isGPU() && T == F64 && List[0]->Tol > 0 &&
-      strstr(getLastError(), "cannot compute this function")) {
+  if (!Good && N == 1 && isGPU() && T == yo_f64 && List[0]->Tol > 0 &&
+      strstr(yo_error(), "cannot compute this function")) {
     skip(List[0]->Name);
   } else if (!Good && N == 1) {
-    printf("%s of type 0x%x: %s\n", List[0]->Name, T.getRaw(), getLastError());
+    printf("%s of type 0x%x: %s\n", List[0]->Name, T, yo_error());
     Failures++;
   }
 
   for (int I = 0; I < N; I++) {
     if (Good)
       checkEntry(List[I], T, B[4 + I], O);
-    B[4 + I].release();
+    B[4 + I].free();
   }
 
   return Good;
 }
 
-static void allOfType(ElementType T) {
+static void allOfType(yo_type_t T) {
   Operands O = makeOperands(T);
-  Buffer In[] = {makeBuffer(T, {SizeN}, O.A), makeBuffer(T, {SizeN}, O.B),
+  buf In[] = {makeBuffer(T, {SizeN}, O.A), makeBuffer(T, {SizeN}, O.B),
                  makeBuffer(T, {SizeN}, O.Divisor),
                  makeBuffer(T, {SizeN}, O.Distance)};
   const Entry *List[std::size(Entries)];
@@ -288,68 +288,68 @@ static void odd() {
     allOfType(Types[I]);
 }
 
-static void f16() { allOfType(F16); }
+static void f16() { allOfType(yo_f16); }
 
-static void bf16() { allOfType(BF16); }
+static void bf16() { allOfType(yo_bf16); }
 
-static void f32() { allOfType(F32); }
+static void f32() { allOfType(yo_f32); }
 
-static void f64() { allOfType(F64); }
+static void f64() { allOfType(yo_f64); }
 
 /// Functions of many numbers from -LIMIT to LIMIT, also of very small ones.
 static void sweep(const Entry *E, float Limit) {
   enum { SizeM = 100003 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(F32, {SizeM});
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_f32, {SizeM});
   float *A = allocate(4 * SizeM), *Want = allocate(4 * SizeM);
-  Buffer B;
+  buf B;
 
   for (int I = 0; I < SizeM; I++) {
     A[I] = Limit * (float)(I - SizeM / 2) / (SizeM / 2);
     if (I % 5 == 0)
       A[I] = ldexpf(A[I], -(int)(getRandom() % 40));
-    Want[I] = (float)computeUnary((UnaryOp)E->Unary, F32, Num{0, A[I]}).F;
+    Want[I] = (float)computeUnary((yo_unop_t)E->Unary, yo_f32, Num{0, A[I]}).F;
   }
 
-  B = makeBuffer(F32, {SizeM}, A);
-  store(X, unary((UnaryOp)E->Unary, X));
+  B = makeBuffer(yo_f32, {SizeM}, A);
+  store(X, unary((yo_unop_t)E->Unary, X));
   if (RUN(K, B))
-    checkUlps(E, F32, B, SizeM, Want);
+    checkUlps(E, yo_f32, B, SizeM, Want);
 }
 
 static void sweeps() {
   for (const Entry &E : Entries) {
-    if (E.Unary == int(UnaryOp::Exp))
+    if (E.Unary == int(yo_op_exp))
       sweep(&E, 110);
-    if (E.Unary == int(UnaryOp::Tanh))
+    if (E.Unary == int(yo_op_tanh))
       sweep(&E, 12);
-    if (E.Unary == int(UnaryOp::Cbrt))
+    if (E.Unary == int(yo_op_cbrt))
       sweep(&E, 3.4e38f);
   }
 }
 
 /// Convert the type FROM to all others in one kernel.
-static void castFrom(ElementType From) {
-  Kernel K = Ctx->createKernel();
+static void castFrom(yo_type_t From) {
+  fn K = Ctx->kernel();
   void *A = makeOperands(From).A;
-  Tensor X = K.addArgument(From, {SizeN}), Y[std::size(Types)];
-  Buffer B[1 + std::size(Types)] = {makeBuffer(From, {SizeN}, A)};
+  val X = K.arg(From, {SizeN}), Y[std::size(Types)];
+  buf B[1 + std::size(Types)] = {makeBuffer(From, {SizeN}, A)};
 
   for (size_t I = 0; I < std::size(Types); I++) {
-    Y[I] = K.addArgument(Types[I], {SizeN});
+    Y[I] = K.arg(Types[I], {SizeN});
     B[I + 1] = makeBuffer(Types[I], {SizeN}, nullptr);
   }
   for (size_t I = 0; I < std::size(Types); I++)
     store(Y[I], cast(X, Types[I]));
 
   if (!K.launch({B, size_t(1 + std::size(Types))})) {
-    printf("casts from 0x%x: %s\n", From.getRaw(), getLastError());
+    printf("casts from 0x%x: %s\n", From, yo_error());
     Failures++;
     return;
   }
 
   for (size_t I = 0; I < std::size(Types); I++) {
-    ElementType To = Types[I];
+    yo_type_t To = Types[I];
     void *Have = allocate(bytes(To, SizeN)), *Want = allocate(bytes(To, SizeN));
 
     CHECK(B[I + 1].read(Have));
@@ -364,7 +364,7 @@ static void castFrom(ElementType From) {
     }
 
     if (!compare(__FILE__, __LINE__, To, SizeN, Have, Want, 0))
-      printf("  cast from 0x%x to 0x%x\n", From.getRaw(), To.getRaw());
+      printf("  cast from 0x%x to 0x%x\n", From, To);
   }
 }
 
@@ -375,18 +375,18 @@ static void casts() {
 
 /// A conversion in the middle may lose digits, and this has to stay.
 static void chains() {
-  static const ElementType Way[][3] = {
-      {I32, I8, I32},  {U8, I8, I32},   {I8, U8, I32},   {I8, I32, U64},
-      {I8, U16, F32},  {F64, F32, F64}, {I64, F32, F64}, {I16, Bool, I16},
-      {U32, I32, F64}, {F32, BF16, F16}};
+  static const yo_type_t Way[][3] = {
+      {yo_i32, yo_i8, yo_i32},  {yo_u8, yo_i8, yo_i32},   {yo_i8, yo_u8, yo_i32},   {yo_i8, yo_i32, yo_u64},
+      {yo_i8, yo_u16, yo_f32},  {yo_f64, yo_f32, yo_f64}, {yo_i64, yo_f32, yo_f64}, {yo_i16, yo_bool, yo_i16},
+      {yo_u32, yo_i32, yo_f64}, {yo_f32, yo_bf16, yo_f16}};
 
   for (size_t I = 0; I < std::size(Way); I++) {
-    ElementType From = Way[I][0], By = Way[I][1], To = Way[I][2];
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(From, {SizeN});
-    Tensor Y = K.addArgument(To, {SizeN});
+    yo_type_t From = Way[I][0], By = Way[I][1], To = Way[I][2];
+    fn K = Ctx->kernel();
+    val X = K.arg(From, {SizeN});
+    val Y = K.arg(To, {SizeN});
     void *A = makeOperands(From).A, *Want = allocate(bytes(To, SizeN));
-    Buffer B = makeBuffer(To, {SizeN}, nullptr);
+    buf B = makeBuffer(To, {SizeN}, nullptr);
 
     store(Y, cast(cast(X, By), To));
     for (int64_t J = 0; J < SizeN; J++)
@@ -394,112 +394,112 @@ static void chains() {
            computeCast(By, To, computeCast(From, By, load(A, From, J))));
 
     if (!RUN(K, makeBuffer(From, {SizeN}, A), B) || !EXPECT(B, To, SizeN, Want))
-      printf("  cast from 0x%x by 0x%x to 0x%x\n", From.getRaw(), By.getRaw(),
-             To.getRaw());
+      printf("  cast from 0x%x by 0x%x to 0x%x\n", From, By,
+             To);
   }
 }
 
 /// The same bits in another type, there and back.
 static void bits() {
-  static const ElementType Pair[][2] = {{F32, U32},
-                                        {I32, F32},
-                                        {F64, I64},
-                                        {F16, U16},
-                                        {BF16, F16},
-                                        {I8, U8},
-                                        {getUnsigned(4), getSigned(4)}};
+  static const yo_type_t Pair[][2] = {{yo_f32, yo_u32},
+                                        {yo_i32, yo_f32},
+                                        {yo_f64, yo_i64},
+                                        {yo_f16, yo_u16},
+                                        {yo_bf16, yo_f16},
+                                        {yo_i8, yo_u8},
+                                        {yo_uint(4), yo_sint(4)}};
 
   for (size_t I = 0; I < std::size(Pair); I++) {
-    ElementType From = Pair[I][0], To = Pair[I][1];
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(From, {SizeN});
-    Tensor Y = K.addArgument(To, {SizeN});
-    Tensor Z = K.addArgument(From, {SizeN});
+    yo_type_t From = Pair[I][0], To = Pair[I][1];
+    fn K = Ctx->kernel();
+    val X = K.arg(From, {SizeN});
+    val Y = K.arg(To, {SizeN});
+    val Z = K.arg(From, {SizeN});
     void *A = makeOperands(From).A;
-    Buffer B[] = {makeBuffer(From, {SizeN}, A),
+    buf B[] = {makeBuffer(From, {SizeN}, A),
                   makeBuffer(To, {SizeN}, nullptr),
                   makeBuffer(From, {SizeN}, nullptr)};
 
-    store(Y, bitCast(X, To));
-    store(Z, bitCast(bitCast(X, To), From));
+    store(Y, bitcast(X, To));
+    store(Z, bitcast(bitcast(X, To), From));
 
     if (!RUN(K, B[0], B[1], B[2]) || !EXPECT(B[1], To, SizeN, A) ||
         !EXPECT(B[2], From, SizeN, A))
-      printf("  bits of 0x%x as 0x%x\n", From.getRaw(), To.getRaw());
+      printf("  bits of 0x%x as 0x%x\n", From, To);
   }
 }
 
 /// yo_select with tensors, and with scalars in each place.
 static void selects() {
   for (size_t I = 0; I < std::size(Types); I++) {
-    ElementType T = Types[I];
-    Kernel K = Ctx->createKernel();
-    Tensor C = K.addArgument(Bool, {SizeN});
-    Tensor X = K.addArgument(T, {SizeN}), Y = K.addArgument(T, {SizeN});
-    Tensor Z = K.addArgument(T, {SizeN}), W = K.addArgument(T, {SizeN});
-    void *Cond = some(Bool, SizeN), *A = some(T, SizeN), *B = some(T, SizeN);
+    yo_type_t T = Types[I];
+    fn K = Ctx->kernel();
+    val C = K.arg(yo_bool, {SizeN});
+    val X = K.arg(T, {SizeN}), Y = K.arg(T, {SizeN});
+    val Z = K.arg(T, {SizeN}), W = K.arg(T, {SizeN});
+    void *Cond = some(yo_bool, SizeN), *A = some(T, SizeN), *B = some(T, SizeN);
     void *First = allocate(bytes(T, SizeN)), *Last = allocate(bytes(T, SizeN));
-    Buffer Out[] = {makeBuffer(T, {SizeN}, nullptr),
+    buf Out[] = {makeBuffer(T, {SizeN}, nullptr),
                     makeBuffer(T, {SizeN}, nullptr)};
 
     store(Z, select(C, X, Y));
-    store(W, select(C, X.getInt(1), Y));
+    store(W, select(C, X.num(1), Y));
 
     for (int64_t J = 0; J < SizeN; J++) {
-      bool Is = load(Cond, Bool, J).I;
+      bool Is = load(Cond, yo_bool, J).I;
 
       save(First, T, J, load(Is ? A : B, T, J));
       save(Last, T, J, Is ? Num{wrap(T, 1), 1} : load(B, T, J));
     }
 
-    if (!RUN(K, makeBuffer(Bool, {SizeN}, Cond), makeBuffer(T, {SizeN}, A),
+    if (!RUN(K, makeBuffer(yo_bool, {SizeN}, Cond), makeBuffer(T, {SizeN}, A),
              makeBuffer(T, {SizeN}, B), Out[0], Out[1]) ||
         !EXPECT(Out[0], T, SizeN, First) || !EXPECT(Out[1], T, SizeN, Last))
-      printf("  select of type 0x%x\n", T.getRaw());
+      printf("  select of type 0x%x\n", T);
   }
 }
 
 /// Constants as operands are simplified in other ways than memory.
 static void constants() {
-  static const BinaryOp Ops[] = {BinaryOp::Add, BinaryOp::Mul, BinaryOp::Sub,
-                                 BinaryOp::Div, BinaryOp::Rem, BinaryOp::And,
-                                 BinaryOp::Or,  BinaryOp::Min, BinaryOp::Lt};
+  static const yo_binop_t Ops[] = {yo_op_add, yo_op_mul, yo_op_sub,
+                                 yo_op_div, yo_op_rem, yo_op_and,
+                                 yo_op_or,  yo_op_min, yo_op_lt};
   static const int64_t Numbers[] = {0, 1, 2, 7, -1, -4};
-  static const ElementType Some3[] = {I32, U8, F32};
+  static const yo_type_t Some3[] = {yo_i32, yo_u8, yo_f32};
 
   for (size_t I = 0; I < std::size(Some3) * std::size(Ops) * std::size(Numbers);
        I++) {
-    ElementType T = Some3[I % 3];
-    BinaryOp Op = Ops[I / 3 % std::size(Ops)];
+    yo_type_t T = Some3[I % 3];
+    yo_binop_t Op = Ops[I / 3 % std::size(Ops)];
     int64_t C = Numbers[I / 3 / std::size(Ops)];
-    ElementType To = Op == BinaryOp::Lt ? Bool : T;
+    yo_type_t To = Op == yo_op_lt ? yo_bool : T;
     Num Y = {wrap(T, (uint64_t)C), (long double)C};
 
-    if (isReal(T) ? Op == BinaryOp::And || Op == BinaryOp::Or
-                  : C == 0 && (Op == BinaryOp::Div || Op == BinaryOp::Rem))
+    if (isReal(T) ? Op == yo_op_and || Op == yo_op_or
+                  : C == 0 && (Op == yo_op_div || Op == yo_op_rem))
       continue;
 
-    Kernel K = Ctx->createKernel();
-    Tensor A = K.addArgument(T, {37}), Z = K.addArgument(To, {37});
+    fn K = Ctx->kernel();
+    val A = K.arg(T, {37}), Z = K.arg(To, {37});
     void *Data = some(T, 37), *Want = allocate(bytes(To, 37));
-    Buffer B = makeBuffer(To, {37}, nullptr);
+    buf B = makeBuffer(To, {37}, nullptr);
 
-    store(Z, binary(Op, A, A.getInt(C)));
+    store(Z, binary(Op, A, A.num(C)));
     for (int64_t J = 0; J < 37; J++)
       save(Want, To, J, computeBinary(Op, T, load(Data, T, J), Y));
 
     if (!RUN(K, makeBuffer(T, {37}, Data), B) ||
-        !NEAR(B, To, 37, Want, Op == BinaryOp::Min && isReal(T) ? 1e-300 : 0))
-      printf("  operation %d of type 0x%x with %lld\n", int(Op), T.getRaw(),
+        !NEAR(B, To, 37, Want, Op == yo_op_min && isReal(T) ? 1e-300 : 0))
+      printf("  operation %d of type 0x%x with %lld\n", int(Op), T,
              (long long)C);
   }
 }
 
 /// Integers of up to 128 bits.
 static void wide() {
-  static const BinaryOp Ops[] = {BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul,
-                                 BinaryOp::Div, BinaryOp::Rem, BinaryOp::Xor,
-                                 BinaryOp::Max};
+  static const yo_binop_t Ops[] = {yo_op_add, yo_op_sub, yo_op_mul,
+                                 yo_op_div, yo_op_rem, yo_op_xor,
+                                 yo_op_max};
   enum { SizeM = 19 };
   __int128 A[SizeM], B[SizeM], Have[SizeM];
 
@@ -509,16 +509,16 @@ static void wide() {
   }
 
   for (size_t I = 0; I < std::size(Ops); I++) {
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(getSigned(128), {SizeM});
-    Tensor Y = K.addArgument(getSigned(128), {SizeM});
-    Tensor Z = K.addArgument(getSigned(128), {SizeM});
-    Buffer C = makeBuffer(getSigned(128), {SizeM}, nullptr);
+    fn K = Ctx->kernel();
+    val X = K.arg(yo_sint(128), {SizeM});
+    val Y = K.arg(yo_sint(128), {SizeM});
+    val Z = K.arg(yo_sint(128), {SizeM});
+    buf C = makeBuffer(yo_sint(128), {SizeM}, nullptr);
     bool Good = true;
 
     store(Z, binary(Ops[I], X, Y));
-    if (!RUN(K, makeBuffer(getSigned(128), {SizeM}, A),
-             makeBuffer(getSigned(128), {SizeM}, B), C))
+    if (!RUN(K, makeBuffer(yo_sint(128), {SizeM}, A),
+             makeBuffer(yo_sint(128), {SizeM}, B), C))
       continue;
 
     CHECK(C.read(Have));
@@ -543,24 +543,24 @@ static void wide() {
 
 /// Large floats, where the device computes with them.
 static void f80() {
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(F80, {5});
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_f80, {5});
 
   CHECK(sizeof(long double) == 16);
   store(X, add(X, X));
   if (!K.compile()) {
-    CHECK(strstr(getLastError(), "no instructions"));
-    skip("F80");
+    CHECK(strstr(yo_error(), "no instructions"));
+    skip("yo_f80");
     return;
   }
 
-  allOfType(F80);
+  allOfType(yo_f80);
 }
 
 /// Return a kernel that casts from T to TO.
-static Kernel caster(ElementType T, ElementType To) {
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(T, {SizeN}), Y = K.addArgument(To, {SizeN});
+static fn caster(yo_type_t T, yo_type_t To) {
+  fn K = Ctx->kernel();
+  val X = K.arg(T, {SizeN}), Y = K.arg(To, {SizeN});
 
   store(Y, cast(X, To));
 
@@ -569,25 +569,25 @@ static Kernel caster(ElementType T, ElementType To) {
 
 /// Every device moves the small floats, but only some convert them.
 static void small() {
-  static const ElementType All[] = {
-      F8E5M2,    F8E4M3,   F8E3M4,   F8E4M3FN,      F8E5M2FNUZ, F8E4M3FNUZ,
-      F8E8M0FNU, F6E3M2FN, F6E2M3FN, F8E4M3B11FNUZ, F4E2M1FN};
+  static const yo_type_t All[] = {
+      yo_f8e5m2,    yo_f8e4m3,   yo_f8e3m4,   yo_f8e4m3fn,      yo_f8e5m2fnuz, yo_f8e4m3fnuz,
+      yo_f8e8m0fnu, yo_f6e3m2fn, yo_f6e2m3fn, yo_f8e4m3b11fnuz, yo_f4e2m1fn};
 
   for (size_t I = 0; I < std::size(All); I++) {
-    ElementType T = All[I], U = getUnsigned(T.getWidth());
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(T, {SizeN}), Y = K.addArgument(T, {SizeN});
-    Tensor Z = K.addArgument(U, {SizeN}), E = K.createAxis(SizeN);
-    Tensor C = K.createConstant(T, {SizeN}, some(U, SizeN));
+    yo_type_t T = All[I], U = yo_uint(yo_width(T));
+    fn K = Ctx->kernel();
+    val X = K.arg(T, {SizeN}), Y = K.arg(T, {SizeN});
+    val Z = K.arg(U, {SizeN}), E = K.axis(SizeN);
+    val C = K.data(T, {SizeN}, some(U, SizeN));
     void *A = some(U, SizeN), *Both = allocate(bytes(U, SizeN)),
          *Turned = allocate(bytes(U, SizeN));
-    Buffer B = makeBuffer(T, {SizeN}, nullptr),
+    buf B = makeBuffer(T, {SizeN}, nullptr),
            D = makeBuffer(U, {SizeN}, nullptr);
 
-    Tensor Half = lt(E, E.getInt(SizeN / 2));
-    store(Y(E), select(Half, X(E), X.getInt(1)));
-    store(Z(E), bitNot(bitCast(X(E), U)));
-    CHECK(C && C.getType() == T);
+    val Half = lt(E, E.num(SizeN / 2));
+    store(Y(E), select(Half, X(E), X.num(1)));
+    store(Z(E), bnot(bitcast(X(E), U)));
+    CHECK(C && C.type() == T);
 
     if (!RUN(K, makeBuffer(T, {SizeN}, A), B, D))
       continue;
@@ -599,41 +599,41 @@ static void small() {
     }
     EXPECT(D, U, SizeN, Turned);
 
-    K = caster(T, F32);
+    K = caster(T, yo_f32);
     if (!K.compile())
-      CHECK(strstr(getLastError(), "no instructions"));
-    K = Ctx->createKernel();
-    X = K.addArgument(T, {SizeN});
+      CHECK(strstr(yo_error(), "no instructions"));
+    K = Ctx->kernel();
+    X = K.arg(T, {SizeN});
     store(X, add(X, X));
-    CHECK(!K.compile() && strstr(getLastError(), "only casts"));
+    CHECK(!K.compile() && strstr(yo_error(), "only casts"));
   }
 
   // No device here computes with 128 bits.
-  if (!caster(F128, F64).compile())
-    CHECK(strstr(getLastError(), "no instructions"));
+  if (!caster(yo_f128, yo_f64).compile())
+    CHECK(strstr(yo_error(), "no instructions"));
 }
 
 /// A product and a sum with a single rounding, and bounds.
 static void joined() {
   enum { SizeM = 4099 };
-  static const ElementType All[] = {F32, F64};
+  static const yo_type_t All[] = {yo_f32, yo_f64};
 
   for (size_t I = 0; I < std::size(All); I++) {
-    ElementType T = All[I];
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(T, {SizeM}), Y = K.addArgument(T, {SizeM});
-    Tensor Z = K.addArgument(T, {SizeM}), W = K.addArgument(T, {SizeM});
+    yo_type_t T = All[I];
+    fn K = Ctx->kernel();
+    val X = K.arg(T, {SizeM}), Y = K.arg(T, {SizeM});
+    val Z = K.arg(T, {SizeM}), W = K.arg(T, {SizeM});
     void *A = allocate(bytes(T, SizeM)), *B = allocate(bytes(T, SizeM));
     void *P = allocate(bytes(T, SizeM)), *Q = allocate(bytes(T, SizeM));
-    Buffer C = makeBuffer(T, {SizeM}, nullptr),
+    buf C = makeBuffer(T, {SizeM}, nullptr),
            D = makeBuffer(T, {SizeM}, nullptr);
 
-    store(Z, fma(X, Y, X.getFloat(-1)));
-    store(W, clamp(X, X.getFloat(-2), X.getFloat(3)));
+    store(Z, fma(X, Y, X.num(-1)));
+    store(W, clamp(X, X.num(-2), X.num(3)));
 
     for (int64_t J = 0; J < SizeM; J++) {
       Num U = any(T), V = any(T);
-      long double Exact = T == F64 ? fma((double)U.F, (double)V.F, -1)
+      long double Exact = T == yo_f64 ? fma((double)U.F, (double)V.F, -1)
                                    : fmaf((float)U.F, (float)V.F, -1);
 
       save(A, T, J, U);

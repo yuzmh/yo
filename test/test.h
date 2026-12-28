@@ -26,7 +26,7 @@
 #include <unistd.h>
 
 #include "num.h"
-#include "yo/Yo.h"
+#include "yo.hh"
 
 /// A function of a test program. TEST names it once.
 struct TestCase {
@@ -41,7 +41,7 @@ static constexpr unsigned MostSeconds = 300;
 
 /// The device, its context, and the number of failed checks.
 static const char *Device = "cpu";
-static std::unique_ptr<Context> Ctx;
+static std::unique_ptr<ctx> Ctx;
 static int Failures;
 
 /// Memory of the function that runs.
@@ -109,7 +109,7 @@ static inline int64_t between(int64_t Lo, int64_t Hi) {
 
 /// Return N elements of type T, with small numbers that floats can add and
 /// multiply without rounding.
-static inline Memory some(ElementType T, int64_t N) {
+static inline Memory some(yo_type_t T, int64_t N) {
   Memory P = allocate(bytes(T, N));
 
   for (int64_t I = 0; I < N; I++) {
@@ -122,7 +122,7 @@ static inline Memory some(ElementType T, int64_t N) {
   return P;
 }
 
-static inline int64_t product(ListRef<int64_t> Shape) {
+static inline int64_t product(const dims & Shape) {
   int64_t N = 1;
 
   for (int64_t X : Shape)
@@ -133,12 +133,12 @@ static inline int64_t product(ListRef<int64_t> Shape) {
 
 /// Return a new buffer with the elements DATA, or without values for
 /// nullptr.
-static inline Buffer makeBuffer(ElementType T, ListRef<int64_t> Shape,
+static inline buf makeBuffer(yo_type_t T, const dims & Shape,
                                 const void *Data) {
-  Buffer B = Ctx->createBuffer(T, Shape);
+  buf B = Ctx->bufnew(T, Shape);
 
   if (!B || (Data && !B.write(Data))) {
-    printf("no buffer: %s\n", getLastError());
+    printf("no buffer: %s\n", yo_error());
     exit(1);
   }
 
@@ -148,12 +148,12 @@ static inline Buffer makeBuffer(ElementType T, ListRef<int64_t> Shape,
 /// Run K, and count a failure if this is not possible.
 #define RUN(k, ...) run(__FILE__, __LINE__, k, {__VA_ARGS__})
 
-static inline bool run(const char *File, int Line, Kernel K,
-                       ListRef<Buffer> B) {
+static inline bool run(const char *File, int Line, fn K,
+                       const listof<buf> & B) {
   if (K.launch(B))
     return true;
 
-  printf("%s:%d: cannot run: %s\n", File, Line, getLastError());
+  printf("%s:%d: cannot run: %s\n", File, Line, yo_error());
   Failures++;
 
   return false;
@@ -162,7 +162,7 @@ static inline bool run(const char *File, int Line, Kernel K,
 /// Compare the N elements HAVE and WANT of type T. Numbers may differ by
 /// TOL times their size, or times 1 for smaller ones. Zero is an exact
 /// comparison.
-static inline bool compare(const char *File, int Line, ElementType T, int64_t N,
+static inline bool compare(const char *File, int Line, yo_type_t T, int64_t N,
                            const void *Have, const void *Want, double Tol) {
   int64_t Wrong = 0;
 
@@ -192,13 +192,13 @@ static inline bool compare(const char *File, int Line, ElementType T, int64_t N,
 #define EXPECT(b, t, n, want) expect(__FILE__, __LINE__, b, t, n, want, 0)
 #define NEAR(b, t, n, want, tol) expect(__FILE__, __LINE__, b, t, n, want, tol)
 
-static inline bool expect(const char *File, int Line, Buffer B, ElementType T,
+static inline bool expect(const char *File, int Line, buf B, yo_type_t T,
                           int64_t N, const void *Want, double Tol) {
-  void *Have = malloc(B.getSize());
+  void *Have = malloc(B.size());
   bool Good;
 
-  if (!Have || B.getSize() != bytes(T, N) || !B.read(Have)) {
-    printf("%s:%d: cannot read: %s\n", File, Line, getLastError());
+  if (!Have || B.size() != bytes(T, N) || !B.read(Have)) {
+    printf("%s:%d: cannot read: %s\n", File, Line, yo_error());
     Failures++;
     free(Have);
     return false;
@@ -213,10 +213,10 @@ static inline bool expect(const char *File, int Line, Buffer B, ElementType T,
 /// Run T in this process, and return whether it failed.
 static inline bool runHere(const TestCase *T) {
   Failures = 0;
-  Ctx = Context::create(Device);
+  Ctx = ctx::open(Device);
 
   if (!Ctx) {
-    printf("cannot open %s: %s\n", Device, getLastError());
+    printf("cannot open %s: %s\n", Device, yo_error());
     return true;
   }
 

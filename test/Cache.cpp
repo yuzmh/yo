@@ -58,20 +58,20 @@ static void leave() {
 /// Compute 3 x + PLUS in a new context. Return whether it is right.
 static bool works(int32_t Plus) {
   enum { SizeN = 9 };
-  std::unique_ptr<Context> C = Context::create(Device);
-  Kernel K = C->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN});
-  Buffer B = C->createBuffer(I32, {SizeN});
+  std::unique_ptr<ctx> C = ctx::open(Device);
+  fn K = C->kernel();
+  val X = K.arg(yo_i32, {SizeN});
+  buf B = C->bufnew(yo_i32, {SizeN});
   int32_t A[SizeN];
   bool Good;
 
   for (int I = 0; I < SizeN; I++)
     A[I] = I;
-  store(X, add(mul(X, X.getInt(3)), X.getInt(Plus)));
+  store(X, add(mul(X, X.num(3)), X.num(Plus)));
 
   Good = B && B.write(A) && K.launch({B}) && B.read(A);
   if (!Good)
-    printf("cannot run: %s\n", getLastError());
+    printf("cannot run: %s\n", yo_error());
   for (int I = 0; I < SizeN; I++)
     Good = Good && A[I] == 3 * I + Plus;
   return Good;
@@ -102,8 +102,8 @@ static void again() {
   enter();
 
   for (int I = 0; I < 3; I++) {
-    Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(F32, {5});
+    fn K = Ctx->kernel();
+    val X = K.arg(yo_f32, {5});
 
     store(X, neg(X));
     CHECK(K.compile());

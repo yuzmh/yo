@@ -8,25 +8,25 @@
 #include "test.h"
 
 /// Return a definition of a b + c on scalars of type T.
-static Function makeFMA(ElementType T) {
-  Function D = Ctx->createFunction();
-  Tensor A = D.addArgument(T, {}), B = D.addArgument(T, {});
-  Tensor C = D.addArgument(T, {});
+static fn makeFMA(yo_type_t T) {
+  fn D = Ctx->func();
+  val A = D.arg(T, {}), B = D.arg(T, {});
+  val C = D.arg(T, {});
 
-  D.setResult(add(mul(A, B), C));
+  D.ret(add(mul(A, B), C));
 
   return D;
 }
 
 /// Return a definition of the product of an M x K and a K x N matrix.
-static Function makeMul(int64_t M, int64_t K, int64_t N) {
-  Function D = Ctx->createFunction();
-  Tensor A = D.addArgument(F32, {M, K});
-  Tensor B = D.addArgument(F32, {K, N});
-  Tensor I = D.createAxis(M), J = D.createAxis(N), L = D.createAxis(K);
-  Tensor V = reduce(BinaryOp::Add, mul(A(I, L), B(L, J)), {L});
+static fn makeMul(int64_t M, int64_t K, int64_t N) {
+  fn D = Ctx->func();
+  val A = D.arg(yo_f32, {M, K});
+  val B = D.arg(yo_f32, {K, N});
+  val I = D.axis(M), J = D.axis(N), L = D.axis(K);
+  val V = reduce(yo_op_add, mul(A(I, L), B(L, J)), {L});
 
-  D.setResult(bind(V, {I, J}));
+  D.ret(bind(V, {I, J}));
 
   return D;
 }
@@ -43,35 +43,35 @@ static void multiply(int M, int K, int N, const float *A, const float *B,
 /// Scalars that depend on axes are arguments.
 static void scalars() {
   enum { SizeN = 45 };
-  Function Fma = makeFMA(F32);
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(F32, {SizeN});
-  Tensor Y = K.addArgument(F32, {SizeN});
-  Tensor I = K.createAxis(SizeN), V = X(I);
-  float *A = some(F32, SizeN), B[SizeN];
-  Buffer C = makeBuffer(F32, {SizeN}, nullptr);
+  fn Fma = makeFMA(yo_f32);
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_f32, {SizeN});
+  val Y = K.arg(yo_f32, {SizeN});
+  val I = K.axis(SizeN), V = X(I);
+  float *A = some(yo_f32, SizeN), B[SizeN];
+  buf C = makeBuffer(yo_f32, {SizeN}, nullptr);
 
   // ((x + 2) x - 3) x + i
-  V = Fma(X.getInt(1), V, X.getInt(2));
-  V = Fma(V, X(I), X.getFloat(-3));
-  V = Fma(V, X(I), cast(I, F32));
+  V = Fma(X.num(1), V, X.num(2));
+  V = Fma(V, X(I), X.num(-3));
+  V = Fma(V, X(I), cast(I, yo_f32));
   store(Y(I), V);
   for (int E = 0; E < SizeN; E++)
     B[E] = ((A[E] + 2) * A[E] - 3) * A[E] + (float)E;
 
-  if (RUN(K, makeBuffer(F32, {SizeN}, A), C))
-    NEAR(C, F32, SizeN, B, 1e-300);
+  if (RUN(K, makeBuffer(yo_f32, {SizeN}, A), C))
+    NEAR(C, yo_f32, SizeN, B, 1e-300);
 }
 
 /// A definition with tensors, called several times with its own results.
 static void tensors() {
   enum { SizeN = 21 };
-  Function Mul = makeMul(SizeN, SizeN, SizeN);
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(F32, {SizeN, SizeN});
-  Tensor Y = K.addArgument(F32, {SizeN, SizeN}), Two = Mul(X, X);
-  float *A = some(F32, SizeN * SizeN), B[SizeN * SizeN], C[SizeN * SizeN];
-  Buffer Out = makeBuffer(F32, {SizeN, SizeN}, nullptr);
+  fn Mul = makeMul(SizeN, SizeN, SizeN);
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_f32, {SizeN, SizeN});
+  val Y = K.arg(yo_f32, {SizeN, SizeN}), Two = Mul(X, X);
+  float *A = some(yo_f32, SizeN * SizeN), B[SizeN * SizeN], C[SizeN * SizeN];
+  buf Out = makeBuffer(yo_f32, {SizeN, SizeN}, nullptr);
 
   store(Y, add(Mul(Two, X), Two));
   multiply(SizeN, SizeN, SizeN, A, A, B);
@@ -79,8 +79,8 @@ static void tensors() {
   for (int E = 0; E < SizeN * SizeN; E++)
     C[E] += B[E];
 
-  if (RUN(K, makeBuffer(F32, {SizeN, SizeN}, A), Out))
-    NEAR(Out, F32, SizeN * SizeN, C, 1e-300);
+  if (RUN(K, makeBuffer(yo_f32, {SizeN, SizeN}, A), Out))
+    NEAR(Out, yo_f32, SizeN * SizeN, C, 1e-300);
 }
 
 /// c = max (a b / 2 + 1, 0) for an M x N matrix A and a square matrix B.
@@ -93,48 +93,48 @@ static void relu(int M, int N, const float *A, const float *B, float *C) {
 /// A network: a definition that calls two others, in one kernel twice.
 static void nested() {
   enum { SizeB = 9, SizeM = 24, SizeN = 24 };
-  Function Mul = makeMul(SizeB, SizeM, SizeN), Fma = makeFMA(F32),
-           Layer = Ctx->createFunction();
-  Tensor X = Layer.addArgument(F32, {SizeB, SizeM});
-  Tensor W = Layer.addArgument(F32, {SizeM, SizeN});
-  Tensor I = Layer.createAxis(SizeB), J = Layer.createAxis(SizeN), V, Y, Z;
-  Kernel K = Ctx->createKernel();
-  float *A = some(F32, SizeB * SizeM), *B = some(F32, SizeM * SizeN),
+  fn Mul = makeMul(SizeB, SizeM, SizeN), Fma = makeFMA(yo_f32),
+           Layer = Ctx->func();
+  val X = Layer.arg(yo_f32, {SizeB, SizeM});
+  val W = Layer.arg(yo_f32, {SizeM, SizeN});
+  val I = Layer.axis(SizeB), J = Layer.axis(SizeN), V, Y, Z;
+  fn K = Ctx->kernel();
+  float *A = some(yo_f32, SizeB * SizeM), *B = some(yo_f32, SizeM * SizeN),
         C[SizeB * SizeN];
   float D[SizeB * SizeN];
-  Buffer Out = makeBuffer(F32, {SizeB, SizeN}, nullptr);
+  buf Out = makeBuffer(yo_f32, {SizeB, SizeN}, nullptr);
 
   V = Mul(X, W)(I, J);
-  V = Fma(V, V.getFloat(0.5), V.getInt(1));
-  Layer.setResult(bind(max(V, V.getInt(0)), {I, J}));
+  V = Fma(V, V.num(0.5), V.num(1));
+  Layer.ret(bind(max(V, V.num(0)), {I, J}));
 
-  Y = K.addArgument(F32, {SizeB, SizeM});
-  Z = K.addArgument(F32, {SizeM, SizeN});
-  V = K.addArgument(F32, {SizeB, SizeN});
+  Y = K.arg(yo_f32, {SizeB, SizeM});
+  Z = K.arg(yo_f32, {SizeM, SizeN});
+  V = K.arg(yo_f32, {SizeB, SizeN});
   store(V, Layer(Layer(Y, Z), Z));
 
   relu(SizeB, SizeM, A, B, C);
   relu(SizeB, SizeN, C, B, D);
 
-  if (RUN(K, makeBuffer(F32, {SizeB, SizeM}, A),
-          makeBuffer(F32, {SizeM, SizeN}, B), Out))
-    NEAR(Out, F32, SizeB * SizeN, D, 1e-300);
+  if (RUN(K, makeBuffer(yo_f32, {SizeB, SizeM}, A),
+          makeBuffer(yo_f32, {SizeM, SizeN}, B), Out))
+    NEAR(Out, yo_f32, SizeB * SizeN, D, 1e-300);
 }
 
 /// A definition without axes in its arguments, whose axes meet those of the
 /// caller: each call sums a table of its own.
 static void capture() {
   enum { SizeN = 30, SizeM = 8 };
-  Function D = Ctx->createFunction();
-  Tensor X = D.addArgument(I32, {}), L = D.createAxis(SizeM);
-  Kernel K = Ctx->createKernel();
-  Tensor Y = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
-  Tensor N = cast(I, I32);
+  fn D = Ctx->func();
+  val X = D.arg(yo_i32, {}), L = D.axis(SizeM);
+  fn K = Ctx->kernel();
+  val Y = K.arg(yo_i32, {SizeN}), I = K.axis(SizeN);
+  val N = cast(I, yo_i32);
   int32_t Want[SizeN];
-  Buffer B = makeBuffer(I32, {SizeN}, nullptr);
+  buf B = makeBuffer(yo_i32, {SizeN}, nullptr);
 
   // The sum of x^2 + l is 8 x^2 + 28.
-  D.setResult(reduce(BinaryOp::Add, add(mul(X, X), cast(L, I32)), {L}));
+  D.ret(reduce(yo_op_add, add(mul(X, X), cast(L, yo_i32)), {L}));
   store(Y(I), D(add(D(N), N)));
   for (int E = 0; E < SizeN; E++) {
     int32_t V = 8 * E * E + 28 + E;
@@ -143,59 +143,59 @@ static void capture() {
   }
 
   if (RUN(K, B))
-    EXPECT(B, I32, SizeN, Want);
+    EXPECT(B, yo_i32, SizeN, Want);
 }
 
 /// A deep chain of definitions, each of which calls the one before twice.
 static void deep() {
   enum { SizeN = 10 };
-  Function Before = Ctx->createFunction();
-  Tensor X = Before.addArgument(U32, {SizeN});
-  Kernel K = Ctx->createKernel();
-  uint32_t *A = some(U32, SizeN), B[SizeN];
-  Buffer C;
+  fn Before = Ctx->func();
+  val X = Before.arg(yo_u32, {SizeN});
+  fn K = Ctx->kernel();
+  uint32_t *A = some(yo_u32, SizeN), B[SizeN];
+  buf C;
 
-  Before.setResult(add(X, X.getInt(1)));
+  Before.ret(add(X, X.num(1)));
   for (int S = 0; S < 6; S++) {
-    Function D = Ctx->createFunction();
+    fn D = Ctx->func();
 
-    X = D.addArgument(U32, {SizeN});
-    D.setResult(Before(Before(X)));
+    X = D.arg(yo_u32, {SizeN});
+    D.ret(Before(Before(X)));
     Before = D;
   }
 
   for (int E = 0; E < SizeN; E++)
     B[E] = A[E] + 64;
-  X = K.addArgument(U32, {SizeN});
+  X = K.arg(yo_u32, {SizeN});
   store(X, Before(X));
-  C = makeBuffer(U32, {SizeN}, A);
+  C = makeBuffer(yo_u32, {SizeN}, A);
 
   if (RUN(K, C))
-    EXPECT(C, U32, SizeN, B);
+    EXPECT(C, yo_u32, SizeN, B);
 }
 
 /// A definition in two kernels, in a loop, and with a constant inside.
 static void shared() {
   static const float Table[4] = {1, -2, 3, 4};
-  Function D = Ctx->createFunction();
-  Tensor X = D.addArgument(F32, {4}), Y;
+  fn D = Ctx->func();
+  val X = D.arg(yo_f32, {4}), Y;
 
-  D.setResult(add(X, D.createConstant(F32, {4}, Table)));
+  D.ret(add(X, D.data(yo_f32, {4}, Table)));
 
   for (int S = 1; S < 3; S++) {
-    Kernel K = Ctx->createKernel();
+    fn K = Ctx->kernel();
     float A[4] = {5, 6, 7, 8}, B[4];
-    Buffer C = makeBuffer(F32, {4}, A);
+    buf C = makeBuffer(yo_f32, {4}, A);
 
-    Y = K.addArgument(F32, {4});
-    CHECK(K.beginLoop(3 * S));
+    Y = K.arg(yo_f32, {4});
+    CHECK(K.loop(3 * S));
     store(Y, D(Y));
-    K.endLoop();
+    K.endloop();
     for (int E = 0; E < 4; E++)
       B[E] = A[E] + 3 * (float)S * Table[E];
 
     if (RUN(K, C))
-      EXPECT(C, F32, 4, B);
+      EXPECT(C, yo_f32, 4, B);
   }
 }
 

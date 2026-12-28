@@ -8,25 +8,25 @@
 #include "test.h"
 
 /// X[I] = X[I] * 3 + 1 for \p N numbers.
-static Kernel makeScale(Context &C, int64_t N) {
-  Kernel K = C.createKernel();
-  Tensor X = K.addArgument(I32, {N}), I = K.createAxis(N);
+static fn makeScale(ctx &C, int64_t N) {
+  fn K = C.kernel();
+  val X = K.arg(yo_i32, {N}), I = K.axis(N);
   store(X(I), X(I) * 3 + 1);
   return K;
 }
 
 static void info() {
-  DeviceInfo Info = Ctx->getDevice();
-  CHECK(!Info.Name.empty() && !Info.Chip.empty());
-  CHECK(Info.IsGPU == isGPU() && Info.NumCores > 0 && Info.VectorBits > 0);
-  CHECK(Info.MemoryBytes > (size_t(64) << 20));
-  CHECK(isGPU() == (Ctx->getNativeQueue() != nullptr));
+  const yo_info_t *Info = yo_device(Ctx->c);
+  CHECK(*Info->name && *Info->chip);
+  CHECK(Info->isgpu == isGPU() && Info->cores > 0 && Info->vector > 0);
+  CHECK(Info->memory > (size_t(64) << 20));
+  CHECK(isGPU() == (yo_queue(Ctx->c) != nullptr));
 
-  CHECK(getNumDevices("cpu") == 1 && !getNumDevices("toaster"));
-  CHECK(!isGPU() || getNumDevices("rocm") > 0);
+  CHECK(yo_count("cpu") == 1 && !yo_count("toaster"));
+  CHECK(!isGPU() || yo_count("rocm") > 0);
 
-  CHECK(Ctx->supports(F32) && Ctx->supports(I64) && Ctx->supports(Bool));
-  CHECK(!Ctx->supports(F128) && !Ctx->supports(ElementType()));
+  CHECK(Ctx->supports(yo_f32) && Ctx->supports(yo_i64) && Ctx->supports(yo_bool));
+  CHECK(!Ctx->supports(yo_f128) && !Ctx->supports(yo_type_t(0)));
 }
 
 /// Any number of threads computes the same.
@@ -36,16 +36,13 @@ static void threads() {
   for (int I = 0; I < N; ++I)
     Want[size_t(I)] = 3 * I + 1;
   for (unsigned Count : {1u, 2u, 3u, 1000u}) {
-    ContextOptions Options;
-    Options.NumThreads = Count;
-    Options.UseDiskCache = false;
-    auto C = Context::create(Device, Options);
+    auto C = ctx::open(Device, Count, yo_nocache);
     if (!CHECK(C))
       return;
     if (!isGPU())
-      CHECK(C->getDevice().NumCores <= Count);
-    Kernel K = makeScale(*C, N);
-    Buffer B = C->createBuffer(I32, {N});
+      CHECK(yo_device(C->c)->cores <= Count);
+    fn K = makeScale(*C, N);
+    buf B = C->bufnew(yo_i32, {N});
     std::vector<int32_t> Data(N);
     for (int Time = 0; Time < 20; ++Time) {
       for (int I = 0; I < N; ++I)
@@ -53,7 +50,7 @@ static void threads() {
       CHECK(B.write(Data.data()) && K(B) && B.read(Data.data()));
       CHECK(Data == Want);
     }
-    CHECK(C->wait() && C->isIdle());
+    CHECK(C->sync() && C->idle());
   }
 }
 
@@ -61,12 +58,12 @@ static void parts() {
   int32_t Data[6][16], Out[6][16];
   for (int I = 0; I < 96; ++I)
     Data[I / 16][I % 16] = I;
-  Buffer A = makeBuffer(I32, {6, 16}, Data);
-  Buffer B = makeBuffer(I32, {6, 16}, nullptr);
-  CHECK(A.getType() == I32 && A.getRank() == 2 && A.getDim(1) == 16);
-  CHECK(A.getDim(2) == -1 && A.getDim(-1) == -1 && Buffer().getRank() == -1);
-  CHECK(A.getDevicePointer() &&
-        (isGPU() || A.getData() == A.getDevicePointer()));
+  buf A = makeBuffer(yo_i32, {6, 16}, Data);
+  buf B = makeBuffer(yo_i32, {6, 16}, nullptr);
+  CHECK(A.type() == yo_i32 && A.rank() == 2 && A.dim(1) == 16);
+  CHECK(A.dim(2) == -1 && A.dim(-1) == -1 && buf().rank() == -1);
+  CHECK(A.ptr() &&
+        (isGPU() || A.data() == A.ptr()));
 
   CHECK(B.fill(0xff) && B.read(Out));
   CHECK(Out[0][0] == -1 && Out[5][15] == -1);
@@ -84,10 +81,10 @@ static void parts() {
   CHECK(!B.write(Few, sizeof(Data) - 4, sizeof(Few)));
   CHECK(!B.read(Out, sizeof(Data) + 1, 0));
   CHECK(!B.read(Out, 8, SIZE_MAX));
-  CHECK(!B.write(nullptr) && !Buffer().fill(0) && !B.copy(Buffer()));
+  CHECK(!B.write(nullptr) && !buf().fill(0) && !B.copy(buf()));
   CHECK(!A.copy(A, 0, 32, 64));
   CHECK(A.copy(A, 0, 64, 64) && A.read(Out) && Out[1][3] == 3);
-  A.release(), B.release();
+  A.free(), B.free();
 }
 
 static void slices() {
@@ -95,55 +92,55 @@ static void slices() {
   std::vector<int32_t> Data(4 * N);
   for (int I = 0; I < 4 * N; ++I)
     Data[size_t(I)] = I;
-  Buffer All = makeBuffer(I32, {4, N}, Data.data());
-  Buffer Part = All.slice(1, 2);
+  buf All = makeBuffer(yo_i32, {4, N}, Data.data());
+  buf Part = All.sub(1, 2);
   if (!CHECK(Part))
     return;
-  CHECK(Part.getDim(0) == 2 && Part.getDim(1) == N && Part.getSize() == 8 * N);
+  CHECK(Part.dim(0) == 2 && Part.dim(1) == N && Part.size() == 8 * N);
 
   // A kernel changes only the part.
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {2, N});
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i32, {2, N});
   store(X, -X);
   RUN(K, Part);
   for (int I = N; I < 3 * N; ++I)
     Data[size_t(I)] = -I;
-  EXPECT(All, I32, 4 * N, Data.data());
+  EXPECT(All, yo_i32, 4 * N, Data.data());
 
   // Two parts may be arguments of one launch, unless they overlap.
-  Kernel Copy = Ctx->createKernel();
-  Tensor From = Copy.addArgument(I32, {2, N}),
-         To = Copy.addArgument(I32, {2, N});
+  fn Copy = Ctx->kernel();
+  val From = Copy.arg(yo_i32, {2, N}),
+         To = Copy.arg(yo_i32, {2, N});
   store(To, From);
-  Buffer Last = All.slice(2, 2), First = All.slice(0, 2);
+  buf Last = All.sub(2, 2), First = All.sub(0, 2);
   RUN(Copy, First, Last);
   CHECK(!Copy.launch({Part, Last}));
   for (int I = 0; I < 2 * N; ++I)
     Data[size_t(I + 2 * N)] = Data[size_t(I)];
-  EXPECT(All, I32, 4 * N, Data.data());
+  EXPECT(All, yo_i32, 4 * N, Data.data());
 
-  CHECK(!All.slice(3, 2) && !All.slice(-1, 1) && !All.slice(0, 0));
-  CHECK(!All.slice(1, INT64_MAX));
-  Buffer Bytes = Ctx->createBuffer(U8, {100});
-  CHECK(!Bytes.slice(1, 5) && Bytes.slice(64, 36));
-  Buffer Bits = Ctx->createBuffer(Bool, {1024});
-  CHECK(!Bits.slice(8, 8) && Bits.slice(512, 8).getSize() == 1);
-  Part.release();
-  EXPECT(All, I32, 4 * N, Data.data());
+  CHECK(!All.sub(3, 2) && !All.sub(-1, 1) && !All.sub(0, 0));
+  CHECK(!All.sub(1, INT64_MAX));
+  buf Bytes = Ctx->bufnew(yo_u8, {100});
+  CHECK(!Bytes.sub(1, 5) && Bytes.sub(64, 36));
+  buf Bits = Ctx->bufnew(yo_bool, {1024});
+  CHECK(!Bits.sub(8, 8) && Bits.sub(512, 8).size() == 1);
+  Part.free();
+  EXPECT(All, yo_i32, 4 * N, Data.data());
 }
 
 static void wrapped() {
   enum { N = 1000 };
   // The memory of another buffer stands for that of the caller.
-  Buffer Owner = Ctx->createBuffer(I32, {N});
-  Buffer B = Ctx->wrapMemory(I32, {N}, Owner.getDevicePointer());
+  buf Owner = Ctx->bufnew(yo_i32, {N});
+  buf B = Ctx->bufwrap(yo_i32, {N}, Owner.ptr());
   std::vector<int32_t> Data(N, 5), Want(N, 16);
   CHECK(B && Owner.write(Data.data()));
   RUN(makeScale(*Ctx, N), B);
-  B.release();
-  EXPECT(Owner, I32, N, Want.data());
-  auto *Odd = static_cast<char *>(Owner.getDevicePointer()) + 4;
-  CHECK(!Ctx->wrapMemory(I32, {N}, Odd) && !Ctx->wrapMemory(I32, {N}, nullptr));
+  B.free();
+  EXPECT(Owner, yo_i32, N, Want.data());
+  auto *Odd = static_cast<char *>(Owner.ptr()) + 4;
+  CHECK(!Ctx->bufwrap(yo_i32, {N}, Odd) && !Ctx->bufwrap(yo_i32, {N}, nullptr));
 }
 
 static void saved() {
@@ -153,101 +150,105 @@ static void saved() {
   std::vector<float> Data(N), Have(N);
   for (int I = 0; I < N; ++I)
     Weights[I] = float(I % 5), Data[size_t(I)] = float(I);
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(F32, {N}), Y = K.addArgument(F32, {N});
-  Tensor W = K.createConstant(F32, {N}, Weights);
-  Tensor V = K.createVariable(F32, {N});
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_f32, {N}), Y = K.arg(yo_f32, {N});
+  val W = K.data(yo_f32, {N}, Weights);
+  val V = K.var(yo_f32, {N});
   store(V, X * W);
-  K.loop(3, [&](Tensor) {
-    Tensor I = K.createAxis(N);
-    store(V(I), V(I) + V(K.getInt(Index, N - 1) - I));
+  K.loop(3, [&](val) {
+    val I = K.axis(N);
+    store(V(I), V(I) + V(K.num(yo_index, N - 1) - I));
   });
-  store(Y, V + K.getFloat(F32, 0.5));
-  CHECK(!K.getNumSteps() && K.getText().find("yo.") != std::string::npos);
+  store(Y, V + K.num(yo_f32, 0.5));
+  CHECK(!K.steps() && K.text().find("yo.") != std::string::npos);
 
-  std::vector<char> Bytes = K.save();
+  std::string Bytes = K.save();
   if (!CHECK(!Bytes.empty()))
     return;
-  CHECK(K.getNumSteps() > 1 && K.getTempSize() >= sizeof(Weights));
-  Buffer In = makeBuffer(F32, {N}, Data.data());
-  Buffer Out = makeBuffer(F32, {N}, nullptr);
+  CHECK(K.steps() > 1 && K.tmp() >= sizeof(Weights));
+  buf In = makeBuffer(yo_f32, {N}, Data.data());
+  buf Out = makeBuffer(yo_f32, {N}, nullptr);
   RUN(K, In, Out);
   CHECK(Out.read(Have.data()));
 
-  auto Other = Context::create(Device);
-  Kernel Again = Other->loadKernel(Bytes);
+  auto Other = ctx::open(Device);
+  fn Again = Other->load(Bytes);
   if (!CHECK(Again)) {
-    printf("%s\n", getLastError());
+    printf("%s\n", yo_error());
     return;
   }
-  CHECK(Again.getNumSteps() == K.getNumSteps() && Again.save() == Bytes);
-  Buffer A = Other->createBuffer(F32, {N}), B = Other->createBuffer(F32, {N});
+  CHECK(Again.steps() == K.steps() && Again.save() == Bytes);
+  buf A = Other->bufnew(yo_f32, {N}), B = Other->bufnew(yo_f32, {N});
   std::vector<float> Loaded(N);
   CHECK(A.write(Data.data()) && Again(A, B) && B.read(Loaded.data()));
   CHECK(Loaded == Have);
   CHECK(!Again.launch({A}) && !Again.launch({B, B}));
-  CHECK(!Again.createAxis(3));
+  CHECK(!Again.axis(3));
 
   // Any damage is found.
   for (size_t At = 0; At < Bytes.size(); At += Bytes.size() / 97 + 1) {
-    std::vector<char> Bad = Bytes;
+    std::string Bad = Bytes;
     Bad[At] = char(Bad[At] ^ 4);
-    CHECK(!Other->loadKernel(Bad));
+    CHECK(!Other->load(Bad));
     Bad.resize(At);
-    CHECK(!Other->loadKernel(Bad));
+    CHECK(!Other->load(Bad));
   }
 }
 
 /// What objects tell about themselves.
 static void queries() {
-  Kernel K = Ctx->createKernel();
-  CHECK(K.getName().empty() && !K.getNumArguments() && !K.getArgument(0));
-  Tensor A = K.addArgument(I32, {3, 5}), B = K.addArgument(F32);
-  CHECK(K.getNumArguments() == 2 && K.getArgument(1).getType() == F32);
-  CHECK(A.getShape().size() == 2 && A.getShape()[1] == 5);
-  CHECK(A.getNumElements() == 15 && B.getNumElements() == 1);
-  CHECK(!Tensor().getNumElements() && !Tensor().getShape().size());
-  Buffer M = Ctx->createBuffer(Bool, {4, 9});
-  CHECK(M.getNumElements() == 36 && M.getShape()[0] == 4);
+  fn K = Ctx->kernel();
+  CHECK(!*yo_fnname(K.f) && !yo_fnargs(K.f) && !yo_argtype(K.f, 0));
+  val A = K.arg(yo_i32, {3, 5}), B = K.arg(yo_f32);
+  CHECK(yo_fnargs(K.f) == 2 && yo_argtype(K.f, 1) == yo_f32);
+  CHECK(yo_argrank(K.f, 0) == 2 && yo_argdim(K.f, 0, 1) == 5);
+  CHECK(yo_argrank(K.f, 2) == -1 && yo_argdim(K.f, 0, 2) == -1);
+  CHECK(A.count() == 15 && B.count() == 1);
+  CHECK(!val().count());
+  buf M = Ctx->bufnew(yo_bool, {4, 9});
+  CHECK(M.count() == 36 && M.dim(0) == 4);
 
-  // An argument is the same memory, whatever way it is found.
-  store(K.getArgument(0), K.getInt(I32, 7));
+  store(A, K.num(yo_i32, 7));
+  CHECK(yo_argisout(K.f, 0) && !yo_argisout(K.f, 1));
   std::vector<int32_t> Want(15, 7);
-  Buffer Out = makeBuffer(I32, {3, 5}, nullptr);
-  RUN(K, Out, makeBuffer(F32, {}, Want.data()));
-  EXPECT(Out, I32, 15, Want.data());
+  buf Out = makeBuffer(yo_i32, {3, 5}, nullptr);
+  RUN(K, Out, makeBuffer(yo_f32, {}, Want.data()));
+  EXPECT(Out, yo_i32, 15, Want.data());
 
-  Kernel Bad = Ctx->createKernel();
-  Bad.setName("scale");
-  store(Bad.addArgument(F32, {2}), Bad.getInt(I32, 1));
-  CHECK(!Bad.compile() && Bad.getName() == "scale");
-  CHECK(!strncmp(getLastError(), "scale: a value has", 18));
+  fn Bad = Ctx->kernel("scale");
+  store(Bad.arg(yo_f32, {2}), Bad.num(yo_i32, 1));
+  CHECK(!Bad.compile() && !strcmp(yo_fnname(Bad.f), "scale"));
+  CHECK(!strncmp(yo_error(), "scale: a value has", 18));
 
-  CHECK(I32.getText() == "si32" && Bool.getText() == "ui1" &&
-        BF16.getText() == "bf16");
-  CHECK(Index.getText() == "index" && ElementType().getText() == "invalid");
-  CHECK(F8E4M3FN.getText() == "f8E4M3FN");
-  CHECK(I8.isSigned() && U8.isUnsigned() && !F32.isInteger());
+  auto Name = [](yo_type_t T, const char *Want) {
+    char Text[16];
+    CHECK(!strcmp(yo_typename(T, Text), Want));
+    CHECK(yo_typeby(Text) == T);
+  };
+  Name(yo_i32, "i32"), Name(yo_bool, "bool"), Name(yo_bf16, "bf16");
+  Name(yo_index, "index"), Name(0, "invalid"), Name(yo_uint(7), "u7");
+  Name(yo_f8e4m3fn, "f8e4m3fn");
+  CHECK(!yo_typeby("u007") && !yo_typeby("i") && !yo_typeby(nullptr));
 }
 
 /// Memory that was given back is not used again.
 static void trimmed() {
   enum { N = 700'000 };
-  Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I64, {N}), I = K.createAxis(N), J = K.createAxis(N);
-  Tensor V = bind(X(I) * 3, {I});
-  store(X(J), V(J) + V(K.getInt(Index, N - 1) - J));
+  fn K = Ctx->kernel();
+  val X = K.arg(yo_i64, {N}), I = K.axis(N), J = K.axis(N);
+  val V = bind(X(I) * 3, {I});
+  store(X(J), V(J) + V(K.num(yo_index, N - 1) - J));
   std::vector<int64_t> Data(N, 1), Want(N, 6);
   for (int Time = 0; Time < 3; ++Time) {
-    Buffer B = makeBuffer(I64, {N}, Data.data());
+    buf B = makeBuffer(yo_i64, {N}, Data.data());
     RUN(K, B);
-    Ctx->trim();
-    EXPECT(B, I64, N, Want.data());
+    yo_trim(Ctx->c);
+    EXPECT(B, yo_i64, N, Want.data());
     CHECK(B.write(Data.data()));
     RUN(K, B);
-    EXPECT(B, I64, N, Want.data());
-    B.release();
-    Ctx->trim();
+    EXPECT(B, yo_i64, N, Want.data());
+    B.free();
+    yo_trim(Ctx->c);
   }
 }
 
