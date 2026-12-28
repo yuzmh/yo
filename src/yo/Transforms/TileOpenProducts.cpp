@@ -57,26 +57,35 @@ static Value copyTo(OpBuilder &B, Location Loc, Value V,
   return setPart(B, Loc, Copy, All, Zeros, Sizes);
 }
 
-/// Return whether the blocks of \p K have dynamic lengths, and whether each
-/// operand has either their rows, their columns, or none of both.
+/// Return whether nobody knows if the blocks of \p K are whole, or if the last
+/// ones are not and the operands are large enough for copies. Each operand must
+/// have either the rows, the columns, or none of both.
 bool Tiler::isOpen(const MicroKernel &K) {
   if (K.Tall < 0 || Core != Root || !K.Panels.empty() ||
       !isa<linalg::GenericOp>(Core.getOperation()) ||
-      !(isDynamic(Core, K.Tall) || isDynamic(Core, K.Wide) ||
-        isDynamic(Core, K.Deep)))
-    return false;
-  if (!Core.getMatchingIndexingMap(Core.getDpsInitOperand(0))
+      !Core.getMatchingIndexingMap(Core.getDpsInitOperand(0))
            .isProjectedPermutation())
     return false;
+
   int64_t Bytes = 1;
+  bool IsLarge = false;
   for (OpOperand *X : Core.getDpsInputOperands()) {
     AffineMap Map = Core.getMatchingIndexingMap(X);
-    if (!Map.isProjectedPermutation() ||
+    if (!Map.isProjectedPermutation() || X->get() == Core.getDpsInits()[0] ||
         (hasDim(Map, K.Tall) && hasDim(Map, K.Wide)))
       return false;
-    Bytes = std::max(Bytes, int64_t(getBitWidth(X->get()) / 8));
+    int64_t Size = getBitWidth(X->get()) / 8;
+    Bytes = std::max(Bytes, Size);
+    IsLarge |= hasDim(Map, K.Wide) && hasDim(Map, K.Deep) &&
+               getLikelyElements(cast<ShapedType>(X->get().getType())) * Size >=
+                   int64_t(Target.L1Bytes) * 2;
   }
-  return std::max(K.Most, K.Width) * K.Depth * Bytes <= MaxStackBytes;
+  if (std::max(K.Most, K.Width) * K.Depth * Bytes > MaxStackBytes)
+    return false;
+  if (isDynamic(Core, K.Tall) || isDynamic(Core, K.Wide) ||
+      isDynamic(Core, K.Deep))
+    return true;
+  return IsLarge && LoopNest(Core).Sizes[size_t(K.Wide)] % K.Width;
 }
 
 /// Return the operand \p X of the core with whole blocks of rows and columns.
@@ -128,8 +137,14 @@ Value Tiler::packOpen(OpOperand *X, const MicroKernel &K) {
 
   // Copy the lengths Size of From to new memory, and give out whole blocks.
   // This is no operation on tensors, for which MLIR would have to prove that
-  // nothing writes to the operand.
-  Type Ty = tensor::ExtractSliceOp::inferResultType(Room, Whole);
+  // nothing writes to the operand, and would forget that rows have no gaps.
+  auto Blocks = cast<RankedTensorType>(
+      tensor::ExtractSliceOp::inferResultType(Room, Whole));
+  SmallVector<int64_t> Strides(Sizes.size(), ShapedType::kDynamic);
+  Strides.back() = 1;
+  auto Ty = MemRefType::get(
+      Blocks.getShape(), Element,
+      StridedLayoutAttr::get(B.getContext(), ShapedType::kDynamic, Strides));
   SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
   SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
   auto Copy = [&](OpBuilder &B, Value From, ArrayRef<OpFoldResult> Size) {
@@ -139,27 +154,30 @@ Value Tiler::packOpen(OpOperand *X, const MicroKernel &K) {
     bufferization::MaterializeInDestinationOp::create(B, Loc, From, To)
         .setWritable(true);
     Value Part = memref::SubViewOp::create(B, Loc, All, Zeros, Whole, Ones);
-    Value Out = bufferization::ToTensorOp::create(B, Loc, Ty, Part,
-                                                  /*restrict=*/true);
-    scf::YieldOp::create(B, Loc, Out);
+    scf::YieldOp::create(B, Loc,
+                         memref::CastOp::create(B, Loc, Ty, Part).getResult());
   };
   auto If = scf::IfOp::create(B, Loc, Ty, IsWhole, /*withElseRegion=*/true);
 
   // The lengths of whole blocks are known.
   OpBuilder Then = If.getThenBodyBuilder();
   Value Known = V;
-  if (V.getType() != Ty)
-    Known = tensor::CastOp::create(Then, Loc, Ty, V);
+  if (V.getType() != Blocks)
+    Known = tensor::CastOp::create(Then, Loc, Blocks, V);
   auto Inner = scf::IfOp::create(Then, Loc, Ty, IsLarge, true);
   scf::YieldOp::create(Then, Loc, Inner.getResults());
   OpBuilder Large = Inner.getThenBodyBuilder();
   Copy(Large, Known, Whole);
   OpBuilder Small = Inner.getElseBodyBuilder();
-  scf::YieldOp::create(Small, Loc, Known);
+  scf::YieldOp::create(Small, Loc,
+                       bufferization::ToBufferOp::create(Small, Loc, Ty, Known,
+                                                         /*read_only=*/true)
+                           .getResult());
 
   OpBuilder Else = If.getElseBodyBuilder();
   Copy(Else, V, Sizes);
-  return If.getResult(0);
+  return bufferization::ToTensorOp::create(B, Loc, Blocks, If.getResult(0),
+                                           /*restrict=*/true);
 }
 
 /// Cut the core into blocks of rows, and let all of them have the same size.
@@ -262,7 +280,7 @@ LogicalResult Tiler::runOpenKernel(const MicroKernel &K) {
 
   // Each unit makes copies of its own. So a core only gets a few of them, which
   // are as large as the caches allow.
-  constexpr int64_t UnitsPerCore = 2;
+  constexpr int64_t UnitsPerCore = 3;
   SmallVector<int64_t> Cut(Rank, 0), Order;
   for (unsigned Dim : Loops.Parallel) {
     if (Dim == Tall || Dim == Wide)
@@ -273,7 +291,8 @@ LogicalResult Tiler::runOpenKernel(const MicroKernel &K) {
   Order.append({K.Tall, K.Wide});
   for (unsigned Dim : Loops.Reduced)
     Order.push_back(Dim);
-  Cut[Tall] = 2 * K.Height;
+  // The launch joins small units.
+  Cut[Tall] = isDynamic(Root, K.Tall) ? 2 * K.Height : K.Many;
   chooseSpread(Cut);
   Func->setAttr(mark::MostUnits,
                 B.getI64IntegerAttr(UnitsPerCore * Target.NumCores));
@@ -281,8 +300,7 @@ LogicalResult Tiler::runOpenKernel(const MicroKernel &K) {
   B.setInsertionPointToStart(&Func.getBody().front());
   Location Loc = Func.getLoc();
   SmallVector<OpFoldResult> Sizes = getAsIndexOpFoldResult(B.getContext(), Cut);
-  Sizes[Tall] = B.getIndexAttr(K.Most);
-  if (Spread == K.Tall) {
+  if (Together && Spread == K.Tall) {
     AffineExpr Unit = B.getAffineDimExpr(0) * Grain;
     Sizes[Tall] = affine::makeComposedFoldedAffineMin(
         B, Loc,

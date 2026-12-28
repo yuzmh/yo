@@ -324,7 +324,12 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
       Loops.Sizes[size_t(Column)] * 64 > int64_t(Target.L1Bytes)) {
     Sizes[size_t(Row)] = Sizes[size_t(Column)] = Line;
     chooseSpread(Sizes);
-    if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
+    if (failed(tileAll(IsRoot, Sizes, Order, false)))
+      return failure();
+    // Only the smaller squares need a known size.
+    resolveLengths(Func);
+    cutSpread();
+    if (failed(cleanTiles(Func)))
       return failure();
     Spread = -1;
     llvm::fill(Sizes, 0);

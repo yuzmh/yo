@@ -88,7 +88,7 @@ std::optional<Factor> findFactor(Value V) {
 struct ProductLoop {
   scf::ForOp Loop;
   Factor Tall, Wide;
-  int64_t Height, Width, Trips;
+  int64_t Height, Width;
 
   static std::optional<ProductLoop> find(scf::ForOp Loop, int64_t Lanes);
   void runPairs(StringRef Instruction, int64_t Lanes);
@@ -109,10 +109,9 @@ bool isTall(vector::TransferReadOp Read, scf::ForOp Loop) {
 }
 
 std::optional<ProductLoop> ProductLoop::find(scf::ForOp Loop, int64_t Lanes) {
-  auto First = getConstantIntValue(Loop.getLowerBound());
-  auto Last = getConstantIntValue(Loop.getUpperBound());
-  if (Loop.getNumRegionIterArgs() != 1 || !First || !Last ||
-      getConstantIntValue(Loop.getStep()) != 1 || *Last - *First < 2)
+  auto Trips = Loop.getStaticTripCount();
+  if (Loop.getNumRegionIterArgs() != 1 ||
+      getConstantIntValue(Loop.getStep()) != 1 || (Trips && Trips->ult(2)))
     return std::nullopt;
   auto Ty = dyn_cast<VectorType>(Loop.getResult(0).getType());
   if (!Ty || Ty.getRank() != 2 || Ty.isScalable() ||
@@ -145,8 +144,7 @@ std::optional<ProductLoop> ProductLoop::find(scf::ForOp Loop, int64_t Lanes) {
       !Y->Read.getPermutationMap().isMinorIdentity() ||
       Y->Read.getVectorType().getDimSize(0) != Ty.getDimSize(1))
     return std::nullopt;
-  return ProductLoop{Loop,          *X, *Y, Ty.getDimSize(0), Ty.getDimSize(1),
-                     *Last - *First};
+  return ProductLoop{Loop, *X, *Y, Ty.getDimSize(0), Ty.getDimSize(1)};
 }
 
 /// Extend \p V to 16 bits.
@@ -177,10 +175,11 @@ void ProductLoop::runPairs(StringRef Instruction, int64_t Lanes) {
           B, Loc, All, Part * Lanes, Lanes, 1));
   }
 
-  int64_t First = *getConstantIntValue(Loop.getLowerBound());
-  int64_t End = First + Trips / 2 * 2;
-  Value Middle = arith::ConstantIndexOp::create(B, Loc, End);
+  Value First = Loop.getLowerBound(), Last = Loop.getUpperBound();
   Value Two = arith::ConstantIndexOp::create(B, Loc, 2);
+  Value Trips = B.createOrFold<arith::SubIOp>(Loc, Last, First);
+  Value Rest = B.createOrFold<arith::RemUIOp>(Loc, Trips, Two);
+  Value Middle = B.createOrFold<arith::SubIOp>(Loc, Last, Rest);
   auto Pairs =
       scf::ForOp::create(B, Loc, Loop.getLowerBound(), Middle, Two, Sums);
 
@@ -261,7 +260,7 @@ void ProductLoop::runPairs(StringRef Instruction, int64_t Lanes) {
     Out = vector::InsertOp::create(B, Loc, All, Out, Row);
   }
 
-  if (Trips % 2) {
+  if (!isConstantIntValue(Rest, 0)) {
     Loop.setLowerBound(Middle);
     Loop.getInitArgsMutable().assign(Out);
     return;

@@ -268,20 +268,6 @@ createTargetMachine(const TargetInfo &Target) {
   return Machine;
 }
 
-/// Give \p Loop the property \p Name, with \p Number if it needs one.
-void setProperty(llvm::Loop &Loop, StringRef Name,
-                 std::optional<unsigned> Number = std::nullopt) {
-  llvm::LLVMContext &C = Loop.getHeader()->getContext();
-  SmallVector<llvm::Metadata *, 2> Property = {llvm::MDString::get(C, Name)};
-  if (Number)
-    Property.push_back(llvm::ConstantAsMetadata::get(
-        llvm::ConstantInt::get(llvm::Type::getInt32Ty(C), *Number)));
-  llvm::Metadata *All[] = {nullptr, llvm::MDNode::get(C, Property)};
-  auto *Id = llvm::MDNode::getDistinct(C, All);
-  Id->replaceOperandWith(0, Id);
-  Loop.setLoopID(Id);
-}
-
 /// Return whether \p Loop is short, adds floats and calls nothing.
 bool isPlainSum(const llvm::Loop &Loop) {
   constexpr unsigned MostOps = 16;
@@ -303,7 +289,7 @@ bool isPlainSum(const llvm::Loop &Loop) {
 
 /// Tell LLVM what it cannot know about the loops of \p Mod.
 void adviseLoops(llvm::Module &Mod) {
-  constexpr unsigned Sums = 8, LongSum = 256, Long = 32;
+  constexpr unsigned Sums = 8, LongSum = 256, Long = 32, Short = 16;
   llvm::TargetLibraryInfoImpl Library(Mod.getTargetTriple());
 
   for (llvm::Function &F : Mod) {
@@ -320,13 +306,22 @@ void adviseLoops(llvm::Module &Mod) {
       // An addition takes up to four cycles, and two begin in each, but LLVM
       // only makes four sums at once.
       if (Loop->isInnermost() && Count >= LongSum && isPlainSum(*Loop))
-        setProperty(*Loop, "llvm.loop.interleave.count", Sums);
+        Loop->addIntLoopAttribute("llvm.loop.interleave.count", Sums);
+
+      // What is left over of blocks is too short for vectors, and there are
+      // many such loops if lengths are dynamic.
+      unsigned Most = Trips.getSmallConstantMaxTripCount(Loop);
+      if (!Count && Most && Most <= Short) {
+        Loop->addIntLoopAttribute("llvm.loop.vectorize.width", 1);
+        Loop->addIntLoopAttribute("llvm.loop.interleave.count", 1);
+        Loop->addStringLoopAttribute("llvm.loop.unroll.disable");
+      }
 
       // Copies of a loop around a long one only make the code longer. Those
       // with a dynamic length are distributed, and long.
       llvm::Loop *Outer = Loop->getParentLoop();
       if ((!Count || Count >= Long) && Outer)
-        setProperty(*Outer, "llvm.loop.unroll.disable");
+        Outer->addStringLoopAttribute("llvm.loop.unroll.disable");
     }
   }
 }
