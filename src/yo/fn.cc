@@ -296,7 +296,7 @@ peek (const yo_fn_t *f, yo_val_t v)
     uint32_t i = indexof (v);
 
     return f && f->body && i < f->body->vals.size () ? f->body->vals[i]
-                                                : yo_value_t{};
+                                                     : yo_value_t{};
 }
 
 yo_type_t
@@ -332,12 +332,11 @@ newfn (yo_ctx_t *c, const char *name, bool iskernel)
 
     yo_body_t &k = *(f->body = new yo_body_t (yo_irof (c), iskernel));
 
-    if (iskernel)
-        k.func = KernOp::create (k.b, k.loc, "k0");
-    else
-        k.func = DefOp::create (k.b, k.loc, "d0");
+    auto func = func::FuncOp::create (k.b, k.loc, iskernel ? "k0" : "d0",
+                                      k.b.getFunctionType ({}, {}));
 
-    k.block = &k.func.getFunctionBody ().front ();
+    k.func = func;
+    k.block = func.addEntryBlock ();
     k.b.setInsertionPointToEnd (k.block);
 
     /* No value has the id 0.  */
@@ -369,7 +368,7 @@ yo_bodyfree (yo_fn_t *f)
 static void
 finish (yo_body_t &k, ValueRange results)
 {
-    RetOp::create (k.b, k.loc, results);
+    func::ReturnOp::create (k.b, k.loc, results);
     k.func.setType (k.b.getFunctionType (k.block->getArgumentTypes (),
                                          results.getTypes ()));
 }

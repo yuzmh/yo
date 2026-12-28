@@ -49,3 +49,11 @@ IncludeCategories:
     Priority: 9
   - Regex: '.*'
     Priority: 1
+---
+# The dialect of the compiler.
+Language: TableGen
+BasedOnStyle: LLVM
+ColumnLimit: 80
+IndentWidth: 4
+ContinuationIndentWidth: 4
+SeparateDefinitionBlocks: Leave

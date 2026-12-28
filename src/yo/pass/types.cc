@@ -18,60 +18,26 @@ using namespace mlir;
 namespace yo
 {
 
-namespace
-{
-
-/* Return whether TARGET converts the small float T from and to F32.  */
-bool
-converts (const yo_target_t &target, Type t)
-{
-    StringRef chip = target.cpu;
-
-    /* The conversions came with these two lines of accelerators.  */
-    if (!target.isgpu)
-        return false;
-
-    if (chip.starts_with ("gfx94"))
-        return isa<Float8E5M2FNUZType, Float8E4M3FNUZType> (t);
-
-    return chip.starts_with ("gfx95")
-           && isa<Float8E5M2Type, Float8E4M3FNType> (t);
-}
-
-/* Return whether TARGET has instructions for sums and products of T.  */
-bool
-computes (const yo_target_t &target, Type t)
-{
-    llvm::Triple triple (target.triple);
-
-    if (t.isF80 ())
-        return !target.isgpu && triple.isX86 ();
-
-    if (t.isF128 ())
-        return triple.isSystemZ ()
-               || (triple.isPPC64 ()
-                   && StringRef (target.features).contains ("+float128"));
-
-    return !is_small_float (t);
-}
-
-/* Return whether OP is a function that a processor gets from the C
-   library, and that a GPU only has for smaller floats.  */
-bool
-is_math_function (Operation *op)
-{
-    return isa<ExpOp, Exp2Op, Expm1Op, LogOp, Log2Op, Log10Op, Log1pOp, SinOp,
-               CosOp, TanOp, AsinOp, AcosOp, AtanOp, SinhOp, CoshOp, TanhOp,
-               AsinhOp, AcoshOp, AtanhOp, ErfOp, ErfcOp, CbrtOp, PowOp,
-               Atan2Op> (op);
-}
-
-}
-
 bool
 is_supported (const yo_target_t &target, Type t)
 {
-    return computes (target, t) || (is_small_float (t) && converts (target, t));
+    llvm::Triple triple (target.triple);
+    StringRef chip = target.cpu, features = target.features;
+
+    if (t.isF80 ())
+        return triple.isX86 ();
+
+    if (t.isF128 ())
+        return triple.isSystemZ () || features.contains ("+float128");
+
+    /* The conversions came with these two lines of accelerators.  */
+    if (isa<Float8E5M2FNUZType, Float8E4M3FNUZType> (t))
+        return chip.starts_with ("gfx94");
+
+    if (isa<Float8E5M2Type, Float8E4M3FNType> (t))
+        return chip.starts_with ("gfx95");
+
+    return !is_small_float (t);
 }
 
 /* Check that TARGET can run OP with numbers of type T.  */
@@ -84,7 +50,9 @@ check (Operation *op, Type t, const yo_target_t &target)
     if (!is_supported (target, t))
         return op->emitError ("this device has no instructions for ") << t;
 
-    if (target.isgpu && t.isF64 () && is_math_function (op))
+    auto each = dyn_cast<Elementwise> (op);
+
+    if (target.isgpu && t.isF64 () && each && each.cost () >= math_cost)
         return op->emitError ("the GPU cannot compute this function with F64");
 
     return success ();
@@ -96,18 +64,19 @@ check_types (ModuleOp mod, const yo_target_t &target)
     WalkResult done = mod.walk (
         [&] (Operation *op)
         {
-            if (!isa<Elementwise, ReduceOp, UpdateOp> (op)
-                || isa<SelectOp, BitsOp> (op))
+            /* Without a kind, an update only stores.  */
+            auto update = dyn_cast<UpdateOp> (op);
+            bool computes = update ? bool (update.getKind ())
+                                   : isa<Elementwise, ReduceOp> (op);
+
+            if (!computes || isa<SelectOp, BitsOp> (op))
                 return WalkResult::advance ();
 
-            /* Without an operation, an update only stores.  */
-            if (auto update = dyn_cast<UpdateOp> (op);
-                update && !update.getKind ())
-                return WalkResult::advance ();
+            SmallVector<Type> types (op->getOperandTypes ());
 
-            for (Type t : llvm::concat<const Type> (
-                     llvm::to_vector (op->getOperandTypes ()),
-                     llvm::to_vector (op->getResultTypes ())))
+            llvm::append_range (types, op->getResultTypes ());
+
+            for (Type t : types)
             {
                 if (failed (check (op, getElementTypeOrSelf (t), target)))
                     return WalkResult::interrupt ();

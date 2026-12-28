@@ -11,6 +11,7 @@ find_program(YO_MKDOCS NAMES mkdocs)
 file(GLOB_RECURSE YO_STYLED CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/include/*.h" "${PROJECT_SOURCE_DIR}/src/*.h"
   "${PROJECT_SOURCE_DIR}/src/*.c" "${PROJECT_SOURCE_DIR}/src/*.cc"
+  "${PROJECT_SOURCE_DIR}/src/*.td"
   "${PROJECT_SOURCE_DIR}/test/*.h" "${PROJECT_SOURCE_DIR}/test/*.c"
   "${PROJECT_SOURCE_DIR}/test/*.cc" "${PROJECT_SOURCE_DIR}/bench/*.h"
   "${PROJECT_SOURCE_DIR}/bench/*.c")

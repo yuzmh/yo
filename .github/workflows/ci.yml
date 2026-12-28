@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: >
-          git ls-files '*.cc' '*.c' '*.h' |
+          git ls-files '*.cc' '*.c' '*.h' '*.td' |
           xargs pipx run clang-format==23.1.* --dry-run -Werror
 
   clang:
