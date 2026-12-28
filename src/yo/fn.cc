@@ -442,8 +442,9 @@ yo_fnclose (yo_fn_t *f)
 static bool
 islength (yo_fn_t *f, int64_t n)
 {
+    /* The difference of two dynamic lengths is a multiple of the step.  */
     if (!yo_isdyn (n))
-        return n > 0;
+        return n > 0 && n < yo_dynstep / 2;
 
     return yo_dynindex (n) >= 0 && yo_dynindex (n) < f->ndyn;
 }
@@ -860,6 +861,13 @@ repeat (yo_body_t &k, Value v, IRMapping &now)
     return now.lookup (v);
 }
 
+/* Return A and B, or B alone if A is null.  */
+static Value
+both (yo_body_t &k, Value a, Value b)
+{
+    return a ? AndOp::create (k.b, k.loc, a.getType (), a, b) : b;
+}
+
 /* Begin a loop of at most N iterations.  With COND, it only begins if this is
    1, and goes on while the same condition holds.  */
 static yo_val_t
@@ -867,7 +875,24 @@ addloop (yo_fn_t *f, int64_t n, Value cond)
 {
     yo_body_t &k = *f->body;
 
-    if (n < 0)
+    yo_val_t last = {};
+
+    /* The count of a loop is known, so a dynamic one becomes a condition.  */
+    if (yo_isdyn (n))
+    {
+        last = yo_len (f, n);
+
+        Value any
+            = blockcondition (f, yo_lt (f, yo_int (f, yo_index, 0), last));
+
+        if (!any)
+            return {};
+
+        cond = both (k, cond, any);
+        n = INT64_MAX;
+    }
+
+    if (n < 0 || (n >= yo_dynstep / 2 && n < INT64_MAX))
         return fail (f, "a loop cannot run %" PRId64 " times", n);
 
     if (k.open.size () == yo_maxdepth)
@@ -885,7 +910,12 @@ addloop (yo_fn_t *f, int64_t n, Value cond)
     k.b.setInsertionPointToEnd (&body);
     llvm::copy (body.getArguments ().drop_front (), k.places.begin ());
 
-    return add (f, yo_index, body.getArgument (0));
+    yo_val_t step = add (f, yo_index, body.getArgument (0));
+
+    k.open.back ().step = step;
+    k.open.back ().last = last;
+
+    return step;
 }
 
 yo_val_t
@@ -950,12 +980,20 @@ innermost (yo_fn_t *f, bool isloop)
     return nullptr;
 }
 
-/* End the loop O, which goes on while NEXT is 1, or for all its iterations if
-   NEXT is null.  */
+/* End the loop O of F, which goes on while NEXT is 1, or for all its iterations
+   if NEXT is null.  */
 static void
-finishloop (yo_body_t &k, yo_frame_t &o, Value next)
+finishloop (yo_fn_t *f, yo_frame_t &o, Value next)
 {
+    yo_body_t &k = *f->body;
     auto loop = llvm::cast<ForOp> (o.op);
+
+    if (o.last.id)
+    {
+        yo_val_t count = yo_add (f, o.step, yo_int (f, yo_index, 1));
+
+        next = both (k, next, blockcondition (f, yo_lt (f, count, o.last)));
+    }
 
     if (o.cond)
     {
@@ -963,10 +1001,7 @@ finishloop (yo_body_t &k, yo_frame_t &o, Value next)
 
         now.map (o.before, k.places);
 
-        Value again = repeat (k, o.cond, now);
-
-        next = next ? AndOp::create (k.b, k.loc, next.getType (), next, again)
-                    : again;
+        next = both (k, next, repeat (k, o.cond, now));
     }
 
     values_t last = llvm::to_vector (k.places);
@@ -987,7 +1022,7 @@ void
 yo_endloop (yo_fn_t *f)
 {
     if (yo_frame_t *o = innermost (f, true))
-        finishloop (*f->body, *o, {});
+        finishloop (f, *o, {});
 }
 
 void
@@ -999,7 +1034,7 @@ yo_endwhile (yo_fn_t *f, yo_val_t cond)
         return;
 
     if (Value next = blockcondition (f, cond))
-        finishloop (*f->body, *o, next);
+        finishloop (f, *o, next);
 }
 
 void

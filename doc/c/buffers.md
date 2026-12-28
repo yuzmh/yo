@@ -68,8 +68,8 @@ These functions move bytes. They take effect in the order of the calls, together
 
 - They return 0 on success, and -1 on errors. Nothing is copied after a wrong argument.
 - Offsets and sizes count bytes, and not elements. They need no alignment. A size of 0 does nothing.
-- A part that reaches out of its buffer is an error, such as `16 bytes from byte 8 are more than the
-  16 bytes of the buffer`.
+- A part that reaches out of its buffer is an error, such as
+  `16 bytes from byte 8 are more than the 16 bytes of the buffer`.
 - The two parts of `yo_bufcopy` must not overlap, and both buffers belong to one context. Types and
   shapes do not matter.
 - A buffer or a pointer that is `NULL` is an error, also for 0 bytes.
@@ -141,9 +141,9 @@ yo_buffree (b);
 free (mine);
 ```
 
-- The memory is aligned to 64 bytes, or else `yo_bufwrap` returns `NULL` with `the memory of a
-  buffer has to be aligned to 64 bytes`. Use `_Alignas (64)` or `aligned_alloc`, since `malloc` only
-  promises 16.
+- The memory is aligned to 64 bytes, or else `yo_bufwrap` returns `NULL` with
+  `the memory of a buffer has to be aligned to 64 bytes`. Use `_Alignas (64)` or `aligned_alloc`,
+  since `malloc` only promises 16.
 - It has at least as many bytes as the type and the shape need. Yo cannot check this.
 - It lives longer than the buffer, and Yo does not free it. `yo_buffree` only frees the buffer.
 - For a GPU, it is an address of the GPU, as `hipMalloc` returns it, and not one of the program.
@@ -182,9 +182,9 @@ if (failed || yo_bufread (all, 319 * 16 * sizeof last, &last, sizeof last))
 assert (last == 1);
 ```
 
-- A slice begins at a multiple of 64 bytes, or else this is the error `a part has to begin at a
-  multiple of 64 bytes`. In a table of `yo_f32`, each row does so if rows have a multiple of 16
-  elements.
+- A slice begins at a multiple of 64 bytes, or else this is the error
+  `a part has to begin at a multiple of 64 bytes`. In a table of `yo_f32`, each row does so if rows
+  have a multiple of 16 elements.
 - `count` is at least 1, and all rows are in `b`. `b` has at least one dimension.
 - A slice has the type of `b`, and its shape apart from the first length. It works like any buffer,
   and a slice of a slice works too.
@@ -234,8 +234,8 @@ arrays of several types into one buffer.
 ## Free memory
 
 `yo_buffree (b)` can be called at any time, also with `NULL`: launches that use the buffer still
-finish. Use neither the buffer nor its slices and views after it. The context frees all that is
-left in `yo_close`.
+finish. Use neither the buffer nor its slices and views after it. The context frees all that is left
+in `yo_close`.
 
 The context keeps freed memory for later, because new memory takes long to get:
 

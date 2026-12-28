@@ -77,8 +77,8 @@ All of these compute the array if it is [lazy](tensors.md#lazy-expressions), and
 device. Each `item()` on a GPU is a transfer, so read a whole array at once instead of its elements
 in a loop.
 
-`x == y` compares elements. So `x in [y]` and `if x == y` are only right for one element; use `(x ==
-y).all()`.
+`x == y` compares elements. So `x in [y]` and `if x == y` are only right for one element; use
+`(x == y).all()`.
 
 ## Views
 
@@ -141,8 +141,8 @@ assert memory.tolist() == [2.0] * 4
 - For a GPU, the address is one of its own memory: `dev.wrap(address, shape, dtype)`.
 - A buffer is kept alive by the array. Memory behind an address has to stay valid as long as the
   array.
-- A write goes to this memory only if no other array still needs the old elements. After `y = w +
-  1`, call `y.eval()` before you write to `w`.
+- A write goes to this memory only if no other array still needs the old elements. After
+  `y = w + 1`, call `y.eval()` before you write to `w`.
 
 ## Copies
 

@@ -108,27 +108,27 @@ example.
 | the condition of a loop does not depend on the present value ... | Load what the loop changes, after the last store.   |
 | a loop or a condition of the kernel has no end                   | Call `yo_endloop` or `yo_endif`.                    |
 | there is no loop to end                                          | Close the condition in the loop first.              |
-| a loop cannot run -1 times                                       | Also for dynamic lengths.                           |
+| a loop cannot run -1 times                                       | Also for the difference of two dynamic lengths.     |
 | no argument has the dynamic length 0                             | Give it to the shape of an argument.                |
 | only a kernel has variables                                      | Functions have no memory, loops or dynamic lengths. |
 | a kernel has no result; store into its arguments                 | `yo_return` is for `yo_func`.                       |
 | the result depends on an axis; bind the axis first               | Use `yo_bind`, and return the tensor.               |
 | argument 0 has the wrong type or shape                           | A function takes exactly its types and shapes.      |
 
-One text is no mistake of the kernel, which still works: `a function cannot change after its first
-use`. Build another kernel for the change.
+One text is no mistake of the kernel, which still works:
+`a function cannot change after its first use`. Build another kernel for the change.
 
 ## Errors of the compiler
 
 `yo_compile`, and the first launch, can fail for a kernel without mistakes. The text begins with
 `the kernel cannot be compiled:`.
 
-| Text                                          | What to do                                           |
-| --------------------------------------------- | ---------------------------------------------------- |
-| this device has no instructions for 'f128'    | Ask `yo_supports` first, and cast to another type.   |
-| only casts compute with 'f8E5M2'; cast it     | Compute with `yo_f32`.                               |
-| the GPU cannot compute this function with F64 | Compute `exp` and its like with `yo_f32`.            |
-| a step needs too much memory of its own       | See the [rules for dynamic lengths](sizes.md#rules). |
+| Text                                          | What to do                                         |
+| --------------------------------------------- | -------------------------------------------------- |
+| this device has no instructions for 'f128'    | Ask `yo_supports` first, and cast to another type. |
+| only casts compute with 'f8E5M2'; cast it     | Compute with `yo_f32`.                             |
+| the GPU cannot compute this function with F64 | Compute `exp` and its like with `yo_f32`.          |
+| a step needs too much memory of its own       | Report it as a problem of Yo.                      |
 
 `cannot use amd_comgr, the linker of ROCm` means that a part of ROCm is missing. A text that begins
 with `internal:` is a problem of Yo itself. Please report it, with the output of `yo_fndump`.

@@ -109,9 +109,9 @@ GPU cannot use at all. They only compute with those that they have instructions 
 | `yo_f8e5m2fnuz`, `yo_f8e4m3fnuz` | no                 | casts, on `gfx94` chips                     |
 | the other small floats           | no                 | no                                          |
 
-- A kernel that computes with another type fails to compile, with `this device has no instructions
-  for 'f128'` or `only casts compute with 'f8E5M2'; cast it`. `yo_supports (c, type)` tells this
-  before. It is 0 for a wrong type.
+- A kernel that computes with another type fails to compile, with
+  `this device has no instructions for 'f128'` or `only casts compute with 'f8E5M2'; cast it`.
+  `yo_supports (c, type)` tells this before. It is 0 for a wrong type.
 - The functions that a GPU does not have for `yo_f64` are `exp`, `exp2`, `expm1`, `log`, `log2`,
   `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`,
   `acosh`, `atanh`, `erf`, `erfc`, `cbrt`, `pow` and `atan2`.
@@ -142,9 +142,9 @@ off.
 ### Save a kernel
 
 `yo_fnsave (f, write, user)` calls `write` with one piece of bytes after another, and with `user`.
-`write` returns 0 to go on. Any other number ends the call with the error `the kernel could not be
-written`. The number and size of the pieces are open. The kernel is compiled first if that is still
-to do.
+`write` returns 0 to go on. Any other number ends the call with the error
+`the kernel could not be written`. The number and size of the pieces are open. The kernel is
+compiled first if that is still to do.
 
 `yo_fnload (c, bytes, size)` copies the bytes, so they can go away. They need no alignment. A loaded
 kernel needs no compilation, and has the arguments of the one that was saved, but no name, no values

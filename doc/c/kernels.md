@@ -34,8 +34,8 @@ A kernel goes through three states:
 | compiled | `yo_compile`, or the first launch or save | launches, and questions about it and its values |
 | loaded   | `yo_fnload`                               | launches, and questions about its arguments     |
 
-Adding to a kernel after it was compiled is an error, `a function cannot change after its first
-use`, but does not hurt: the kernel still runs as before.
+Adding to a kernel after it was compiled is an error,
+`a function cannot change after its first use`, but does not hurt: the kernel still runs as before.
 
 ## Arguments
 

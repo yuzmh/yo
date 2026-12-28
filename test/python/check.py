@@ -901,6 +901,44 @@ def rare():
 
 
 @test
+def far():
+    """Large angles are as exact as small ones."""
+    x = np.float32([1e10, 6.5e6, 7e6, 4194304, 1e22, -1e38, 16367173 * 2.0**72, 3.0])
+    for name in ("sin", "cos", "tan"):
+        y = getattr(yo, name)(dev.array(x)).numpy()
+        want = getattr(np, name)(x.astype("f8"))
+        assert np.all(np.abs(y - want) <= 5 * np.spacing(np.abs(want).astype("f4"))), name
+    assert yo.isnan(yo.sin(dev.array([np.inf, -np.inf, np.nan]))).all().item()
+
+
+@test
+def counts():
+    """Loops run as often as a dynamic length says, and sums may read nothing."""
+
+    @yo.kernel
+    def loops(x: yo.f32["n"]):
+        n = x.shape[0]
+        for _ in yo.loop(n):
+            x[...] = x + 1
+        for _ in yo.loop(n - 1):
+            x[...] = x + 100
+        for _ in yo.loop(n, when=x.max() < 308):
+            x[...] = x + 1
+
+    @yo.func
+    def places(x: yo.f32["n"]):
+        i = yo.axis(x)
+        return yo.sum(yo.i32(i), i)
+
+    for n, want in ((1, 2), (3, 206), (4, 308)):
+        x = dev.zeros(n)
+        loops(x)
+        same(x, [want] * n)
+    for n in (1, 10, 40000):
+        same(places(dev.ones(n)), n * (n - 1) // 2)
+
+
+@test
 def interface():
     """The file with types has the names that the module has."""
     import ast

@@ -13,6 +13,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/Transforms/Passes.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/num.h"
@@ -136,8 +137,57 @@ compute_exp (num_t x)
     return (scale * p + scale) * power (rest);
 }
 
+/* Return the remainder R of X = n pi / 2 + r, and set N to the lower bits of n.
+   X is finite and not below 2^22.  Only the bits of 2 / pi that decide about n
+   modulo 4 and the digits of R are multiplied, with integers.  */
+num_t
+reduce_far (num_t x, num_t &n)
+{
+    Type wide = x.b->getI64Type ();
+    num_t bits = to_bits (x), low = int64_t (0xffffffff);
+
+    /* The size of X is m 2^(e - 30).  */
+    num_t m = convert<arith::ExtUIOp> ((bits & 0x7fffff) | 0x800000, wide);
+    num_t e = (shift_zeros (bits, 23) & 0xff) - 120;
+    num_t place = e >> 5;
+    num_t shift = num_t (32) - convert<arith::ExtUIOp> (e & 31, wide);
+
+    /* Return word number PLACE + I of 2 / pi, which begins with one of zeros
+       here.  */
+    auto get_word = [&] (int i)
+    {
+        constexpr int64_t digits[]
+            = { 0xa2f9836e, 0x4e441529, 0xfc2757d1, 0xf534ddc0,
+                0xdb629599, 0x3c439041, 0xfe5163ab };
+        num_t word = match (0, m);
+
+        for (int k = 0; k < int (std::size (digits)); ++k)
+            word = select (place == k + 1 - i, digits[k], word);
+
+        return word;
+    };
+
+    num_t words[4] = { get_word (0), get_word (1), get_word (2), get_word (3) };
+    auto join_words = [&] (int i)
+    {
+        return shift_zeros ((words[i] << 32) | words[i + 1], shift) & low;
+    };
+
+    /* The turns in quarters, with 62 digits after the point.  */
+    num_t turns = m * ((join_words (0) << 32) | join_words (1))
+                  + shift_zeros (m * join_words (2), 32);
+    num_t whole = (turns + (int64_t (1) << 61)) >> 62;
+    num_t r = convert<arith::SIToFPOp> (turns - (whole << 62), x.v.getType ())
+              * (0x1.921fb6p0 * 0x1p-62);
+
+    n = convert<arith::TruncIOp> (whole, x.b->getI32Type ());
+    n = select (bits < 0, num_t (0) - n, n);
+
+    return select (bits < 0, r * -1, r);
+}
+
 /* Return the sine of X = n pi / 2 + r, or with SHIFT 1 the cosine, with a
- * remainder R of at most pi / 4.  */
+   remainder R of at most pi / 4.  */
 template <int shift>
 num_t
 compute_sincos (num_t x)
@@ -146,6 +196,32 @@ compute_sincos (num_t x)
 
     for (double part : { -0x1.921fb6p0, 0x1.777a5cp-25, 0x1.ee59dap-50 })
         r = fma (count, part, r);
+
+    /* That is exact while N has less than 22 bits.  Larger angles are rare, so
+       this is a branch.  */
+    num_t size = abs (x);
+    num_t is_large = (size > 0x1p22) & (size < HUGE_VAL), is_any = is_large;
+    Location loc = x.v.getLoc ();
+
+    if (isa<VectorType> (is_large.v.getType ()))
+        is_any = { *x.b, vector::ReductionOp::create (
+                             *x.b, loc, vector::CombiningKind::OR, is_large) };
+
+    auto branch = scf::IfOp::create (
+        *x.b, loc, is_any,
+        [&] (OpBuilder &b, Location)
+        {
+            num_t m = 0, far = reduce_far ({ b, x.v }, m);
+
+            scf::YieldOp::create (b, loc,
+                                  ValueRange{ select (is_large, far, r),
+                                              select (is_large, m, n) });
+        },
+        [&] (OpBuilder &b, Location)
+        { scf::YieldOp::create (b, loc, ValueRange{ r, n }); });
+
+    r = { *x.b, branch.getResult (0) };
+    n = { *x.b, branch.getResult (1) };
 
     num_t square = r * r;
     num_t sine = polynomial (

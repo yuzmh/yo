@@ -81,8 +81,7 @@ each physical core that the process may use, and stay until the process ends.
   was not set, and 256 is the most. Set it before the program starts.
 - While one launch uses the group, launches of other threads run on their calling threads alone.
   They do not wait. The results are the same.
-- Small steps stay on the calling thread; see [Threads in the
-  compiler](../how/devices.md#threads).
+- Small steps stay on the calling thread; see [Threads in the compiler](../how/devices.md#threads).
 - A step can need some memory on the stack, at most 256 KiB for each of its copies. A thread with a
   very small stack should not launch. The 8 MiB that most systems give are enough.
 - The threads are not copied by `fork`. In the child, open a new context. Its kernels run on the

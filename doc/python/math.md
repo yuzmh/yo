@@ -60,11 +60,11 @@ assert x.clip(0, 1).tolist() == [0.0, 0.5, 1.0]
 assert yo.where(x > 0, x, -x).tolist() == [2.0, 0.5, 7.0]
 ```
 
-`fma` rounds once for floats. Yo may do the same for a product and a sum that you write as `a * b +
-c`, since processors have one instruction for both.
+`fma` rounds once for floats. Yo may do the same for a product and a sum that you write as
+`a * b + c`, since processors have one instruction for both.
 
-`where` computes both of its sides. It chooses numbers, and does not protect a position: `yo.where(i
-> 0, x[i - 1], 0)` still reads `x[-1]`. Use [`x.at`](memory.md#next-to-an-array).
+`where` computes both of its sides. It chooses numbers, and does not protect a position:
+`yo.where(i > 0, x[i - 1], 0)` still reads `x[-1]`. Use [`x.at`](memory.md#next-to-an-array).
 
 ## Division
 

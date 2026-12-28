@@ -92,8 +92,8 @@ halve(x, 6.0)
 assert x.tolist() == [0.375, 5.0]
 ```
 
-The condition has to read memory that the loop changes, or else it would never end. `yo.loop(n,
-when=...)` has a limit too. Without one, a condition that stays true never returns.
+The condition has to read memory that the loop changes, or else it would never end.
+`yo.loop(n, when=...)` has a limit too. Without one, a condition that stays true never returns.
 
 ## Conditions
 

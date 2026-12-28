@@ -66,8 +66,8 @@ Three cases are errors:
 
 - `u64` with an integer that has a sign raises `TypeError`, since no type has all numbers of both.
   Convert one of them.
-- A number of Python that does not fit into the type raises `OverflowError`, as in `dev.ones(2,
-  "u8") + 300`.
+- A number of Python that does not fit into the type raises `OverflowError`, as in
+  `dev.ones(2, "u8") + 300`.
 - An operation on bits with floats raises `TypeError`.
 
 Without a type, `dev.array` makes `f32` of floats, and `i32` of integers, or `i64` or `u64` if they

@@ -105,9 +105,9 @@ assert (y[0] == 5 && y[1] == 7 && y[2] == 9);
 - `yo_num` only takes the type of `v`. The result is a single number, also if `v` is a tensor.
 - A number that does not fit into a type of integers keeps its lowest bits: 300 is 44 as `yo_u8`,
   and -1 is the largest number of a type without a sign.
-- A fraction, a NaN or an infinity for a type of integers is the mistake `a number with a fraction
-  needs a type of floats`. The same holds for `yo_num` with a whole number from 2^63 on, and for
-  `yo_real` with a type of integers.
+- A fraction, a NaN or an infinity for a type of integers is the mistake
+  `a number with a fraction needs a type of floats`. The same holds for `yo_num` with a whole number
+  from 2^63 on, and for `yo_real` with a type of integers.
 - For floats, the number is rounded to the nearest one of the type.
 - `yo_num` takes a `double`, which has all whole numbers up to 2^53. Use `yo_int` for larger ones.
 - Numbers of more than 64 bits come from `yo_data`, or from `yo_int` with a shift.

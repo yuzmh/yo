@@ -24,6 +24,15 @@ here, with what to write instead.
 - `yo_floordiv` and `yo_mod` round down, `yo_bufview` shows a buffer as another type, `yo_axesof`
   tells which axes a value depends on, and `yo_while` can end with a second condition.
 
+**Corrections**
+
+- `sin`, `cos` and `tan` are right for angles of any size on a GPU. They were wrong from about 7
+  million on.
+- `yo_loop` and `yo_while` take a dynamic length as their count.
+- A reduction over a dynamic axis may use positions alone, without loading an element.
+- `yo_f80` on a GPU is an error, also if it is only stored. This stopped the process before.
+- The difference of two dynamic lengths is a mistake, and not a very large length.
+
 **Devices**
 
 - `cpu`: x86-64 and ARM64. `rocm`: GPUs of AMD on Linux.

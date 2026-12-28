@@ -259,6 +259,27 @@ bufferize (func::FuncOp func)
     return bufferization::runOneShotBufferize (func, options, state);
 }
 
+/* Return whether something uses the elements of MEMORY, and not only its
+   lengths.  */
+bool
+has_elements (Value memory)
+{
+    return llvm::any_of (memory.getUses (),
+                         [] (OpOperand &use)
+                         {
+                             Operation *op = use.getOwner ();
+
+                             if (auto nest = dyn_cast<linalg::LinalgOp> (op))
+                                 return nest.payloadUsesValueFromOperand (&use);
+
+                             if (isa<ViewLikeOpInterface> (op))
+                                 return llvm::any_of (op->getResults (),
+                                                      has_elements);
+
+                             return !isa<memref::DimOp> (op);
+                         });
+}
+
 /* Move temporary memory of FUNC to the stack.  */
 LogicalResult
 move_to_stack (func::FuncOp func)
@@ -275,6 +296,11 @@ move_to_stack (func::FuncOp func)
             if (auto most = find_room (lengths, ty.getElementType ()))
                 room = get_memory_type (most);
         }
+
+        /* A loop only reads the length of some operands.  */
+        if (!has_elements (op))
+            room = MemRefType::get (SmallVector<int64_t> (ty.getRank (), 1),
+                                    ty.getElementType ());
 
         if (!room.hasStaticShape ()
             || room.getNumElements () * room.getElementTypeBitWidth ()

@@ -36,13 +36,12 @@ assert (y[0] == 1.5f && y[1] == 15);
   kernel.
 - `yo_isdyn (n)` is 1 for a dynamic length, also with a number added, and 0 for a known one.
 
-| Where                                               | Dynamic lengths                                     |
-| --------------------------------------------------- | --------------------------------------------------- |
-| `yo_arg`, `yo_var`, `yo_axis`, `yo_len`             | yes, also as `n + 1` or `n - 1`                     |
-| `yo_loop`, `yo_while`                               | no; see [another way](loops.md#a-loop-for-each-row) |
-| `yo_data`                                           | no                                                  |
-| arguments and variables of functions from `yo_func` | no                                                  |
-| `yo_bufnew` and other buffers                       | no, as buffers have known lengths                   |
+| Where                                                          | Dynamic lengths                   |
+| -------------------------------------------------------------- | --------------------------------- |
+| `yo_arg`, `yo_var`, `yo_axis`, `yo_len`, `yo_loop`, `yo_while` | yes, also as `n + 1` or `n - 1`   |
+| `yo_data`                                                      | no                                |
+| arguments and variables of functions from `yo_func`            | no                                |
+| `yo_bufnew` and other buffers                                  | no, as buffers have known lengths |
 
 `yo_dim` and `yo_argdim` return the same number `n` for such a dimension.
 
@@ -51,16 +50,13 @@ assert (y[0] == 1.5f && y[1] == 15);
 - Each dynamic length is a dimension of at least one argument. Otherwise nobody could know it, and
   the kernel fails to compile.
 - A whole number can be added to the length or taken away, as in `yo_axis (f, n - 1)`. No other
-  arithmetic works on it in C. Use `yo_len` for that.
+  arithmetic works on it in C, and what it gives is a mistake as a length. Use `yo_len` for that.
 - All places with the same `n` have the same length. The launch fails if the buffers do not agree,
   and if a dimension such as `n - 1` would be 0.
 - A kernel has at most 1024 dynamic lengths. They belong to this kernel, and not to others.
 - The shape of an argument proves that `n` is above 0, but not that `n - 5` is. A store over an axis
   of such a length does nothing if it is not. A variable of such a length is undefined then, so
   check the buffers before the launch.
-- A reduction over a dynamic axis needs a value that loads elements along this axis. A sum of
-  numbers or of positions alone fails to compile, with `a step needs too much memory of its own`.
-  To count all elements, use `yo_len`.
 - Positions with dynamic lengths are checked when the kernel is built, or else when a launch has new
   shapes; see [Out of bounds](memory.md#out-of-bounds).
 

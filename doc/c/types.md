@@ -77,8 +77,7 @@ zero is the positive one, and `b11` that the exponent begins lower.
   One that is too large becomes infinite, or NaN if there is no infinity, or the largest number if
   there is no NaN either.
 - Kernels load, store and select small floats on every device. Of the operations, only `yo_cast`
-  takes them, on the few GPUs that can do it. More in [Supported
-  types](devices.md#supported-types).
+  takes them, on the few GPUs that can do it. More in [Supported types](devices.md#supported-types).
 - `yo_bitcast` to `yo_u8`, `yo_uint (6)` or `yo_uint (4)` gives their bits on every device.
 
 ## Elements in memory
@@ -144,9 +143,9 @@ result has the same shape. A cast to the same type changes nothing.
 ## Casts of bits
 
 `yo_bitcast (f, v, type)` keeps the bits, and reads them as another type of the same width. It takes
-no time. Both types have the same `yo_width`, or else this is the mistake `a cast of bits needs a
-type of the same width`. To change the number of elements too, use a [view](buffers.md#views) of the
-buffer.
+no time. Both types have the same `yo_width`, or else this is the mistake
+`a cast of bits needs a type of the same width`. To change the number of elements too, use a
+[view](buffers.md#views) of the buffer.
 
 ```c
 _Alignas (64) float x[2] = { 1, -2.75f };

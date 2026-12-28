@@ -40,6 +40,7 @@ struct yo_frame
     mlir::Value cond; /* What decides about the first iteration, or null.  */
     llvm::SmallVector<mlir::Value, 0> before; /* What was in all places.  */
     llvm::SmallVector<mlir::Value, 0> then;   /* And after the first block.  */
+    yo_val_t step = {}, last = {}; /* The iteration, and a dynamic limit.  */
     bool haselse = false;
 };
 

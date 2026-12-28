@@ -39,8 +39,8 @@ that is built in between belongs to the loop.
 - Memory carries values from one iteration to the next. A value that was computed in a loop cannot
   be used after it: store it.
 - Axes, numbers and lengths are no values of the loop, so they can be used after it, too.
-- `n` is a known number. With 0, the loop does not run. A negative one is a mistake. So is a
-  [dynamic length](sizes.md), which needs [another way](#a-loop-for-each-row).
+- `n` is a number, or a [dynamic length](sizes.md). With 0, the loop does not run. A negative number
+  is a mistake.
 - Arguments and variables have to be added before the loop.
 - Loops and conditions can contain each other, up to 64 of them. Each one ends inside of the one
   where it began.
@@ -170,8 +170,7 @@ assert (x[0] == 8);
 
 ## A loop for each row
 
-The number of iterations cannot be a dynamic length. A test at the end does the same. No length is
-0, so the loop runs at least once:
+The number of iterations can be a dynamic length, also with a number added:
 
 ```c
 _Alignas (64) int32_t x[5] = { 0, 0, 0, 0, 0 };
@@ -180,16 +179,19 @@ _Alignas (64) int32_t x[5] = { 0, 0, 0, 0, 0 };
 yo_fn_t *f = yo_kernel (c, "times");
 int64_t n = yo_dyn (f);
 yo_val_t a = yo_arg (f, yo_i32, n);
-yo_val_t t = yo_loop (f, INT64_MAX), next = yo_add (f, t, yo_num (f, t, 1));
 
+yo_loop (f, n);
 yo_store (f, a, yo_add (f, a, yo_num (f, a, 1)));
-yo_endwhile (f, yo_lt (f, next, yo_len (f, n)));
+yo_endloop (f);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 5)))
     puts (yo_error ());
 
 assert (x[0] == 5 && x[4] == 5);
 ```
+
+If only the elements of memory tell the number, begin with `yo_loop (f, INT64_MAX)`, and end with
+`yo_endwhile` and a comparison of the iteration with that number. This runs at least once.
 
 ## Conditions
 

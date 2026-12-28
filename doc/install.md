@@ -95,8 +95,9 @@ what is missing, and all else works.
 MLIR finds some types by names that the compiler writes, and those of GCC and Clang differ. So only
 the compiler that built MLIR makes a library that works, and CMake checks this.
 
-`cmake --workflow --preset release` configures, builds and tests in one command, and `ctest --preset
-release` only runs the tests. Other targets are `bench`, `format`, `check-format`, `lint` and `doc`.
+`cmake --workflow --preset release` configures, builds and tests in one command, and
+`ctest --preset release` only runs the tests. Other targets are `bench`, `format`, `check-format`,
+`lint` and `doc`.
 
 ## Use Yo from C
 

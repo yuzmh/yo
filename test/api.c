@@ -182,6 +182,14 @@ extras (yo_ctx_t *c)
 
     check (row && wide && yo_bufptr (wide) == yo_bufptr (b));
     check (!yo_bufview (b, 4, yo_i32, 1));
+
+    /* The difference of two dynamic lengths is none.  */
+    yo_fn_t *g = yo_kernel (c, "lengths");
+    int64_t m = yo_dyn (g), n = yo_dyn (g);
+
+    check (!yo_axis (g, n - m).id);
+    yo_fnfree (g);
+
     check (!yo_bufview (b, 64, yo_i32, 17));
     check (!yo_bufview (b, 192, yo_i32, 1));
     check (!yo_buffill (b, 0));

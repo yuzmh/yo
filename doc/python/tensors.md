@@ -109,8 +109,8 @@ x[x > 4] = 0
 assert x.tolist() == [0, 1, 0, 3, 4, 0]
 ```
 
-`x[x > 4]` on the right side raises `IndexError`, since its length is not known. Use `yo.where(x >
-4, x, 0)`.
+`x[x > 4]` on the right side raises `IndexError`, since its length is not known. Use
+`yo.where(x > 4, x, 0)`.
 
 ## Shapes
 

@@ -20,8 +20,8 @@ stats(x, total, high)
 assert total.tolist() == [6.0, 5.0] and high.item() == 5.0
 ```
 
-- `yo.sum(v, j)` adds `v` for all positions of the axis `j`. Several axes work too: `yo.sum(v, i,
-  j)`.
+- `yo.sum(v, j)` adds `v` for all positions of the axis `j`. Several axes work too:
+  `yo.sum(v, i, j)`.
 - `x.max()` is over all elements of a tensor, and `x.max(1)` or `x.max(axis=1)` over one of its
   axes.
 

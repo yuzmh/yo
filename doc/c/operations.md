@@ -82,10 +82,10 @@ For integers of any width, for floats, and for `yo_index`:
   `yo_mod` gives almost `0.1f`.
 - A rest of 0 has the sign of `a`, also from `yo_mod`.
 - `yo_mod` of a finite number by an infinite one with the other sign is infinite.
-- `yo_floordiv` and `yo_mod` are as fast as `yo_div` and `yo_rem` if no operand can be negative:
-  for integers without a sign, and for positions that are made of axes, lengths, numbers of
-  iterations and constants from 0 on by `add`, `mul`, `min`, `max`, `div`, `rem` and `select`. By a
-  constant power of two, they are a shift and an `and`. Otherwise they need a comparison more.
+- `yo_floordiv` and `yo_mod` are as fast as `yo_div` and `yo_rem` if no operand can be negative: for
+  integers without a sign, and for positions that are made of axes, lengths, numbers of iterations
+  and constants from 0 on by `add`, `mul`, `min`, `max`, `div`, `rem` and `select`. By a constant
+  power of two, they are a shift and an `and`. Otherwise they need a comparison more.
 
 `yo_mod` keeps a position in a ring, also one that is negative before:
 
@@ -187,8 +187,7 @@ NaN, infinities and whole numbers stay as they are. The `round` of C moves halve
 - What Yo computes in place has errors below 5 units in the last place. This is `exp` and `tanh` of
   `yo_f32` on processors, and all functions on GPUs. The others come from the C library.
 - Floats with 16 bits are computed as `yo_f32`, and then rounded.
-- On a GPU, `yo_sin`, `yo_cos` and `yo_tan` are only right for angles up to 6 million. Beyond that,
-  their results are undefined. `yo_tan` and `yo_atanh` lose the sign of -0 there.
+- `yo_sin`, `yo_cos` and `yo_tan` are right for angles of any size.
 - A GPU has no functions for `yo_f64`; see [Supported types](devices.md#supported-types).
 
 ## Rounded once

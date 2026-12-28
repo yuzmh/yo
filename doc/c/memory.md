@@ -31,8 +31,8 @@ A position is any scalar of the type `yo_index`:
 - the result of arithmetic on positions.
 
 Positions are numbers of 64 bits with a sign. `yo_cast (f, i, yo_f32)` makes a float of one, and
-arithmetic, `min`, `max` and comparisons work on them. A number of another type is the mistake `a
-position needs the type of an index; cast it`.
+arithmetic, `min`, `max` and comparisons work on them. A number of another type is the mistake
+`a position needs the type of an index; cast it`.
 
 There is one position for each dimension. A memory with no dimensions, as from `yo_arg (f, yo_f32)`,
 takes none.

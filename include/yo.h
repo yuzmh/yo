@@ -420,8 +420,8 @@ yo_api size_t yo_fntmp (const yo_fn_t *f);
 
 /* Loops and conditions of a kernel.  They contain whole stores.  */
 
-/* Begin a loop that runs N times, and return the number of the iteration, a
-   position from 0 on.  */
+/* Begin a loop that runs N times, which may be a dynamic length, and return the
+   number of the iteration, a position from 0 on.  */
 yo_api yo_val_t yo_loop (yo_fn_t *f, int64_t n);
 
 /* The same, but the loop ends as soon as COND is false.  COND is a bool that
