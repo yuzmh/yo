@@ -1,6 +1,6 @@
 # Changes
 
-## Not released
+## 0.3.1
 
 - `sort`, `argsort` and the scans of arrays are kernels on all devices. The code for processors is
   gone, and with it the need for Highway and OpenMP. Large sorts on a processor take longer.

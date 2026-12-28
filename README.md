@@ -191,7 +191,7 @@ A release has wheels for Linux with glibc 2.39 or newer. They contain what Yo us
 so nothing else is needed:
 
 ```sh
-pip install yothon-0.3.0-*.whl
+pip install yothon-0.3.1-*.whl
 ```
 
 To build Yo from its source takes CMake 3.25, Ninja, LLVM 23 with MLIR, and the compiler that built

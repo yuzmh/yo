@@ -26,5 +26,5 @@ body:
     attributes:
       label: Versions
       description: Of Yo, of the operating system, and of LLVM if you built Yo
-      placeholder: Yo 0.3.0 from a wheel, Ubuntu 24.04
+      placeholder: Yo 0.3.1 from a wheel, Ubuntu 24.04
     validations: { required: true }
