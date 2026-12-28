@@ -19,6 +19,7 @@
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -167,12 +168,27 @@ struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
   }
 };
 
+/// Do two iterations of the innermost sums of unknown length at once, so that
+/// one instruction reads neighbors of both. LLVM does so for known lengths.
+void unrollSums(func::FuncOp Func) {
+  SmallVector<scf::ForOp> All;
+  Func.walk([&](scf::ForOp Loop) {
+    if (Loop.getNumRegionIterArgs() && !Loop.getStaticTripCount() &&
+        getConstantIntValue(Loop.getStep()) &&
+        llvm::none_of(*Loop.getBody(),
+                      [](Operation &Op) { return Op.getNumRegions() != 0; }))
+      All.push_back(Loop);
+  });
+  for (scf::ForOp Loop : All)
+    (void)loopUnrollByFactor(Loop, 2);
+}
+
 struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectors)
 
-  bool IsX86;
+  bool IsX86, IsGPU;
 
-  explicit SplitVectors(bool IsX86) : IsX86(IsX86) {}
+  SplitVectors(bool IsX86, bool IsGPU) : IsX86(IsX86), IsGPU(IsGPU) {}
 
   StringRef getArgument() const final { return "yo-lanes"; }
   StringRef getDescription() const final { return "Lower vectors"; }
@@ -185,6 +201,9 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   void runOnOperation() final {
     func::FuncOp Func = getOperation();
     MLIRContext *C = &getContext();
+    if (IsGPU)
+      unrollSums(Func);
+
     RewritePatternSet Products(C);
     vector::populateVectorContractLoweringPatterns(
         Products, vector::VectorContractLowering::OuterProduct);
@@ -231,7 +250,8 @@ std::unique_ptr<Pass> createVectorizePass() {
 }
 
 std::unique_ptr<Pass> createSplitVectorsPass(const TargetInfo &Target) {
-  return std::make_unique<SplitVectors>(llvm::Triple(Target.Triple).isX86());
+  return std::make_unique<SplitVectors>(llvm::Triple(Target.Triple).isX86(),
+                                        Target.IsGPU);
 }
 
 } // namespace yo
