@@ -38,8 +38,13 @@ that is built in between belongs to the loop.
 - `yo_loop` returns the number of the iteration, a [position](memory.md#positions) from 0 on.
 - Memory carries values from one iteration to the next. A value that was computed in a loop cannot
   be used after it: store it.
-- `n` can be 0, or a [dynamic length](sizes.md).
+- Axes, numbers and lengths are no values of the loop, so they can be used after it, too.
+- `n` is a known number. With 0, the loop does not run. A negative one is a mistake. So is a
+  [dynamic length](sizes.md), which needs [another way](#a-loop-for-each-row).
 - Arguments and variables have to be added before the loop.
+- Loops and conditions can contain each other, up to 64 of them. Each one ends inside of the one
+  where it began.
+- Only kernels have loops, and not functions.
 
 Each iteration launches its steps again. So a loop is for passes over much data, like the steps of a
 simulation. For single elements, use an axis, with a reduction in place of a sum that is carried
@@ -71,6 +76,9 @@ if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 4)))
 assert (x[0] == 1 && x[1] == 3 && x[2] == 6 && x[3] == 10);
 ```
 
+Each iteration makes new steps, so the kernel gets longer and takes longer to compile. For many
+equal steps, use `yo_loop`.
+
 ## Loops that end early
 
 `yo_while (f, cond, most)` begins a loop that ends as soon as `cond` is false, and after `most`
@@ -99,9 +107,17 @@ assert (times[0] == 4 && x[1] == 0.625f);
 ```
 
 - `cond` is built before the loop, from what is in memory. It is computed again before each
-  iteration, from what the memory contains then. A condition that depends on no memory is an error.
-- `yo_endwhile (f, cond)` ends a loop of `yo_loop` instead of `yo_endloop`. It tests at the end of
-  an iteration, with values of that iteration, and goes on only if `cond` is true:
+  iteration, from what the memory contains then. If it is false at first, the loop does not run.
+- `cond` has to depend on the present contents of an argument or a variable. If it does not, the
+  loop would never end, and this is a mistake. Parts of `cond` that were loaded before an earlier
+  store keep their old numbers.
+- `most` is a known number from 0 on.
+
+## A test at the end
+
+`yo_endwhile (f, cond)` ends a loop instead of `yo_endloop`. It tests at the end of an iteration,
+with values of that iteration, and goes on only if `cond` is true. So a loop of `yo_loop` runs at
+least once:
 
 ```c
 _Alignas (64) int32_t x[1] = { 100 };
@@ -121,6 +137,58 @@ if (yo_launch (f, yo_bufwrap (c, x, yo_i32)))
     puts (yo_error ());
 
 assert (x[0] == 6);
+```
+
+`cond` can be a value that was computed before the last stores of the iteration, like `half` here.
+
+`yo_endwhile` can also end a loop of `yo_while`. Then the condition of `yo_while` is computed again
+from the new contents of the memory, and both have to hold to go on:
+
+```c
+_Alignas (64) int32_t x[1] = { 0 };
+
+/* Add 2 while the number is below 40, but at most 4 times.  */
+yo_fn_t *f = yo_kernel (c, "both");
+yo_val_t a = yo_arg (f, yo_i32);
+yo_val_t t = yo_while (f, yo_lt (f, a, yo_num (f, a, 40)), 100);
+
+yo_store (f, a, yo_add (f, a, yo_num (f, a, 2)));
+yo_endwhile (f, yo_lt (f, t, yo_num (f, t, 3)));
+
+if (yo_launch (f, yo_bufwrap (c, x, yo_i32)))
+    puts (yo_error ());
+
+assert (x[0] == 8);
+```
+
+| Begin and end             | Runs again if                                    | Runs at least |
+| ------------------------- | ------------------------------------------------ | ------------- |
+| `yo_loop`, `yo_endloop`   | less than `n` iterations have run                | `n` times     |
+| `yo_loop`, `yo_endwhile`  | the same, and the condition at the end is true   | once          |
+| `yo_while`, `yo_endloop`  | the same, and the condition at the start is true | 0 times       |
+| `yo_while`, `yo_endwhile` | the same, and both conditions are true           | 0 times       |
+
+## A loop for each row
+
+The number of iterations cannot be a dynamic length. A test at the end does the same. No length is
+0, so the loop runs at least once:
+
+```c
+_Alignas (64) int32_t x[5] = { 0, 0, 0, 0, 0 };
+
+/* Add 1 to all n numbers, n times.  */
+yo_fn_t *f = yo_kernel (c, "times");
+int64_t n = yo_dyn (f);
+yo_val_t a = yo_arg (f, yo_i32, n);
+yo_val_t t = yo_loop (f, INT64_MAX), next = yo_add (f, t, yo_num (f, t, 1));
+
+yo_store (f, a, yo_add (f, a, yo_num (f, a, 1)));
+yo_endwhile (f, yo_lt (f, next, yo_len (f, n)));
+
+if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 5)))
+    puts (yo_error ());
+
+assert (x[0] == 5 && x[4] == 5);
 ```
 
 ## Conditions
@@ -150,11 +218,16 @@ if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3)))
 assert (x[0] == 6 && x[1] == 8 && x[2] == 10);
 ```
 
-A value that was computed inside of `yo_if` or `yo_else` cannot be used after it.
+- A value that was computed inside of `yo_if` or `yo_else` cannot be used after it, nor one of
+  `yo_if` after `yo_else`. Store it to a variable instead.
+- Stores of the first case do not count in the second one: both begin with the same memory.
+- A second `yo_else` for the same condition is a mistake.
 
 The condition of `yo_if`, `yo_while` and `yo_endwhile` is one `yo_bool` that depends on no axis. If
-each element has its own condition, use [`yo_select`](values.md#operations) or
-[`yo_storeif`](memory.md#conditions).
+each element has its own condition, use [`yo_select`](operations.md#choice) or
+[`yo_storeif`](memory.md#conditions). To make one condition of many, reduce them with `yo_allof` or
+`yo_anyof`.
 
 Steps that do not run cost nothing. But a condition has to be known before the next step can start,
-so a launch on a GPU waits for it.
+so a launch on a GPU waits for it, once for each test. A loop with a fixed number of iterations does
+not wait.
