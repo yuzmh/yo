@@ -35,7 +35,7 @@ struct lowering
 {
     const yo_target_t &target;
     length_table_t lengths;
-    known_values known;
+    known_values_t known;
 };
 
 typedef struct lowering lowering_t;
@@ -449,7 +449,7 @@ lower_kernel (func::FuncOp kern, const yo_target_t &target)
 
     Block &from = kern.getBody ().front (), &body = *func.addEntryBlock ();
 
-    lowering_t l{ target, length_table (func, b), known_values () };
+    lowering_t l{ target, length_table (func, b), known_values_t () };
 
     for (BlockArgument arg : from.getArguments ())
         l.known[arg]
@@ -472,9 +472,8 @@ lower_kernel (func::FuncOp kern, const yo_target_t &target)
     for (auto [arg, shape] : llvm::zip (body.getArguments (), shapes))
         set_lengths (arg, shape);
 
-    if (!l.lengths.get_order ().empty ())
-        func->setAttr (mark::sizes,
-                       b.getDenseI64ArrayAttr (l.lengths.get_order ()));
+    if (!l.lengths.order.empty ())
+        func->setAttr (mark::sizes, b.getDenseI64ArrayAttr (l.lengths.order));
 
     kern.erase ();
 }

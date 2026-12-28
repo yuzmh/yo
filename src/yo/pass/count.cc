@@ -150,67 +150,122 @@ count_words (linalg::GenericOp op)
 
     maps.push_back (get_output_map (op));
 
-    /* The processor counts in 64 bits.  New sums stay like this, and only
-       become smaller at the end.  */
-    Value out = op.getDpsInits ()[0], start = out;
-    Type word = b.getI64Type ();
+    auto words = linalg::GenericOp::create (
+        b, loc, op->getResultTypes (), inputs, op.getDpsInits (), maps,
+        op.getIteratorTypesArray (),
+        [&] (OpBuilder &b, Location loc, ValueRange args)
+        {
+            IRMapping now;
+
+            now.map (op.getBlock ()->getArguments (), args);
+            build_logic (b, loc, *op.getBlock (), sums[0], now);
+
+            Value n = math::CtPopOp::create (b, loc, now.lookup (term));
+
+            n = convertScalarToDtype (b, loc, n, args.back ().getType (),
+                                      /*isUnsignedCast=*/true);
+
+            n = arith::AddIOp::create (b, loc, args.back (), n);
+            linalg::YieldOp::create (b, loc, n);
+        });
+
+    op->replaceAllUsesWith (words);
+    op.erase ();
+}
+
+/* The processor counts in 64 bits.  If OP makes each count smaller to add it
+   up, let it add them as they are, and only make the sums smaller.  */
+void
+widen_counts (linalg::GenericOp op)
+{
+    constexpr int64_t least_length = 32;
+
+    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
+        || !op.getNumParallelLoops () || !has_known_loops (op)
+        || op.getStaticLoopRanges ()[get_dims (op).reduced[0]] < least_length)
+        return;
+
+    SmallVector<Operation *> sums;
+    Value term = matchReduction (op.getRegionOutputArgs (), 0, sums);
+    auto less = term ? term.getDefiningOp<arith::TruncIOp> () : nullptr;
+
+    if (!less || !isa<arith::AddIOp> (sums[0])
+        || !less.getIn ().getDefiningOp<math::CtPopOp> ())
+        return;
+
+    OpBuilder b (op);
+    Location loc = op.getLoc ();
+    Value out = op.getDpsInits ()[0];
+    Type wide = less.getIn ().getType (), narrow = less.getType ();
     auto ty = cast<RankedTensorType> (out.getType ());
+
+    Value zero = arith::ConstantOp::create (b, loc, b.getZeroAttr (wide));
+    Value start = tensor::EmptyOp::create (b, loc, ty.getShape (), wide);
+
+    start = linalg::FillOp::create (b, loc, zero, start).getResult (0);
+
+    auto counts = linalg::GenericOp::create (
+        b, loc, start.getType (), op.getDpsInputs (), start,
+        op.getIndexingMapsArray (), op.getIteratorTypesArray (),
+        [&] (OpBuilder &b, Location loc, ValueRange args)
+        {
+            IRMapping now;
+
+            now.map (op.getBlock ()->getArguments (), args);
+
+            for (Operation &x : op.getBlock ()->without_terminator ())
+                if (&x != less && &x != sums[0])
+                    b.clone (x, now);
+
+            Value n = arith::AddIOp::create (b, loc, args.back (),
+                                             now.lookup (less.getIn ()));
+
+            linalg::YieldOp::create (b, loc, n);
+        });
+
+    /* Add what the memory had before, unless it was 0.  */
+    AffineMap all = b.getMultiDimIdentityMap (ty.getRank ());
     auto fill = out.getDefiningOp<linalg::FillOp> ();
-    bool iswide = fill && matchPattern (fill.getInputs ()[0], m_Zero ())
-                  && ty.getElementType () != word;
+    bool isnew = fill && matchPattern (fill.getInputs ()[0], m_Zero ());
 
-    if (iswide)
-    {
-        Value zero = arith::ConstantIntOp::create (b, loc, 0, 64);
+    SmallVector<utils::IteratorType> loops (ty.getRank (),
+                                            utils::IteratorType::parallel);
 
-        start = tensor::EmptyOp::create (b, loc, ty.getShape (), word);
-        start = linalg::FillOp::create (b, loc, zero, start).getResult (0);
-    }
+    if (isnew)
+        out = tensor::EmptyOp::create (b, loc, ty.getShape (), narrow);
 
-    Value counts
-        = linalg::GenericOp::create (
-              b, loc, start.getType (), inputs, start, maps,
-              op.getIteratorTypesArray (),
-              [&] (OpBuilder &b, Location loc, ValueRange args)
-              {
-                  IRMapping words;
+    auto last = linalg::GenericOp::create (
+        b, loc, ty, counts.getResult (0), out, ArrayRef{ all, all }, loops,
+        [&] (OpBuilder &b, Location loc, ValueRange args)
+        {
+            Value n = arith::TruncIOp::create (b, loc, narrow, args[0]);
 
-                  words.map (op.getBlock ()->getArguments (), args);
-                  build_logic (b, loc, *op.getBlock (), sums[0], words);
+            if (!isnew)
+                n = arith::AddIOp::create (b, loc, args[1], n);
 
-                  Value n = math::CtPopOp::create (b, loc, words.lookup (term));
+            linalg::YieldOp::create (b, loc, n);
+        });
 
-                  n = convertScalarToDtype (b, loc, n, args.back ().getType (),
-                                            /*isUnsignedCast=*/true);
-
-                  n = arith::AddIOp::create (b, loc, args.back (), n);
-                  linalg::YieldOp::create (b, loc, n);
-              })
-              .getResult (0);
-
-    if (iswide)
-        counts = copy_elements (
-            b, loc, counts, b.getMultiDimIdentityMap (unsigned (ty.getRank ())),
-            tensor::EmptyOp::create (b, loc, ty.getShape (),
-                                     ty.getElementType ()),
-            [&] (OpBuilder &b, Value n)
-            {
-                return convertScalarToDtype (b, loc, n, ty.getElementType (),
-                                             /*isUnsignedCast=*/true);
-            });
-
-    op.getResult (0).replaceAllUsesWith (counts);
+    op->replaceAllUsesWith (last);
     op.erase ();
 }
 
 }
 
-/* Count bits in words where FUNC adds single bits.  This never fails.  */
 LogicalResult
 count_bits (func::FuncOp func, const yo_target_t &)
 {
     for (auto op : collect<linalg::GenericOp> (func))
         count_words (op);
+
+    return success ();
+}
+
+LogicalResult
+widen_sums (func::FuncOp func, const yo_target_t &)
+{
+    for (auto op : collect<linalg::GenericOp> (func))
+        widen_counts (op);
 
     return success ();
 }

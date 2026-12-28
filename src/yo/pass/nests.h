@@ -17,9 +17,10 @@ namespace yo
 
 /* What became of the values of a kernel.  Scalars from yo.reduce are here
    with the tensor of their results over the axes that are left.  */
-using known_values = llvm::DenseMap<mlir::Value, mlir::Value>;
+typedef llvm::DenseMap<mlir::Value, mlir::Value> known_values_t;
 
-/* The lengths that a kernel uses.  Each dynamic one is an argument of it.  */
+/* The lengths that a kernel uses.  Each dynamic one is an argument of it, and
+   ORDER has them in the order of these.  */
 struct length_table
 {
     mlir::func::FuncOp func;
@@ -30,13 +31,6 @@ struct length_table
        SHAPE.  */
     mlir::OpFoldResult get (int64_t size);
     llvm::SmallVector<mlir::OpFoldResult> get (llvm::ArrayRef<int64_t> shape);
-
-    /* Return the lengths that are arguments, in their order.  */
-    llvm::ArrayRef<int64_t>
-    get_order () const
-    {
-        return order;
-    }
 };
 
 typedef struct length_table length_table_t;
@@ -63,10 +57,10 @@ void relax (mlir::Value v);
 struct cloner
 {
     mlir::OpBuilder &b;
-    const known_values &known;
+    const known_values_t &known;
     length_table_t &lengths;
     llvm::function_ref<mlir::Value (AxisOp)> idx;
-    known_values done = known_values ();
+    known_values_t done = known_values_t ();
 
     /* Return V, computed at the place of the builder.  */
     mlir::Value clone (mlir::Value v);
@@ -79,7 +73,7 @@ struct nest_builder
 {
     mlir::OpBuilder &b;
     mlir::Location loc;
-    const known_values &known;
+    const known_values_t &known;
     length_table_t &lengths;
     llvm::ArrayRef<AxisOp> loops;
 

@@ -152,14 +152,23 @@ hoist ()
     return createLoopInvariantCodeMotionPass ();
 }
 
+/* clang-format off */
+
 /* From the operations of the user to loops on tensors.  */
 constexpr stage_t highstages[] = {
-    { .make = simplify },      { .make = join },
-    { .mod = check_types },    { .mod = lower_to_linalg },
-    { .make = simplify },      { .make = join },
-    { .func = fuse_loops },    { .func = count_bits, .devices = oncpu },
-    { .func = pack_operands }, { .func = split_sums },
-    { .make = simplify },      { .make = join },
+    { .make = simplify },
+    { .make = join },
+    { .mod = check_types },
+    { .mod = lower_to_linalg },
+    { .make = simplify },
+    { .make = join },
+    { .func = fuse_loops },
+    { .func = count_bits, .devices = oncpu },
+    { .func = pack_operands },
+    { .func = split_sums },
+    { .func = widen_sums, .devices = oncpu },
+    { .make = simplify },
+    { .make = join },
 };
 
 /* From there to steps, whose loops are cut for the device.  */
@@ -191,6 +200,8 @@ constexpr stage_t loopstages[] = {
     { .func = split_vectors },
     { .func = pair_products, .devices = oncpu },
 };
+
+/* clang-format on */
 
 /* A change as a pass of MLIR.  */
 template <typename op_t>

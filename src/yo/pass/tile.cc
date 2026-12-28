@@ -96,8 +96,13 @@ yo::choose_spread (tiler_t &t, ArrayRef<cut_t> cuts)
     int64_t most = 1;
     cut_t best;
 
-    /* The first loop with enough tiles, or else that with the most.  */
-    for (cut_t cut : cuts)
+    /* The first dimension with enough tiles, or else that with the most.  Units
+       of outer ones write memory of their own.  */
+    cuts_t inorder (cuts);
+
+    llvm::sort (inorder, [] (cut_t a, cut_t b) { return a.dim < b.dim; });
+
+    for (cut_t cut : inorder)
     {
         int64_t tiles = llvm::divideCeil (sizes[cut.dim], cut.size);
 

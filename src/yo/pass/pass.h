@@ -161,6 +161,10 @@ llvm::LogicalResult pack_operands (mlir::func::FuncOp func,
 llvm::LogicalResult split_sums (mlir::func::FuncOp func,
                                 const yo_target_t &target);
 
+/* Add up counts of bits as wide as the processor makes them.  */
+llvm::LogicalResult widen_sums (mlir::func::FuncOp func,
+                                const yo_target_t &target);
+
 /* Make each group of loops a step, a function of its own.  */
 llvm::LogicalResult cut_steps (mlir::ModuleOp mod, const yo_target_t &target);
 
