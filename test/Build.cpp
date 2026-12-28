@@ -15,7 +15,7 @@ static void begin() {
   K = Ctx->createKernel();
   A = K.addArgument(F32, {8});
   B = K.addArgument(F32, {4, 8});
-  C = K.addArgument(SI32, {8});
+  C = K.addArgument(I32, {8});
   N = K.createAxis(8);
 }
 
@@ -63,9 +63,9 @@ static void null() {
   CHECK(!bind(None, {None}));
   CHECK(!reduce(BinaryOp::Add, None, {None}));
 
-  CHECK(None.getElementType() == ElementType());
+  CHECK(None.getType() == ElementType());
   CHECK(None.getRank() == -1);
-  CHECK(None.getDimSize(0) == -1);
+  CHECK(None.getDim(0) == -1);
 
   CHECK(!G.compile());
   CHECK(!G.launch({}));
@@ -142,8 +142,8 @@ static void types() {
   WRONG("not a type");
 
   begin();
-  CHECK(!cast(A, ElementType::getSInt(129)));
-  CHECK(!cast(A, ElementType::getUInt(0)));
+  CHECK(!cast(A, getSigned(129)));
+  CHECK(!cast(A, getUnsigned(0)));
   WRONG("not a type");
 }
 
@@ -404,7 +404,7 @@ static void launches() {
   CHECK(strstr(getLastError(), "1 arguments"));
   CHECK(!K.launch({Buffer()}));
   CHECK(strstr(getLastError(), "null"));
-  CHECK(!K.launch({makeBuffer(SI32, {8}, nullptr)}));
+  CHECK(!K.launch({makeBuffer(I32, {8}, nullptr)}));
   CHECK(strstr(getLastError(), "type"));
   CHECK(!K.launch({makeBuffer(F32, {2, 4}, nullptr)}));
   CHECK(strstr(getLastError(), "shape"));
@@ -418,21 +418,21 @@ static void launches() {
 }
 
 static void buffers() {
-  Buffer X = Ctx->createBuffer(ElementType::getUInt(3), {5, 3});
+  Buffer X = Ctx->createBuffer(getUnsigned(3), {5, 3});
 
   CHECK(!Ctx->createBuffer(ElementType(), {1}));
   CHECK(!Ctx->createBuffer(ElementType(ElementType::IEEE, 8), {1}));
-  CHECK(!Ctx->createBuffer(ElementType::getSInt(200), {1}));
+  CHECK(!Ctx->createBuffer(getSigned(200), {1}));
   CHECK(!Ctx->createBuffer(F32, {0}));
   CHECK(!Ctx->createBuffer(F32, {1, 1, 1, 1, 1, 1, 1, 1, 1}));
   CHECK(!Ctx->createBuffer(F64, {INT64_MAX, INT64_MAX}));
   CHECK(*getLastError());
 
   // 15 elements of 4 bits.
-  CHECK(X && X.getSizeInBytes() == 8);
+  CHECK(X && X.getSize() == 8);
   CHECK(!X.write(nullptr));
   CHECK(!Buffer().read(&X));
-  CHECK(Buffer().getSizeInBytes() == 0);
+  CHECK(Buffer().getSize() == 0);
 
   if (isGPU())
     skip("getData");
@@ -440,7 +440,7 @@ static void buffers() {
     CHECK((uintptr_t)X.getData() % 64 == 0 && X.getData());
 
   X = Ctx->createBuffer(F64, {});
-  CHECK(X && X.getSizeInBytes() == 8);
+  CHECK(X && X.getSize() == 8);
 }
 
 static void devices() {
@@ -454,14 +454,14 @@ static void devices() {
 /// Questions about values.
 static void queries() {
   begin();
-  CHECK(A.getElementType() == F32 && A.getRank() == 1 && A.getDimSize(0) == 8);
-  CHECK(B.getRank() == 2 && B.getDimSize(0) == 4 && B.getDimSize(1) == 8);
-  CHECK(B.getDimSize(2) == -1 && B.getDimSize(-1) == -1);
-  CHECK(N.getElementType() == Index && N.getRank() == 0);
-  CHECK(lt(A, A).getElementType() == Bool);
+  CHECK(A.getType() == F32 && A.getRank() == 1 && A.getDim(0) == 8);
+  CHECK(B.getRank() == 2 && B.getDim(0) == 4 && B.getDim(1) == 8);
+  CHECK(B.getDim(2) == -1 && B.getDim(-1) == -1);
+  CHECK(N.getType() == Index && N.getRank() == 0);
+  CHECK(lt(A, A).getType() == Bool);
   CHECK(B(K.createAxis(4), N).getRank() == 0);
   CHECK(bind(N, {N, K.createAxis(3)}).getRank() == 2);
-  CHECK(bind(N, {K.createAxis(3), N}).getDimSize(0) == 3);
+  CHECK(bind(N, {K.createAxis(3), N}).getDim(0) == 3);
   CHECK(K.compile());
 }
 

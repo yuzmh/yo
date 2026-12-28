@@ -105,13 +105,13 @@ public:
   explicit operator bool() const { return Impl; }
 
   /// Return the type of the elements, which is invalid for a null value.
-  ElementType getElementType() const;
+  ElementType getType() const;
 
   /// Return the number of dimensions, or -1 for a null value.
   int getRank() const;
 
   /// Return the length of dimension \p I, or -1 if there is none.
-  int64_t getDimSize(int I) const;
+  int64_t getDim(int I) const;
 
   /// Return the lengths of all dimensions. The list lives as long as the value.
   ListRef<int64_t> getShape() const;

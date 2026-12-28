@@ -101,21 +101,14 @@ static int64_t Runs;
 static int First;
 static bool Inloop;
 
-static const ElementType Types[] = {Bool,
-                                    SI8,
-                                    UI8,
-                                    SI16,
-                                    SI32,
-                                    UI32,
-                                    SI64,
-                                    UI64,
-                                    F32,
-                                    F64,
-                                    F16,
-                                    ElementType::getUInt(2),
-                                    ElementType::getSInt(3),
-                                    ElementType::getUInt(4),
-                                    ElementType::getSInt(1)};
+static const ElementType Types[] = {Bool,         I8,
+                                    U8,           I16,
+                                    I32,          U32,
+                                    I64,          U64,
+                                    F32,          F64,
+                                    F16,          getUnsigned(2),
+                                    getSigned(3), getUnsigned(4),
+                                    getSigned(1)};
 static const int64_t Sizes[] = {1, 2, 3, 7, 8, 9, 16, 17, 33, 40, 65, 130};
 
 /// The types and sizes of one program. Few of them, so that its parts fit
@@ -275,7 +268,7 @@ static Node *cast(Node *A, ElementType T) {
   Node *N = newNode(CAST, T, cast(A->Ten, T));
 
   N->In[0] = A;
-  N->Most = isReal(A->Type) ? A->Most : ldexp(1, (int)A->Type.getBitWidth());
+  N->Most = isReal(A->Type) ? A->Most : ldexp(1, (int)A->Type.getWidth());
 
   return N;
 }
@@ -319,7 +312,7 @@ static Node *position(int64_t Size, int Depth) {
   Node *N;
 
   if (Depth > 0 && between(0, 9) == 0) {
-    N = cast(expression(UI8, Depth - 1), Index);
+    N = cast(expression(U8, Depth - 1), Index);
     return binary(BinaryOp::Rem, N, number(Index, Size));
   }
   if (Left < 0)
@@ -361,7 +354,7 @@ static Node *leaf(ElementType T, int Depth) {
 
   // Floats become integers only if the types have them.
   if (isReal(P->Type) && !isReal(T)) {
-    unsigned Digits = T.getBitWidth() - hasSign(T);
+    unsigned Digits = T.getWidth() - hasSign(T);
     int64_t Most = Digits < 3 ? (1 << Digits) - 1 : 7;
 
     N = limit(N, hasSign(T) ? -Most - 1 : 0, Most);
@@ -376,13 +369,13 @@ static Node *careful(BinaryOp Op, Node *A, int Depth) {
   Node *B;
 
   if (Op == BinaryOp::Shl || Op == BinaryOp::Shr) {
-    int64_t Most = T.getBitWidth() - 1;
+    int64_t Most = T.getWidth() - 1;
 
     // Small numbers with a sign do not have all distances.
     return binary(Op, A, number(T, between(0, Most < 3 ? Most : 3)));
   }
 
-  if (T.getBitWidth() < 8)
+  if (T.getWidth() < 8)
     return binary(Op, A, number(T, 1));
 
   B = binary(BinaryOp::And, expression(T, Depth - 1), number(T, 7));
@@ -446,9 +439,8 @@ static Node *makeCast(ElementType T, int Depth) {
   Node *A, *N;
 
   if (!isReal(T) && between(0, 2) == 0) {
-    From = (T.getKind() == ElementType::SInt
-                ? ElementType::getUInt(T.getBitWidth())
-                : ElementType::getSInt(T.getBitWidth()));
+    From = (T.getKind() == ElementType::Signed ? getUnsigned(T.getWidth())
+                                               : getSigned(T.getWidth()));
     A = expression(T, Depth - 1);
     A = cast(A, From);
     N = newNode(BITS, T, bitCast(A->Ten, T));
@@ -818,7 +810,7 @@ static void program() {
       int64_t N = P->Shape[0] * P->Shape[1];
 
       if (!NEAR(B[I], P->Type, N, P->Now, isReal(P->Type) ? 1e-300 : 0))
-        printf("  argument %d of type 0x%x\n", I, P->Type.getAsOpaqueValue());
+        printf("  argument %d of type 0x%x\n", I, P->Type.getRaw());
     }
   }
 

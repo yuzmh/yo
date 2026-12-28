@@ -58,8 +58,8 @@ static bool works(int32_t Plus) {
   enum { SizeN = 9 };
   std::unique_ptr<Context> C = Context::create(Device);
   Kernel K = C->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN});
-  Buffer B = C->createBuffer(SI32, {SizeN});
+  Tensor X = K.addArgument(I32, {SizeN});
+  Buffer B = C->createBuffer(I32, {SizeN});
   int32_t A[SizeN];
   bool Good;
 

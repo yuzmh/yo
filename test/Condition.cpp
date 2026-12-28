@@ -11,12 +11,12 @@
 static void whiles() {
   enum { SizeN = 1000 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN}), Limit = K.addArgument(SI32);
-  Tensor Count = K.addArgument(SI32), I = K.createAxis(SizeN);
+  Tensor X = K.addArgument(I32, {SizeN}), Limit = K.addArgument(I32);
+  Tensor Count = K.addArgument(I32), I = K.createAxis(SizeN);
   store(Count, Count.getInt(0));
   Tensor Step = K.beginWhile(lt(sum(X(I), {I}), Limit));
   store(X, add(X, X));
-  store(Count, cast(add(Step, Step.getInt(1)), SI32));
+  store(Count, cast(add(Step, Step.getInt(1)), I32));
   K.endLoop();
 
   for (int32_t Most : {0, 1000, 1001, 5000, 1 << 20}) {
@@ -24,12 +24,12 @@ static void whiles() {
     int32_t Runs = 0, Factor = 1;
     for (; Factor * SizeN < Most; Factor *= 2)
       ++Runs;
-    Buffer B = makeBuffer(SI32, {SizeN}, A.data());
-    Buffer C = makeBuffer(SI32, {}, nullptr);
+    Buffer B = makeBuffer(I32, {SizeN}, A.data());
+    Buffer C = makeBuffer(I32, {}, nullptr);
     for (int32_t &V : A)
       V = Factor;
-    if (!RUN(K, B, makeBuffer(SI32, {}, &Most), C) ||
-        !EXPECT(B, SI32, SizeN, A.data()) || !EXPECT(C, SI32, 1, &Runs))
+    if (!RUN(K, B, makeBuffer(I32, {}, &Most), C) ||
+        !EXPECT(B, I32, SizeN, A.data()) || !EXPECT(C, I32, 1, &Runs))
       printf("  up to %d\n", Most);
   }
 }
@@ -40,14 +40,14 @@ static void converges() {
   enum { SizeN = 300 };
   Kernel K = Ctx->createKernel();
   Tensor A = K.addArgument(F64, {SizeN}), Out = K.addArgument(F64, {SizeN});
-  Tensor Runs = K.addArgument(SI32), I = K.createAxis(SizeN);
+  Tensor Runs = K.addArgument(I32), I = K.createAxis(SizeN);
   Tensor Now = K.createVariable(F64, {SizeN});
   store(Now, A);
   Tensor Step = K.beginLoop(100);
   Tensor Next = mul(add(Now, div(A, Now)), A.getFloat(0.5));
   Tensor Change = reduce(BinaryOp::Max, abs(sub(Next, Now))(I), {I});
   store(Now, Next);
-  store(Runs, cast(Step, SI32));
+  store(Runs, cast(Step, I32));
   K.endLoopWhile(gt(Change, Change.getFloat(1e-12)));
   store(Out, Now);
 
@@ -57,7 +57,7 @@ static void converges() {
     Want[P] = std::sqrt(In[P]);
   }
   Buffer B = makeBuffer(F64, {SizeN}, nullptr);
-  Buffer C = makeBuffer(SI32, {}, nullptr);
+  Buffer C = makeBuffer(I32, {}, nullptr);
   RUN(K, makeBuffer(F64, {SizeN}, In), B, C);
   NEAR(B, F64, SizeN, Want, 1e-10);
   int32_t Number = 0;
@@ -68,8 +68,8 @@ static void converges() {
 static void blocks(int32_t First, int32_t Second) {
   enum { SizeN = 77 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN}), Y = K.addArgument(SI32, {SizeN});
-  Tensor P = K.addArgument(SI32), Q = K.addArgument(SI32);
+  Tensor X = K.addArgument(I32, {SizeN}), Y = K.addArgument(I32, {SizeN});
+  Tensor P = K.addArgument(I32), Q = K.addArgument(I32);
   Tensor I = K.createAxis(SizeN), Zero = P.getInt(0);
   Tensor Last = I.getInt(SizeN - 1);
 
@@ -92,7 +92,7 @@ static void blocks(int32_t First, int32_t Second) {
     A[J] = 3 * J + 1;
     B[J] = 100 - J * J;
   }
-  Buffer In = makeBuffer(SI32, {SizeN}, A), Out = makeBuffer(SI32, {SizeN}, B);
+  Buffer In = makeBuffer(I32, {SizeN}, A), Out = makeBuffer(I32, {SizeN}, B);
   if (First > 0) {
     std::swap(A, B);
     for (int J = 0; J < SizeN; ++J) {
@@ -111,9 +111,9 @@ static void blocks(int32_t First, int32_t Second) {
     A[J] += B[SizeN - 1 - J];
 
   // Twice, as a launch must leave the memory in its places.
-  if (!RUN(K, In, Out, makeBuffer(SI32, {}, &First),
-           makeBuffer(SI32, {}, &Second)) ||
-      !EXPECT(In, SI32, SizeN, A) || !EXPECT(Out, SI32, SizeN, B))
+  if (!RUN(K, In, Out, makeBuffer(I32, {}, &First),
+           makeBuffer(I32, {}, &Second)) ||
+      !EXPECT(In, I32, SizeN, A) || !EXPECT(Out, I32, SizeN, B))
     printf("  with %d and %d\n", First, Second);
 }
 
@@ -129,8 +129,8 @@ static void branches() {
 static void nested() {
   enum { SizeN = 40 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI64, {SizeN}), Out = K.addArgument(SI64, {SizeN});
-  Tensor V = K.createVariable(SI64), Count = K.createVariable(SI64);
+  Tensor X = K.addArgument(I64, {SizeN}), Out = K.addArgument(I64, {SizeN});
+  Tensor V = K.createVariable(I64), Count = K.createVariable(I64);
   Tensor One = V.getInt(1), Two = V.getInt(2);
 
   K.loop(SizeN, [&](Tensor J) {
@@ -158,25 +158,25 @@ static void nested() {
     if (Want[J] > 10)
       Want[J] *= 8;
   }
-  Buffer B = makeBuffer(SI64, {SizeN}, nullptr);
-  RUN(K, makeBuffer(SI64, {SizeN}, A), B);
-  EXPECT(B, SI64, SizeN, Want);
+  Buffer B = makeBuffer(I64, {SizeN}, nullptr);
+  RUN(K, makeBuffer(I64, {SizeN}, A), B);
+  EXPECT(B, I64, SizeN, Want);
 
   // A saved kernel has its conditions too.
   std::vector<char> Bytes = K.save();
   Kernel Again = Ctx->loadKernel(Bytes);
   B.fill(0);
-  RUN(Again, makeBuffer(SI64, {SizeN}, A), B);
-  EXPECT(B, SI64, SizeN, Want);
+  RUN(Again, makeBuffer(I64, {SizeN}, A), B);
+  EXPECT(B, I64, SizeN, Want);
 }
 
 /// Stores and updates for some indices only.
 static void masks() {
   enum { SizeN = 5000, Bins = 16 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN}), Y = K.addArgument(SI32, {SizeN});
-  Tensor Sums = K.addArgument(SI32, {Bins}), Any = K.addArgument(SI32, {Bins});
-  Tensor All = K.addArgument(SI32), I = K.createAxis(SizeN);
+  Tensor X = K.addArgument(I32, {SizeN}), Y = K.addArgument(I32, {SizeN});
+  Tensor Sums = K.addArgument(I32, {Bins}), Any = K.addArgument(I32, {Bins});
+  Tensor All = K.addArgument(I32), I = K.createAxis(SizeN);
   Tensor V = X(I), Zero = V.getInt(0), At = cast(V, Index);
   Tensor Inside = bitAnd(ge(V, Zero), lt(V, V.getInt(Bins)));
 
@@ -196,10 +196,10 @@ static void masks() {
     A[J] = int32_t(between(0, 3) ? between(-20, 30) : between(-1e9, 1e9));
     B[J] = J;
   }
-  Buffer BufY = makeBuffer(SI32, {SizeN}, B.data());
-  Buffer BufSums = makeBuffer(SI32, {Bins}, WantSums);
-  Buffer BufAny = makeBuffer(SI32, {Bins}, WantAny);
-  Buffer BufAll = makeBuffer(SI32, {}, &Most);
+  Buffer BufY = makeBuffer(I32, {SizeN}, B.data());
+  Buffer BufSums = makeBuffer(I32, {Bins}, WantSums);
+  Buffer BufAny = makeBuffer(I32, {Bins}, WantAny);
+  Buffer BufAll = makeBuffer(I32, {}, &Most);
   for (int J = 0; J < SizeN; ++J) {
     int32_t N = A[J];
     B[J] += N > 0 ? N : N < 0 ? -7 : 0;
@@ -211,17 +211,17 @@ static void masks() {
     WantAny[N] = N;
     B[J] += 100;
   }
-  RUN(K, makeBuffer(SI32, {SizeN}, A.data()), BufY, BufSums, BufAny, BufAll);
-  EXPECT(BufY, SI32, SizeN, B.data());
-  EXPECT(BufSums, SI32, Bins, WantSums);
-  EXPECT(BufAny, SI32, Bins, WantAny);
-  EXPECT(BufAll, SI32, 1, &Most);
+  RUN(K, makeBuffer(I32, {SizeN}, A.data()), BufY, BufSums, BufAny, BufAll);
+  EXPECT(BufY, I32, SizeN, B.data());
+  EXPECT(BufSums, I32, Bins, WantSums);
+  EXPECT(BufAny, I32, Bins, WantAny);
+  EXPECT(BufAll, I32, 1, &Most);
 }
 
 /// Check that \p Build is refused with an error that has \p Text in it.
 template <typename Fn> static void refused(const char *Text, Fn &&Build) {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {8});
+  Tensor X = K.addArgument(I32, {8});
   Build(K, X, K.createAxis(8));
   if (!CHECK(!K.compile()) || !CHECK(strstr(getLastError(), Text)))
     printf("  %s\n", getLastError());

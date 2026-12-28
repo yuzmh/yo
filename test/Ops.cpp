@@ -15,23 +15,15 @@
 /// The most arguments of a kernel here.
 #define MOST 64
 
-static const ElementType Types[] = {Bool,
-                                    SI8,
-                                    SI16,
-                                    SI32,
-                                    SI64,
-                                    UI8,
-                                    UI16,
-                                    UI32,
-                                    UI64,
-                                    F16,
-                                    BF16,
-                                    F32,
-                                    F64,
-                                    ElementType::getUInt(4),
-                                    ElementType::getSInt(3),
-                                    ElementType::getUInt(17),
-                                    ElementType::getSInt(33)};
+static const ElementType Types[] = {Bool,         I8,
+                                    I16,          I32,
+                                    I64,          U8,
+                                    U16,          U32,
+                                    U64,          F16,
+                                    BF16,         F32,
+                                    F64,          getUnsigned(4),
+                                    getSigned(3), getUnsigned(17),
+                                    getSigned(33)};
 
 /// The operands: any numbers, a divisor for A, and a distance for shifts.
 struct Operands {
@@ -119,7 +111,7 @@ static Num edge(ElementType T, int64_t I) {
       INFINITY, -INFINITY, NAN, 0x1p-24, 3.75, -1e-3, 100, 65504};
   static const int64_t Ints[EDGES - 4] = {0,  1, 2,  -1, 3,  7,
                                           -3, 5, -7, 10, 85, 113};
-  uint64_t Top = (uint64_t)1 << (T.getBitWidth() - 1);
+  uint64_t Top = (uint64_t)1 << (T.getWidth() - 1);
   uint64_t Ends[4] = {Top, Top - 1, Top + 1, Top - 2};
 
   if (isReal(T))
@@ -138,13 +130,13 @@ static Num any(ElementType T) {
 static Operands makeOperands(ElementType T) {
   size_t Size = bytes(T, SizeN);
   Operands O = {allocate(Size), allocate(Size), allocate(Size), allocate(Size)};
-  uint64_t Least = wrap(T, (uint64_t)1 << (T.getBitWidth() - 1));
+  uint64_t Least = wrap(T, (uint64_t)1 << (T.getWidth() - 1));
 
   for (int64_t I = 0; I < SizeN; I++) {
     bool IsEdge = I < EDGES * EDGES;
     Num A = IsEdge ? edge(T, I / EDGES) : any(T);
     Num B = IsEdge ? edge(T, I % EDGES) : any(T);
-    Num D = B, S = {wrap(T, getRandom() % T.getBitWidth()), 0};
+    Num D = B, S = {wrap(T, getRandom() % T.getWidth()), 0};
 
     // These divisions are mistakes of the program.
     if (!isReal(T) && (!D.I || (hasSign(T) && ~D.I == 0 && A.I == Least)))
@@ -192,7 +184,7 @@ static void checkUlps(const Entry *E, ElementType T, Buffer B, int64_t N,
 
   if (!CHECK(Good && Worst <= E->Tol))
     printf("  %s of type 0x%x, with an error of %.2Lf ulp\n", E->Name,
-           T.getAsOpaqueValue(), Worst);
+           T.getRaw(), Worst);
 }
 
 static void checkEntry(const Entry *E, ElementType T, Buffer B,
@@ -217,7 +209,7 @@ static void checkEntry(const Entry *E, ElementType T, Buffer B,
   if (E->IsUlp)
     checkUlps(E, T, B, SizeN, Want);
   else if (!NEAR(B, To, SizeN, Want, isReal(To) ? Tol : 0))
-    printf("  %s of type 0x%x\n", E->Name, T.getAsOpaqueValue());
+    printf("  %s of type 0x%x\n", E->Name, T.getRaw());
 }
 
 /// Run the N entries LIST at once. Return whether that was possible.
@@ -253,8 +245,7 @@ static bool runList(ElementType T, const Entry *const *List, int N,
       strstr(getLastError(), "cannot compute this function")) {
     skip(List[0]->Name);
   } else if (!Good && N == 1) {
-    printf("%s of type 0x%x: %s\n", List[0]->Name, T.getAsOpaqueValue(),
-           getLastError());
+    printf("%s of type 0x%x: %s\n", List[0]->Name, T.getRaw(), getLastError());
     Failures++;
   }
 
@@ -349,7 +340,7 @@ static void castFrom(ElementType From) {
     store(Y[I], cast(X, Types[I]));
 
   if (!K.launch({B, size_t(1 + std::size(Types))})) {
-    printf("casts from 0x%x: %s\n", From.getAsOpaqueValue(), getLastError());
+    printf("casts from 0x%x: %s\n", From.getRaw(), getLastError());
     Failures++;
     return;
   }
@@ -370,8 +361,7 @@ static void castFrom(ElementType From) {
     }
 
     if (!compare(__FILE__, __LINE__, To, SizeN, Have, Want, 0))
-      printf("  cast from 0x%x to 0x%x\n", From.getAsOpaqueValue(),
-             To.getAsOpaqueValue());
+      printf("  cast from 0x%x to 0x%x\n", From.getRaw(), To.getRaw());
   }
 }
 
@@ -383,9 +373,9 @@ static void casts() {
 /// A conversion in the middle may lose digits, and this has to stay.
 static void chains() {
   static const ElementType Way[][3] = {
-      {SI32, SI8, SI32}, {UI8, SI8, SI32}, {SI8, UI8, SI32}, {SI8, SI32, UI64},
-      {SI8, UI16, F32},  {F64, F32, F64},  {SI64, F32, F64}, {SI16, Bool, SI16},
-      {UI32, SI32, F64}, {F32, BF16, F16}};
+      {I32, I8, I32},  {U8, I8, I32},   {I8, U8, I32},   {I8, I32, U64},
+      {I8, U16, F32},  {F64, F32, F64}, {I64, F32, F64}, {I16, Bool, I16},
+      {U32, I32, F64}, {F32, BF16, F16}};
 
   for (size_t I = 0; I < std::size(Way); I++) {
     ElementType From = Way[I][0], By = Way[I][1], To = Way[I][2];
@@ -401,21 +391,20 @@ static void chains() {
            computeCast(By, To, computeCast(From, By, load(A, From, J))));
 
     if (!RUN(K, makeBuffer(From, {SizeN}, A), B) || !EXPECT(B, To, SizeN, Want))
-      printf("  cast from 0x%x by 0x%x to 0x%x\n", From.getAsOpaqueValue(),
-             By.getAsOpaqueValue(), To.getAsOpaqueValue());
+      printf("  cast from 0x%x by 0x%x to 0x%x\n", From.getRaw(), By.getRaw(),
+             To.getRaw());
   }
 }
 
 /// The same bits in another type, there and back.
 static void bits() {
-  static const ElementType Pair[][2] = {
-      {F32, UI32},
-      {SI32, F32},
-      {F64, SI64},
-      {F16, UI16},
-      {BF16, F16},
-      {SI8, UI8},
-      {ElementType::getUInt(4), ElementType::getSInt(4)}};
+  static const ElementType Pair[][2] = {{F32, U32},
+                                        {I32, F32},
+                                        {F64, I64},
+                                        {F16, U16},
+                                        {BF16, F16},
+                                        {I8, U8},
+                                        {getUnsigned(4), getSigned(4)}};
 
   for (size_t I = 0; I < std::size(Pair); I++) {
     ElementType From = Pair[I][0], To = Pair[I][1];
@@ -433,8 +422,7 @@ static void bits() {
 
     if (!RUN(K, B[0], B[1], B[2]) || !EXPECT(B[1], To, SizeN, A) ||
         !EXPECT(B[2], From, SizeN, A))
-      printf("  bits of 0x%x as 0x%x\n", From.getAsOpaqueValue(),
-             To.getAsOpaqueValue());
+      printf("  bits of 0x%x as 0x%x\n", From.getRaw(), To.getRaw());
   }
 }
 
@@ -464,7 +452,7 @@ static void selects() {
     if (!RUN(K, makeBuffer(Bool, {SizeN}, Cond), makeBuffer(T, {SizeN}, A),
              makeBuffer(T, {SizeN}, B), Out[0], Out[1]) ||
         !EXPECT(Out[0], T, SizeN, First) || !EXPECT(Out[1], T, SizeN, Last))
-      printf("  select of type 0x%x\n", T.getAsOpaqueValue());
+      printf("  select of type 0x%x\n", T.getRaw());
   }
 }
 
@@ -474,7 +462,7 @@ static void constants() {
                                  BinaryOp::Div, BinaryOp::Rem, BinaryOp::And,
                                  BinaryOp::Or,  BinaryOp::Min, BinaryOp::Lt};
   static const int64_t Numbers[] = {0, 1, 2, 7, -1, -4};
-  static const ElementType Some3[] = {SI32, UI8, F32};
+  static const ElementType Some3[] = {I32, U8, F32};
 
   for (size_t I = 0; I < std::size(Some3) * std::size(Ops) * std::size(Numbers);
        I++) {
@@ -499,8 +487,8 @@ static void constants() {
 
     if (!RUN(K, makeBuffer(T, {37}, Data), B) ||
         !NEAR(B, To, 37, Want, Op == BinaryOp::Min && isReal(T) ? 1e-300 : 0))
-      printf("  operation %d of type 0x%x with %lld\n", int(Op),
-             T.getAsOpaqueValue(), (long long)C);
+      printf("  operation %d of type 0x%x with %lld\n", int(Op), T.getRaw(),
+             (long long)C);
   }
 }
 
@@ -519,15 +507,15 @@ static void wide() {
 
   for (size_t I = 0; I < std::size(Ops); I++) {
     Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(ElementType::getSInt(128), {SizeM});
-    Tensor Y = K.addArgument(ElementType::getSInt(128), {SizeM});
-    Tensor Z = K.addArgument(ElementType::getSInt(128), {SizeM});
-    Buffer C = makeBuffer(ElementType::getSInt(128), {SizeM}, nullptr);
+    Tensor X = K.addArgument(getSigned(128), {SizeM});
+    Tensor Y = K.addArgument(getSigned(128), {SizeM});
+    Tensor Z = K.addArgument(getSigned(128), {SizeM});
+    Buffer C = makeBuffer(getSigned(128), {SizeM}, nullptr);
     bool Good = true;
 
     store(Z, binary(Ops[I], X, Y));
-    if (!RUN(K, makeBuffer(ElementType::getSInt(128), {SizeM}, A),
-             makeBuffer(ElementType::getSInt(128), {SizeM}, B), C))
+    if (!RUN(K, makeBuffer(getSigned(128), {SizeM}, A),
+             makeBuffer(getSigned(128), {SizeM}, B), C))
       continue;
 
     CHECK(C.read(Have));
@@ -583,7 +571,7 @@ static void small() {
       F8E8M0FNU, F6E3M2FN, F6E2M3FN, F8E4M3B11FNUZ, F4E2M1FN};
 
   for (size_t I = 0; I < std::size(All); I++) {
-    ElementType T = All[I], U = ElementType::getUInt(T.getBitWidth());
+    ElementType T = All[I], U = getUnsigned(T.getWidth());
     Kernel K = Ctx->createKernel();
     Tensor X = K.addArgument(T, {SizeN}), Y = K.addArgument(T, {SizeN});
     Tensor Z = K.addArgument(U, {SizeN}), E = K.createAxis(SizeN);
@@ -596,7 +584,7 @@ static void small() {
     Tensor Half = lt(E, E.getInt(SizeN / 2));
     store(Y(E), select(Half, X(E), X.getInt(1)));
     store(Z(E), bitNot(bitCast(X(E), U)));
-    CHECK(C && C.getElementType() == T);
+    CHECK(C && C.getType() == T);
 
     if (!RUN(K, makeBuffer(T, {SizeN}, A), B, D))
       continue;

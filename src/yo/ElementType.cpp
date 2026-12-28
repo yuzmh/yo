@@ -19,13 +19,13 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
   if (!getStorageBits(Ty))
     return {};
 
-  unsigned Width = Ty.getBitWidth();
+  unsigned Width = Ty.getWidth();
   switch (Ty.getKind()) {
   case ElementType::Invalid:
     return {};
-  case ElementType::UInt:
+  case ElementType::Unsigned:
     return IntegerType::get(Ctx, Width, IntegerType::Unsigned);
-  case ElementType::SInt:
+  case ElementType::Signed:
     return IntegerType::get(Ctx, Width, IntegerType::Signed);
   case ElementType::IEEE:
     switch (Width) {
@@ -42,7 +42,7 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
     }
   case ElementType::Brain:
     return BFloat16Type::get(Ctx);
-  case ElementType::Index:
+  case ElementType::Position:
     return IndexType::get(Ctx);
   case ElementType::E5M2:
     return Float8E5M2Type::get(Ctx);
@@ -71,17 +71,17 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
 }
 
 static bool isValid(ElementType Ty) {
-  unsigned Width = Ty.getBitWidth();
+  unsigned Width = Ty.getWidth();
   switch (Ty.getKind()) {
-  case ElementType::UInt:
-  case ElementType::SInt:
+  case ElementType::Unsigned:
+  case ElementType::Signed:
     return Width >= 1 && Width <= 128;
   case ElementType::IEEE:
     return Width == 16 || Width == 32 || Width == 64 || Width == 80 ||
            Width == 128;
   case ElementType::Brain:
     return Width == 16;
-  case ElementType::Index:
+  case ElementType::Position:
     return Width == 64;
   case ElementType::E3M2FN:
   case ElementType::E2M3FN:
@@ -95,10 +95,10 @@ static bool isValid(ElementType Ty) {
 }
 
 unsigned yo::getStorageBits(ElementType Ty) {
-  return isValid(Ty) ? unsigned(llvm::PowerOf2Ceil(Ty.getBitWidth())) : 0;
+  return isValid(Ty) ? unsigned(llvm::PowerOf2Ceil(Ty.getWidth())) : 0;
 }
 
-std::string ElementType::str() const {
+std::string ElementType::getText() const {
   if (!isValid(*this))
     return "invalid";
   // The names are those of MLIR.

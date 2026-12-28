@@ -47,14 +47,14 @@ static void whole(BinaryOp Op, ElementType T, int64_t N) {
   // The order of the two zeros is not defined.
   if (!RUN(K, C, B) || !NEAR(B, T, 1, Want, isReal(T) ? 1e-300 : 0))
     printf("  operation %d of %lld elements of type 0x%x\n", int(Op),
-           (long long)N, T.getAsOpaqueValue());
+           (long long)N, T.getRaw());
   B.release();
   C.release();
 }
 
 static void kinds() {
-  static const ElementType Types[] = {Bool, SI8,  UI8, SI16, SI32,
-                                      UI32, SI64, F16, F32,  F64};
+  static const ElementType Types[] = {Bool, I8,  U8,  I16, I32,
+                                      U32,  I64, F16, F32, F64};
 
   for (int Number = int(BinaryOp::Add); Number <= int(BinaryOp::Xor);
        Number++) {
@@ -73,7 +73,7 @@ static void sizes() {
 
   for (size_t I = 0; I < std::size(All); I++) {
     whole(BinaryOp::Add, F32, All[I]);
-    whole(BinaryOp::Min, SI16, All[I]);
+    whole(BinaryOp::Min, I16, All[I]);
   }
 }
 
@@ -83,8 +83,8 @@ static void large() {
 
   for (size_t I = 0; I < std::size(All); I++) {
     whole(BinaryOp::Add, F32, All[I]);
-    whole(BinaryOp::Add, SI64, All[I]);
-    whole(BinaryOp::Xor, UI8, All[I]);
+    whole(BinaryOp::Add, I64, All[I]);
+    whole(BinaryOp::Xor, U8, All[I]);
     whole(BinaryOp::Max, F64, All[I]);
   }
 }
@@ -171,13 +171,13 @@ static void nested() {
 /// A number that does not depend on the axis counts for each index.
 static void unused() {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {6});
-  Tensor Y = K.addArgument(SI32, {});
-  Tensor Z = K.addArgument(SI32, {6}), I = K.createAxis(6);
+  Tensor X = K.addArgument(I32, {6});
+  Tensor Y = K.addArgument(I32, {});
+  Tensor Z = K.addArgument(I32, {6}), I = K.createAxis(6);
   Tensor J = K.createAxis(10);
   int32_t A[6] = {1, -2, 3, 4, 5, 6}, All = 0, Each[6];
-  Buffer B = makeBuffer(SI32, {}, nullptr);
-  Buffer C = makeBuffer(SI32, {6}, nullptr);
+  Buffer B = makeBuffer(I32, {}, nullptr);
+  Buffer C = makeBuffer(I32, {6}, nullptr);
 
   store(Y, reduce(BinaryOp::Add, X(I), {I, J}));
   store(Z(I), reduce(BinaryOp::Add, X(I), {J}));
@@ -186,9 +186,9 @@ static void unused() {
     Each[E] = 10 * A[E];
   }
 
-  if (RUN(K, makeBuffer(SI32, {6}, A), B, C)) {
-    EXPECT(B, SI32, 1, &All);
-    EXPECT(C, SI32, 6, Each);
+  if (RUN(K, makeBuffer(I32, {6}, A), B, C)) {
+    EXPECT(B, I32, 1, &All);
+    EXPECT(C, I32, 6, Each);
   }
 }
 
@@ -222,7 +222,7 @@ static void argMax() {
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(F32, {SizeN}), I = K.createAxis(SizeN);
   Tensor Y = K.addArgument(Index, {}), V = X(I);
-  Tensor Most = reduce(BinaryOp::Max, V, {I}), N = cast(I, SI64);
+  Tensor Most = reduce(BinaryOp::Max, V, {I}), N = cast(I, I64);
   Tensor At = select(eq(V, Most), N, N.getInt(SizeN));
   float *A = some(F32, SizeN);
   int64_t Want = 0;

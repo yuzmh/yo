@@ -77,7 +77,7 @@ public:
   }
 
   /// Return the function as text, in the form of MLIR, to look at it.
-  std::string str() const;
+  std::string getText() const;
 
   detail::FunctionImpl *getImpl() const { return Impl; }
 
@@ -160,7 +160,7 @@ public:
   /// each on all cores, and the bytes of its temporary memory. Both are 0
   /// before compile().
   unsigned getNumSteps() const;
-  size_t getTempSizeInBytes() const;
+  size_t getTempSize() const;
 
   /// Run the kernel with one buffer for each argument. Return true on success.
   ///

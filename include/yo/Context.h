@@ -48,14 +48,14 @@ public:
   bool operator==(Buffer B) const { return Impl == B.Impl; }
   bool operator!=(Buffer B) const { return Impl != B.Impl; }
 
-  /// Copy getSizeInBytes() bytes from \p Source to the buffer. The source can
+  /// Copy getSize() bytes from \p Source to the buffer. The source can
   /// be reused after the call. Return true on success.
   bool write(const void *Source);
 
   /// Copy \p Size bytes from \p Source to the byte \p Offset and those after.
   bool write(const void *Source, size_t Offset, size_t Size);
 
-  /// Wait for the launches so far, and copy getSizeInBytes() bytes to \p
+  /// Wait for the launches so far, and copy getSize() bytes to \p
   /// Target. Return true on success.
   bool read(void *Target) const;
 
@@ -64,11 +64,11 @@ public:
 
   /// Copy all of \p Source, which has the same size and context, to this
   /// buffer. The host does not see the data.
-  bool copyFrom(Buffer Source);
+  bool copy(Buffer Source);
 
   /// Copy \p Size bytes from the byte \p SourceOffset of \p Source to the byte
   /// \p Offset of this buffer. The two parts must not overlap.
-  bool copyFrom(Buffer Source, size_t SourceOffset, size_t Offset, size_t Size);
+  bool copy(Buffer Source, size_t SourceOffset, size_t Offset, size_t Size);
 
   /// Set all bytes to \p Byte.
   bool fill(uint8_t Byte);
@@ -80,9 +80,9 @@ public:
 
   /// Return the type, the number of dimensions and the length of dimension \p
   /// I. They are invalid, -1 and -1 if there is none.
-  ElementType getElementType() const;
+  ElementType getType() const;
   int getRank() const;
-  int64_t getDimSize(int I) const;
+  int64_t getDim(int I) const;
 
   /// Return the lengths of all dimensions. The list lives as long as the
   /// buffer.
@@ -92,7 +92,7 @@ public:
   int64_t getNumElements() const;
 
   /// Return the size in bytes.
-  size_t getSizeInBytes() const;
+  size_t getSize() const;
 
   /// Return the memory, for access without a copy. It is null if the host
   /// cannot access the memory of the device.
@@ -193,11 +193,11 @@ public:
   void trim();
 
   /// Return what is known about the device.
-  DeviceInfo getDeviceInfo() const;
+  DeviceInfo getDevice() const;
 
   /// Return whether the device can compute with elements of type \p Ty, or
   /// convert them if they are small floats. All devices store all types.
-  bool supportsType(ElementType Ty) const;
+  bool supports(ElementType Ty) const;
 
   /// Return the hipStream_t that all work of a GPU goes through, to add work of
   /// other libraries in between. It is null on a processor.

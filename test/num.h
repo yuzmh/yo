@@ -38,18 +38,18 @@ static inline bool isReal(ElementType T) {
 }
 
 static inline bool hasSign(ElementType T) {
-  return T.getKind() != ElementType::UInt;
+  return T.getKind() != ElementType::Unsigned;
 }
 
 /// Return the bits below the width of T.
 static inline uint64_t mask(ElementType T) {
-  return ~(uint64_t)0 >> (64 - T.getBitWidth());
+  return ~(uint64_t)0 >> (64 - T.getWidth());
 }
 
 /// Return X as an integer of type T.
 static inline uint64_t wrap(ElementType T, uint64_t X) {
   uint64_t Low = X & mask(T);
-  bool Minus = hasSign(T) && Low >> (T.getBitWidth() - 1);
+  bool Minus = hasSign(T) && Low >> (T.getWidth() - 1);
 
   return Minus ? Low | ~mask(T) : Low;
 }
@@ -135,7 +135,7 @@ static inline long double ulp(ElementType T, long double X) {
 static inline unsigned room(ElementType T) {
   unsigned Bits = 1;
 
-  while (Bits < T.getBitWidth())
+  while (Bits < T.getWidth())
     Bits *= 2;
 
   return Bits;
@@ -334,7 +334,7 @@ static inline Num unreal(UnaryOp Op, ElementType T, long double X) {
 /// Return OP of A, of type T.
 static inline Num computeUnary(UnaryOp Op, ElementType T, Num A) {
   uint64_t X = A.I;
-  unsigned Bits = T.getBitWidth();
+  unsigned Bits = T.getWidth();
 
   if (Op >= UnaryOp::IsNaN)
     return Num{Op == UnaryOp::IsNaN   ? isnan(A.F)
@@ -427,8 +427,8 @@ static inline uint64_t binint(BinaryOp Op, ElementType T, uint64_t X,
   case BinaryOp::Xor:
     return X ^ Y;
   case BinaryOp::MulHi:
-    return Sign ? (uint64_t)((__int128)A * B >> T.getBitWidth())
-                : (uint64_t)((unsigned __int128)X * Y >> T.getBitWidth());
+    return Sign ? (uint64_t)((__int128)A * B >> T.getWidth())
+                : (uint64_t)((unsigned __int128)X * Y >> T.getWidth());
   case BinaryOp::Shl:
     return X << Y;
   case BinaryOp::Shr:
@@ -476,7 +476,7 @@ static inline Num computeBinary(BinaryOp Op, ElementType T, Num A, Num B) {
 /// Return whether the integer type T has the float X after rounding to
 /// zero.
 static inline bool hasReal(ElementType T, long double X) {
-  int Bits = (int)T.getBitWidth() - hasSign(T);
+  int Bits = (int)T.getWidth() - hasSign(T);
   long double Y = truncl(X), End = ldexpl(1, Bits);
 
   return Y < End && Y >= (hasSign(T) ? -End : 0);

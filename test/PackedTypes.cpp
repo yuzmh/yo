@@ -7,14 +7,9 @@
 
 #include "test.h"
 
-static const ElementType Types[] = {Bool,
-                                    ElementType::getSInt(1),
-                                    ElementType::getUInt(2),
-                                    ElementType::getSInt(2),
-                                    ElementType::getUInt(3),
-                                    ElementType::getSInt(3),
-                                    ElementType::getUInt(4),
-                                    ElementType::getSInt(4)};
+static const ElementType Types[] = {
+    Bool,           getSigned(1), getUnsigned(2), getSigned(2),
+    getUnsigned(3), getSigned(3), getUnsigned(4), getSigned(4)};
 static const int64_t Sizes[] = {1,  2,  3,  5,  7,  8,   9,   15,
                                 17, 31, 33, 63, 65, 127, 130, 1001};
 
@@ -47,8 +42,7 @@ static void sums() {
 
     if (!RUN(K, makeBuffer(T, {N}, A), makeBuffer(T, {N}, B), C) ||
         !EXPECT(C, T, N, Want))
-      printf("  %lld elements of type 0x%x\n", (long long)N,
-             T.getAsOpaqueValue());
+      printf("  %lld elements of type 0x%x\n", (long long)N, T.getRaw());
   }
 }
 
@@ -59,27 +53,27 @@ static void widen() {
     ElementType T = Types[I];
     Kernel K = Ctx->createKernel();
     Tensor X = K.addArgument(T, {SizeN}), N = K.createAxis(SizeN);
-    Tensor Y = K.addArgument(SI32, {SizeN});
+    Tensor Y = K.addArgument(I32, {SizeN});
     Tensor Z = K.addArgument(T, {SizeN});
     void *A = some(T, SizeN), *Wide = allocate(4 * SizeN),
          *Want = allocate(bytes(T, SizeN));
-    Buffer B = makeBuffer(SI32, {SizeN}, nullptr);
+    Buffer B = makeBuffer(I32, {SizeN}, nullptr);
     Buffer C = makeBuffer(T, {SizeN}, nullptr);
 
-    store(Y(N), cast(X(N), SI32));
+    store(Y(N), cast(X(N), I32));
     store(Z, cast(mul(Y, Y.getInt(3)), T));
 
     for (int64_t J = 0; J < SizeN; J++) {
-      Num V = computeCast(T, SI32, load(A, T, J));
+      Num V = computeCast(T, I32, load(A, T, J));
 
-      save(Wide, SI32, J, V);
+      save(Wide, I32, J, V);
       V.I *= 3;
-      save(Want, T, J, computeCast(SI32, T, V));
+      save(Want, T, J, computeCast(I32, T, V));
     }
 
     if (!RUN(K, makeBuffer(T, {SizeN}, A), B, C) ||
-        !EXPECT(B, SI32, SizeN, Wide) || !EXPECT(C, T, SizeN, Want))
-      printf("  type 0x%x\n", T.getAsOpaqueValue());
+        !EXPECT(B, I32, SizeN, Wide) || !EXPECT(C, T, SizeN, Want))
+      printf("  type 0x%x\n", T.getRaw());
   }
 }
 
@@ -97,9 +91,8 @@ static void part(ElementType T, int64_t First, int64_t N, int64_t Size) {
     save(A, T, First + J, load(B, T, J));
 
   if (!RUN(K, C, makeBuffer(T, {N}, B)) || !EXPECT(C, T, Size, A))
-    printf("  type 0x%x, %lld elements from %lld of %lld\n",
-           T.getAsOpaqueValue(), (long long)N, (long long)First,
-           (long long)Size);
+    printf("  type 0x%x, %lld elements from %lld of %lld\n", T.getRaw(),
+           (long long)N, (long long)First, (long long)Size);
 }
 
 static void parts() {
@@ -130,7 +123,7 @@ static void column() {
       save(A, T, J, computeUnary(UnaryOp::Not, T, load(A, T, J)));
 
     if (!RUN(K, B) || !EXPECT(B, T, SizeR * SizeC, A))
-      printf("  type 0x%x\n", T.getAsOpaqueValue());
+      printf("  type 0x%x\n", T.getRaw());
   }
 }
 
@@ -138,10 +131,10 @@ static void column() {
 static void large() {
   enum { SizeN = 1000003 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN}), N = K.createAxis(SizeN);
+  Tensor X = K.addArgument(I32, {SizeN}), N = K.createAxis(SizeN);
   Tensor Y = K.addArgument(Bool, {SizeN + 5});
   Tensor At = Y(add(N, N.getInt(3)));
-  int32_t *A = some(SI32, SizeN);
+  int32_t *A = some(I32, SizeN);
   void *Want = anyBits(Bool, SizeN + 5);
   Buffer B = makeBuffer(Bool, {SizeN + 5}, Want);
 
@@ -149,7 +142,7 @@ static void large() {
   for (int64_t I = 0; I < SizeN; I++)
     save(Want, Bool, I + 3, Num{A[I] < 0, 0});
 
-  if (RUN(K, makeBuffer(SI32, {SizeN}, A), B))
+  if (RUN(K, makeBuffer(I32, {SizeN}, A), B))
     EXPECT(B, Bool, SizeN + 5, Want);
 }
 
@@ -162,7 +155,7 @@ static void dynamic() {
     Kernel K = Ctx->createKernel();
     Tensor X = K.addArgument(T, {SizeM}), Y = K.addArgument(T, {SizeN});
     Tensor Z = K.addArgument(T, {SizeM}), N = K.createAxis(SizeN);
-    Tensor P = K.addArgument(UI8, {SizeN});
+    Tensor P = K.addArgument(U8, {SizeN});
     Tensor At = cast(P(N), Index);
     void *A = some(T, SizeM), *Read = allocate(bytes(T, SizeN)),
          *Put = some(T, SizeM);
@@ -180,10 +173,10 @@ static void dynamic() {
       save(Put, T, Place[J], load(A, T, J));
     }
 
-    B[3] = makeBuffer(UI8, {SizeN}, Place);
+    B[3] = makeBuffer(U8, {SizeN}, Place);
     if (!RUN(K, B[0], B[1], B[2], B[3]) || !EXPECT(B[1], T, SizeN, Read) ||
         !EXPECT(B[2], T, SizeM, Put))
-      printf("  type 0x%x\n", T.getAsOpaqueValue());
+      printf("  type 0x%x\n", T.getRaw());
   }
 }
 
@@ -193,26 +186,26 @@ static void constant() {
   static const int32_t Want[11] = {0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1};
   static const int32_t Pairs[8] = {2, 1, -2, -2, 1, 1, 0, 0};
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {11});
-  Tensor Y = K.addArgument(SI32, {8});
-  Tensor V = K.createVariable(ElementType::getUInt(3), {11});
+  Tensor X = K.addArgument(I32, {11});
+  Tensor Y = K.addArgument(I32, {8});
+  Tensor V = K.createVariable(getUnsigned(3), {11});
   Tensor C = K.createConstant(Bool, {11}, Data);
-  Tensor D = K.createConstant(ElementType::getSInt(2), {8}, Data);
-  Buffer A = makeBuffer(SI32, {11}, nullptr);
-  Buffer B = makeBuffer(SI32, {8}, nullptr);
+  Tensor D = K.createConstant(getSigned(2), {8}, Data);
+  Buffer A = makeBuffer(I32, {11}, nullptr);
+  Buffer B = makeBuffer(I32, {8}, nullptr);
   int32_t Signs[8];
 
-  store(V, cast(C, ElementType::getUInt(3)));
-  store(X, cast(V, SI32));
-  store(Y, cast(D, SI32));
+  store(V, cast(C, getUnsigned(3)));
+  store(X, cast(V, I32));
+  store(Y, cast(D, I32));
 
   // 0xa6 is 2, 1, 2, 2 from the lowest bits, and 2 is -2 with a sign.
   memcpy(Signs, Pairs, sizeof Signs);
   Signs[0] = -2;
 
   if (RUN(K, A, B)) {
-    EXPECT(A, SI32, 11, Want);
-    EXPECT(B, SI32, 8, Signs);
+    EXPECT(A, I32, 11, Want);
+    EXPECT(B, I32, 8, Signs);
   }
 }
 
@@ -224,15 +217,15 @@ static void counts() {
     ElementType T = Types[I];
     Kernel K = Ctx->createKernel();
     Tensor X = K.addArgument(T, {SizeN}), N = K.createAxis(SizeN);
-    Tensor Y = K.addArgument(SI32, {});
+    Tensor Y = K.addArgument(I32, {});
     Tensor Z = K.addArgument(T, {});
     void *A = some(T, SizeN), *Most = allocate(1);
     int32_t Sum = 0;
     Num Best = load(A, T, 0);
-    Buffer B = makeBuffer(SI32, {}, nullptr);
+    Buffer B = makeBuffer(I32, {}, nullptr);
     Buffer C = makeBuffer(T, {}, nullptr);
 
-    store(Y, reduce(BinaryOp::Add, cast(X(N), SI32), {N}));
+    store(Y, reduce(BinaryOp::Add, cast(X(N), I32), {N}));
     store(Z, reduce(BinaryOp::Max, X(N), {N}));
 
     for (int64_t J = 0; J < SizeN; J++) {
@@ -241,9 +234,9 @@ static void counts() {
     }
     save(Most, T, 0, Best);
 
-    if (!RUN(K, makeBuffer(T, {SizeN}, A), B, C) || !EXPECT(B, SI32, 1, &Sum) ||
+    if (!RUN(K, makeBuffer(T, {SizeN}, A), B, C) || !EXPECT(B, I32, 1, &Sum) ||
         !EXPECT(C, T, 1, Most))
-      printf("  type 0x%x\n", T.getAsOpaqueValue());
+      printf("  type 0x%x\n", T.getRaw());
   }
 }
 

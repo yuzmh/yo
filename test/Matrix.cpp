@@ -69,8 +69,8 @@ static void multiply(Shape S, ElementType T, ElementType To) {
   Tensor P = cast(at(X, B, I, L, S.TurnA), To);
   Tensor Q = cast(at(Y, B, L, J, S.TurnB), To);
   void *Da = some(T, Na), *Db = some(T, Nb), *Want = allocate(bytes(To, Nc));
-  const int64_t Sa[3] = {S.Batch, X.getDimSize(1), X.getDimSize(2)};
-  const int64_t Sb[3] = {S.Batch, Y.getDimSize(1), Y.getDimSize(2)};
+  const int64_t Sa[3] = {S.Batch, X.getDim(1), X.getDim(2)};
+  const int64_t Sb[3] = {S.Batch, Y.getDim(1), Y.getDim(2)};
   Buffer C[3] = {makeBuffer(T, Sa, Da), makeBuffer(T, Sb, Db),
                  makeBuffer(To, {S.Batch, S.M, S.N}, nullptr)};
 
@@ -80,7 +80,7 @@ static void multiply(Shape S, ElementType T, ElementType To) {
   if (!RUN(K, C[0], C[1], C[2]) || !NEAR(C[2], To, Nc, Want, 1e-300))
     printf("  %lld times %lld x %lld x %lld, turned %d %d, 0x%x to 0x%x\n",
            (long long)S.Batch, (long long)S.M, (long long)S.K, (long long)S.N,
-           S.TurnA, S.TurnB, T.getAsOpaqueValue(), To.getAsOpaqueValue());
+           S.TurnA, S.TurnB, T.getRaw(), To.getRaw());
   for (int E = 0; E < 3; E++)
     C[E].release();
 }
@@ -123,9 +123,9 @@ static void batches() {
 }
 
 static void types() {
-  static const ElementType Pairs[][2] = {{F64, F64},   {UI8, SI32}, {SI8, SI32},
-                                         {SI32, SI32}, {F16, F32},  {BF16, F32},
-                                         {F16, F16},   {SI16, SI64}};
+  static const ElementType Pairs[][2] = {{F64, F64}, {U8, I32},  {I8, I32},
+                                         {I32, I32}, {F16, F32}, {BF16, F32},
+                                         {F16, F16}, {I16, I64}};
 
   for (size_t I = 0; I < std::size(Pairs); I++) {
     multiply(Shape{1, 5, 6, 7, false, false}, Pairs[I][0], Pairs[I][1]);

@@ -44,9 +44,9 @@ Two types are equal if the numbers are. 0 is no type.
 
 | Function                                    | Elements                                                     |
 | ------------------------------------------- | ------------------------------------------------------------ |
-| `YoSIntType(Width)`                       | integers in two's complement, from 1 to 128 bits             |
-| `YoUIntType(Width)`                     | integers without a sign, from 1 to 128 bits                  |
-| `YoBoolType()`                              | 0 or 1; the same as `YoUIntType(1)`                      |
+| `YoSignedType(Width)`                       | integers in two's complement, from 1 to 128 bits             |
+| `YoUnsignedType(Width)`                     | integers without a sign, from 1 to 128 bits                  |
+| `YoBoolType()`                              | 0 or 1; the same as `YoUnsignedType(1)`                      |
 | `YoF16Type()` `YoF32Type()` `YoF64Type()` `YoF128Type()` | floats of IEEE 754                              |
 | `YoF80Type()`                               | floats of x87                                                |
 | `YoBF16Type()`                              | 16 bits with the exponent of `F32`                           |
@@ -68,18 +68,18 @@ less than 8 bits are packed, the first one in the lowest bits. The arithmetic ha
 
 ```c
 YoTypeKind YoGetTypeKind(YoType Ty);
-unsigned YoGetTypeBitWidth(YoType Ty);
+unsigned YoGetTypeWidth(YoType Ty);
 ```
 
 Return the kind of a type, and its width in bits.
 
 | `YoTypeKind`            | Number | `YoTypeKind`            | Number |
 | ----------------------- | ------ | ----------------------- | ------ |
-| `YoUIntTypeKind`    | 1      | `YoE4M3FNTypeKind`      | 9      |
-| `YoSIntTypeKind`      | 2      | `YoE5M2FNUZTypeKind`    | 10     |
+| `YoUnsignedTypeKind`    | 1      | `YoE4M3FNTypeKind`      | 9      |
+| `YoSignedTypeKind`      | 2      | `YoE5M2FNUZTypeKind`    | 10     |
 | `YoIEEETypeKind`        | 3      | `YoE4M3FNUZTypeKind`    | 11     |
 | `YoBrainTypeKind`       | 4      | `YoE4M3B11FNUZTypeKind` | 12     |
-| `YoIndexTypeKind`    | 5      | `YoE8M0FNUTypeKind`     | 13     |
+| `YoPositionTypeKind`    | 5      | `YoE8M0FNUTypeKind`     | 13     |
 | `YoE5M2TypeKind`        | 6      | `YoE3M2FNTypeKind`      | 14     |
 | `YoE4M3TypeKind`        | 7      | `YoE2M3FNTypeKind`      | 15     |
 | `YoE3M4TypeKind`        | 8      | `YoE2M1FNTypeKind`      | 16     |
@@ -133,7 +133,7 @@ Give memory that is kept for new buffers and launches back to the system. On a G
 all work.
 
 ```c
-void YoContextGetDeviceInfo(YoContextRef C, YoDeviceInfo *Info);
+void YoContextGetDevice(YoContextRef C, YoDeviceInfo *Info);
 ```
 
 Set `Info` to what is known about the device.
@@ -232,10 +232,10 @@ YoBool YoFillBuffer(YoBufferRef B, uint8_t Byte);
 Set all bytes of the buffer to `Byte`.
 
 ```c
-YoType YoGetBufferElementType(YoBufferRef B);
+YoType YoGetBufferType(YoBufferRef B);
 int YoGetBufferRank(YoBufferRef B);
-int64_t YoGetBufferDimSize(YoBufferRef B, int I);
-size_t YoGetBufferSizeInBytes(YoBufferRef B);
+int64_t YoGetBufferDim(YoBufferRef B, int I);
+size_t YoGetBufferSize(YoBufferRef B);
 ```
 
 Return the type, the number of dimensions, the length of dimension `I`, and the size in bytes. For
@@ -281,12 +281,12 @@ YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty, const int64_t *Shape,
 Return the tensor with the elements `Data`, which are copied and have the layout of a buffer.
 
 ```c
-YoTensorRef YoConstInt(YoFunctionRef F, YoType Ty, int64_t V);
-YoTensorRef YoConstFloat(YoFunctionRef F, YoType Ty, double V);
+YoTensorRef YoCreateInt(YoFunctionRef F, YoType Ty, int64_t V);
+YoTensorRef YoCreateReal(YoFunctionRef F, YoType Ty, double V);
 ```
 
 Return the number `V` as a scalar of type `Ty`. An integer type keeps the lowest bits of `V`.
-`YoConstFloat` needs a type of floats.
+`YoCreateReal` needs a type of floats.
 
 ```c
 YoTensorRef YoCreateAxis(YoFunctionRef F, int64_t Size);
@@ -360,7 +360,7 @@ so they must come from a source that you trust.
 
 ```c
 unsigned YoGetNumSteps(YoFunctionRef K);
-size_t YoGetTempSizeInBytes(YoFunctionRef K);
+size_t YoGetTempSize(YoFunctionRef K);
 ```
 
 Return the number of steps that a compiled kernel runs one after another, and the bytes of its
@@ -376,20 +376,20 @@ body of a loaded kernel is not known, so its text only has the arguments.
 ## Values
 
 ```c
-YoType YoGetElementType(YoTensorRef A);
+YoType YoTypeOf(YoTensorRef A);
 int YoGetRank(YoTensorRef A);
-int64_t YoGetDimSize(YoTensorRef A, int I);
+int64_t YoGetDim(YoTensorRef A, int I);
 ```
 
 Return the type of the elements, the number of dimensions, and the length of dimension `I`. For
 `NULL`, these are 0, -1 and -1. The length is also -1 if there is no dimension `I`.
 
 ```c
-YoTensorRef YoConstIntLike(YoTensorRef Like, int64_t V);
-YoTensorRef YoConstFloatLike(YoTensorRef Like, double V);
+YoTensorRef YoConstInt(YoTensorRef Like, int64_t V);
+YoTensorRef YoConstReal(YoTensorRef Like, double V);
 ```
 
-Return the number `V` as a scalar with the type of `Like`, as `YoConstInt` and `YoConstFloat` do.
+Return the number `V` as a scalar with the type of `Like`, as `YoCreateInt` and `YoCreateReal` do.
 
 ```c
 YoTensorRef YoBuildAt(YoTensorRef A, const YoTensorRef *Positions,
@@ -597,6 +597,6 @@ and 0.
 
 ```c
 YoBufferRef B = YoWrapMemory(C, YoF32Type(), YO_LIST(int64_t, 16, 8), Memory);
-YoTensorRef Table = YoCreateConstant(K, YoSIntType(32), YO_LIST(int64_t, 3),
+YoTensorRef Table = YoCreateConstant(K, YoSignedType(32), YO_LIST(int64_t, 3),
                                      (const int32_t[]){2, 3, 5});
 ```

@@ -89,7 +89,7 @@ store(Y(I, J), E / sum(E, {J}));
 
 ```cpp
 Kernel K = Ctx->createKernel();
-Tensor Color = K.addArgument(UI8, {1000}), Bins = K.addArgument(UI32, {256});
+Tensor Color = K.addArgument(U8, {1000}), Bins = K.addArgument(U32, {256});
 Tensor I = K.createAxis(1000);
 
 store(Bins, Bins.getInt(0));
@@ -115,7 +115,7 @@ Lists whose length is known at run time are vectors or arrays:
 ```cpp
 std::vector<int64_t> Shape = {2, 3, 4};
 Kernel K = Ctx->createKernel();
-Tensor X = K.addArgument(SI32, Shape), Total = K.addArgument(SI32);
+Tensor X = K.addArgument(I32, Shape), Total = K.addArgument(I32);
 
 std::vector<Tensor> Axes;
 for (int64_t Length : Shape)
@@ -146,9 +146,9 @@ throws no exceptions of its own.
 
 | Name                                                          | C                                          |
 | ------------------------------------------------------------- | ------------------------------------------ |
-| `ElementType::getSInt(Width)` `ElementType::getUInt(Width)`                       | `YoSIntType` `YoUIntType`            |
-| `SI8` `SI16` `SI32` `SI64`                                        | `YoSIntType(8)` and so on                |
-| `UI8` `UI16` `UI32` `UI64`                                        | `YoUIntType(8)` and so on              |
+| `getSigned(Width)` `getUnsigned(Width)`                       | `YoSignedType` `YoUnsignedType`            |
+| `I8` `I16` `I32` `I64`                                        | `YoSignedType(8)` and so on                |
+| `U8` `U16` `U32` `U64`                                        | `YoUnsignedType(8)` and so on              |
 | `Bool`                                                        | `YoBoolType()`                             |
 | `F16` `F32` `F64` `F80` `F128` `BF16`                         | `YoF16Type()` and so on                    |
 | `Index`                                                       | `YoIndexType()`                            |
@@ -160,9 +160,9 @@ throws no exceptions of its own.
 | `ElementType()`                                | no type, of the kind `Invalid`                                 |
 | `ElementType(Kind, Width)`                     | the type of this kind and width                                |
 | `getKind()`                                    | the kind: `Invalid`, `Unsigned`, `Signed`, `IEEE`, `Brain`, `Position`, `E5M2`, `E4M3`, `E3M4`, `E4M3FN`, `E5M2FNUZ`, `E4M3FNUZ`, `E4M3B11FNUZ`, `E8M0FNU`, `E3M2FN`, `E2M3FN` or `E2M1FN` |
-| `getBitWidth()`                                   | the width in bits                                              |
-| `isInteger()`, `isFloat()`, `isIndex()`     | whether it is an integer, a float or `Index`                   |
-| `getAsOpaqueValue()`, `getFromOpaqueValue(Raw)`                  | the `YoType` of the C interface, and the way back              |
+| `getWidth()`                                   | the width in bits                                              |
+| `isInteger()`, `isFloat()`, `isPosition()`     | whether it is an integer, a float or `Index`                   |
+| `getRaw()`, `getFromRaw(Raw)`                  | the `YoType` of the C interface, and the way back              |
 
 [C reference](reference.md#types) describes the types themselves.
 
@@ -178,7 +178,7 @@ throws no exceptions of its own.
 | `wait()`                                           | Wait until all launches have finished. Return false if one of them failed. |
 | `isIdle()`                                         | Return whether all launches have finished, without waiting. |
 | `trim()`                                           | Give memory that is kept for later back to the system.     |
-| `getDeviceInfo()`                                      | Return a `DeviceInfo`.                                     |
+| `getDevice()`                                      | Return a `DeviceInfo`.                                     |
 | `supports(Ty)`                                     | Return whether the device computes with the type, or converts it if it is a small float. |
 | `getNativeQueue()`                                 | Return the `hipStream_t` of a GPU, or null on a processor. |
 
@@ -196,8 +196,8 @@ ContextOptions Options;
 Options.NumThreads = 2;
 auto Small = Context::create("cpu", Options);
 if (Small)
-  printf("%s, %u threads\n", Small->getDeviceInfo().Name.c_str(),
-         Small->getDeviceInfo().NumCores);
+  printf("%s, %u threads\n", Small->getDevice().Name.c_str(),
+         Small->getDevice().NumCores);
 ```
 
 These functions do not belong to a class:
@@ -219,7 +219,7 @@ These functions do not belong to a class:
 | `copy(Source, SourceOffset, Offset, Size)`        | Copy a part of another buffer, or of this one.                |
 | `fill(Byte)`                                      | Set all bytes.                                                |
 | `slice(First, Count)`                             | Return a part of the first dimension that shares the memory. It begins at a multiple of 64 bytes. |
-| `getType()`, `getRank()`, `getDimSize(I)`, `getSize()` | Return the type, the number of dimensions, a length, and the size in bytes. |
+| `getType()`, `getRank()`, `getDim(I)`, `getSize()` | Return the type, the number of dimensions, a length, and the size in bytes. |
 | `getData()`, `getData<T>()`                       | Return the memory, or null on a GPU.                          |
 | `getDevicePointer()`                              | Return the address of the memory for the device.              |
 | `release()`                                       | Free the memory before the end of the context, and make this handle null. Launches that use it still finish. |
@@ -230,7 +230,7 @@ In `copy`, the offset in the source comes before the offset in this buffer. In `
 offset is next to its buffer.
 
 ```cpp
-Buffer B = Ctx->createBuffer(SI32, {4, 16});
+Buffer B = Ctx->createBuffer(I32, {4, 16});
 std::vector<int32_t> Row(16, 7);
 if (!B.fill(0) || !B.write(Row.data(), 64, 64) || !B.slice(1, 1).read(Row.data()))
   puts(getLastError());
@@ -250,7 +250,7 @@ A `Kernel` is a `Function`, and has all of its members.
 | `getInt(Ty, V)`, `getFloat(Ty, V)` | Return a number of the type `Ty`.                                          |
 | `setResult(V)`                    | Make `V` the result. Kernels have none.                                     |
 | `call(Args)`, `F(A, B, ...)`      | Return the result for at least one argument.                                |
-| `str()`                       | Return the function as text, in the form of MLIR.                           |
+| `getText()`                       | Return the function as text, in the form of MLIR.                           |
 
 | Member of `Kernel`                | Description                                                                 |
 | --------------------------------- | --------------------------------------------------------------------------- |
@@ -260,11 +260,11 @@ A `Kernel` is a `Function`, and has all of its members.
 | `compile()`                       | Compile the kernel, or find it in the caches.                               |
 | `launch(Buffers)`, `K(A, B, ...)` | Run the kernel with one buffer for each argument.                           |
 | `save()`                          | Return the compiled kernel as a `std::vector<char>`, which is empty on errors. |
-| `getNumSteps()`, `getTempSizeInBytes()`  | Return the number of steps and the bytes of temporary memory, or 0 before `compile()`. |
+| `getNumSteps()`, `getTempSize()`  | Return the number of steps and the bytes of temporary memory, or 0 before `compile()`. |
 
 ```cpp
 Kernel K = Ctx->createKernel();
-Tensor X = K.addArgument(SI32, {4});
+Tensor X = K.addArgument(I32, {4});
 store(X, X * X);
 
 std::vector<char> Bytes = K.save();
@@ -278,7 +278,7 @@ if (Loaded)
 | Member                         | Description                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------------ |
 | `X(I, J, ...)`, `at(Positions)` | Return the element at the positions, which is also a place to store to.       |
-| `getType()`, `getRank()`, `getDimSize(I)` | Return the type, the number of dimensions, and a length.                |
+| `getType()`, `getRank()`, `getDim(I)` | Return the type, the number of dimensions, and a length.                |
 | `getInt(V)`, `getFloat(V)`     | Return a number of the type of this value.                                     |
 | `getNumber(V)`                 | Call one of the two, depending on the type of `V`. Operators use this.          |
 
@@ -338,31 +338,31 @@ Every feature is in both interfaces.
 | `Context::create(Name, Options)`              | `YoContextCreateWithOptions`                                  |
 | the end of a `Context`                        | `YoContextDispose`                                            |
 | `C.wait()`, `C.isIdle()`, `C.trim()`          | `YoContextWait`, `YoContextIsIdle`, `YoContextTrim`           |
-| `C.getDeviceInfo()`                               | `YoContextGetDeviceInfo`                                          |
-| `C.supportsType(Ty)`                              | `YoContextSupportsType`                                       |
+| `C.getDevice()`                               | `YoContextGetDevice`                                          |
+| `C.supports(Ty)`                              | `YoContextSupportsType`                                       |
 | `C.getNativeQueue()`                          | `YoContextGetNativeQueue`                                     |
 | `C.createBuffer`, `C.wrapMemory`              | `YoCreateBuffer` or `YO_BUFFER`, `YoWrapMemory`               |
 | `B.release()`                                 | `YoDisposeBuffer`                                             |
 | `B.write(Source)`, `B.read(Target)`           | `YoWriteBuffer`, `YoReadBuffer`                               |
 | `B.write` and `B.read` with an offset         | `YoWriteBufferPart`, `YoReadBufferPart`                       |
 | `B.copy`, `B.fill`, `B.slice`                 | `YoCopyBuffer`, `YoFillBuffer`, `YoSliceBuffer`               |
-| `B.getElementType()`, `B.getRank()`, `B.getDimSize(I)`   | `YoGetBufferElementType`, `YoGetBufferRank`, `YoGetBufferDimSize`        |
-| `B.getSizeInBytes()`                                 | `YoGetBufferSizeInBytes`                                             |
+| `B.getType()`, `B.getRank()`, `B.getDim(I)`   | `YoGetBufferType`, `YoGetBufferRank`, `YoGetBufferDim`        |
+| `B.getSize()`                                 | `YoGetBufferSize`                                             |
 | `B.getData()`, `B.getDevicePointer()`         | `YoGetBufferData`, `YoGetBufferDevicePointer`                 |
 | `C.createFunction()`, `C.createKernel()`      | `YoCreateFunction`, `YoCreateKernel`                          |
 | `F.addArgument`, `F.createConstant`           | `YoAddArgument` or `YO_ARGUMENT`, `YoCreateConstant`          |
 | `F.createAxis(Size)`                          | `YoCreateAxis`                                                |
-| `F.getInt(Ty, V)`, `F.getFloat(Ty, V)`        | `YoConstInt`, `YoConstFloat`                                 |
+| `F.getInt(Ty, V)`, `F.getFloat(Ty, V)`        | `YoCreateInt`, `YoCreateReal`                                 |
 | `F.setResult(V)`, `F(A, B)`                   | `YoSetResult`, `YoBuildCall` or `YO_CALL`                     |
-| `F.str()`                                 | `YoPrintFunctionToString`                                     |
+| `F.getText()`                                 | `YoPrintFunctionToString`                                     |
 | (the string or the vector frees itself) | `YoDisposeMemory` |
 | `K.createVariable`                            | `YoCreateVariable` or `YO_VARIABLE`                           |
 | `K.beginLoop`, `K.endLoop`, `K.loop`          | `YoBeginLoop`, `YoEndLoop`                                    |
 | `K.compile()`, `K(A, B)`                      | `YoCompileKernel`, `YoLaunchKernel` or `YO_LAUNCH`            |
 | `K.save()`, `C.loadKernel(Bytes)`             | `YoSaveKernel`, `YoLoadKernel`                                |
-| `K.getNumSteps()`, `K.getTempSizeInBytes()`          | `YoGetNumSteps`, `YoGetTempSizeInBytes`                              |
-| `V.getElementType()`, `V.getRank()`, `V.getDimSize(I)`   | `YoGetElementType`, `YoGetRank`, `YoGetDimSize`                           |
-| `V.getInt(N)`, `V.getFloat(N)`                | `YoConstIntLike`, `YoConstFloatLike`                                   |
+| `K.getNumSteps()`, `K.getTempSize()`          | `YoGetNumSteps`, `YoGetTempSize`                              |
+| `V.getType()`, `V.getRank()`, `V.getDim(I)`   | `YoTypeOf`, `YoGetRank`, `YoGetDim`                           |
+| `V.getInt(N)`, `V.getFloat(N)`                | `YoConstInt`, `YoConstReal`                                   |
 | `X(I, J)`                                     | `YoBuildAt` or `YO_AT`                                        |
 | `bind`, `reduce`, `sum`                       | `YoBuildBind`, `YoBuildReduce`, `YoBuildSum`, or `YO_BIND`, `YO_REDUCE`, `YO_SUM` |
 | `store`, `update`                             | `YoBuildStore`, `YoBuildUpdate`                               |

@@ -35,9 +35,7 @@ static Kernel unwrapKernel(YoFunctionRef K) {
   return Kernel(unwrap(K).getImpl());
 }
 
-static ElementType unwrap(YoType Ty) {
-  return ElementType::getFromOpaqueValue(Ty);
-}
+static ElementType unwrap(YoType Ty) { return ElementType::getFromRaw(Ty); }
 
 /// A handle is only a pointer, so that lists of them need no copy.
 template <typename Handle, typename Ref>
@@ -96,8 +94,8 @@ static void copyText(char (&To)[N], const std::string &From) {
   To[From.copy(To, N - 1)] = 0;
 }
 
-void YoContextGetDeviceInfo(YoContextRef C, YoDeviceInfo *Info) {
-  DeviceInfo All = unwrap(C)->getDeviceInfo();
+void YoContextGetDevice(YoContextRef C, YoDeviceInfo *Info) {
+  DeviceInfo All = unwrap(C)->getDevice();
   copyText(Info->Name, All.Name);
   copyText(Info->Chip, All.Chip);
   Info->IsGPU = All.IsGPU;
@@ -110,7 +108,7 @@ void YoContextGetDeviceInfo(YoContextRef C, YoDeviceInfo *Info) {
 }
 
 YoBool YoContextSupportsType(YoContextRef C, YoType Ty) {
-  return unwrap(C)->supportsType(unwrap(Ty));
+  return unwrap(C)->supports(unwrap(Ty));
 }
 
 void *YoContextGetNativeQueue(YoContextRef C) {
@@ -153,30 +151,24 @@ YoBool YoReadBufferPart(YoBufferRef B, void *Target, size_t Offset,
 
 YoBool YoCopyBuffer(YoBufferRef B, size_t Offset, YoBufferRef Source,
                     size_t SourceOffset, size_t Size) {
-  return !unwrap(B).copyFrom(unwrap(Source), SourceOffset, Offset, Size);
+  return !unwrap(B).copy(unwrap(Source), SourceOffset, Offset, Size);
 }
 
 YoBool YoFillBuffer(YoBufferRef B, uint8_t Byte) {
   return !unwrap(B).fill(Byte);
 }
 
-YoType YoGetBufferElementType(YoBufferRef B) {
-  return unwrap(B).getElementType().getAsOpaqueValue();
-}
+YoType YoGetBufferType(YoBufferRef B) { return unwrap(B).getType().getRaw(); }
 
 int YoGetBufferRank(YoBufferRef B) { return unwrap(B).getRank(); }
 
-int64_t YoGetBufferDimSize(YoBufferRef B, int I) {
-  return unwrap(B).getDimSize(I);
-}
+int64_t YoGetBufferDim(YoBufferRef B, int I) { return unwrap(B).getDim(I); }
 
 int64_t YoGetBufferNumElements(YoBufferRef B) {
   return unwrap(B).getNumElements();
 }
 
-size_t YoGetBufferSizeInBytes(YoBufferRef B) {
-  return unwrap(B).getSizeInBytes();
-}
+size_t YoGetBufferSize(YoBufferRef B) { return unwrap(B).getSize(); }
 
 void *YoGetBufferData(YoBufferRef B) { return unwrap(B).getData(); }
 
@@ -223,11 +215,11 @@ YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty, const int64_t *Shape,
   return wrap(unwrap(F).createConstant(unwrap(Ty), {Shape, Rank}, Data));
 }
 
-YoTensorRef YoConstInt(YoFunctionRef F, YoType Ty, int64_t V) {
+YoTensorRef YoCreateInt(YoFunctionRef F, YoType Ty, int64_t V) {
   return wrap(unwrap(F).getInt(unwrap(Ty), V));
 }
 
-YoTensorRef YoConstFloat(YoFunctionRef F, YoType Ty, double V) {
+YoTensorRef YoCreateReal(YoFunctionRef F, YoType Ty, double V) {
   return wrap(unwrap(F).getFloat(unwrap(Ty), V));
 }
 
@@ -292,12 +284,12 @@ static char *copyBytes(const char *Bytes, size_t Size) {
 void YoDisposeMemory(void *Memory) { free(Memory); }
 
 char *YoPrintTypeToString(YoType Ty) {
-  std::string Text = unwrap(Ty).str();
+  std::string Text = unwrap(Ty).getText();
   return copyBytes(Text.data(), Text.size());
 }
 
 char *YoPrintFunctionToString(YoFunctionRef F) {
-  std::string Text = unwrap(F).str();
+  std::string Text = unwrap(F).getText();
   return copyBytes(Text.data(), Text.size());
 }
 
@@ -315,29 +307,25 @@ unsigned YoGetNumSteps(YoFunctionRef K) {
   return unwrapKernel(K).getNumSteps();
 }
 
-size_t YoGetTempSizeInBytes(YoFunctionRef K) {
-  return unwrapKernel(K).getTempSizeInBytes();
-}
+size_t YoGetTempSize(YoFunctionRef K) { return unwrapKernel(K).getTempSize(); }
 
 //===----------------------------------------------------------------------===//
 // Values
 //===----------------------------------------------------------------------===//
 
-YoType YoGetElementType(YoTensorRef A) {
-  return unwrap(A).getElementType().getAsOpaqueValue();
-}
+YoType YoTypeOf(YoTensorRef A) { return unwrap(A).getType().getRaw(); }
 
 int YoGetRank(YoTensorRef A) { return unwrap(A).getRank(); }
 
-int64_t YoGetDimSize(YoTensorRef A, int I) { return unwrap(A).getDimSize(I); }
+int64_t YoGetDim(YoTensorRef A, int I) { return unwrap(A).getDim(I); }
 
 int64_t YoGetNumElements(YoTensorRef A) { return unwrap(A).getNumElements(); }
 
-YoTensorRef YoConstIntLike(YoTensorRef Like, int64_t V) {
+YoTensorRef YoConstInt(YoTensorRef Like, int64_t V) {
   return wrap(unwrap(Like).getInt(V));
 }
 
-YoTensorRef YoConstFloatLike(YoTensorRef Like, double V) {
+YoTensorRef YoConstReal(YoTensorRef Like, double V) {
   return wrap(unwrap(Like).getFloat(V));
 }
 

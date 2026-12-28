@@ -89,7 +89,7 @@ time.
 The rest of the guide uses an open context `C` and these names:
 
 ```c
-YoType F32 = YoF32Type(), SI32 = YoSIntType(32), UI8 = YoUIntType(8);
+YoType F32 = YoF32Type(), I32 = YoSignedType(32), U8 = YoUnsignedType(8);
 ```
 
 ## Contexts
@@ -130,8 +130,8 @@ without copies, and for copies from buffer to buffer, see [Devices and memory](d
 
 | Type                                                        | Elements                                 |
 | ----------------------------------------------------------- | ---------------------------------------- |
-| `YoSIntType(N)`, `YoUIntType(N)`                      | integers of `N` bits, from 1 to 128      |
-| `YoBoolType()`                                              | 0 or 1; the same as `YoUIntType(1)`  |
+| `YoSignedType(N)`, `YoUnsignedType(N)`                      | integers of `N` bits, from 1 to 128      |
+| `YoBoolType()`                                              | 0 or 1; the same as `YoUnsignedType(1)`  |
 | `YoF16Type()`, `YoF32Type()`, `YoF64Type()`                 | floats of IEEE 754                       |
 | `YoBF16Type()`                                              | 16 bits with the exponent of `F32`       |
 | `YoF80Type()`, `YoF128Type()`                               | larger floats, which few devices have    |
@@ -150,10 +150,10 @@ result has it too. `YoBuildCast` converts numbers, and `YoBuildBitCast` keeps th
 
 ```c
 YoFunctionRef K = YoCreateKernel(C);
-YoTensorRef X = YO_ARGUMENT(K, UI8, 100), Y = YO_ARGUMENT(K, F32, 100);
+YoTensorRef X = YO_ARGUMENT(K, U8, 100), Y = YO_ARGUMENT(K, F32, 100);
 
 YoTensorRef V = YoBuildCast(X, F32); /* From 0 to 255. */
-YoBuildStore(Y, YoBuildDiv(V, YoConstIntLike(V, 255)));
+YoBuildStore(Y, YoBuildDiv(V, YoConstInt(V, 255)));
 ```
 
 - A cast to a smaller integer keeps the lowest bits.
@@ -162,8 +162,8 @@ YoBuildStore(Y, YoBuildDiv(V, YoConstIntLike(V, 255)));
 
 ## Numbers
 
-`YoConstIntLike(Like, 3)` and `YoConstFloatLike(Like, 0.5)` make a number with the type of another value,
-which is what most operations need. `YoConstInt(K, SI32, 3)` and `YoConstFloat(K, F32, 0.5)` name
+`YoConstInt(Like, 3)` and `YoConstReal(Like, 0.5)` make a number with the type of another value,
+which is what most operations need. `YoCreateInt(K, I32, 3)` and `YoCreateReal(K, F32, 0.5)` name
 the type. An integer is fine for floats, but a number with a fraction needs a type of floats.
 
 ## Operations on whole tensors
@@ -176,7 +176,7 @@ YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, F32, 4, 8), Y = YO_ARGUMENT(K, F32, 4, 8);
 
 YoTensorRef Sum = YoBuildAdd(X, Y);
-YoBuildStore(Y, YoBuildMul(Sum, YoConstFloatLike(Sum, 0.5))); /* Y = (X + Y) / 2 */
+YoBuildStore(Y, YoBuildMul(Sum, YoConstReal(Sum, 0.5))); /* Y = (X + Y) / 2 */
 ```
 
 A single number goes with every tensor, as `0.5` here. There is no other way to combine different
@@ -213,8 +213,8 @@ indices of the first meet all of the second.
 A position is any value of the type `YoIndexType()`:
 
 - an axis,
-- a number, as `YoConstIntLike(I, 0)`,
-- something computed from them, as `YoBuildAdd(I, YoConstIntLike(I, 1))`,
+- a number, as `YoConstInt(I, 0)`,
+- something computed from them, as `YoBuildAdd(I, YoConstInt(I, 1))`,
 - the number of an iteration of a loop,
 - an element of memory after `YoBuildCast(V, YoIndexType())`.
 
@@ -224,7 +224,7 @@ YoTensorRef X = YO_ARGUMENT(K, F32, 100), Y = YO_ARGUMENT(K, F32, 99);
 YoTensorRef I = YoCreateAxis(K, 99);
 
 /* The difference of neighbors. */
-YoTensorRef Next = YO_AT(X, YoBuildAdd(I, YoConstIntLike(I, 1)));
+YoTensorRef Next = YO_AT(X, YoBuildAdd(I, YoConstInt(I, 1)));
 YoBuildStore(YO_AT(Y, I), YoBuildSub(Next, YO_AT(X, I)));
 ```
 
@@ -287,7 +287,7 @@ YoTensorRef X = YO_ARGUMENT(K, F32, 100);
 YoTensorRef I = YoCreateAxis(K, 100);
 
 /* Reverse X in place. */
-YoBuildStore(YO_AT(X, I), YO_AT(X, YoBuildSub(YoConstIntLike(I, 99), I)));
+YoBuildStore(YO_AT(X, I), YO_AT(X, YoBuildSub(YoConstInt(I, 99), I)));
 ```
 
 If two indices lead to the same place, one of their values stays, and it is not certain which.
@@ -298,7 +298,7 @@ both are computed. To keep an element as it is, store its old value:
 ```c
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, F32, 100);
-YoTensorRef Zero = YoConstIntLike(X, 0);
+YoTensorRef Zero = YoConstInt(X, 0);
 
 /* Replace all negative numbers by 0. */
 YoBuildStore(X, YoBuildSelect(YoBuildLt(X, Zero), Zero, X));
@@ -311,14 +311,14 @@ to the same place, and none of them gets lost:
 
 ```c
 YoFunctionRef K = YoCreateKernel(C);
-YoTensorRef Group = YO_ARGUMENT(K, UI8, 1000);
+YoTensorRef Group = YO_ARGUMENT(K, U8, 1000);
 YoTensorRef Price = YO_ARGUMENT(K, F32, 1000);
 YoTensorRef Sums = YO_ARGUMENT(K, F32, 256);
 YoTensorRef I = YoCreateAxis(K, 1000);
 
 /* Sums[Group[I]] += Price[I] */
 YoTensorRef Place = YO_AT(Sums, YoBuildCast(YO_AT(Group, I), YoIndexType()));
-YoBuildStore(Sums, YoConstIntLike(Sums, 0));
+YoBuildStore(Sums, YoConstInt(Sums, 0));
 YoBuildUpdate(YoAdd, Place, YO_AT(Price, I));
 ```
 
@@ -337,7 +337,7 @@ YoTensorRef X = YO_ARGUMENT(K, F32, 10), Y = YO_ARGUMENT(K, F32, 9);
 YoTensorRef I = YoCreateAxis(K, 10), J = YoCreateAxis(K, 9);
 
 YoTensorRef Squares = YO_BIND(YoBuildMul(YO_AT(X, I), YO_AT(X, I)), I);
-YoTensorRef Next = YO_AT(Squares, YoBuildAdd(J, YoConstIntLike(J, 1)));
+YoTensorRef Next = YO_AT(Squares, YoBuildAdd(J, YoConstInt(J, 1)));
 YoBuildStore(YO_AT(Y, J), YoBuildAdd(YO_AT(Squares, J), Next));
 ```
 
@@ -364,8 +364,8 @@ YoTensorRef Weights = YoCreateConstant(K, F32, &Three, 1, Data);
 
 /* A copy of X with a zero at both ends. */
 YoTensorRef Wide = YO_VARIABLE(K, F32, 100);
-YoBuildStore(Wide, YoConstIntLike(Wide, 0));
-YoBuildStore(YO_AT(Wide, YoBuildAdd(I, YoConstIntLike(I, 1))), YO_AT(X, I));
+YoBuildStore(Wide, YoConstInt(Wide, 0));
+YoBuildStore(YO_AT(Wide, YoBuildAdd(I, YoConstInt(I, 1))), YO_AT(X, I));
 
 YoTensorRef Point = YO_AT(Wide, YoBuildAdd(I, L));
 YoBuildStore(YO_AT(Y, I), YO_SUM(YoBuildMul(Point, YO_AT(Weights, L)), L));
@@ -382,14 +382,14 @@ belongs to it. Memory brings a value from one iteration to the next:
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef Heat = YO_ARGUMENT(K, F32, 100);
 YoTensorRef I = YoCreateAxis(K, 98);
-YoTensorRef One = YoConstIntLike(I, 1), Two = YoConstIntLike(I, 2);
+YoTensorRef One = YoConstInt(I, 1), Two = YoConstInt(I, 2);
 
 YoBeginLoop(K, 1000);
 YoTensorRef Middle = YO_AT(Heat, YoBuildAdd(I, One));
 YoTensorRef Sides = YoBuildAdd(YO_AT(Heat, I), YO_AT(Heat, YoBuildAdd(I, Two)));
 YoBuildStore(YO_AT(Heat, YoBuildAdd(I, One)),
-             YoBuildAdd(YoBuildMul(Middle, YoConstFloatLike(Middle, 0.5)),
-                        YoBuildMul(Sides, YoConstFloatLike(Sides, 0.25))));
+             YoBuildAdd(YoBuildMul(Middle, YoConstReal(Middle, 0.5)),
+                        YoBuildMul(Sides, YoConstReal(Sides, 0.25))));
 YoEndLoop(K);
 ```
 
@@ -418,7 +418,7 @@ YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, F32, 50), Y = YO_ARGUMENT(K, F32, 50);
 YoTensorRef I = YoCreateAxis(K, 50);
 YoTensorRef V = YO_AT(X, I);
-YoBuildStore(YO_AT(Y, I), YO_CALL(Mix, V, YO_AT(Y, I), YoConstFloatLike(V, 0.25)));
+YoBuildStore(YO_AT(Y, I), YO_CALL(Mix, V, YO_AT(Y, I), YoConstReal(V, 0.25)));
 ```
 
 The arguments of a function are values and not memory, so there is nothing to store to. They can be
@@ -462,7 +462,7 @@ A kernel remembers its first mistake. So there is no need to check each call: `Y
 ```c
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, F32, 4), I = YoCreateAxis(K, 4);
-YoBuildStore(YO_AT(X, I), YO_AT(X, YoBuildAdd(I, YoConstIntLike(I, 1))));
+YoBuildStore(YO_AT(X, I), YO_AT(X, YoBuildAdd(I, YoConstInt(I, 1))));
 if (YoCompileKernel(K))
   puts(YoGetLastError());
 ```

@@ -13,7 +13,7 @@ static void popcnt(int64_t N) {
   if (!J.isWanted())
     return;
 
-  Tensor X = J.in(UI64, {N}), R = J.out(UI64, {});
+  Tensor X = J.in(U64, {N}), R = J.out(U64, {});
   Tensor I = J.K.createAxis(N);
 
   store(R, reduce(BinaryOp::Add, popCount(X(I)), {I}));
@@ -29,12 +29,12 @@ static void hamming(int64_t M, int64_t N) {
   if (!J.isWanted())
     return;
 
-  Tensor X = J.in(UI64, {M, N}), Y = J.in(UI64, {N});
-  Tensor D = J.out(UI32, {M});
+  Tensor X = J.in(U64, {M, N}), Y = J.in(U64, {N});
+  Tensor D = J.out(U32, {M});
   Tensor A = J.K.createAxis(M), B = J.K.createAxis(N);
   Tensor Bits = popCount(bitXor(X(A, B), Y(B)));
 
-  store(D(A), reduce(BinaryOp::Add, cast(Bits, UI32), {B}));
+  store(D(A), reduce(BinaryOp::Add, cast(Bits, U32), {B}));
 
   J.N[0] = M, J.N[1] = N;
   J.NumBytes = 8.0 * (double)(M * N);
@@ -47,7 +47,7 @@ static void bitXorWords(bool Bits, int64_t N) {
   if (!J.isWanted())
     return;
 
-  ElementType T = Bits ? Bool : UI64;
+  ElementType T = Bits ? Bool : U64;
   int64_t Count = Bits ? N * 64 : N;
   Tensor X = J.in(T, {Count}), Y = J.in(T, {Count});
 

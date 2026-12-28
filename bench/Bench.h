@@ -278,7 +278,7 @@ private:
       A.Spare = Ctx->createBuffer(Ty, Dims);
     if (!A.Ours || (NeedsSpare && !A.Spare))
       die("no memory");
-    A.Size = A.Ours.getSizeInBytes();
+    A.Size = A.Ours.getSize();
 
     // On the processor, all read the same memory.
     if (isGPU())

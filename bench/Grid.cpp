@@ -103,7 +103,7 @@ static void turn(const char *Name, const char *Ref, ElementType T, int64_t M,
   store(Y(B, A), X(A, B));
 
   J.N[0] = M, J.N[1] = N;
-  J.NumBytes = 2.0 * (double)(M * N) * T.getBitWidth() / 8;
+  J.NumBytes = 2.0 * (double)(M * N) * T.getWidth() / 8;
   J.finish();
 }
 
@@ -128,7 +128,7 @@ static void hist(int64_t N) {
   if (!J.isWanted())
     return;
 
-  Tensor X = J.in(UI8, {N}), H = J.out(UI32, {256});
+  Tensor X = J.in(U8, {N}), H = J.out(U32, {256});
   Tensor Place = cast(X(J.K.createAxis(N)), Index);
 
   store(H, H.getInt(0));
@@ -150,7 +150,7 @@ static void all() {
   turn("turn-f32", "turn32", F32, 64, 64);
   turn("turn-f32", "turn32", F32, 1000, 1200);
   turn("turn-f32", "turn32", F32, 4096, 4096);
-  turn("turn-u8", "turn8", UI8, 2048, 2048);
+  turn("turn-u8", "turn8", U8, 2048, 2048);
   turn3(64, 128, 256);
 
   hist(1 << 12);

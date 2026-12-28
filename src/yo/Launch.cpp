@@ -191,9 +191,8 @@ static LogicalResult checkShared(const CompiledKernel &Program,
       continue;
     size_t Out = size_t(Slot.Value);
     for (size_t I = 0; I < Args.size(); ++I) {
-      if (I != Out &&
-          GetBegin(I) < GetBegin(Out) + Args[Out].getSizeInBytes() &&
-          GetBegin(Out) < GetBegin(I) + Args[I].getSizeInBytes())
+      if (I != Out && GetBegin(I) < GetBegin(Out) + Args[Out].getSize() &&
+          GetBegin(Out) < GetBegin(I) + Args[I].getSize())
         return reportError("the kernel stores into buffer %zu, which shares "
                            "memory with buffer %zu",
                            Out, I);
@@ -218,7 +217,7 @@ unsigned Kernel::getNumSteps() const {
   return Impl && Impl->Program ? unsigned(Impl->Program->Names.size()) : 0;
 }
 
-size_t Kernel::getTempSizeInBytes() const {
+size_t Kernel::getTempSize() const {
   return Impl && Impl->Program ? size_t(Impl->Program->ArenaSize) : 0;
 }
 

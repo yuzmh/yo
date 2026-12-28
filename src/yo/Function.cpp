@@ -126,7 +126,7 @@ LogicalResult FunctionImpl::close() {
 static bool isValidShape(FunctionImpl &F, ElementType Ty,
                          ListRef<int64_t> Shape) {
   if (!getStorageBits(Ty)) {
-    F.setFault("0x%x is not a type of elements", Ty.getAsOpaqueValue());
+    F.setFault("0x%x is not a type of elements", Ty.getRaw());
     return false;
   }
   if (Shape.size() > MaxRank) {
@@ -233,7 +233,7 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
                                       getStorageBits(Ty), Data)));
 }
 
-std::string Function::str() const {
+std::string Function::getText() const {
   std::string Text;
   if (Impl) {
     llvm::raw_string_ostream Stream(Text);
@@ -278,7 +278,7 @@ void Function::setResult(Tensor V) {
   }
 
   Impl->finish(Result);
-  Impl->ResultTy = V.getElementType();
+  Impl->ResultTy = V.getType();
 }
 
 /// Check the arguments of a call of \p F in \p Caller.
@@ -378,7 +378,7 @@ static Value getCondition(FunctionImpl &F, Tensor Cond) {
     return {};
   }
   Value V = Cond.getImpl()->getValue();
-  if (Cond.getElementType() != Bool || isa<ShapedType>(V.getType()) ||
+  if (Cond.getType() != Bool || isa<ShapedType>(V.getType()) ||
       !getAxes(V).empty()) {
     F.setFault("the condition of a block needs to be a single Bool");
     return {};

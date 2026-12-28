@@ -30,7 +30,7 @@ int main(void) {
   }
 
   YoDeviceInfo Info;
-  YoContextGetDeviceInfo(C, &Info);
+  YoContextGetDevice(C, &Info);
   printf("%s (%s), %u cores, vectors of %u bits, %zu MiB of memory\n",
          Info.Name, Info.Chip, Info.NumCores, Info.VectorBits,
          Info.MemoryBytes >> 20);
@@ -45,7 +45,7 @@ the types differ.
 
 ## What is known about a device
 
-`YoContextGetDeviceInfo` fills a `YoDeviceInfo`. A number that is not known is 0.
+`YoContextGetDevice` fills a `YoDeviceInfo`. A number that is not known is 0.
 
 | Field         | Processor                                     | GPU                                      |
 | ------------- | --------------------------------------------- | ---------------------------------------- |
@@ -128,7 +128,7 @@ if (YoFillBuffer(Table, 0) ||
     YoCopyBuffer(Table, 8 * RowSize, Table, 7 * RowSize, RowSize) ||
     YoReadBufferPart(Table, Row, 8 * RowSize, RowSize) ||
     /* Copy all of it. */
-    YoCopyBuffer(Backup, 0, Table, 0, YoGetBufferSizeInBytes(Table)))
+    YoCopyBuffer(Backup, 0, Table, 0, YoGetBufferSize(Table)))
   puts(YoGetLastError());
 ```
 
@@ -182,7 +182,7 @@ any 32 rows of a large table:
 YoBufferRef All = YO_BUFFER(C, YoF32Type(), 320, 16);
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, YoF32Type(), 32, 16);
-YoBuildStore(X, YoBuildAdd(X, YoConstIntLike(X, 1)));
+YoBuildStore(X, YoBuildAdd(X, YoConstInt(X, 1)));
 
 int Failed = YoFillBuffer(All, 0);
 for (int64_t First = 0; First < 320 && !Failed; First += 32) {
@@ -226,7 +226,7 @@ context does not give all freed memory back to the system, because new memory ta
 - A processor keeps freed blocks from 1 MiB on, up to 512 MiB together.
 - A GPU keeps all freed memory. It gives it back when there is not enough for something new.
 - The temporary memory of kernels is shared by all kernels of the context, and stays for the next
-  launch. `YoGetTempSizeInBytes` tells how much a compiled kernel needs.
+  launch. `YoGetTempSize` tells how much a compiled kernel needs.
 
 `YoContextTrim` gives all of this back. Call it before other parts of the program need much memory.
 The next launches reserve what they need again.
@@ -259,7 +259,7 @@ int main(void) {
     return puts(YoGetLastError()), 1;
 
   YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoSIntType(32), 4);
+  YoTensorRef X = YO_ARGUMENT(K, YoSignedType(32), 4);
   YoBuildStore(X, YoBuildMul(X, X));
 
   size_t Size;
@@ -272,7 +272,7 @@ int main(void) {
   YoDisposeMemory(Bytes);
 
   int32_t Data[4] = {1, 2, 3, 4};
-  YoBufferRef B = YO_BUFFER(C, YoSIntType(32), 4);
+  YoBufferRef B = YO_BUFFER(C, YoSignedType(32), 4);
   if (!Loaded || YoWriteBuffer(B, Data) || YO_LAUNCH(Loaded, B) ||
       YoReadBuffer(B, Data))
     return puts(YoGetLastError()), 1;
@@ -320,15 +320,15 @@ int main(void) {
     return puts(YoGetLastError()), 1;
 
   YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoSIntType(32), 1000);
-  YoBuildStore(X, YoBuildAdd(X, YoConstIntLike(X, 1)));
+  YoTensorRef X = YO_ARGUMENT(K, YoSignedType(32), 1000);
+  YoBuildStore(X, YoBuildAdd(X, YoConstInt(X, 1)));
 
   /* Memory that HIP has reserved. */
   void *Memory;
   const int64_t Count = 1000;
   if (hipMalloc(&Memory, 4000) != hipSuccess)
     return puts("no memory"), 1;
-  YoBufferRef B = YoWrapMemory(C, YoSIntType(32), &Count, 1, Memory);
+  YoBufferRef B = YoWrapMemory(C, YoSignedType(32), &Count, 1, Memory);
 
   /* HIP writes, and Yo adds 1 after that. */
   hipStream_t Queue = YoContextGetNativeQueue(C);
@@ -375,10 +375,10 @@ static void *work(void *Argument) {
     return NULL;
 
   YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoSIntType(32), 4);
-  YoBuildStore(X, YoConstIntLike(X, 10 * Number));
+  YoTensorRef X = YO_ARGUMENT(K, YoSignedType(32), 4);
+  YoBuildStore(X, YoConstInt(X, 10 * Number));
 
-  YoBufferRef B = YO_BUFFER(C, YoSIntType(32), 4);
+  YoBufferRef B = YO_BUFFER(C, YoSignedType(32), 4);
   if (YO_LAUNCH(K, B) || YoReadBuffer(B, Data))
     fprintf(stderr, "%s\n", YoGetLastError()); /* That of this thread. */
   *(int *)Argument = Data[3];

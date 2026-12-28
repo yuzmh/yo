@@ -78,7 +78,7 @@ std::vector<char> Kernel::save() {
   addText(Rest, getTargetName(Impl->Ctx.Dev->Target));
   addNumber(Rest, Impl->ArgTys.size());
   for (auto [Ty, Shape] : llvm::zip(Impl->ArgTys, Impl->ArgShapes)) {
-    addNumber(Rest, Ty.getAsOpaqueValue());
+    addNumber(Rest, Ty.getRaw());
     addNumber(Rest, Shape.size());
     for (int64_t Dim : Shape)
       addNumber(Rest, uint64_t(Dim));
@@ -110,7 +110,7 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
 
   Kernel K = createKernel();
   for (uint64_t Left = R.number(); Left && R.Good; --Left) {
-    auto Ty = ElementType::getFromOpaqueValue(uint32_t(R.number()));
+    auto Ty = ElementType::getFromRaw(uint32_t(R.number()));
     SmallVector<int64_t, MaxRank> Shape;
     for (uint64_t Dims = R.number(); Dims && R.Good; --Dims)
       Shape.push_back(int64_t(R.number()));

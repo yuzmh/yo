@@ -11,7 +11,7 @@
 static void histogram(ElementType T, int64_t N, int64_t Bins) {
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(T, {N});
-  Tensor Y = K.addArgument(SI32, {Bins});
+  Tensor Y = K.addArgument(I32, {Bins});
   Tensor I = K.createAxis(N), At = cast(X(I), Index);
   void *A = allocate(bytes(T, N));
   int32_t *Want = allocate(4 * (size_t)Bins);
@@ -19,7 +19,7 @@ static void histogram(ElementType T, int64_t N, int64_t Bins) {
 
   for (int64_t J = 0; J < Bins; J++)
     Want[J] = (int32_t)J;
-  B = makeBuffer(SI32, {Bins}, Want);
+  B = makeBuffer(I32, {Bins}, Want);
 
   update(BinaryOp::Add, Y(At), Y.getInt(1));
   for (int64_t J = 0; J < N; J++) {
@@ -29,16 +29,16 @@ static void histogram(ElementType T, int64_t N, int64_t Bins) {
     Want[Bin]++;
   }
 
-  if (!RUN(K, makeBuffer(T, {N}, A), B) || !EXPECT(B, SI32, Bins, Want))
+  if (!RUN(K, makeBuffer(T, {N}, A), B) || !EXPECT(B, I32, Bins, Want))
     printf("  %lld numbers in %lld bins\n", (long long)N, (long long)Bins);
 }
 
 static void histograms() {
-  histogram(UI8, 1, 256);
-  histogram(UI8, 1000, 256);
-  histogram(UI8, 1000003, 256);
-  histogram(SI32, 300000, 1);
-  histogram(SI32, 300000, 100000);
+  histogram(U8, 1, 256);
+  histogram(U8, 1000, 256);
+  histogram(U8, 1000003, 256);
+  histogram(I32, 300000, 1);
+  histogram(I32, 300000, 100000);
   histogram(Bool, 100001, 2);
 }
 
@@ -47,7 +47,7 @@ static void kind(BinaryOp Op, ElementType T, int64_t N) {
   enum { BINS = 17 };
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(T, {N}), Y = K.addArgument(T, {BINS});
-  Tensor P = K.addArgument(UI8, {N}), I = K.createAxis(N);
+  Tensor P = K.addArgument(U8, {N}), I = K.createAxis(N);
   void *A = some(T, N), *Want = some(T, BINS);
   uint8_t *Place = allocate((size_t)N);
   Buffer B = makeBuffer(T, {BINS}, Want);
@@ -66,16 +66,15 @@ static void kind(BinaryOp Op, ElementType T, int64_t N) {
     save(Want, T, Place[J], computeBinary(Op, T, Old, V));
   }
 
-  if (!RUN(K, makeBuffer(T, {N}, A), B, makeBuffer(UI8, {N}, Place)) ||
+  if (!RUN(K, makeBuffer(T, {N}, A), B, makeBuffer(U8, {N}, Place)) ||
       !NEAR(B, T, BINS, Want, isReal(T) ? 1e-300 : 0))
     printf("  operation %d with %lld elements of type 0x%x\n", int(Op),
-           (long long)N, T.getAsOpaqueValue());
+           (long long)N, T.getRaw());
 }
 
 static void kinds() {
   static const ElementType Types[] = {
-      Bool, ElementType::getUInt(4), SI8, UI8, SI16, SI32, UI32, UI64, F16, F32,
-      F64};
+      Bool, getUnsigned(4), I8, U8, I16, I32, U32, U64, F16, F32, F64};
 
   for (int Number = int(BinaryOp::Add); Number <= int(BinaryOp::Xor);
        Number++) {
@@ -90,7 +89,7 @@ static void kinds() {
 
 /// Enough for several threads.
 static void large() {
-  static const ElementType Types[] = {ElementType::getUInt(4), SI16, SI64, F64};
+  static const ElementType Types[] = {getUnsigned(4), I16, I64, F64};
 
   for (size_t I = 0; I < std::size(Types); I++) {
     kind(BinaryOp::Add, Types[I], 200001);
@@ -135,32 +134,32 @@ static void plain() {
 static void overlap() {
   enum { SizeM = 90, SizeN = 5 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeM});
-  Tensor F = K.addArgument(SI32, {SizeN});
-  Tensor Y = K.addArgument(SI32, {SizeM + SizeN - 1});
+  Tensor X = K.addArgument(I32, {SizeM});
+  Tensor F = K.addArgument(I32, {SizeN});
+  Tensor Y = K.addArgument(I32, {SizeM + SizeN - 1});
   Tensor I = K.createAxis(SizeM), J = K.createAxis(SizeN);
-  uint32_t *A = some(SI32, SizeM), *B = some(SI32, SizeN),
+  uint32_t *A = some(I32, SizeM), *B = some(I32, SizeN),
            C[SizeM + SizeN - 1] = {0};
-  Buffer D = makeBuffer(SI32, {SizeM + SizeN - 1}, nullptr);
+  Buffer D = makeBuffer(I32, {SizeM + SizeN - 1}, nullptr);
 
   store(Y, Y.getInt(0));
   update(BinaryOp::Add, Y(add(I, J)), mul(X(I), F(J)));
   for (int P = 0; P < SizeM * SizeN; P++)
     C[P / SizeN + P % SizeN] += A[P / SizeN] * B[P % SizeN];
 
-  if (RUN(K, makeBuffer(SI32, {SizeM}, A), makeBuffer(SI32, {SizeN}, B), D))
-    EXPECT(D, SI32, SizeM + SizeN - 1, C);
+  if (RUN(K, makeBuffer(I32, {SizeM}, A), makeBuffer(I32, {SizeN}, B), D))
+    EXPECT(D, I32, SizeM + SizeN - 1, C);
 }
 
 /// Without an operation, one of the values stays.
 static void collide() {
   enum { SizeN = 1000, BINS = 7 };
   Kernel K = Ctx->createKernel();
-  Tensor Y = K.addArgument(SI32, {BINS + 1}), I = K.createAxis(SizeN);
+  Tensor Y = K.addArgument(I32, {BINS + 1}), I = K.createAxis(SizeN);
   int32_t Have[BINS + 1] = {0};
-  Buffer B = makeBuffer(SI32, {BINS + 1}, Have);
+  Buffer B = makeBuffer(I32, {BINS + 1}, Have);
 
-  store(Y(rem(I, I.getInt(BINS))), add(cast(I, SI32), Y.getInt(BINS)));
+  store(Y(rem(I, I.getInt(BINS))), add(cast(I, I32), Y.getInt(BINS)));
   if (!RUN(K, B))
     return;
 
@@ -174,10 +173,10 @@ static void collide() {
 static void readOld() {
   enum { SizeN = 64 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN);
+  Tensor X = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
   Tensor Half = div(I, I.getInt(2));
-  uint32_t *A = some(SI32, SizeN), B[SizeN];
-  Buffer C = makeBuffer(SI32, {SizeN}, A);
+  uint32_t *A = some(I32, SizeN), B[SizeN];
+  Buffer C = makeBuffer(I32, {SizeN}, A);
 
   update(BinaryOp::Add, X(Half), X(I));
   memcpy(B, A, sizeof B);
@@ -185,15 +184,14 @@ static void readOld() {
     B[E / 2] += A[E];
 
   if (RUN(K, C))
-    EXPECT(C, SI32, SizeN, B);
+    EXPECT(C, I32, SizeN, B);
 }
 
 /// Types between the powers of two wrap around at their own width.
 static void narrow() {
-  static const ElementType Types[] = {
-      ElementType::getSInt(3),  ElementType::getUInt(3),
-      ElementType::getSInt(12), ElementType::getUInt(12),
-      ElementType::getSInt(17), ElementType::getUInt(33)};
+  static const ElementType Types[] = {getSigned(3),  getUnsigned(3),
+                                      getSigned(12), getUnsigned(12),
+                                      getSigned(17), getUnsigned(33)};
   enum { SizeN = 41 };
 
   for (size_t E = 0; E < std::size(Types); E++) {
@@ -213,7 +211,7 @@ static void narrow() {
     }
 
     if (!RUN(K, C, makeBuffer(T, {SizeN}, B)) || !EXPECT(C, T, SizeN, A))
-      printf("  type 0x%x\n", T.getAsOpaqueValue());
+      printf("  type 0x%x\n", T.getRaw());
   }
 }
 
@@ -221,18 +219,18 @@ static void narrow() {
 static void partCopy() {
   enum { SizeN = 9 };
   Kernel K = Ctx->createKernel();
-  Tensor A = K.addArgument(SI32, {2 * SizeN});
-  Tensor X = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN);
-  int32_t *B = some(SI32, 2 * SizeN), C[SizeN];
-  Buffer D = makeBuffer(SI32, {SizeN}, nullptr);
+  Tensor A = K.addArgument(I32, {2 * SizeN});
+  Tensor X = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
+  int32_t *B = some(I32, 2 * SizeN), C[SizeN];
+  Buffer D = makeBuffer(I32, {SizeN}, nullptr);
 
   store(X(I), A(add(I, I.getInt(4))));
   update(BinaryOp::Max, X(div(I, I.getInt(2))), X.getInt(0));
 
   for (int E = 0; E < SizeN; E++)
     C[E] = E <= (SizeN - 1) / 2 && B[E + 4] < 0 ? 0 : B[E + 4];
-  if (RUN(K, makeBuffer(SI32, {2 * SizeN}, B), D))
-    EXPECT(D, SI32, SizeN, C);
+  if (RUN(K, makeBuffer(I32, {2 * SizeN}, B), D))
+    EXPECT(D, I32, SizeN, C);
 }
 
 MAIN(TEST(histograms), TEST(kinds), TEST(large), TEST(plain), TEST(overlap),

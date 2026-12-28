@@ -196,10 +196,10 @@ static inline bool compare(const char *File, int Line, ElementType T, int64_t N,
 
 static inline bool expect(const char *File, int Line, Buffer B, ElementType T,
                           int64_t N, const void *Want, double Tol) {
-  void *Have = malloc(B.getSizeInBytes());
+  void *Have = malloc(B.getSize());
   bool Good;
 
-  if (!Have || B.getSizeInBytes() != bytes(T, N) || !B.read(Have)) {
+  if (!Have || B.getSize() != bytes(T, N) || !B.read(Have)) {
     printf("%s:%d: cannot read: %s\n", File, Line, getLastError());
     Failures++;
     free(Have);
