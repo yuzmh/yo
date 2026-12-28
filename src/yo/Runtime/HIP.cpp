@@ -8,7 +8,6 @@
 #include "yo/Runtime/HIP.h"
 #include "yo/Support/Error.h"
 #include <cstdlib>
-#include <cstring>
 
 using namespace llvm;
 

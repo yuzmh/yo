@@ -8,7 +8,6 @@
 #include "yo/Tensor.h"
 #include "yo/Function.h"
 #include "yo/Impl.h"
-#include "yo/Support/Error.h"
 #include "yo/Support/Size.h"
 #include "llvm/ADT/STLExtras.h"
 

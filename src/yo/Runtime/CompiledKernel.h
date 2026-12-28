@@ -9,7 +9,6 @@
 #define YO_RUNTIME_COMPILEDKERNEL_H
 
 #include "yo/Runtime/Device.h"
-#include <optional>
 
 namespace yo {
 

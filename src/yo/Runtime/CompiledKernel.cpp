@@ -10,8 +10,6 @@
 #include "yo/Support/Size.h"
 #include "llvm/Support/MathExtras.h"
 #include <algorithm>
-#include <cstring>
-#include <type_traits>
 
 namespace yo {
 

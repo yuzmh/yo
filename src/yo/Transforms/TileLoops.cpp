@@ -27,11 +27,9 @@
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
 #include "mlir/Dialect/SCF/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
@@ -39,7 +37,6 @@
 #include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
-#include <numeric>
 
 using namespace mlir;
 
