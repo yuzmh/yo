@@ -1,6 +1,6 @@
 # Checks the style, builds Yo, and runs its tests and the examples of the
 # documentation on the processor. Only the compiler that built MLIR can be used,
-# which is Clang for the packages of apt.llvm.org and Homebrew.
+# which is Clang for the packages of apt.llvm.org.
 name: CI
 
 on:
@@ -45,7 +45,6 @@ jobs:
           - { name: Linux, os: ubuntu-24.04, preset: release, static: "ON" }
           - { name: Linux with checks, os: ubuntu-24.04, preset: debug }
           - { name: Linux on ARM, os: ubuntu-24.04-arm, preset: release }
-          - { name: macOS, os: macos-15, preset: release }
     env:
       PRESET: ${{ matrix.preset }}
     steps:

@@ -177,7 +177,7 @@ main (void)
 |          |                                                                                      |
 | -------- | ------------------------------------------------------------------------------------ |
 | Devices  | `cpu`, and `rocm` for GPUs of AMD on Linux                                           |
-| Systems  | Linux; the code also has what macOS and FreeBSD need, but this is not tested         |
+| Systems  | Linux; the code also has what FreeBSD needs, but this is not tested                  |
 | Python   | 3.13 or newer                                                                        |
 | Integers | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory |
 | Floats   | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits    |

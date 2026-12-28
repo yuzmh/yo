@@ -39,10 +39,6 @@ find_package(LLVM REQUIRED CONFIG HINTS
   /usr/lib/llvm-${YO_LLVM_VERSION}
   /usr/lib64/llvm${YO_LLVM_VERSION}
   /usr/local/llvm${YO_LLVM_VERSION}
-  /opt/homebrew/opt/llvm@${YO_LLVM_VERSION}
-  /opt/homebrew/opt/llvm
-  /usr/local/opt/llvm@${YO_LLVM_VERSION}
-  /usr/local/opt/llvm
   /usr)
 
 if(NOT LLVM_VERSION_MAJOR EQUAL YO_LLVM_VERSION)

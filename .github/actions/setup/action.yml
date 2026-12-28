@@ -10,8 +10,7 @@ runs:
   using: composite
   steps:
     # The packages of apt.llvm.org are built by Clang, so Yo is too.
-    - if: runner.os == 'Linux'
-      shell: bash
+    - shell: bash
       run: |
         . /etc/os-release
         key=/etc/apt/keyrings/llvm.asc
@@ -26,19 +25,6 @@ runs:
         echo "CC=clang-23" >> "$GITHUB_ENV"
         echo "CXX=clang++-23" >> "$GITHUB_ENV"
 
-    # The name has no version while 23 is the newest one.
-    - if: runner.os == 'macOS'
-      shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: "1"
-        HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: |
-        brew install llvm@23 || brew install llvm
-        brew install highway libomp ninja ccache
-        bin=$(brew --prefix llvm@23 || brew --prefix llvm)/bin
-        echo "CC=$bin/clang" >> "$GITHUB_ENV"
-        echo "CXX=$bin/clang++" >> "$GITHUB_ENV"
-
     # Without NumPy, there would be no tests of the module for Python.
     - uses: actions/setup-python@v7
       with:
@@ -50,8 +36,6 @@ runs:
     - if: env.CCACHE
       uses: actions/cache@v6
       with:
-        path: |
-          ~/.cache/ccache
-          ~/Library/Caches/ccache
-        key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.PRESET }}-${{ github.sha }}
-        restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.PRESET }}-
+        path: ~/.cache/ccache
+        key: ccache-${{ runner.arch }}-${{ env.PRESET }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.arch }}-${{ env.PRESET }}-

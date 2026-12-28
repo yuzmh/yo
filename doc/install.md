@@ -35,11 +35,10 @@ pip wheel . --no-deps
 | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Arch Linux     | `cmake ninja gcc lld llvm highway`, and `mlir` from the AUR                                                               |
 | Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools libomp-23-dev`, and `libhwy-dev` |
-| macOS          | `brew install cmake ninja llvm highway libomp`                                                                            |
 | FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                                                             |
 
-Linux is tested, on the processor and on GPUs. The code has what the other systems need, but this is
-not tested. Windows is not supported.
+Linux is tested, on the processor and on GPUs. The code has what FreeBSD needs, but this is not
+tested. macOS and Windows are not supported.
 
 ## Build the Python module
 

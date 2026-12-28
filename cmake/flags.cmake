@@ -75,13 +75,6 @@ find_program(YO_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}")
 
 # Make the shared library TARGET export only the interface, and small.
 function(yo_link_library TARGET)
-  if(APPLE)
-    target_link_options(${TARGET} PRIVATE
-      -Wl,-exported_symbol,_yo_*
-      "$<$<CONFIG:Release>:-Wl,-dead_strip,-x>")
-    return()
-  endif()
-
   if(YO_LLD)
     target_link_options(${TARGET} PRIVATE -fuse-ld=lld)
   endif()
