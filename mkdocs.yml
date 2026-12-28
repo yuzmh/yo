@@ -1,5 +1,5 @@
 site_name: Yo
-site_description: Build, compile and run compute kernels from C and C++, with MLIR and LLVM
+site_description: Build, compile and run compute kernels with MLIR and LLVM
 docs_dir: doc
 site_dir: build/doc
 site_url: https://yuzmh.github.io/yopi/
@@ -67,7 +67,6 @@ nav:
   - Cookbook: cookbook.md
   - Devices and memory: devices.md
   - Performance: performance.md
-  - C reference: reference.md
-  - C++: cpp.md
+  - Reference: reference.md
   - Python: python.md
   - The compiler: compiler.md

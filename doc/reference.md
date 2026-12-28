@@ -1,662 +1,626 @@
-# C reference
+# Reference
 
-`#include "yo-c/Core.h"` is the whole interface. It needs only the C library, and works from C99 and
-from C++. The [guide](guide.md) explains the ideas, and [C++](cpp.md) has the same for the other
-interface.
-
-`YO_VERSION_MAJOR` and `YO_VERSION_MINOR` are the version of the headers, as numbers.
+`#include <yo.h>` is the whole interface. The [guide](guide.md) explains the ideas.
 
 ## Conventions
 
-- **Results.** Functions that do something return a `YoBool`, which is 0 on success and 1 on errors.
-  Only `YoContextIsIdle` and `YoContextSupportsType` are questions, for which 1 means yes.
-- **References.** `YoContextRef`, `YoFunctionRef`, `YoTensorRef` and `YoBufferRef` are pointers to
-  objects of a context, and end with it. Functions that make one return `NULL` on errors.
-- **NULL.** Functions that take a value, a function, a kernel or a buffer accept `NULL`, which is an
-  error and no crash. Functions that take a context need one, except for `YoContextDispose`.
-- **Lists.** A list is a pointer and the number of elements. The pointer may be `NULL` for no
-  elements. Lists are only read during the call.
-- **Errors of kernels.** A function or kernel remembers its first mistake. All functions that build
-  values can fail, and `YoCompileKernel` and `YoLaunchKernel` then fail with that mistake.
-- **Threads.** Only one thread may use a context at a time, with everything that belongs to it.
+- **Results.** A function that returns an `int` returns 0 on success and -1 on errors. The questions
+  `yo_idle`, `yo_supports`, `yo_isdyn` and `yo_argisout` return 1 for yes and 0 for no. A few
+  functions return a count, a length or a rank, as told below.
+- **Pointers.** A function that makes an object returns `NULL` on errors. `yo_error` tells why.
+- **Values.** A function that makes a `yo_val_t` returns a value with the id 0 after a mistake. All
+  functions accept this value, so there is nothing to check in between.
+- **Mistakes in kernels.** A kernel or function remembers its first mistake. `yo_compile` and
+  `yo_launch` fail with it. The text begins with the name of the kernel.
+- **NULL.** `yo_close`, `yo_buffree` and `yo_fnfree` accept `NULL`. The functions that build a
+  kernel, `yo_compile` and `yo_launch` accept a `NULL` kernel and fail. All other pointers to a
+  context, buffer or kernel must be valid.
+- **Lists.** The functions whose names end in `v` take a count and an array. In C, a macro without
+  the `v` takes the elements themselves, as in `yo_load (f, a, i, j)`. The arrays are only read
+  during the call.
+- **Threads.** Only one thread at a time may use a context and what belongs to it.
 
-`YO_MAX_RANK` is the largest number of dimensions, which is 8.
+`yo_maxrank`, which is 8, is the largest number of dimensions. `yo_api` marks what the library
+exports; a program may define it before it includes the header.
 
-## Errors
+## Types of the interface
 
-```c
-const char *YoGetLastError(void);
-```
+| Type          | What it is                                                               |
+| ------------- | ------------------------------------------------------------------------ |
+| `yo_ctx_t`    | an open device, with all that was made for it                            |
+| `yo_buf_t`    | memory of a device, with a type and a shape                              |
+| `yo_fn_t`     | a kernel, or a function that kernels call                                |
+| `yo_val_t`    | a value of a kernel: a struct with one number `id`, where 0 is a mistake |
+| `yo_type_t`   | the type of an element, a `uint32_t`                                     |
+| `yo_info_t`   | what is known about a device                                             |
+| `yo_unop_t`   | an operation with one operand, `yo_op_neg` and so on                     |
+| `yo_binop_t`  | an operation with two operands, `yo_op_add` and so on                    |
+| `yo_writer_t` | a function of the program that receives bytes                            |
 
-Return the text of the last error of this thread, or `""` if there was none. A success does not
-clear it. The text is valid until the next error, and must not be freed.
+A `yo_val_t` belongs to the `yo_fn_t` that made it. `struct yo_val`, `struct yo_info`,
+`enum yo_unop` and `enum yo_binop` are the types behind these names.
 
-```c
-void YoDisposeMemory(void *Memory);
-```
-
-Free what `YoPrintFunctionToString` or `YoSaveKernel` returned. `Memory` may be `NULL`.
-
-## Types
-
-`YoType` is a number of 32 bits: a `YoTypeKind` in the upper 8 bits, and the width in the lower 24.
-Two types are equal if the numbers are. 0 is no type.
-
-| Function                                    | Elements                                                     |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| `YoSignedType(Width)`                       | integers in two's complement, from 1 to 128 bits             |
-| `YoUnsignedType(Width)`                     | integers without a sign, from 1 to 128 bits                  |
-| `YoI8Type()` `YoI16Type()` `YoI32Type()` `YoI64Type()` | the same as `YoSignedType(8)` and so on           |
-| `YoU8Type()` `YoU16Type()` `YoU32Type()` `YoU64Type()` | the same as `YoUnsignedType(8)` and so on         |
-| `YoBoolType()`                              | 0 or 1; the same as `YoUnsignedType(1)`                      |
-| `YoF16Type()` `YoF32Type()` `YoF64Type()` `YoF128Type()` | floats of IEEE 754                              |
-| `YoF80Type()`                               | floats of x87                                                |
-| `YoBF16Type()`                              | 16 bits with the exponent of `F32`                           |
-| `YoIndexType()`                             | axes and positions: 64 bits with a sign                      |
-| `YoF8E5M2Type()` `YoF8E4M3Type()` `YoF8E3M4Type()` | floats of 8 bits as in IEEE 754                       |
-| `YoF8E4M3FNType()`                          | 8 bits, without infinity                                     |
-| `YoF8E5M2FNUZType()` `YoF8E4M3FNUZType()`   | 8 bits, without infinity and negative zero                   |
-| `YoF8E4M3B11FNUZType()`                     | the same with another bias of the exponent                   |
-| `YoF8E8M0FNUType()`                         | 8 bits, powers of two without a sign                         |
-| `YoF6E3M2FNType()` `YoF6E2M3FNType()`       | 6 bits, without infinity                                     |
-| `YoF4E2M1FNType()`                          | 4 bits, without infinity                                     |
-
-The names of small floats tell the bits of the exponent (E) and of the digits (M). Only casts
-compute with them.
-
-In memory, an element takes the next power of two of its width, so 17 bits take 32. Elements with
-less than 8 bits are packed, the first one in the lowest bits. The arithmetic has the exact width.
-[Devices and memory](devices.md#supported-types) tells which device computes with which type.
+## Errors and version
 
 ```c
-YoTypeKind YoGetTypeKind(YoType Ty);
-unsigned YoGetTypeWidth(YoType Ty);
+const char *yo_error (void);
+unsigned yo_version (void);
 ```
 
-Return the kind of a type, and its width in bits.
+`yo_error` returns the text of the last error of this thread, or `""` if there was none. A success
+does not clear it. The next error overwrites the text, and it must not be freed.
+
+`yo_version` returns the version of the library as `major * 10000 + minor * 100 + patch`, such as
+300 for 0.3.0.
+
+## Element types
+
+A `yo_type_t` has a kind in its upper 8 bits and a width in bits in the lower 24. Two types are
+equal if the numbers are. 0 is no type.
+
+| Macro or constant           | Elements                                                |
+| --------------------------- | ------------------------------------------------------- |
+| `yo_uint (bits)`            | integers without a sign, from 1 to 128 bits             |
+| `yo_sint (bits)`            | integers with a sign, from 1 to 128 bits                |
+| `yo_width (type)`           | the width of a type in bits                             |
+| `yo_bool`                   | 0 or 1; the same as `yo_uint (1)`                       |
+| `yo_u8` `yo_u16` `yo_u32` `yo_u64` | the common integers without a sign               |
+| `yo_i8` `yo_i16` `yo_i32` `yo_i64` | the common integers with a sign                  |
+| `yo_f16` `yo_f32` `yo_f64`  | floats of IEEE 754                                      |
+| `yo_bf16`                   | 16 bits with the exponent of `yo_f32`                   |
+| `yo_f80` `yo_f128`          | larger floats, which few devices compute with           |
+| `yo_index`                  | positions: 64 bits with a sign                          |
+
+The small floats are `yo_f8e5m2`, `yo_f8e4m3`, `yo_f8e3m4`, `yo_f8e4m3fn`, `yo_f8e5m2fnuz`,
+`yo_f8e4m3fnuz`, `yo_f8e4m3b11fnuz`, `yo_f8e8m0fnu`, `yo_f6e3m2fn`, `yo_f6e2m3fn` and
+`yo_f4e2m1fn`. [Devices](devices.md#supported-types) tells which types a device can compute with.
+
+### Names and sizes
 
 ```c
-char *YoPrintTypeToString(YoType Ty);
+char *yo_typename (yo_type_t type, char name[16]);
+yo_type_t yo_typeby (const char *name);
+size_t yo_typesize (yo_type_t type, int64_t count);
 ```
 
-Return the type as text, as `f32` or `ui8`. Free it with `YoDisposeMemory`.
+- `yo_typename` writes the name of a type to `name` and returns `name`. Names are those of the
+  constants without `yo_`, such as `"f32"`, and `"u7"` or `"i12"` for other integers. A wrong type
+  is `"invalid"`.
+- `yo_typeby` returns the type with a name, or 0 if there is none.
+- `yo_typesize` returns the bytes that `count` elements take in a buffer, or 0 if the type is wrong,
+  the count is 0 or the size is too large.
 
-| `YoTypeKind`            | Number | `YoTypeKind`            | Number |
-| ----------------------- | ------ | ----------------------- | ------ |
-| `YoUnsignedTypeKind`    | 1      | `YoE4M3FNTypeKind`      | 9      |
-| `YoSignedTypeKind`      | 2      | `YoE5M2FNUZTypeKind`    | 10     |
-| `YoIEEETypeKind`        | 3      | `YoE4M3FNUZTypeKind`    | 11     |
-| `YoBrainTypeKind`       | 4      | `YoE4M3B11FNUZTypeKind` | 12     |
-| `YoPositionTypeKind`    | 5      | `YoE8M0FNUTypeKind`     | 13     |
-| `YoE5M2TypeKind`        | 6      | `YoE3M2FNTypeKind`      | 14     |
-| `YoE4M3TypeKind`        | 7      | `YoE2M3FNTypeKind`      | 15     |
-| `YoE3M4TypeKind`        | 8      | `YoE2M1FNTypeKind`      | 16     |
-
-## Contexts
+In memory, an element takes the next power of two of its bits: 17 bits take 32, and 3 bits take 4.
+Elements of less than 8 bits are packed, the first one in the lowest bits of a byte.
 
 ```c
-unsigned YoGetNumDevices(const char *Kind);
+char name[16];
+
+printf ("%s %zu\n", yo_typename (yo_uint (3), name), yo_typesize (yo_uint (3), 8));
 ```
 
-Return how many devices of the kind `"cpu"` or `"rocm"` there are. It is 1 for `"cpu"`, and 0 for a
-name that is not known or if ROCm cannot be used.
+## Devices
 
 ```c
-YoContextRef YoContextCreate(const char *Name);
-YoContextRef YoContextCreateWithOptions(const char *Name,
-                                        const YoContextOptions *Options);
+unsigned yo_count (const char *kind);
+yo_ctx_t *yo_openx (const char *name, unsigned threads, unsigned flags);
+yo_ctx_t *yo_open (const char *name);
+void yo_close (yo_ctx_t *c);
 ```
 
-Open the device `"cpu"`, `"rocm"` or `"rocm:N"`. `Options` may be `NULL` for the usual settings.
-Return `NULL` if there is no such device or it cannot be used.
-
-| Field of `YoContextOptions` | Meaning                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| `unsigned NumThreads`       | the threads that run kernels on a processor, or 0 for one on each core. There are never more than cores, or than `YO_THREADS` if it is set. |
-| `YoBool NoDiskCache`        | whether compiled kernels are neither read from disk nor written to it        |
+- `yo_count` returns the number of devices of the kind `"cpu"` or `"rocm"`. It is 0 for GPUs if
+  ROCm or its driver is missing.
+- `yo_openx` opens `"cpu"`, `"rocm"` (the first GPU of AMD) or `"rocm:N"` (GPU number `N`, from 0).
+  Kernels for a processor use at most `threads` threads, or one for each core if it is 0. `flags`
+  is 0 or `yo_nocache`, which means that compiled kernels are neither read from nor kept on disk.
+  It fails if there is no such device or it cannot be used.
+- `yo_open (name)` is `yo_openx (name, 0, 0)`.
+- `yo_close` waits for all launches and frees the context with all of its buffers and functions.
 
 ```c
-void YoContextDispose(YoContextRef C);
+yo_ctx_t *two = yo_openx ("cpu", 2, yo_nocache);
 ```
-
-Wait for all launches, and free the context with everything that belongs to it. `C` may be `NULL`.
 
 ```c
-YoBool YoContextWait(YoContextRef C);
+int yo_sync (yo_ctx_t *c);
+int yo_idle (yo_ctx_t *c);
 ```
 
-Wait until all work has finished. This fails if some of it failed.
+`yo_sync` waits for all launches and fails if one of them failed. `yo_idle` returns 1 if all of them
+have finished, without waiting. On a processor, a launch has finished when it returns.
 
 ```c
-YoBool YoContextIsIdle(YoContextRef C);
+const yo_info_t *yo_device (yo_ctx_t *c);
+int yo_supports (yo_ctx_t *c, yo_type_t type);
+void *yo_queue (yo_ctx_t *c);
 ```
 
-Return 1 if all work has finished, and 0 otherwise, without waiting. It is always 1 on a processor.
+- `yo_device` returns what is known about the device, valid as long as the context is open.
+- `yo_supports` returns 1 if kernels can compute with `type`. Buffers can have all types.
+- `yo_queue` returns the `hipStream_t` of a GPU, so that the work of other libraries takes its place
+  among the launches, or `NULL` for a processor.
+
+The fields of `yo_info_t` are below. Sizes are in bytes and 0 if they are not known.
+
+| Field                | Meaning                                                             |
+| -------------------- | ------------------------------------------------------------------- |
+| `char name[256]`     | the product                                                         |
+| `char chip[64]`      | what compilers call it                                              |
+| `size_t l1, l2, l3`  | the caches, of which `l1` is the fastest                            |
+| `size_t memory`      | the memory of the device                                            |
+| `uint32_t cores`     | the cores that kernels use, or the compute units                    |
+| `uint32_t vector`    | the bits that one instruction computes at once                      |
+| `int isgpu`          | 1 for a GPU                                                         |
+
+[Devices and memory](devices.md#what-is-known-about-a-device) tells what they are on each device.
 
 ```c
-void YoContextTrim(YoContextRef C);
+size_t yo_memused (yo_ctx_t *c);
+void yo_trim (yo_ctx_t *c);
 ```
 
-Give memory that is kept for new buffers and launches back to the system. On a GPU, this waits for
-all work.
-
-```c
-void YoContextGetDevice(YoContextRef C, YoDeviceInfo *Info);
-```
-
-Set `Info` to what is known about the device.
-
-| Field of `YoDeviceInfo`               | Meaning                                                            |
-| ------------------------------------- | ------------------------------------------------------------------ |
-| `char Name[256]`                      | the name of the product                                            |
-| `char Chip[64]`                       | the name that compilers use, as `gfx1032`                          |
-| `YoBool IsGPU`                        | 1 for a GPU                                                        |
-| `unsigned NumCores`                   | the threads that run a kernel, or the compute units of a GPU       |
-| `unsigned VectorBits`                 | the bits of a vector, or of all work items of a GPU that run in step |
-| `size_t L1Bytes`, `L2Bytes`, `L3Bytes` | the bytes of the caches                                           |
-| `size_t MemoryBytes`                  | the bytes of all memory                                            |
-
-Numbers that are not known are 0. Names that are too long are cut.
-
-```c
-YoBool YoContextSupportsType(YoContextRef C, YoType Ty);
-```
-
-Return 1 if the device can compute with elements of type `Ty`, or convert them if they are small
-floats. It is 0 for a type that does not exist.
-
-```c
-void *YoContextGetNativeQueue(YoContextRef C);
-```
-
-Return the `hipStream_t` that all work of a GPU goes through, or `NULL` on a processor. See
-[Together with other HIP code](devices.md#together-with-other-hip-code).
+`yo_memused` returns the bytes that the buffers and kernels of the context take, together with the
+memory that it keeps for later. `yo_trim` gives that kept memory back to the system.
 
 ## Buffers
 
-```c
-YoBufferRef YoCreateBuffer(YoContextRef C, YoType Ty, const int64_t *Shape,
-                           unsigned Rank);
-```
-
-Return new memory on the device for `Rank` dimensions with the lengths `Shape`. For a `Rank` of 0,
-there is one element. The elements have no certain value. They are in the order of rows without
-gaps, and the memory is aligned to 64 bytes.
-
-This fails if the type does not exist, if `Rank` is larger than 8, if a length is less than 1, or if
-there is not enough memory.
+Rows lie one after another without gaps, and the first one is aligned to 64 bytes.
 
 ```c
-YoBufferRef YoWrapMemory(YoContextRef C, YoType Ty, const int64_t *Shape,
-                         unsigned Rank, void *Memory);
+yo_buf_t *yo_bufnewv (yo_ctx_t *c, yo_type_t type, int rank, const int64_t *shape);
+yo_buf_t *yo_bufnew (yo_ctx_t *c, yo_type_t type, ...);
 ```
 
-Return a buffer that uses `Memory`, without a copy. `Memory` has to be aligned to 64 bytes, has to
-live longer than the buffer, and is not freed. For a GPU, it is an address of the device. This fails
-for a wrong shape or alignment.
+A new buffer with the `rank` lengths `shape`, from 0 to `yo_maxrank` of them, whose contents can be
+anything. It fails for a wrong type, a length below 1, a size that is too large or a lack of memory.
+`yo_bufnew` is the macro: `yo_bufnew (c, yo_f32, 256, 512)`, and `yo_bufnew (c, yo_f32)` for one
+number.
 
 ```c
-YoBufferRef YoSliceBuffer(YoBufferRef B, int64_t First, int64_t Count);
+yo_buf_t *yo_bufwrapv (yo_ctx_t *c, void *ptr, yo_type_t type, int rank, const int64_t *shape);
+yo_buf_t *yo_bufwrap (yo_ctx_t *c, void *ptr, yo_type_t type, ...);
 ```
 
-Return the elements `First` to `First + Count - 1` of the first dimension as a buffer that shares
-the memory. It must not be used after `B` is disposed. This fails if `B` has no dimensions, if the
-part reaches out of it, or if it does not begin at a multiple of 64 bytes.
+A buffer for memory of the program, without a copy. The memory stays the property of the program and
+must live longer than the buffer. It must be aligned to 64 bytes, and for a GPU it is one of its
+addresses. The errors are those of `yo_bufnew`, and a wrong alignment.
 
 ```c
-void YoDisposeBuffer(YoBufferRef B);
-```
+_Alignas (64) float memory[16];
 
-Free the buffer. Launches that use it still finish. The memory of a slice or of `YoWrapMemory`
-stays.
+yo_buf_t *wrapped = yo_bufwrap (c, memory, yo_f32, 16);
+```
 
 ```c
-YoBool YoWriteBuffer(YoBufferRef B, const void *Source);
-YoBool YoReadBuffer(YoBufferRef B, void *Target);
-YoBool YoWriteBufferPart(YoBufferRef B, const void *Source, size_t Offset,
-                         size_t Size);
-YoBool YoReadBufferPart(YoBufferRef B, void *Target, size_t Offset,
-                        size_t Size);
+yo_buf_t *yo_bufsub (yo_buf_t *b, int64_t first, int64_t count);
 ```
 
-Copy from `Source` to the buffer, or from the buffer to `Target`: all bytes, or `Size` bytes of the
-buffer from the byte `Offset` on. `Source` and `Target` have no offset. `Source` can be reused after
-the call. Reads wait for the launches before them, and fail if one of these failed.
-
-These fail for bytes out of the buffer, and if `Source` or `Target` is `NULL`.
+A buffer for `count` rows of `b` from row `first` on, which shares its memory. It fails if `b` has no
+dimension, if the rows are not inside of `b`, or if they do not begin at a multiple of 64 bytes.
+Free it before `b`.
 
 ```c
-YoBool YoCopyBuffer(YoBufferRef B, size_t Offset, YoBufferRef Source,
-                    size_t SourceOffset, size_t Size);
+yo_buf_t *part = yo_bufsub (b, 16, 8); /* rows 16 to 23 */
 ```
-
-Copy `Size` bytes from the byte `SourceOffset` of `Source` to the byte `Offset` of `B`. This fails
-for bytes out of the buffers, for parts that overlap, and for buffers of two contexts.
 
 ```c
-YoBool YoFillBuffer(YoBufferRef B, uint8_t Byte);
+void yo_buffree (yo_buf_t *b);
 ```
 
-Set all bytes of the buffer to `Byte`.
+Free a buffer. Launches that use it still finish.
 
 ```c
-YoType YoGetBufferType(YoBufferRef B);
-int YoGetBufferRank(YoBufferRef B);
-int64_t YoGetBufferDim(YoBufferRef B, int I);
-int64_t YoGetBufferNumElements(YoBufferRef B);
-size_t YoGetBufferSize(YoBufferRef B);
+int yo_bufwrite (yo_buf_t *b, size_t at, const void *from, size_t size);
+int yo_bufread (yo_buf_t *b, size_t at, void *to, size_t size);
+int yo_bufcopy (yo_buf_t *b, size_t at, yo_buf_t *from, size_t fromat, size_t size);
+int yo_buffill (yo_buf_t *b, uint8_t byte);
 ```
 
-Return the type, the number of dimensions, the length of dimension `I`, the number of elements, and
-the size in bytes. For `NULL`, these are 0, -1, -1, 0 and 0. The length is also -1 if there is no dimension `I`.
+All sizes and offsets are in bytes, and all of these take effect in order with the launches.
+
+- `yo_bufwrite` copies `size` bytes at `from` into `b` from its byte `at` on. `from` can be used
+  again when the call returns.
+- `yo_bufread` copies `size` bytes of `b` from its byte `at` on to `to`. It waits for the launches
+  before it and fails if one of them failed.
+- `yo_bufcopy` copies `size` bytes of the buffer `from` from its byte `fromat` on into `b` from its
+  byte `at` on. Both buffers belong to one context, and the two parts must not overlap.
+- `yo_buffill` sets all bytes of `b` to `byte`.
+
+They fail for a `NULL` pointer and for a part that reaches out of a buffer, and then copy nothing.
 
 ```c
-void *YoGetBufferData(YoBufferRef B);
+void *yo_bufptr (yo_buf_t *b);
+void *yo_bufdata (yo_buf_t *b);
+yo_ctx_t *yo_bufctx (yo_buf_t *b);
+size_t yo_bufsize (yo_buf_t *b);
+int64_t yo_bufcount (yo_buf_t *b);
+yo_type_t yo_buftype (yo_buf_t *b);
+int yo_bufrank (yo_buf_t *b);
+int64_t yo_bufdim (yo_buf_t *b, int i);
 ```
 
-Return the memory, for access without a copy, or `NULL` on a GPU.
+- `yo_bufptr` is the address of the buffer on its device.
+- `yo_bufdata` is the address for the program, or `NULL` for a GPU.
+- `yo_bufctx` is the context, `yo_bufsize` the size in bytes, and `yo_bufcount` the number of
+  elements.
+- `yo_buftype`, `yo_bufrank` and `yo_bufdim` are the type, the number of dimensions, and the length
+  of dimension `i`, which is -1 if there is none.
+
+## Kernels and functions
 
 ```c
-void *YoGetBufferDevicePointer(YoBufferRef B);
+yo_fn_t *yo_kernel (yo_ctx_t *c, const char *name);
+yo_fn_t *yo_func (yo_ctx_t *c, const char *name);
+void yo_fnfree (yo_fn_t *f);
 ```
 
-Return the address of the memory for the device, to use it with other libraries. On a processor,
-this is the same as `YoGetBufferData`. On a GPU, the program itself cannot access it.
+- `yo_kernel` returns a new kernel, which stores into its arguments.
+- `yo_func` returns a new function, which returns a value and becomes a part of each kernel that
+  calls it.
+- `yo_fnfree` frees a kernel or function before its context does.
 
-## Functions and kernels
+`name` appears in error texts and may be `NULL`.
 
 ```c
-YoFunctionRef YoCreateFunction(YoContextRef C);
-YoFunctionRef YoCreateKernel(YoContextRef C);
+yo_ctx_t *yo_fnctx (yo_fn_t *f);
+const char *yo_fnname (yo_fn_t *f);
+int yo_fnargs (yo_fn_t *f);
+yo_type_t yo_argtype (yo_fn_t *f, int arg);
+int yo_argrank (yo_fn_t *f, int arg);
+int64_t yo_argdim (yo_fn_t *f, int arg, int i);
+int yo_argisout (yo_fn_t *f, int arg);
 ```
 
-Begin a function, which computes a value from its arguments, or a kernel, which stores into them.
-The first call, compilation or launch closes it: nothing can be added after that. It lives as long
-as its context.
+- `yo_fnctx` is the context, `yo_fnname` the name or `""`, and `yo_fnargs` the number of arguments.
+- `yo_argtype`, `yo_argrank` and `yo_argdim` describe argument number `arg`, from 0: its type (0 if
+  there is no such argument), its number of dimensions (-1 if there is none), and the length of
+  dimension `i` (-1 if there is none).
+- `yo_argisout` returns 1 if the function stores into the argument.
+
+### Arguments, variables and constants
 
 ```c
-YoTensorRef YoAddArgument(YoFunctionRef F, YoType Ty, const int64_t *Shape,
-                          unsigned Rank);
+yo_val_t yo_argv (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape);
+yo_val_t yo_arg (yo_fn_t *f, yo_type_t type, ...);
 ```
 
-Add an argument, after those that there are already. The arguments of a kernel are memory, and those
-of a function are values. In a kernel, arguments come before variables, and not inside of loops.
+Add an argument and return it. Arguments come before variables, loops and conditions. It fails for a
+wrong type or shape. `yo_arg (f, yo_f32, n, 8)` is a tensor, and `yo_arg (f, yo_f32)` a single
+number.
 
 ```c
-YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty, const int64_t *Shape,
-                             unsigned Rank, const void *Data);
+yo_val_t yo_varv (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape);
+yo_val_t yo_var (yo_fn_t *f, yo_type_t type, ...);
 ```
 
-Return the tensor with the elements `Data`, which are copied and have the layout of a buffer.
+Add a variable to a kernel: memory for one launch, whose contents can be anything at first. It comes
+before the loops that use it. Only kernels have variables.
 
 ```c
-YoTensorRef YoCreateInt(YoFunctionRef F, YoType Ty, int64_t V);
-YoTensorRef YoCreateReal(YoFunctionRef F, YoType Ty, double V);
+yo_val_t yo_datav (yo_fn_t *f, const void *data, yo_type_t type, int rank,
+                   const int64_t *shape);
+yo_val_t yo_data (yo_fn_t *f, const void *data, yo_type_t type, ...);
 ```
 
-Return the number `V` as a scalar of type `Ty`. An integer type keeps the lowest bits of `V`.
-`YoCreateReal` needs a type of floats.
+The elements at `data` as a value, laid out as in a buffer. The function takes a copy. All lengths
+must be known, and `data` must not be `NULL`.
 
 ```c
-YoTensorRef YoCreateAxis(YoFunctionRef F, int64_t Size);
+const float weights[3] = { 0.25f, 0.5f, 0.25f };
+yo_val_t w = yo_data (f, weights, yo_f32, 3);
 ```
 
-Return a new axis, which stands for all indices from 0 to `Size - 1`. `Size` is at least 1.
+### Numbers, axes and lengths
 
 ```c
-void YoSetResult(YoFunctionRef F, YoTensorRef V);
+yo_val_t yo_int (yo_fn_t *f, yo_type_t type, int64_t n);
+yo_val_t yo_real (yo_fn_t *f, yo_type_t type, double n);
+yo_val_t yo_num (yo_fn_t *f, yo_val_t v, double n);
+yo_val_t yo_axis (yo_fn_t *f, int64_t n);
+int64_t yo_dyn (yo_fn_t *f);
+int yo_isdyn (int64_t n);
+yo_val_t yo_len (yo_fn_t *f, int64_t n);
 ```
 
-Make `V` the result of a function. A function has exactly one, and a kernel none. The result must
-not depend on an axis.
+- `yo_int` is the whole number `n` as a value of `type`. An integer type keeps the lower bits.
+- `yo_real` is `n` as a value of a float type. It fails for other types.
+- `yo_num` is `n` with the type of `v`. A fraction needs a float type.
+- `yo_axis` is a new axis, a position that stands for all numbers from 0 to below `n`. `n` must be
+  positive or a dynamic length.
+- `yo_dyn` is a new length that only the launch knows, or 0 after a mistake. It works wherever a
+  length does, also as `n + 1` or `n - 1`. Only kernels have them, and each must be the length of a
+  dimension of an argument.
+- `yo_isdyn` returns 1 if `n` is such a length.
+- `yo_len` is the length `n` as a position to compute with.
 
 ```c
-YoTensorRef YoBuildCall(YoFunctionRef F, const YoTensorRef *Args,
-                        unsigned NumArgs);
+int64_t n = yo_dyn (f);
+yo_val_t x = yo_arg (f, yo_f32, n), i = yo_axis (f, n);
+yo_val_t last = yo_len (f, n - 1);
 ```
 
-Return the result of the function `F` for at least one argument. The types and shapes of the
-arguments are exactly those of `F`. A function cannot call itself, and a kernel cannot be called.
+### Functions
 
 ```c
-int64_t YoCreateDynamicSize(YoFunctionRef K);
-YoBool YoIsDynamicSize(int64_t Size);
-YoTensorRef YoGetSizeValue(YoFunctionRef K, int64_t Size);
+void yo_return (yo_fn_t *f, yo_val_t v);
+yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args);
+yo_val_t yo_call (yo_fn_t *f, yo_fn_t *callee, ...);
 ```
 
-`YoCreateDynamicSize` returns a length that only the launch knows. It can be used wherever a length
-can, also with a constant added, as in `N - 2`, but in no other computation. Each launch finds it in
-the shapes of the buffers, so at least one argument needs it. `YoIsDynamicSize` returns whether a
-length is one of these, and `YoGetSizeValue` returns any length as a position to compute with.
+`yo_return` sets the result of a function and ends it. It fails for a kernel, for a second result and
+for a value that depends on an axis.
+
+`yo_call` returns the result of `callee` for arguments that are values of `f`. Their types and shapes
+must be those of the arguments of `callee`, which must be a function of the same context and not `f`.
+`callee` cannot change after its first use, and may be freed after the call.
 
 ```c
-unsigned YoGetNumArguments(YoFunctionRef F);
-YoTensorRef YoGetArgument(YoFunctionRef F, unsigned I);
-void YoSetFunctionName(YoFunctionRef F, const char *Name);
-const char *YoGetFunctionName(YoFunctionRef F);
-```
+yo_fn_t *half = yo_func (c, "half");
+yo_val_t p = yo_arg (half, yo_f32);
 
-Return the number of arguments, and argument `I`, which is `NULL` if there is none. The name is part
-of the texts of errors. It is empty at first, and need not be unique.
+yo_return (half, yo_mul (half, p, yo_num (half, p, 0.5)));
+```
 
 ```c
-YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty, const int64_t *Shape,
-                             unsigned Rank);
+yo_val_t h = yo_call (f, half, x);
 ```
 
-Add memory to a kernel that lives for one launch. Its elements have no certain value before the
-first store. This is not possible inside of a loop.
+### Compiling and launching
 
 ```c
-YoTensorRef YoBeginLoop(YoFunctionRef K, int64_t Count);
-void YoEndLoop(YoFunctionRef K);
+int yo_compile (yo_fn_t *f);
+int yo_launchv (yo_fn_t *f, int count, yo_buf_t *const *args);
+int yo_launch (yo_fn_t *f, ...);
 ```
 
-Begin a loop that runs `Count` times, one iteration after another, and return the number of the
-iteration as a position, starting with 0. `Count` may be 0. `YoEndLoop` ends the innermost loop.
-Values of the loop cannot be used after it.
+`yo_compile` compiles a kernel, or finds it in the cache. A kernel cannot change after this.
+
+`yo_launch` compiles the kernel if that is still to do, and runs it on one buffer for each argument,
+in their order. Launches take effect in their order, and a GPU may still work when the call returns.
+The call fails if
+
+- the kernel has a mistake, or the device cannot compile it,
+- the number of buffers is wrong, or one is `NULL` or belongs to another context,
+- a type or shape is not that of the argument, or the dynamic lengths do not agree,
+- a position would be out of bounds for these dynamic lengths,
+- a buffer that the kernel stores into shares memory with another argument,
+- there is not enough memory.
 
 ```c
-YoTensorRef YoBeginWhile(YoFunctionRef K, YoTensorRef Condition,
-                         int64_t MaxCount);
-void YoEndLoopWhile(YoFunctionRef K, YoTensorRef Condition);
+if (yo_launch (f, a, b))
+    puts (yo_error ());
 ```
 
-`YoBeginWhile` begins a loop that goes on while `Condition` is true, but at most `MaxCount` times.
-The condition is a single value of `YoBoolType()`, and is computed again before each iteration.
-`YoEndLoopWhile` ends any loop, which then only goes on after an iteration if `Condition` is true.
+### Saved kernels and text
 
 ```c
-void YoBeginIf(YoFunctionRef K, YoTensorRef Condition);
-void YoBeginElse(YoFunctionRef K);
-void YoEndIf(YoFunctionRef K);
+typedef int (*yo_writer_t) (void *user, const void *bytes, size_t size);
+
+int yo_fnsave (yo_fn_t *f, yo_writer_t write, void *user);
+yo_fn_t *yo_fnload (yo_ctx_t *c, const void *bytes, size_t size);
+int yo_fndump (yo_fn_t *f, yo_writer_t write, void *user);
 ```
 
-Begin a block that only runs if `Condition`, a single value, is true. After `YoBeginElse`, the block
-only runs if it is false.
+A writer gets `size` bytes at `bytes`, one piece after another, and the pointer `user`. It returns 0
+to go on, or something else to end the work with an error.
+
+- `yo_fnsave` compiles the kernel if needed and gives its compiled form to `write`.
+- `yo_fnload` returns a kernel from such bytes. It fails if they are damaged, or come from another
+  version of the library or another kind of device. They contain machine code, so only load what you
+  trust.
+- `yo_fndump` gives a text that shows the kernel or function to `write`. Its form can change at any
+  time. A loaded kernel has no text.
+
+[Devices and memory](devices.md#save-a-kernel) has a complete example.
 
 ```c
-YoBool YoCompileKernel(YoFunctionRef K);
+unsigned yo_fnsteps (yo_fn_t *f);
+size_t yo_fntmp (yo_fn_t *f);
 ```
 
-Compile the kernel, or find it in the caches in memory and on disk. This fails if the kernel has a
-mistake, or if the device cannot run it.
+`yo_fnsteps` is the number of steps of a compiled kernel, which run one after another, and
+`yo_fntmp` the bytes that a launch needs besides the buffers. Both are 0 if the kernel is not
+compiled. With dynamic lengths, `yo_fntmp` tells about the last launch.
+
+## Loops and conditions
+
+Only kernels have loops and conditions. They contain whole stores. A value computed inside of a
+block cannot be used after it.
 
 ```c
-YoBool YoLaunchKernel(YoFunctionRef K, const YoBufferRef *Args,
-                      unsigned NumArgs);
+yo_val_t yo_loop (yo_fn_t *f, int64_t n);
+yo_val_t yo_while (yo_fn_t *f, yo_val_t cond, int64_t most);
+void yo_endloop (yo_fn_t *f);
+void yo_endwhile (yo_fn_t *f, yo_val_t cond);
+void yo_if (yo_fn_t *f, yo_val_t cond);
+void yo_else (yo_fn_t *f);
+void yo_endif (yo_fn_t *f);
 ```
 
-Run the kernel with one buffer for each argument, and compile it before if needed. Launches of a
-context take effect in their order. A GPU may still run when this returns, while a processor has
-finished.
+- `yo_loop` begins a loop of `n` iterations and returns the number of the iteration, a position from
+  0 on. `yo_endloop` ends the innermost loop.
+- `yo_while` is a loop that ends as soon as `cond` is false, after at most `most` iterations. `cond`
+  is a single bool that depends on memory, and is computed again before each iteration.
+- `yo_endwhile` ends a loop that was begun with `yo_loop`, which goes on only if the bool `cond` is
+  true at the end of an iteration.
+- `yo_if` runs what comes up to `yo_else` or `yo_endif` only if the bool `cond` is true, and
+  `yo_else` begins the other case. The condition is the same for all indices; `yo_storeif` takes one
+  that is not.
 
-This fails if the kernel cannot be compiled, if a buffer does not have the type and the shape of its
-argument, if it belongs to another context, or if a buffer that the kernel stores into shares memory
-with another argument.
-
-```c
-void *YoSaveKernel(YoFunctionRef K, size_t *Size);
-YoFunctionRef YoLoadKernel(YoContextRef C, const void *Bytes, size_t Size);
-```
-
-`YoSaveKernel` compiles the kernel, and returns it as bytes. It sets `Size` to their number, or
-returns `NULL` and sets it to 0 on errors. Free the bytes with `YoDisposeMemory`.
-
-`YoLoadKernel` returns such a kernel, which is ready to run. It copies the bytes. It fails for bytes
-that are damaged, or that come from another kind of device or version of Yo. The bytes contain code,
-so they must come from a source that you trust.
-
-```c
-unsigned YoGetNumSteps(YoFunctionRef K);
-size_t YoGetTempSize(YoFunctionRef K);
-```
-
-Return the number of steps that a compiled kernel runs one after another, and the bytes of its
-temporary memory. Both are 0 before the kernel is compiled.
-
-```c
-char *YoPrintFunctionToString(YoFunctionRef F);
-```
-
-Return the function as text, in the form of MLIR, to look at it. Free it with `YoDisposeMemory`. The
-body of a loaded kernel is not known, so its text only has the arguments.
+A condition is a single `yo_bool` without axes. Errors are a missing or extra end, a second
+`yo_else`, and a negative number of iterations.
 
 ## Values
 
-```c
-YoType YoTypeOf(YoTensorRef A);
-int YoGetRank(YoTensorRef A);
-int64_t YoGetDim(YoTensorRef A, int I);
-int64_t YoGetNumElements(YoTensorRef A);
-```
-
-Return the type of the elements, the number of dimensions, the length of dimension `I`, and the
-number of elements. For `NULL`, these are 0, -1, -1 and 0. The length is also -1 if there is no
-dimension `I`, and the number of elements is -1 if a length is dynamic.
+Both operands of an operation have one type. They have one shape, too, unless one of them is a single
+number.
 
 ```c
-YoTensorRef YoConstInt(YoTensorRef Like, int64_t V);
-YoTensorRef YoConstReal(YoTensorRef Like, double V);
+yo_type_t yo_typeof (yo_fn_t *f, yo_val_t v);
+int yo_rank (yo_fn_t *f, yo_val_t v);
+int64_t yo_dim (yo_fn_t *f, yo_val_t v, int i);
 ```
 
-Return the number `V` as a scalar with the type of `Like`, as `YoCreateInt` and `YoCreateReal` do.
+The type of `v` (0 for a mistake), its number of dimensions (-1 for a mistake; a number for each
+index of some axes has 0), and the length of dimension `i` (-1 if there is none).
+
+### Operations
 
 ```c
-YoTensorRef YoBuildAt(YoTensorRef A, const YoTensorRef *Positions,
-                      unsigned NumPositions);
+yo_val_t yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a);
+yo_val_t yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b);
 ```
 
-Return the element of `A` at `Positions`, one for each dimension and at least one. They have the
-type `YoIndexType()`. If `A` is memory of a kernel, the result is also a place to store to.
-
-Positions must be inside of the shape. A position that is out of it for sure is an error. Yo knows
-the range of numbers, axes, and their sums, differences and products, and does not check others.
+Each operation `NAME` of the tables below is the function `yo_NAME (f, a)` or `yo_NAME (f, a, b)` and
+the number `yo_op_NAME` for `yo_unary` and `yo_binary`. The macros `yo_unops` and `yo_binops` expand
+`x (NAME)` for all of them.
 
 ```c
-YoTensorRef YoBuildBind(YoTensorRef V, const YoTensorRef *Axes,
-                        unsigned NumAxes);
+yo_val_t e = yo_exp (f, a);
+yo_val_t s = yo_binary (f, yo_op_add, a, e);
 ```
 
-Return the tensor whose element at the axes `Axes` is the scalar `V`. All axes that `V` depends on
-have to be in the list, and none twice.
+One operand, `yo_unops`:
+
+| Operations                                               | Types            | Result                     |
+| -------------------------------------------------------- | ---------------- | -------------------------- |
+| `neg`, `abs`                                             | integers, floats | the sign turned or removed |
+| `not`                                                    | integers         | all bits turned            |
+| `popcount`, `clz`, `ctz`                                 | integers         | the number of set bits, of leading zeros, of trailing zeros |
+| `floor`, `ceil`, `trunc`                                 | floats           | rounded down, up, to zero  |
+| `round`                                                  | floats           | rounded to the nearest whole number, halves to the even one |
+| `sqrt`, `rsqrt`, `cbrt`                                  | floats           | root, one over the root, cube root |
+| `exp`, `exp2`, `expm1`                                   | floats           | e and 2 to the power, `exp(a) - 1` |
+| `log`, `log2`, `log10`, `log1p`                          | floats           | logarithms; `log1p` is `log(1 + a)` |
+| `sin`, `cos`, `tan`, `asin`, `acos`, `atan`              | floats           | trigonometry               |
+| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`        | floats           | hyperbolic functions       |
+| `erf`, `erfc`                                            | floats           | error function and its complement |
+| `isnan`, `isinf`, `isfinite`                             | floats           | a `yo_bool`                |
+
+Two operands, `yo_binops`. Those up to `xor` also work for reductions and updates:
+
+| Operations                | Types            | Result                                              |
+| ------------------------- | ---------------- | --------------------------------------------------- |
+| `add`, `mul`, `sub`       | integers, floats | integers wrap around                                |
+| `min`, `max`              | integers, floats | the smaller and the larger                          |
+| `and`, `or`, `xor`        | integers         | bit by bit                                          |
+| `div`, `rem`              | integers, floats | integers round to zero; `rem` has the sign of `a`   |
+| `shl`, `shr`              | integers         | shifts; `shr` keeps the sign of signed numbers      |
+| `mulhi`                   | integers         | the upper half of the product                       |
+| `pow`, `atan2`, `copysign` | floats          | `a` to the power `b`, the angle, `a` with the sign of `b` |
+| `eq`, `ne`, `lt`, `le`    | integers, floats | a `yo_bool`; with a NaN only `ne` is true           |
+
+Division of an integer by zero, a quotient that does not fit, and a shift by the width of the type or
+more give results that are not defined.
 
 ```c
-YoTensorRef YoBuildReduce(YoBinaryOp Op, YoTensorRef V, const YoTensorRef *Axes,
-                          unsigned NumAxes);
-YoTensorRef YoBuildSum(YoTensorRef V, const YoTensorRef *Axes,
-                       unsigned NumAxes);
+yo_val_t yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b);
+yo_val_t yo_ge (yo_fn_t *f, yo_val_t a, yo_val_t b);
+yo_val_t yo_clamp (yo_fn_t *f, yo_val_t v, yo_val_t low, yo_val_t high);
 ```
 
-Combine the scalar `V` over all indices of the axes `Axes`, with one of the operations from `YoAdd`
-to `YoXor`. `YoBuildSum` is the same with `YoAdd`. The result has the type of `V`, which cannot be
-`YoIndexType()`. The order is not defined. If `V` does not depend on one of the axes, it counts for
-each of its indices.
+`a > b`, `a >= b`, and `v` limited to at least `low` and at most `high`.
 
 ```c
-void YoBuildStore(YoTensorRef Place, YoTensorRef V);
+yo_val_t yo_select (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t b);
+yo_val_t yo_fma (yo_fn_t *f, yo_val_t a, yo_val_t b, yo_val_t c);
+yo_val_t yo_cast (yo_fn_t *f, yo_val_t v, yo_type_t type);
+yo_val_t yo_bitcast (yo_fn_t *f, yo_val_t v, yo_type_t type);
 ```
 
-Store `V` into `Place`, which is an argument or variable of a kernel, or an element of it. Both have
-the same type.
-
-- If `Place` is a whole tensor, `V` is a tensor of this shape, or a scalar without axes for all
-  elements.
-- If it is an element, all axes that `V` depends on have to be in its positions. If two indices lead
-  to the same place, one of the values stays.
-
-Uses of the memory after this see the new value, and values that were read before keep the old one.
+- `yo_select` is `a` where the `yo_bool` `cond` is true and `b` elsewhere. `a` and `b` have one type.
+- `yo_fma` is `a * b + c` for floats, rounded once.
+- `yo_cast` converts the number. Floats become integers by rounding to zero, and the result can be
+  anything if it does not fit. Integers keep their lower bits, so a cast to `yo_bool` takes the
+  lowest bit; compare with 0 instead to test for it.
+- `yo_bitcast` keeps the bits and needs a type of the same width, which is not `yo_index`.
 
 ```c
-void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V);
+yo_val_t wide = yo_cast (f, v, yo_i32);
 ```
 
-Combine the element `Place` of memory with the scalar `V`, by one of the operations from `YoAdd` to
-`YoXor`, for all indices. Any number of indices may lead to the same place, and `V` may depend on
-other axes than the place.
+## Loads and stores
 
 ```c
-void YoBuildStoreIf(YoTensorRef Condition, YoTensorRef Place, YoTensorRef V);
-void YoBuildUpdateIf(YoBinaryOp Op, YoTensorRef Condition, YoTensorRef Place,
-                     YoTensorRef V);
+yo_val_t yo_loadv (yo_fn_t *f, yo_val_t a, int count, const yo_val_t *at);
+yo_val_t yo_load (yo_fn_t *f, yo_val_t a, ...);
 ```
 
-Do the same only for the indices where `Condition` is true. For `YoBuildUpdateIf`, the position of
-the others may be out of the shape.
-
-## Operations
-
-Operations work on each element. Both operands have the same type, and the same shape unless one of
-them is a scalar without axes. The result has the type of the operands, or `YoBoolType()` for
-comparisons and tests.
-
-A product may be joined with a sum without rounding in between. Apart from that, and from the order
-of reductions, floats follow IEEE 754. Integers wrap around, but positions must not overflow.
-
-### One operand
+The element of `a` at the positions `at`, one for each dimension, each of type `yo_index`. `a` is an
+argument, a variable or another tensor. With no positions, it is all of `a` as it is now. It fails
+for the wrong number of positions, for a position of another type, and for a position that is out of
+bounds in all cases.
 
 ```c
-YoTensorRef YoBuildUnary(YoUnaryOp Op, YoTensorRef A);
+void yo_storev (yo_fn_t *f, yo_val_t a, yo_val_t v, int count, const yo_val_t *at);
+void yo_store (yo_fn_t *f, yo_val_t a, yo_val_t v, ...);
+void yo_storeifv (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t v, int count,
+                  const yo_val_t *at);
+void yo_storeif (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t v, ...);
 ```
 
-Each operation also has a function of its own: `YoBuildNeg(A)` is `YoBuildUnary(YoNeg, A)`.
-
-| `YoUnaryOp`  | Function            | Types    | Result                                        |
-| ------------ | ------------------- | -------- | --------------------------------------------- |
-| `YoNeg`      | `YoBuildNeg`        | all      | The negative number.                          |
-| `YoNot`      | `YoBuildNot`        | integers | All bits inverted.                            |
-| `YoAbs`      | `YoBuildAbs`        | all      | The absolute value.                           |
-| `YoPopCount` | `YoBuildPopCount`   | integers | The number of bits that are 1.                |
-| `YoSqrt`     | `YoBuildSqrt`       | floats   | The square root.                              |
-| `YoExp`      | `YoBuildExp`        | floats   | The power of e.                               |
-| `YoLog`      | `YoBuildLog`        | floats   | The natural logarithm.                        |
-| `YoSin`      | `YoBuildSin`        | floats   | The sine.                                     |
-| `YoCos`      | `YoBuildCos`        | floats   | The cosine.                                   |
-| `YoTanh`     | `YoBuildTanh`       | floats   | The hyperbolic tangent.                       |
-| `YoFloor`    | `YoBuildFloor`      | floats   | The next integer that is not larger.          |
-| `YoCeil`     | `YoBuildCeil`       | floats   | The next integer that is not smaller.         |
-| `YoRound`    | `YoBuildRound`      | floats   | The nearest integer, and the even one of two. |
-| `YoTrunc`    | `YoBuildTrunc`      | floats   | Rounds to zero.                               |
-| `YoRsqrt`    | `YoBuildRsqrt`      | floats   | 1 / sqrt(A).                                  |
-| `YoCbrt`     | `YoBuildCbrt`       | floats   | The cube root.                                |
-| `YoExp2`     | `YoBuildExp2`       | floats   | The power of 2.                               |
-| `YoExpm1`    | `YoBuildExpm1`      | floats   | exp(A) - 1.                                   |
-| `YoLog2`     | `YoBuildLog2`       | floats   | The logarithm for the base 2.                 |
-| `YoLog10`    | `YoBuildLog10`      | floats   | The logarithm for the base 10.                |
-| `YoLog1p`    | `YoBuildLog1p`      | floats   | log(1 + A).                                   |
-| `YoTan`      | `YoBuildTan`        | floats   | The tangent.                                  |
-| `YoAsin`     | `YoBuildAsin`       | floats   | The inverse of the sine.                      |
-| `YoAcos`     | `YoBuildAcos`       | floats   | The inverse of the cosine.                    |
-| `YoAtan`     | `YoBuildAtan`       | floats   | The inverse of the tangent.                   |
-| `YoSinh`     | `YoBuildSinh`       | floats   | The hyperbolic sine.                          |
-| `YoCosh`     | `YoBuildCosh`       | floats   | The hyperbolic cosine.                        |
-| `YoAsinh`    | `YoBuildAsinh`      | floats   | The inverse of the hyperbolic sine.           |
-| `YoAcosh`    | `YoBuildAcosh`      | floats   | The inverse of the hyperbolic cosine.         |
-| `YoAtanh`    | `YoBuildAtanh`      | floats   | The inverse of the hyperbolic tangent.        |
-| `YoErf`      | `YoBuildErf`        | floats   | The error function.                           |
-| `YoErfc`     | `YoBuildErfc`       | floats   | 1 - erf(A).                                   |
-| `YoClz`      | `YoBuildClz`        | integers | The zeros above the highest 1, or the width for 0. |
-| `YoCtz`      | `YoBuildCtz`        | integers | The zeros below the lowest 1, or the width for 0.  |
-| `YoIsNaN`    | `YoBuildIsNaN`      | floats   | `Bool`: whether it is NaN.                    |
-| `YoIsInf`    | `YoBuildIsInf`      | floats   | `Bool`: whether it is infinite.               |
-| `YoIsFinite` | `YoBuildIsFinite`   | floats   | `Bool`: whether it is neither.                |
-
-### Two operands
+Store `v` to the element of `a` at the positions, for all indices of their axes. `a` is an argument
+or a variable of a kernel. With no positions, store a tensor or a number to all of `a`. `v` has the
+type of `a`, and all of its axes must be in the positions. `yo_storeif` only stores where the bool
+`cond` is true.
 
 ```c
-YoTensorRef YoBuildBinary(YoBinaryOp Op, YoTensorRef A, YoTensorRef B);
+yo_storeif (f, yo_gt (f, x, yo_num (f, x, 0)), y, x, i);
 ```
-
-Those with an R also work with `YoBuildReduce` and `YoBuildUpdate`.
-
-| `YoBinaryOp` | Function          | R | Types    | Result                                         |
-| ------------ | ----------------- | - | -------- | ---------------------------------------------- |
-| `YoAdd`      | `YoBuildAdd`      | R | all      | The sum.                                       |
-| `YoMul`      | `YoBuildMul`      | R | all      | The product.                                   |
-| `YoMin`      | `YoBuildMin`      | R | all      | The smaller one, or NaN if an operand is NaN.  |
-| `YoMax`      | `YoBuildMax`      | R | all      | The larger one, or NaN if an operand is NaN.   |
-| `YoAnd`      | `YoBuildAnd`      | R | integers | The bits that both have.                       |
-| `YoOr`       | `YoBuildOr`       | R | integers | The bits that at least one of them has.        |
-| `YoXor`      | `YoBuildXor`      | R | integers | The bits that differ.                          |
-| `YoSub`      | `YoBuildSub`      |   | all      | The difference.                                |
-| `YoDiv`      | `YoBuildDiv`      |   | all      | The quotient, rounded to zero for integers.    |
-| `YoRem`      | `YoBuildRem`      |   | all      | The rest, with the sign of the first operand.  |
-| `YoShl`      | `YoBuildShl`      |   | integers | Shifted left. The distance is below the width. |
-| `YoShr`      | `YoBuildShr`      |   | integers | Shifted right. Signed integers copy the sign bit. |
-| `YoMulHi`    | `YoBuildMulHi`    |   | integers | The upper half of the whole product.           |
-| `YoPow`      | `YoBuildPow`      |   | floats   | A to the power of B.                           |
-| `YoAtan2`    | `YoBuildAtan2`    |   | floats   | The angle of the point (B, A).                 |
-| `YoCopySign` | `YoBuildCopySign` |   | floats   | The size of A with the sign of B.              |
-| `YoEq`       | `YoBuildEq`       |   | all      | `Bool`: equal.                                 |
-| `YoNe`       | `YoBuildNe`       |   | all      | `Bool`: not equal.                             |
-| `YoLt`       | `YoBuildLt`       |   | all      | `Bool`: less.                                  |
-| `YoLe`       | `YoBuildLe`       |   | all      | `Bool`: less or equal.                         |
-
-`YoBuildGt(A, B)` is `YoBuildLt(B, A)`, and `YoBuildGe(A, B)` is `YoBuildLe(B, A)`.
-
-It is a mistake that Yo does not find if an integer is divided by zero, or if the quotient of two
-integers does not fit into their type.
-
-### Three operands
 
 ```c
-YoTensorRef YoBuildSelect(YoTensorRef Condition, YoTensorRef A, YoTensorRef B);
+void yo_updatev (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t v, int count,
+                 const yo_val_t *at);
+void yo_update (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t v, ...);
+void yo_updateifv (yo_fn_t *f, yo_binop_t op, yo_val_t cond, yo_val_t a, yo_val_t v,
+                   int count, const yo_val_t *at);
+void yo_updateif (yo_fn_t *f, yo_binop_t op, yo_val_t cond, yo_val_t a, yo_val_t v, ...);
 ```
 
-Return `A` where `Condition` is true, and `B` elsewhere. `Condition` has the type `YoBoolType()`.
-Both values are computed.
+Combine the element of `a` with `v` by `op`, which goes up to `yo_op_xor`. Many indices may lead to
+one element, which then gets all of them, so `v` may have axes that the positions do not have.
+`and`, `or` and `xor` do not exist for floats, and no operation for `yo_index`.
 
 ```c
-YoTensorRef YoBuildFMA(YoTensorRef A, YoTensorRef B, YoTensorRef C);
+yo_update (f, yo_op_add, bins, yo_int (f, yo_u32, 1), bin);
 ```
 
-Return `A * B + C` for floats, rounded once.
+## Bound tensors and reductions
 
 ```c
-YoTensorRef YoBuildClamp(YoTensorRef A, YoTensorRef Low, YoTensorRef High);
+yo_val_t yo_bindv (yo_fn_t *f, yo_val_t v, int count, const yo_val_t *axes);
+yo_val_t yo_bind (yo_fn_t *f, yo_val_t v, ...);
 ```
 
-Return `A`, but at least `Low` and at most `High`.
-
-### Conversions
+The tensor whose element at the axes is `v`. All axes that `v` depends on must be named, and `v` is a
+number and not a tensor.
 
 ```c
-YoTensorRef YoBuildCast(YoTensorRef A, YoType Ty);
+yo_val_t squares = yo_bind (f, yo_mul (f, x, x), i);
 ```
-
-Convert the numbers of `A` to type `Ty`. Integers keep their lowest bits. Floats become integers by
-rounding to zero, and the result is not certain if it does not fit into the type.
 
 ```c
-YoTensorRef YoBuildBitCast(YoTensorRef A, YoType Ty);
+yo_val_t yo_reducev (yo_fn_t *f, yo_binop_t op, yo_val_t v, int count, const yo_val_t *axes);
+yo_val_t yo_reduce (yo_fn_t *f, yo_binop_t op, yo_val_t v, ...);
 ```
 
-Return the bits of `A` as type `Ty`, which has the same width. Positions have no bits: cast them
-first.
+`v` combined over the axes by `op`, which goes up to `yo_op_xor`. The restrictions are those of
+`yo_update`. The order is not defined. These are short forms:
 
-## Macros for lists
-
-These take lists as they are, and add the number of elements. They exist only in C, as they use
-compound literals, and need at least one element. For an empty list, call the function with `NULL`
-and 0.
-
-| Macro                       | Function                                                  |
-| --------------------------- | --------------------------------------------------------- |
-| `YO_AT(A, I, ...)`          | `YoBuildAt` with the positions `I, ...`                   |
-| `YO_BIND(V, I, ...)`        | `YoBuildBind` with the axes `I, ...`                      |
-| `YO_SUM(V, I, ...)`         | `YoBuildSum` over the axes `I, ...`                       |
-| `YO_REDUCE(OP, V, I, ...)`  | `YoBuildReduce` over the axes `I, ...`                    |
-| `YO_CALL(F, A, ...)`        | `YoBuildCall` with the arguments `A, ...`                 |
-| `YO_LAUNCH(K, B, ...)`      | `YoLaunchKernel` with the buffers `B, ...`                |
-| `YO_ARGUMENT(F, TY, N, ...)` | `YoAddArgument` with the shape `N, ...`                  |
-| `YO_VARIABLE(K, TY, N, ...)` | `YoCreateVariable` with the shape `N, ...`               |
-| `YO_BUFFER(C, TY, N, ...)`  | `YoCreateBuffer` with the shape `N, ...`                  |
-| `YO_LIST(TYPE, X, ...)`     | the two arguments of any list with elements of type `TYPE` |
-
-`YO_LIST` helps with functions that have no macro of their own:
+| Macro                       | Operation   |
+| --------------------------- | ----------- |
+| `yo_sum (f, v, ...)`        | `yo_op_add` |
+| `yo_prod (f, v, ...)`       | `yo_op_mul` |
+| `yo_minof (f, v, ...)`      | `yo_op_min` |
+| `yo_maxof (f, v, ...)`      | `yo_op_max` |
+| `yo_allof (f, v, ...)`      | `yo_op_and` |
+| `yo_anyof (f, v, ...)`      | `yo_op_or`  |
 
 ```c
-YoBufferRef B = YoWrapMemory(C, YoF32Type(), YO_LIST(int64_t, 16, 8), Memory);
-YoTensorRef Table = YoCreateConstant(K, YoSignedType(32), YO_LIST(int64_t, 3),
-                                     (const int32_t[]){2, 3, 5});
+yo_val_t row = yo_sum (f, yo_load (f, m, i, j), j);
 ```
+
+## Helper macros
+
+`yo_list`, `yo_dims` and `yo_vals` turn the arguments of a macro into the count and array of a
+function with a `v`. The macros above use them. None of the macros with lists exist in C++.
