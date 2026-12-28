@@ -521,7 +521,7 @@ def _array(device, data, dtype=None):
         x = device._copy(x)
     elif x.device is not device:
         x = device._copy(x).astype(x.dtype)
-    return x if dtype is None else x.astype(dtype)
+    return x if dtype is None else x.astype(dtype).eval()
 
 
 def _like(shape, dtype, other=None):

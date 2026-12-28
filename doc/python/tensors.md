@@ -33,7 +33,9 @@ Python in it, and the starts of slices, can change without compiling again.
 
 Mistakes in types and shapes are raised at the operation, and not when the work starts.
 
-Call `eval()` on a result that several expressions use, so that it is computed only once:
+An array that you keep gets memory when a second kernel needs it, unless it is larger than all that
+it is made of. So it is computed twice at most. Call `eval()` on a result that several expressions
+use, and it is computed only once:
 
 ```python
 norm = (a * a).sum(1).eval()

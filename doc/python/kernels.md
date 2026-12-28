@@ -186,8 +186,8 @@ assert y.tolist() == [1.5, 2.5, 3.5, 4.5]  # one kernel, which reads x once
 The second line keeps loops such as `x = step(x)` short: a kernel that reads its neighbors, or that
 adds up rows, would do more and more work again if it joined the next one.
 
-- `y.eval()` runs what waits. Do this for a result that several others need, or each of them
-  computes it.
+- `y.eval()` runs what waits. Do this for a result that several others need. Without it, the first
+  of them computes `y` as a part of itself, and `y` gets memory when the second one runs.
 - A call has the elements that its arguments had at that time. A later store does not change it.
 - Mistakes in types, shapes and annotations are raised by the call. One that only the compiler
   finds, such as a type that the device does not have, is raised when the result is needed.

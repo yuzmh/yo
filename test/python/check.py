@@ -633,6 +633,18 @@ def waiting():
     same(total(scale(total(x), 2, 0)), a[1:].sum() * 2, 1e-4)
     assert len(seen) == 2
 
+    # What a second kernel needs gets memory, unless it is larger than its inputs.
+    b, c = dev.array(reals(1024)), dev.array(reals(1024, 512))
+    for y, grows in (c * 2 + 1, True), (b[:, None] + b, False):
+        first = total(y).item()
+        dev.sync()
+        dev.trim()
+        before = dev.memused
+        assert total(y).item() == first
+        dev.sync()
+        dev.trim()
+        assert (dev.memused - before >= y.size * 4) == grows
+
     # Variables, loops and other arrays also become a part of the kernel.
     weights = dev.array([1.0, 2.0, 3.0])
 

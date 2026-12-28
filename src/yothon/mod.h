@@ -92,6 +92,7 @@ struct node
     op_t op;
     int refs, count;
     unsigned depth; /* The most operations in a row that have to run.  */
+    int64_t most;   /* The elements of the largest array that it needs.  */
 
     /* The number and the value of this node in the program that is built now,
        which VISIT tells.  */

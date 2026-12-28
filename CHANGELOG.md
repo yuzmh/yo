@@ -1,5 +1,12 @@
 # Changes
 
+## Not released
+
+**Faster**
+
+- `dev.array(data, dtype)` converts at once. The elements were converted again in each kernel.
+- An array that waits gets memory when a second kernel needs it, and is not computed each time.
+
 ## 0.4.0
 
 **Changed**

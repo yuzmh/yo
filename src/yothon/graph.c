@@ -28,6 +28,18 @@ nodefree (node_t *n)
     free (n);
 }
 
+/* Return how many elements FACT has.  */
+static int64_t
+countall (const fact_t *fact)
+{
+    int64_t count = 1;
+
+    for (int i = 0; i < fact->rank; i++)
+        count *= fact->dims[i];
+
+    return count;
+}
+
 /* Return a new node for OP with room for COUNT inputs.  */
 static node_t *
 allocnode (const op_t *op, int count)
@@ -39,6 +51,7 @@ allocnode (const op_t *op, int count)
 
     n->op = *op;
     n->refs = 1;
+    n->most = count && op->kind != opleaf ? 1 : countall (&op->out);
 
     return n;
 }
@@ -125,6 +138,7 @@ newnode (const op_t *op, int count, PyObject *const *in)
             n->dev = Py_NewRef (x->dev);
 
         n->depth = Py_MAX (n->depth, x->depth + 1);
+        n->most = Py_MAX (n->most, x->most);
         n->in[n->count++] = x;
         x->refs++;
     }
@@ -175,6 +189,11 @@ struct prog
        to the next.  Both are arguments.  */
     node_t *leaves, **lastleaf, *nums, **lastnum;
     int nleaves, nnums;
+
+    /* The visits up to START were for programs before this one.  AGAIN is an
+       array that one of them computed too, and that should get memory.  */
+    uint64_t start;
+    node_t *again;
 
     int64_t *key;
     size_t size, room;
@@ -242,18 +261,38 @@ isspecial (const op_t *op)
                || (x == trunc (x) && (x <= 64 || x >= 0x1p53)));
 }
 
-/* Add N and all that it needs.  */
+/* Return whether N is worth memory once a second program needs it.  Views and
+   numbers are not, nor is what is larger than all that it is made of.  */
+static bool
+iskept (const node_t *n)
+{
+    return n->op.kind >= opunary && n->op.kind != opview
+           && countall (&n->op.out) <= n->most;
+}
+
+/* Add N and all that it needs.  ISSHARED tells whether something else than this
+   program may need N later.  */
 static void
-gather (prog_t *p, node_t *n)
+gather (prog_t *p, node_t *n, bool isshared)
 {
     if (n->visit == p->visit)
         return;
 
+    if (isshared && n->visit && n->visit <= p->start && iskept (n))
+    {
+        p->again = n;
+
+        return;
+    }
+
     n->visit = p->visit;
     n->next = NULL;
 
+    /* What a shared view reads is shared with it.  */
+    isshared &= n->op.kind == opview;
+
     for (int i = 0; i < n->count && !n->buf; i++)
-        gather (p, n->in[i]);
+        gather (p, n->in[i], isshared || n->in[i]->refs > 1);
 
     n->place = p->places++;
 
@@ -413,13 +452,30 @@ static int
 launch (PyObject *dev, node_t *v, yo_buf_t *to, const op_t *part, int count,
         PyObject *const *in)
 {
-    prog_t p
-        = { .visit = ++lastvisit, .lastleaf = &p.leaves, .lastnum = &p.nums };
+    uint64_t start = lastvisit;
+    prog_t p;
 
-    for (int i = 0; i < count; i++)
-        gather (&p, asarr (in[i])->node);
+    /* Each turn puts one more array into memory.  */
+    for (;;)
+    {
+        p = (prog_t){ .start = start,
+                      .visit = ++lastvisit,
+                      .lastleaf = &p.leaves,
+                      .lastnum = &p.nums };
 
-    gather (&p, v);
+        for (int i = 0; i < count; i++)
+            gather (&p, asarr (in[i])->node, false);
+
+        gather (&p, v, false);
+
+        if (!p.again)
+            break;
+
+        free (p.key);
+
+        if (evaluate (p.again))
+            return -1;
+    }
 
     if (part)
         pushop (&p, part, true);
@@ -513,6 +569,7 @@ evaluate (node_t *n)
     n->buf = buf;
     n->count = 0;
     n->depth = 0;
+    n->most = countall (out);
     n->op.kind = opleaf;
     n->op.nitems = 0;
     free (n->op.items);
