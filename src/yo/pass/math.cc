@@ -256,13 +256,6 @@ compute_atan2 (num_t y, num_t x)
     return sign (turn, y);
 }
 
-/* Return the angle of the slope X.  */
-num_t
-compute_atan (num_t x)
-{
-    return compute_atan2 (x, match (1, x));
-}
-
 /* Return X^Y = 2^(y log2 (x)).  The product needs more digits than F32 has, so
    all of this is computed with F64.  */
 num_t
@@ -316,7 +309,8 @@ compute_pow (num_t x, num_t y)
     return select (y == 0, 1, out);
 }
 
-/* Replace OP on F32 by the formula Compute.  */
+/* Replace OP on F32 by the formula COMPUTE, with the help of
+   REWRITER.  This fails for other types.  */
 template <typename op_t, auto compute>
 LogicalResult
 lower (op_t op, PatternRewriter &rewriter)
@@ -363,8 +357,8 @@ lower_math (func::FuncOp func, const yo_target_t &target)
                    || (name == "math.log" && !target.vectormath);
 
         return llvm::is_contained<StringRef> (
-            { "math.tanh", "math.asin", "math.acos", "math.erf", "math.erfc",
-              "math.expm1", "math.log1p" },
+            { "math.tanh", "math.atan", "math.asin", "math.acos", "math.erf",
+              "math.erfc", "math.expm1", "math.log1p" },
             name);
     };
 
@@ -380,7 +374,6 @@ lower_math (func::FuncOp func, const yo_target_t &target)
             .add (lower<math::CbrtOp, compute_cbrt>)
             .add (lower<math::SinhOp, compute_sinh>)
             .add (lower<math::AsinhOp, compute_asinh>)
-            .add (lower<math::AtanOp, compute_atan>)
             .add (lower<math::Atan2Op, compute_atan2>)
             .add (lower<math::PowFOp, compute_pow>);
 

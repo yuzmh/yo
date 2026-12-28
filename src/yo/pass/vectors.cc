@@ -104,26 +104,6 @@ reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
     return success ();
 }
 
-/* Read a number that all lanes have once.  */
-LogicalResult
-read_once (vector::TransferReadOp op, PatternRewriter &b)
-{
-    AffineMap map = op.getPermutationMap ();
-
-    if (map.getNumResults () != 1
-        || !isa<AffineConstantExpr> (map.getResult (0)) || op.getMask ()
-        || op.hasOutOfBoundsDim ()
-        || !isa<MemRefType> (op.getBase ().getType ()))
-        return failure ();
-
-    Value one = memref::LoadOp::create (b, op.getLoc (), op.getBase (),
-                                        op.getIndices ());
-
-    b.replaceOpWithNewOp<vector::BroadcastOp> (op, op.getVectorType (), one);
-
-    return success ();
-}
-
 /* Do a few iterations of the innermost sums at once, so that one
    instruction reads neighbors of all of them, and at least 64 bits.  */
 void
@@ -243,7 +223,6 @@ split_vectors (func::FuncOp func, const yo_target_t &target)
         return failure ();
 
     RewritePatternSet set (c);
-    set.add (read_once, /*benefit=*/10);
     VectorTransferToSCFOptions options;
 
     options.enableFullUnroll ();

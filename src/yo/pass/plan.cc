@@ -307,48 +307,52 @@ is_free (Value v, scf::ForOp loop)
     return !isa<BlockArgument> (v) || !isa<func::FuncOp> (blk->getParentOp ());
 }
 
-/* At the end of an iteration of OP, let the slots NOW of its values point
-   to what the iteration yielded.  */
+/* Bring VALUES, which a block of OP yields for its results, to the slots TO:
+   by exchanges if the block made them, and else by copies.  */
 void
-turn (writer_t &w, scf::ForOp op, ArrayRef<uint32_t> now)
+settle (writer_t &w, Operation *op, ValueRange values, ArrayRef<uint32_t> to)
 {
-    /* The slots that have what was yielded, after the exchanges so far.  */
+    /* The slots that have the values after the exchanges so far.  */
     SmallVector<uint32_t> places;
     llvm::SmallDenseSet<uint32_t> taken;
     SmallVector<size_t> copies;
 
-    for (Value v : op.getYieldedValues ())
+    for (Value v : values)
         places.push_back (w.numbers.at (v));
 
-    for (auto [i, v] : llvm::enumerate (op.getYieldedValues ()))
+    for (auto [i, v] : llvm::enumerate (values))
     {
-        uint32_t next = w.numbers.at (v), from = places[i], to = now[i];
-        Operation *maker = v.getDefiningOp ();
+        uint32_t slot = w.numbers.at (v), from = places[i];
+        Operation *maker = strip (v).getDefiningOp ();
         bool is_inside = maker ? op->isProperAncestor (maker)
-                               : llvm::is_contained (now, next);
+                               : llvm::is_contained (to, slot);
 
-        if (!is_inside || !taken.insert (next).second)
+        if (!is_inside || w.d.slots[slot].origin == yo_fromdata
+            || !taken.insert (slot).second)
         {
             copies.push_back (i);
             continue;
         }
 
-        if (from == to)
+        if (from == to[i])
             continue;
 
-        add (w.d, yo_cmdswap, from, to);
+        add (w.d, yo_cmdswap, from, to[i]);
 
         for (uint32_t &place : places)
         {
             if (place == from)
-                place = to;
-            else if (place == to)
+                place = to[i];
+            else if (place == to[i])
                 place = from;
         }
     }
 
     for (size_t i : copies)
-        copy (w.d, places[i], now[i], op.getInitArgs ()[i]);
+    {
+        if (places[i] != to[i])
+            copy (w.d, places[i], to[i], op->getResult (unsigned (i)));
+    }
 }
 
 /* Write the commands for the loop OP and its body.  */
@@ -394,7 +398,7 @@ visit_loop (writer_t &w, scf::ForOp op)
     if (failed (visit (w, *op.getBody ())))
         return failure ();
 
-    turn (w, op, now);
+    settle (w, op, op.getYieldedValues (), now);
     d.cmds[begin].b = uint32_t (d.cmds.size () - begin - 1);
     add (d, yo_cmdend, repeat ? get_flag (w, repeat.getNext ()) : yo_noflag);
 
@@ -402,36 +406,6 @@ visit_loop (writer_t &w, scf::ForOp op)
         w.numbers[result] = slot;
 
     return success ();
-}
-
-/* Bring what BLK of OP yields to the slots of the results: by an exchange if
-   the block made it, and else by a copy.  */
-void
-settle (writer_t &w, scf::IfOp op, Block *blk)
-{
-    llvm::SmallDenseSet<uint32_t> taken;
-    SmallVector<std::pair<uint32_t, uint32_t>> swaps;
-
-    for (auto [result, v] :
-         llvm::zip (op.getResults (), blk->getTerminator ()->getOperands ()))
-    {
-        uint32_t from = w.numbers.at (v), to = w.numbers.at (result);
-        Operation *maker = strip (v).getDefiningOp ();
-
-        if (from == to)
-            continue;
-
-        if (maker && op->isProperAncestor (maker)
-            && w.d.slots[from].origin != yo_fromdata
-            && taken.insert (from).second)
-            swaps.push_back ({ from, to });
-        else
-            copy (w.d, from, to, v);
-    }
-
-    /* All values are still in their own slots for the copies.  */
-    for (auto [from, to] : swaps)
-        add (w.d, yo_cmdswap, from, to);
 }
 
 /* Run one of two blocks.  Its values either have the same memory in both,
@@ -458,25 +432,28 @@ visit_if (writer_t &w, scf::IfOp op)
 
     cmds.truncate (middle);
 
-    for (OpResult result : op.getResults ())
-    {
-        unsigned i = result.getResultNumber ();
-        uint32_t slot = w.numbers.at (op.thenYield ().getOperand (i));
+    SmallVector<uint32_t> to;
 
-        if (slot != w.numbers.at (op.elseYield ().getOperand (i)))
+    for (auto [i, result] : llvm::enumerate (op.getResults ()))
+    {
+        uint32_t slot
+            = w.numbers.at (op.thenYield ().getOperand (unsigned (i)));
+
+        if (slot != w.numbers.at (op.elseYield ().getOperand (unsigned (i))))
             slot = create_block (w.d, result);
 
         w.numbers[result] = slot;
+        to.push_back (slot);
     }
 
-    settle (w, op, op.thenBlock ());
+    settle (w, op, op.thenYield ().getOperands (), to);
 
     if (other)
     {
         middle = cmds.size ();
         add (w.d, yo_cmdelse);
         llvm::append_range (cmds, rest);
-        settle (w, op, other);
+        settle (w, op, op.elseYield ().getOperands (), to);
         cmds[middle].size = int64_t (cmds.size () - middle - 1);
         cmds[begin].size = int64_t (middle - begin);
     }
