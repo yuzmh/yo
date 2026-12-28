@@ -37,7 +37,6 @@
 #include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
-
 using namespace mlir;
 
 namespace yo {
