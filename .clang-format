@@ -26,3 +26,8 @@ SeparateDefinitionBlocks: Always
 SortIncludes: CaseSensitive
 AllowShortFunctionsOnASingleLine: None
 AllowShortLambdasOnASingleLine: Inline
+IncludeCategories:
+  - Regex: '\.inc"$'
+    Priority: 9
+  - Regex: '.*'
+    Priority: 1

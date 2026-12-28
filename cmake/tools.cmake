@@ -1,9 +1,7 @@
-#===- YoTools.cmake - Style, mistakes and documentation --------------------===#
+# tools.cmake - Style, mistakes and documentation.
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
-#
-#===------------------------------------------------------------------------===#
 
 find_program(YO_CLANG_FORMAT NAMES clang-format
              HINTS "${LLVM_TOOLS_BINARY_DIR}")
@@ -12,10 +10,10 @@ find_program(YO_MKDOCS NAMES mkdocs)
 
 file(GLOB_RECURSE YO_STYLED CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/test/*.h" "${PROJECT_SOURCE_DIR}/test/*.c"
-  "${PROJECT_SOURCE_DIR}/test/*.cpp" "${PROJECT_SOURCE_DIR}/bench/*.h"
-  "${PROJECT_SOURCE_DIR}/bench/*.cpp")
+  "${PROJECT_SOURCE_DIR}/test/*.cc" "${PROJECT_SOURCE_DIR}/bench/*.h"
+  "${PROJECT_SOURCE_DIR}/bench/*.cc")
 file(GLOB YOTHON_STYLED CONFIGURE_DEPENDS
-  "${PROJECT_SOURCE_DIR}/src/yothon/*.cpp")
+  "${PROJECT_SOURCE_DIR}/src/yothon/*.cc")
 list(APPEND YO_STYLED ${YOTHON_STYLED} ${YO_SOURCES} ${YO_HEADERS})
 
 if(YO_CLANG_FORMAT)

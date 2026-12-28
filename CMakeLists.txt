@@ -1,4 +1,4 @@
-#===- CMakeLists.txt - Build, test and install Yo --------------------------===#
+# CMakeLists.txt - Build, test and install Yo.
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
@@ -9,8 +9,6 @@
 #   cmake --build build -t bench      measurements
 #   cmake --build build -t format     the style of the code; also: lint, doc
 #   cmake --install build
-#
-#===------------------------------------------------------------------------===#
 
 cmake_minimum_required(VERSION 3.25)
 project(Yo VERSION 0.3.0 LANGUAGES C CXX
@@ -25,13 +23,11 @@ option(YO_PYTHON "Build the module yothon for Python" ${PROJECT_IS_TOP_LEVEL})
 set(YO_DEVICES "cpu" CACHE STRING
     "The devices of the tests and measurements, such as \"cpu;rocm:0\"")
 
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
 
-#===------------------------------------------------------------------------===#
-# LLVM and MLIR
-#===------------------------------------------------------------------------===#
+# LLVM and MLIR.
 
 # Set LLVM_DIR for another place. These come before the folders of PATH, where
 # another version may be first.
@@ -60,13 +56,11 @@ find_path(YO_MLIR_INCLUDE_DIR mlir/IR/MLIRContext.h
           PATHS ${LLVM_INCLUDE_DIRS} NO_DEFAULT_PATH REQUIRED)
 message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} and ${YO_LIBMLIR}")
 
-include(YoCompiler)
+include(flags)
 
-#===------------------------------------------------------------------------===#
-# The library
-#===------------------------------------------------------------------------===#
+# The library.
 
-include(YoTableGen)
+include(tablegen)
 
 file(GLOB_RECURSE YO_SOURCES CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/src/yo/*.c" "${PROJECT_SOURCE_DIR}/src/yo/*.cc")
@@ -109,7 +103,8 @@ foreach(TARGET Yo YoStatic)
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
   set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX)
 endforeach()
-target_link_libraries(Yo PRIVATE ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(Yo PRIVATE
+  ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
 target_link_libraries(YoStatic INTERFACE
   ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(Yo PROPERTIES
@@ -131,9 +126,7 @@ if(YO_PYTHON)
   endif()
 endif()
 
-#===------------------------------------------------------------------------===#
-# Tests, measurements and tools
-#===------------------------------------------------------------------------===#
+# Tests, measurements and tools.
 
 if(YO_INCLUDE_TESTS)
   enable_testing()
@@ -144,12 +137,10 @@ if(YO_INCLUDE_BENCHMARKS)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-  include(YoTools)
+  include(tools)
 endif()
 
-#===------------------------------------------------------------------------===#
-# Installation
-#===------------------------------------------------------------------------===#
+# Installation.
 
 install(FILES include/yo.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(TARGETS Yo YoStatic EXPORT YoTargets)

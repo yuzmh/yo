@@ -12,15 +12,15 @@
 
 static int failures;
 
-#define check(x)                                                              \
-    do                                                                        \
-    {                                                                         \
-        if (!(x))                                                             \
-        {                                                                     \
-            printf ("%s:%d: failed: %s (%s)\n", __FILE__, __LINE__, #x,       \
-                    yo_error ());                                             \
-            failures++;                                                       \
-        }                                                                     \
+#define check(x)                                                               \
+    do                                                                         \
+    {                                                                          \
+        if (!(x))                                                              \
+        {                                                                      \
+            printf ("%s:%d: failed: %s (%s)\n", __FILE__, __LINE__, #x,        \
+                    yo_error ());                                              \
+            failures++;                                                        \
+        }                                                                      \
     } while (0)
 
 /* y[i] = the sum over j of 4 * a[i][j] * x[j] + 1, by a function, a loop and a
@@ -110,7 +110,10 @@ reductions (yo_ctx_t *c)
     yo_fn_t *f = yo_kernel (c, NULL);
     yo_val_t x = yo_arg (f, yo_i32, n), y = yo_arg (f, yo_i32, 8);
     yo_val_t i = yo_axis (f, n), v = yo_load (f, x, i);
-    yo_val_t even = yo_eq (f, yo_and (f, v, yo_num (f, v, 1)), yo_num (f, v, 0));
+
+    yo_val_t even
+        = yo_eq (f, yo_and (f, v, yo_num (f, v, 1)), yo_num (f, v, 0));
+
     yo_val_t low = yo_num (f, v, -2), high = yo_num (f, v, 2);
     yo_val_t inside = yo_clamp (f, v, low, high);
     yo_val_t list[] = { yo_sum (f, v, i),
@@ -126,6 +129,7 @@ reductions (yo_ctx_t *c)
 
     yo_updateif (f, yo_op_add, even, y, yo_num (f, v, 1),
                  yo_int (f, yo_index, 7));
+
     yo_storeif (f, yo_gt (f, v, high), x, high, i);
 
     int32_t want[8] = { 0, 1, INT32_MAX, INT32_MIN, 1, 0, 0, 0 };
@@ -186,6 +190,7 @@ dynamic (yo_ctx_t *c)
     yo_store (f, count, yo_cast (f, yo_len (f, n), yo_i32));
     yo_updateif (f, yo_op_add, yo_ge (f, yo_load (f, x, i), most), count,
                  yo_num (f, most, -1));
+
     yo_else (f);
     yo_store (f, count, yo_num (f, most, -1));
     yo_endif (f);

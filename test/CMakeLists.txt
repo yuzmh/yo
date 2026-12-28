@@ -1,4 +1,4 @@
-file(GLOB YO_TESTS CONFIGURE_DEPENDS *.cpp *.c)
+file(GLOB YO_TESTS CONFIGURE_DEPENDS *.cc *.c)
 
 foreach(SOURCE ${YO_TESTS})
   get_filename_component(NAME "${SOURCE}" NAME_WE)
@@ -7,14 +7,14 @@ foreach(SOURCE ${YO_TESTS})
 
   # The parts of the longest programs run at the same time.
   set(PARTS "")
-  if(NAME STREQUAL "Fuzz")
+  if(NAME STREQUAL "fuzz")
     foreach(PART RANGE 15)
       list(APPEND PARTS "part${PART}")
     endforeach()
-  elseif(NAME STREQUAL "Patterns")
-    file(STRINGS "${SOURCE}" LINES REGEX "TEST\\([a-zA-Z]+\\)")
-    string(REGEX MATCHALL "TEST\\([a-zA-Z]+\\)" PARTS "${LINES}")
-    list(TRANSFORM PARTS REPLACE "TEST\\((.*)\\)" "\\1")
+  elseif(NAME STREQUAL "patterns")
+    file(STRINGS "${SOURCE}" LINES REGEX "TEST \\([a-zA-Z]+\\)")
+    string(REGEX MATCHALL "TEST \\([a-zA-Z]+\\)" PARTS "${LINES}")
+    list(TRANSFORM PARTS REPLACE "TEST \\((.*)\\)" "\\1")
   endif()
 
   foreach(DEVICE ${YO_DEVICES})

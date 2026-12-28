@@ -31,7 +31,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Both compilers translate the same loops, whatever builds Yo.
-set(LOOPS "${CMAKE_CURRENT_SOURCE_DIR}/Loops.cpp")
+set(LOOPS "${CMAKE_CURRENT_SOURCE_DIR}/loops.cc")
 set(LIBRARIES)
 function(yo_add_loops NAME COMPILER)
   if(NOT COMPILER)
@@ -41,7 +41,7 @@ function(yo_add_loops NAME COMPILER)
   add_custom_command(OUTPUT "${OUTPUT}"
     COMMAND "${COMPILER}" -std=c++20 -O3 -march=native -ffast-math -shared
       -fPIC "${LOOPS}" -o "${OUTPUT}" ${ARGN} -lm -ldl
-    DEPENDS "${LOOPS}" Memory.h VERBATIM)
+    DEPENDS "${LOOPS}" memory.h VERBATIM)
   set(LIBRARIES ${LIBRARIES} "${OUTPUT}" PARENT_SCOPE)
 endfunction()
 yo_add_loops(gcc "${YO_GXX}" -fopenmp)
@@ -50,8 +50,8 @@ add_custom_target(YoLoops DEPENDS ${LIBRARIES})
 
 add_custom_target(bench)
 set(LAST "")
-foreach(NAME Matrix Vector Bits Grid Network Launch)
-  add_executable(bench-${NAME} ${NAME}.cpp)
+foreach(NAME matrix vector bits grid network launch)
+  add_executable(bench-${NAME} ${NAME}.cc)
   add_dependencies(bench-${NAME} YoLoops)
   target_link_libraries(bench-${NAME} PRIVATE Yo::Yo ${CMAKE_DL_LIBS})
   target_compile_definitions(bench-${NAME} PRIVATE

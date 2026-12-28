@@ -1,9 +1,7 @@
-#===- YoTableGen.cmake - Generated files -----------------------------------===#
+# tablegen.cmake - Generated files.
 #
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
-#
-#===------------------------------------------------------------------------===#
 
 set(YO_GENERATED_DIR "${PROJECT_BINARY_DIR}/generated")
 set(YO_GENERATED)
@@ -36,7 +34,7 @@ file(GLOB_RECURSE YO_STAMPED CONFIGURE_DEPENDS
 add_custom_command(OUTPUT "${YO_GENERATED_DIR}/stamp.h"
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
     "-DVERSION=${PROJECT_VERSION}" "-DOUTPUT=${YO_GENERATED_DIR}/stamp.h"
-    -P "${PROJECT_SOURCE_DIR}/cmake/Stamp.cmake"
-  DEPENDS ${YO_STAMPED} "${PROJECT_SOURCE_DIR}/cmake/Stamp.cmake"
+    -P "${PROJECT_SOURCE_DIR}/cmake/stamp.cmake"
+  DEPENDS ${YO_STAMPED} "${PROJECT_SOURCE_DIR}/cmake/stamp.cmake"
   COMMENT "Generating stamp.h" VERBATIM)
 list(APPEND YO_GENERATED "${YO_GENERATED_DIR}/stamp.h")
