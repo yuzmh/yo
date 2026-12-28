@@ -45,6 +45,15 @@ llvm::SmallVector<mlir::OpFoldResult> findLengths(mlir::Value V);
 llvm::SmallVector<mlir::OpFoldResult>
 findLoopLengths(mlir::linalg::LinalgOp Op);
 
+/// Return the unknown length that the argument \p Arg of the kernel is, or 0 if
+/// it is none.
+int64_t getLengthOf(mlir::Value Arg);
+
+/// Add an argument to the kernel \p Func for the length that follows from \p
+/// Length as DerivedSize describes.
+mlir::Value addDerivedLength(mlir::func::FuncOp Func, int64_t Length,
+                             int64_t Divisor, int64_t Factor, int64_t Keep);
+
 /// Return whether a tensor of the step \p Func has an unknown length.
 bool hasUnknownLengths(mlir::func::FuncOp Func);
 

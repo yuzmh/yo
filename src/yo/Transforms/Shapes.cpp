@@ -145,6 +145,40 @@ SmallVector<OpFoldResult> yo::findLoopLengths(linalg::LinalgOp Op) {
   return Lengths;
 }
 
+int64_t yo::getLengthOf(Value V) {
+  auto Arg = dyn_cast<BlockArgument>(V);
+  auto Func = Arg ? dyn_cast<func::FuncOp>(Arg.getOwner()->getParentOp())
+                  : func::FuncOp();
+  auto Sizes = Func ? Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes)
+                    : DenseI64ArrayAttr();
+  if (!Sizes || !Arg.getType().isIndex())
+    return 0;
+  size_t First = Func.getNumArguments() - size_t(Sizes.size());
+  return Sizes[Arg.getArgNumber() - First];
+}
+
+Value yo::addDerivedLength(func::FuncOp Func, int64_t Length, int64_t Divisor,
+                           int64_t Factor, int64_t Keep) {
+  Builder B(Func.getContext());
+  SmallVector<int64_t> Sizes(
+      Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes).asArrayRef());
+  SmallVector<int64_t> Derived;
+  if (auto Old = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Derived))
+    llvm::append_range(Derived, Old.asArrayRef());
+
+  // The arguments have all lengths of the user, so the next number is free.
+  unsigned Next = 0;
+  for (int64_t Size : Sizes)
+    Next = std::max(Next, getUnknownNumber(Size) + 1);
+  Sizes.push_back(getUnknownSize(Next));
+  Derived.append({Length, Divisor, Factor, Keep});
+  Func->setAttr(mark::Sizes, B.getDenseI64ArrayAttr(Sizes));
+  Func->setAttr(mark::Derived, B.getDenseI64ArrayAttr(Derived));
+  unsigned Count = Func.getNumArguments();
+  (void)Func.insertArgument(Count, B.getIndexType(), {}, Func.getLoc());
+  return Func.getArgument(Count);
+}
+
 bool yo::hasUnknownLengths(func::FuncOp Func) {
   return llvm::any_of(llvm::seq(Func.getNumArguments()), [&](unsigned I) {
     return bool(Func.getArgAttr(I, mark::Shape));

@@ -321,12 +321,8 @@ StepGroup StepCutter::find(Operation *Root) {
 int64_t StepCutter::getLength(OpFoldResult Size) {
   if (auto Number = getConstantIntValue(Size))
     return getLikelySize(*Number);
-  auto Arg = dyn_cast<BlockArgument>(cast<Value>(Size));
-  auto Sizes = Kern->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes);
-  if (!Arg || Arg.getOwner() != &Kern.getBody().front() || !Sizes)
-    return LikelySize;
-  return Sizes[size_t(Arg.getArgNumber()) + Sizes.size() -
-               Kern.getNumArguments()];
+  int64_t Length = getLengthOf(cast<Value>(Size));
+  return Length ? Length : LikelySize;
 }
 
 /// Note at \p Func about how many nanoseconds \p Group takes on one thread. If

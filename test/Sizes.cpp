@@ -90,8 +90,9 @@ static void compare(const char *What, const BuildFn &Build,
 static const std::vector<Lengths> Usual = {
     {1, 1, 1},    {7, 8, 9},    {16, 1, 33},   {2, 65, 3},    {48, 48, 48},
     {100, 40, 7}, {3, 200, 70}, {130, 67, 35}, {257, 129, 90}};
-static const std::vector<Lengths> Long = {
-    {1, 1, 1}, {31, 1, 2}, {1000, 2, 1}, {100003, 1, 1}, {1 << 20, 1, 1}};
+static const std::vector<Lengths> Long = {{1, 1, 1},      {31, 1, 2},
+                                          {1000, 2, 1},   {3, 20011, 1},
+                                          {100003, 1, 1}, {1 << 20, 1, 1}};
 
 static void elements() {
   compare(

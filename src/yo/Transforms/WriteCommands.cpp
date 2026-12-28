@@ -55,7 +55,6 @@ private:
   /// Slots that exchange their memory, as pairs.
   std::vector<std::pair<uint32_t, uint32_t>> Pairs;
 
-  int64_t getLength(Value V);
   MemorySize getSize(Value V);
   uint32_t createSlot(SlotOrigin Origin, uint64_t Val, int Blk);
   int createLiveRange(MemorySize Size);
@@ -79,13 +78,6 @@ private:
   void assign();
 };
 
-/// Return the length that the argument \p V of the kernel is.
-int64_t Planner::getLength(Value V) {
-  auto Sizes = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes);
-  return Sizes[size_t(cast<BlockArgument>(V).getArgNumber()) + Sizes.size() -
-               Func.getNumArguments()];
-}
-
 MemorySize Planner::getSize(Value V) {
   auto Ty = cast<MemRefType>(V.getType());
   MemorySize Out = {getStorageWidth(Ty.getElementType()), {}};
@@ -93,7 +85,7 @@ MemorySize Planner::getSize(Value V) {
     if (auto Number = getConstantIntValue(N))
       Out.Size *= uint64_t(*Number);
     else
-      Out.Lengths.push_back(getLength(cast<Value>(N)));
+      Out.Lengths.push_back(getLengthOf(cast<Value>(N)));
   }
   if (Out.Lengths.empty())
     Out.Size = llvm::divideCeil(Out.Size, 8);
@@ -167,14 +159,14 @@ LogicalResult Planner::visitStep(StepOp Op) {
     if (Depth != Depths.end())
       C.Numbers.push_back({StepNumber::Iteration, Depth->second});
     else
-      C.Numbers.push_back({StepNumber::Length, getLength(V)});
+      C.Numbers.push_back({StepNumber::Length, getLengthOf(V)});
   }
   if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::WorkTerms))
     C.WorkTerms = Terms.asArrayRef().vec();
   if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms)) {
     C.UnitTerms = Terms.asArrayRef().vec();
     for (size_t I = 0; I < C.UnitTerms.size(); I += 2)
-      C.UnitTerms[I] = getLength(Op->getOperand(unsigned(C.UnitTerms[I])));
+      C.UnitTerms[I] = getLengthOf(Op->getOperand(unsigned(C.UnitTerms[I])));
     C.Numbers.push_back({StepNumber::Units, 0});
   }
 
@@ -618,6 +610,10 @@ void Planner::findLiveRanges() {
 /// Place the blocks, or leave that to the launch if it has to find lengths.
 void Planner::assign() {
   P.HasUnknown = Func->hasAttr(mark::Sizes);
+  if (auto Derived = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Derived)) {
+    for (ArrayRef<int64_t> X = Derived; !X.empty(); X = X.drop_front(4))
+      P.Derived.push_back({X[0], X[1], X[2], X[3]});
+  }
   if (!P.HasUnknown)
     P.ArenaSize = placeRanges(Spans);
 

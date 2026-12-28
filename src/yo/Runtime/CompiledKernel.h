@@ -95,6 +95,12 @@ struct LiveRange {
 /// Give each range an offset, and return the bytes of all of them.
 uint64_t placeRanges(std::vector<LiveRange> &Ranges);
 
+/// An unknown length that the launch computes from another one, as
+/// LENGTH / DIVISOR * FACTOR + LENGTH * KEEP.
+struct DerivedSize {
+  int64_t Length, Divisor, Factor, Keep;
+};
+
 /// What a launch does.
 struct LaunchPlan {
   std::vector<MemorySlot> Slots;
@@ -107,6 +113,7 @@ struct LaunchPlan {
 /// lengths needs a plan of its own.
 struct CompiledKernel : LaunchPlan {
   std::vector<LiveRange> Ranges;
+  std::vector<DerivedSize> Derived;
   bool HasUnknown = false;
   std::vector<std::string> Names;
   std::vector<char> Constants;
@@ -126,7 +133,7 @@ struct CompiledKernel : LaunchPlan {
 };
 
 /// Return the plan of \p P if the unknown lengths are \p Known.
-LaunchPlan resolve(const CompiledKernel &P, llvm::ArrayRef<int64_t> Known,
+LaunchPlan resolve(const CompiledKernel &P, llvm::SmallVector<int64_t> Known,
                    bool IsGPU);
 
 /// Convert the parts of \p P that do not depend on the process to bytes, and

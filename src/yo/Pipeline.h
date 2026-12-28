@@ -74,6 +74,10 @@ constexpr llvm::StringLiteral Rows = "yo.rows";
 /// arguments of a kernel is.
 constexpr llvm::StringLiteral Sizes = "yo.sizes";
 
+/// On kernels: the lengths that follow from others, with four numbers for each
+/// as in DerivedSize. They have the next numbers of unknown lengths.
+constexpr llvm::StringLiteral Derived = "yo.derived";
+
 /// On arguments: the lengths of the tensor. A negative number ~I stands for
 /// argument I of the function.
 constexpr llvm::StringLiteral Shape = "yo.shape";

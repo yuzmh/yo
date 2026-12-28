@@ -140,6 +140,10 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
         return false;
     }
   }
+  for (const DerivedSize &Size : P.Derived) {
+    if (Size.Divisor <= 0)
+      return false;
+  }
   if (P.HasUnknown) {
     for (const MemorySlot &Slot : P.Slots) {
       if (Slot.Origin == SlotOrigin::Arena && Slot.Value >= P.Ranges.size())
@@ -157,6 +161,7 @@ std::vector<char> pack(const CompiledKernel &P) {
 
   W.number(P.ArenaSize);
   W.number(P.HasUnknown);
+  W.list(P.Derived.data(), P.Derived.size());
   W.number(P.Ranges.size());
   for (const LiveRange &Range : P.Ranges) {
     W.number(Range.Size);
@@ -199,6 +204,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
 
   P->ArenaSize = R.number();
   P->HasUnknown = R.number();
+  R.list(P->Derived);
   for (uint64_t Left = R.number(); Left && R.Good; Left--) {
     LiveRange Range;
     Range.Size = R.number();
@@ -273,9 +279,14 @@ uint64_t placeRanges(std::vector<LiveRange> &Ranges) {
   return All;
 }
 
-LaunchPlan resolve(const CompiledKernel &P, llvm::ArrayRef<int64_t> Known,
+LaunchPlan resolve(const CompiledKernel &P, llvm::SmallVector<int64_t> Known,
                    bool IsGPU) {
   LaunchPlan Plan = P;
+  for (const DerivedSize &Size : P.Derived) {
+    int64_t N = getActualSize(Size.Length, Known);
+    Known.push_back(N / Size.Divisor * Size.Factor + N * Size.Keep);
+  }
+
   auto GetBytes = [&](uint64_t Bits, llvm::ArrayRef<int64_t> Lengths) {
     for (int64_t N : Lengths)
       Bits *= uint64_t(getActualSize(N, Known));
