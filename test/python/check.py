@@ -1,0 +1,583 @@
+"""Tests of the module yothon, which compare it with NumPy.
+
+python test/python/check.py DEVICE [NAME...]
+"""
+
+import sys
+from typing import TypeVar
+
+import numpy as np
+
+import yothon as yo
+
+dev = yo.device(sys.argv[1] if len(sys.argv) > 1 else "cpu")
+rng = np.random.default_rng(7)
+tests = {}
+
+
+def test(f):
+    tests[f.__name__] = f
+    return f
+
+
+def same(have, want, tolerance=0.0):
+    have = np.asarray(have)
+    want = np.asarray(want)
+    assert have.shape == want.shape, f"{have.shape} is not {want.shape}"
+    if tolerance:
+        np.testing.assert_allclose(have, want, rtol=tolerance, atol=tolerance)
+    else:
+        np.testing.assert_array_equal(have, want)
+
+
+def fails(kind, f, *args):
+    try:
+        f(*args)
+    except kind as error:
+        return str(error)
+    raise AssertionError(f"there is no {kind.__name__}")
+
+
+def reals(*shape, dtype="f4"):
+    return rng.standard_normal(shape).astype(dtype)
+
+
+# Arrays
+
+
+@test
+def data():
+    for kind in "?bBhHiIqQefd":
+        n = rng.integers(0, 2 if kind == "?" else 100, (3, 5)).astype(kind)
+        same(dev.array(n), n)
+        same(dev.array(n[:, ::2]), n[:, ::2])
+        same(dev.array(n.T), n.T)
+        assert dev.array(n).numpy().dtype == n.dtype
+    same(dev.array([[1, 2], [3, 4]]), np.array([[1, 2], [3, 4]], "i4"))
+    assert dev.array([1, 2.5]).dtype is yo.f32
+    assert dev.array([True]).dtype is yo.u1
+    assert dev.array([1 << 40]).tolist() == [1 << 40]
+    assert dev.array(3).item() == 3 and dev.array(2.5).ndim == 0
+    assert dev.array([1, 2, 3], yo.u4).tolist() == [1, 2, 3]
+    assert dev.array([0.5, 2], "bf16").tolist() == [0.5, 2.0]
+    assert float(dev.array([2.5])) == 2.5 and int(dev.array(7)) == 7
+    assert dev.array([1, 2]).tolist() == [1, 2] and len(dev.zeros((4, 2))) == 4
+    assert [x.item() for x in dev.arange(3)] == [0, 1, 2]
+    same(dev.arange(2, 9, 3), np.arange(2, 9, 3))
+    same(dev.arange(0, 1, 0.125), np.arange(0, 1, 0.125))
+    same(dev.linspace(0, 1, 5), np.linspace(0, 1, 5))
+    same(dev.eye(3, 5, 1), np.eye(3, 5, 1))
+    same(dev.full((2, 3), 7), np.full((2, 3), 7))
+    fails(ValueError, dev.array, [[1, 2], [3]])
+    fails(ValueError, dev.array, [])
+    fails(TypeError, dev.array, ["a"])
+    fails(TypeError, yo.dtype, "f33")
+    fails(yo.Error, yo.device, "gpu")
+
+
+@test
+def operators():
+    a, b = reals(4, 1, 5), reals(3, 5)
+    x, y = dev.array(a), dev.array(b)
+    for f in (
+        lambda p, q: p + q, lambda p, q: p - q, lambda p, q: p * q,
+        lambda p, q: p / q, lambda p, q: p // q, lambda p, q: p % q,
+        lambda p, q: 2 - p, lambda p, q: 1 / q, lambda p, q: p * 0.3 + 1.7,
+        lambda p, q: p**2, lambda p, q: p**-3, lambda p, q: abs(p) ** 0.5,
+        lambda p, q: abs(p) ** q, lambda p, q: p**0, lambda p, q: -p,
+        lambda p, q: 2.0**q,
+    ):  # fmt: skip
+        same(f(x, y), f(a, b), 1e-4)
+    for f in (
+        lambda p, q: p < q, lambda p, q: p >= q, lambda p, q: p == p,
+        lambda p, q: (p != q) & ~(p > 0), lambda p, q: (p < 0) | (q < 0),
+    ):  # fmt: skip
+        same(f(x, y), f(a, b))
+    for kind in "bhiq":
+        a = rng.integers(-50, 50, (4, 6)).astype(kind)
+        b = rng.integers(1, 9, (4, 6)).astype(kind) * rng.choice([-1, 1], 6).astype(kind)
+        x, y = dev.array(a), dev.array(b)
+        for f in (
+            lambda p, q: p // q, lambda p, q: p % q, lambda p, q: p // 8,
+            lambda p, q: p % 8, lambda p, q: p // 7, lambda p, q: p % 7,
+            lambda p, q: p & q, lambda p, q: p ^ 5, lambda p, q: ~p | q,
+            lambda p, q: p << 2, lambda p, q: p >> 1, lambda p, q: 100 // q,
+        ):  # fmt: skip
+            same(f(x, y), f(a, b))
+        same(x / y, (a / b).astype("f4"), 1e-6)
+    same(np.ones(3, "f4") + dev.ones(3), [2.0] * 3)
+    same([1, 2] * dev.array([3, 4]), [3, 8])
+
+
+@test
+def types():
+    i8, u8, i32, f16, f32, f64 = (
+        dev.ones(2, t) for t in (yo.i8, yo.u8, yo.i32, yo.f16, yo.f32, yo.f64)
+    )
+    assert (i8 + u8).dtype is yo.i16 and (i8 + i32).dtype is yo.i32
+    assert (i32 + f16).dtype is yo.f16 and (f32 + f64).dtype is yo.f64
+    assert (i32 + 0.5).dtype is yo.f32 and (f16 * 0.5).dtype is yo.f16
+    assert (dev.ones(2, yo.bf16) + f16).dtype is yo.f32
+    assert (i8 + 1).dtype is yo.i8 and i8.sum().dtype is yo.i32
+    fails(TypeError, lambda: dev.ones(2, yo.u64) + i32)
+    assert yo.sqrt(i32).dtype is yo.f32
+    assert repr(yo.f32) == "f32" and yo.dtype("f32") is yo.f32
+    x = dev.array([1.5, -2.5])
+    assert x.astype("i32").tolist() == [1, -2]
+    assert x.bitcast("u32").tolist() == [0x3FC00000, 0xC0200000]
+    fails(TypeError, x.bitcast, "u8")
+
+
+@test
+def functions():
+    a = reals(300)
+    x = dev.array(a)
+    for name in "exp sin cos tanh floor ceil cbrt expm1 sinh cosh arctan".split():
+        mine = getattr(yo, {"arctan": "atan"}.get(name, name))
+        same(mine(x), getattr(np, name)(a), 1e-5)
+    same(yo.log(abs(x)), np.log(abs(a)), 1e-5)
+    same(yo.where(x > 0, x, 0), np.where(a > 0, a, 0))
+    same(yo.max(x, 0.1), np.maximum(a, np.float32(0.1)))
+    same(yo.clip(x, -1, 1), a.clip(-1, 1))
+    same(yo.fma(x, x, 1), a * a + 1, 1e-6)
+    same(yo.isnan(x / 0 * 0), [True] * 300)
+    same(yo.popcount(dev.arange(9)), [0, 1, 1, 2, 1, 2, 2, 3, 1])
+    e = np.exp(a - a.max())
+    same(yo.softmax(x), e / e.sum(), 1e-5)
+    same(yo.logsumexp(x), np.log(np.exp(a).sum()), 1e-5)
+    same(yo.relu(x) - yo.relu(-x), a)
+    same(yo.sigmoid(x), 1 / (1 + np.exp(-a)), 1e-5)
+    same(yo.softplus(x), np.log1p(np.exp(a)), 1e-5)
+    assert abs(yo.gelu(dev.array(1.0)).item() - 0.8413447) < 1e-5
+
+
+@test
+def reductions():
+    a = reals(4, 5, 6)
+    x = dev.array(a)
+    for name in "sum prod min max mean var std".split():
+        for axis in (None, 0, 1, -1, (0, 2), (0, 1, 2)):
+            for keep in (False, True):
+                want = getattr(a, name)(axis=axis, keepdims=keep)
+                same(getattr(x, name)(axis=axis, keepdims=keep), want, 1e-4)
+    for axis in (None, 0, 1, 2):
+        same(x.argmin(axis), a.argmin(axis))
+        same(x.argmax(axis), a.argmax(axis))
+    same((x > 1).any(1), (a > 1).any(1))
+    same((x > -2).all(), (a > -2).all())
+    same(yo.norm(x, axis=1), np.linalg.norm(a, axis=1), 1e-5)
+    a[1, 2, 3] = np.nan
+    same(dev.array(a).argmax(), a.argmax())
+    n = rng.integers(-128, 128, 5000).astype("i1")
+    assert dev.array(n).sum().item() == n.astype("i4").sum()
+    assert dev.array(n > 0).sum().item() == (n > 0).sum()
+
+
+@test
+def products():
+    for p, q in (
+        ((4, 5), (5, 6)), ((5,), (5, 6)), ((4, 5), (5,)), ((5,), (5,)),
+        ((3, 4, 5), (5, 6)), ((2, 1, 4, 5), (3, 5, 2)), ((70, 90), (90, 33)),
+    ):  # fmt: skip
+        a, b = reals(*p), reals(*q)
+        same(dev.array(a) @ dev.array(b), a @ b, 1e-4)
+    a, b = reals(4, 5), reals(5, 6)
+    x, y = dev.array(a), dev.array(b)
+    for formula, m, n in (
+        ("ij,jk->ik", a, b), ("ij,jk", a, b), ("ij->ji", a, None),
+        ("ij->", a, None), ("ij,ij->i", a, a), ("ij,kl->ijkl", a, b),
+    ):  # fmt: skip
+        args = [k for k in (m, n) if k is not None]
+        want = np.einsum(formula, *args)
+        same(yo.einsum(formula, *map(dev.array, args)), want, 1e-4)
+    fails(ValueError, lambda: x @ x)
+    fails(ValueError, yo.einsum, "ij,jk->ik", x, x)
+    same(yo.dot(x, x), (a * a).sum(), 1e-5)
+
+
+@test
+def indexing():
+    a = reals(5, 6, 7)
+    x = dev.array(a)
+    i = np.array([3, 0, 4, 0])
+    for key in (
+        1, -1, (1, 2), (1, 2, 3), slice(1, 4), slice(None, None, -1),
+        (slice(None), slice(1, 5, 2)), (..., 2), (None, 1), (1, ..., None),
+        (slice(4, 0, -2), -2), i, (slice(None), i), (i, 1), (0, slice(2, None), i),
+    ):  # fmt: skip
+        k = dev.array(i) if key is i else key
+        want = a[key]
+        if isinstance(key, tuple):
+            k = tuple(dev.array(j) if j is i else j for j in key)
+            # NumPy moves this axis to the front.
+            if type(key[0]) is int and key[-1] is i:
+                want = a[0][2:][:, i]
+        same(x[k], want)
+        b = a.copy()
+        y = dev.array(b)
+        if key is not i:
+            y[k] = 5
+            b[key] = 5
+            same(y, b)
+    y = dev.array(a)
+    y[x < 0] = 0
+    same(y, np.where(a < 0, 0, a))
+    y[1:3] = y[0:2]
+    b = np.where(a < 0, 0, a)
+    b[1:3] = b[0:2].copy()
+    same(y, b)
+    fails(IndexError, lambda: x[5])
+    fails(IndexError, lambda: x[0, 0, 0, 0])
+    fails(IndexError, lambda: x[x > 0])
+    fails(ValueError, y.__setitem__, slice(0, 2), dev.zeros((3, 6, 7)))
+    fails(TypeError, dev.zeros(3, "i32").__setitem__, 0, 0.5)
+
+
+@test
+def shapes():
+    a = reals(4, 6)
+    x = dev.array(a)
+    same(x.T, a.T)
+    same((x + 1).reshape(3, -1), (a + 1).reshape(3, 8))
+    same(x.sum(0).reshape(1, 6, 1), a.sum(0).reshape(1, 6, 1), 1e-6)
+    same(x.reshape(2, 2, 6).permute(2, 0, 1), a.reshape(2, 2, 6).transpose(2, 0, 1))
+    same(x[None, :, None].squeeze(), a)
+    same(yo.concatenate([x, x * 2], 1), np.concatenate([a, a * 2], 1))
+    same(yo.stack([x, x], 1), np.stack([a, a], 1))
+    for mine, want in zip(yo.split(x, 3, 1), np.split(a, 3, 1)):
+        same(mine, want)
+    same(yo.pad(x, ((1, 2), (0, 3)), 9), np.pad(a, ((1, 2), (0, 3)), constant_values=9))
+    same(yo.roll(x, 5, 1), np.roll(a, 5, 1))
+    same(yo.flip(x, 1), a[:, ::-1])
+    same(yo.diff(x), np.diff(a))
+    same(yo.tril(x, -1), np.tril(a, -1))
+    same(yo.triu(x), np.triu(a))
+    same(x[0].broadcast_to((3, 6)), np.broadcast_to(a[0], (3, 6)))
+    fails(ValueError, x.reshape, 5, 5)
+
+
+@test
+def values():
+    """An array that is written does not change others that came from it."""
+    x = dev.arange(6)
+    y, z = x * 2, x.reshape(2, 3)
+    n = np.asarray(x)
+    x[0] = 100
+    assert x.tolist() == [100, 1, 2, 3, 4, 5]
+    assert y.tolist() == [0, 2, 4, 6, 8, 10] and z.tolist() == [[0, 1, 2], [3, 4, 5]]
+    assert n.tolist() == [0, 1, 2, 3, 4, 5]
+    z[1] = 0
+    assert z.tolist() == [[0, 1, 2], [0, 0, 0]] and x[5].item() == 5
+    for _ in range(1000):
+        x = x + 1
+    assert x.tolist()[1] == 1001
+
+
+@test
+def scans():
+    for n in (1, 7, 16, 17, 256, 1000, 5000):
+        a = rng.integers(-9, 9, n).astype("i4")
+        x = dev.array(a)
+        same(x.cumsum(), a.cumsum())
+        same(yo.scan("max", x), np.maximum.accumulate(a))
+        same(yo.scan("min", x), np.minimum.accumulate(a))
+    # In a kernel, a scan consists of blocks.
+    a = reals(100000)
+    f = yo.func(lambda x: yo.cumsum(x))
+    same(f(dev.array(a)), a.cumsum(dtype="f8"), 1e-2)
+    same(dev.ones(70000, "f16").astype("i32").cumsum()[-1], 70000)
+    same(yo.scan("max", dev.array(a.astype("f2"))), np.maximum.accumulate(a.astype("f2")))
+    a = reals(5, 40, 3)
+    for axis in (0, 1, 2):
+        same(dev.array(a).cumsum(axis), a.cumsum(axis), 1e-4)
+        same(dev.array(a).cumprod(axis), a.cumprod(axis), 1e-4)
+
+
+@test
+def sorts():
+    for kind in "bBhHiIqQefd":
+        for n in (1, 2, 100, 3000):
+            a = rng.integers(0, 100, n).astype(kind)
+            if kind in "bhiqefd":
+                a = a - np.array(50, kind)
+            if kind in "efd" and n > 50:
+                a = a / np.array(7, kind)
+                a[3] = np.nan
+                a[5] = -np.inf
+            x = dev.array(a)
+            same(x.sort(), np.sort(a))
+            same(x.argsort(), np.argsort(a, kind="stable"))
+    a = reals(20, 30)
+    for axis in (0, 1):
+        same(dev.array(a).sort(axis), np.sort(a, axis))
+        same(dev.array(a).sort(axis, True), np.flip(np.sort(a, axis), axis))
+    assert dev.array([1, 3, 1, 3]).argsort(descending=True).tolist() == [1, 3, 0, 2]
+    v, i = yo.topk(dev.array(a), 4)
+    same(v, np.sort(a)[:, ::-1][:, :4])
+    same(i, np.argsort(-a)[:, :4])
+
+
+@test
+def randoms():
+    x = dev.normal((200, 500), 3.0, 2.0, seed=5)
+    assert abs(x.mean().item() - 3) < 0.03 and abs(x.std().item() - 2) < 0.03
+    same(x, dev.normal((200, 500), 3.0, 2.0, seed=5))
+    u = dev.uniform(100000, -1, 1, dtype="f64").numpy()
+    assert u.min() >= -1 and u.max() < 1 and abs(u.mean()) < 0.02
+    i = dev.integers(60000, 5, 11, seed=1)
+    count = yo.bincount(i, 11).numpy()
+    assert count[:5].sum() == 0 and abs(count[5:] - 10000).max() < 500
+    assert (dev.uniform(9) != dev.uniform(9)).any().item()
+
+
+# Kernels and functions
+
+
+@test
+def kernels():
+    @yo.kernel
+    def matmul(a, b, y):
+        i, j, k = yo.axes(*y.shape, b.shape[0])
+        y[i, j] = yo.sum(a[i, k] * b[k, j], k)
+
+    for n in (3, 40):
+        a, b = reals(n, 8), reals(8, 5)
+        y = dev.empty((n, 5))
+        matmul(dev.array(a), dev.array(b), y)
+        same(y, a @ b, 1e-5)
+
+    # An update adds up what a store would have to choose from.
+    @yo.kernel
+    def add_up(a, b, y, h, c):
+        i, j, k = yo.axes(*y.shape, b.shape[0])
+        y[i, j] += a[i, k] * b[k, j]
+        n = yo.axis(c.shape[0])
+        h[c[n]] += 1
+        yo.update("max", h[c[n]], n.astype("i32"), where=c[n] == 2)
+        yo.store(h[n], -1, where=(n == 3))
+
+    h = dev.zeros(4, "i32")
+    add_up(dev.array(a), dev.array(b), y, h, dev.array([0, 2, 0, 1]))
+    same(y, 2 * (a @ b), 1e-5)
+    assert h.tolist() == [2, 1, 1, -1]
+
+    @yo.kernel
+    def local(x, y):
+        s = x[0]
+        s += 5
+        x[1] = s
+        x -= 1
+        y[...] = x[::-1]
+
+    x, y = dev.array([1, 2, 3]), dev.empty(3, "i32")
+    local(x, y)
+    assert x.tolist() == [0, 5, 2] and y.tolist() == [2, 5, 0]
+
+    @yo.kernel
+    def outer(x):
+        local(x, x_copy := yo.var(3, "i32"))
+        x[...] = x_copy * 2
+
+    outer(x)
+    assert x.tolist() == [2, 8, -2], x
+
+
+@test
+def flow():
+    @yo.kernel
+    def run(x, c, steps):
+        for t in yo.loop(steps):
+            x[0] += t.astype("i32")
+        for _ in yo.loop(when=c[()] < 10):
+            with yo.when(c[()] < 5):
+                x[1] += 1
+            with yo.other():
+                x[1] += 100
+                with yo.when(c[()] == 7):
+                    x[2] = 1
+            c += 1
+
+    x, c = dev.zeros(3, "i32"), dev.zeros((), "i32")
+    run(x, c, 5)
+    assert x.tolist() == [10, 505, 1] and c.item() == 10
+
+    @yo.kernel
+    def wrong(x):
+        if x[0] > 0:
+            x[0] = 1
+
+    assert "yo.when" in fails(TypeError, wrong, x)
+
+    @yo.kernel
+    def left(x):
+        for _ in yo.loop(3):
+            break
+
+    fails(yo.Error, left, x)
+    run(x, dev.zeros((), "i32"), 5)
+
+
+@test
+def numbers():
+    seen = []
+
+    @yo.kernel
+    def scale(x, by: yo.f32, plus: yo.i64, power):
+        seen.append(power)
+        x[...] = x**power * by + plus
+
+    x = dev.array([1.0, 2.0])
+    scale(x, 0.5, 1, power=2)
+    assert x.tolist() == [1.5, 3.0]
+    scale(x, 2, 3, 2)
+    assert x.tolist() == [7.5, 21.0] and len(seen) == 1
+    scale(x, 1, 0, 1)
+    assert len(seen) == 2
+    fails(TypeError, scale, x, 1, 0.5, 1)
+    fails(TypeError, scale, x)
+    fails(TypeError, scale, x, 1, 1, 1, 1)
+
+
+@test
+def generics():
+    @yo.kernel
+    def fill[T: yo.Float, N](x: yo.Array[T, "n", N], y: yo.Array[T, "n"], b: T):
+        assert isinstance(N, int) and isinstance(T, yo.DType)
+        n = x.shape[0]
+        i, j = yo.axes(n, N)
+        x[i, j] = yo.cast(i, T) * b + n
+        y[...] = x.sum(1)
+
+    for n, m, t in ((3, 2, "f32"), (5, 2, "f32"), (3, 4, "f64"), (70, 2, "f32")):
+        x, y = dev.empty((n, m), t), dev.empty(n, t)
+        fill(x, y, 0.5)
+        want = np.arange(n)[:, None] * 0.5 + n + np.zeros((1, m))
+        same(x, want)
+        same(y, want.sum(1), 1e-6)
+    fails(TypeError, fill, dev.zeros((3, 2), "i32"), dev.zeros(3, "i32"), 1)
+    fails(TypeError, fill, dev.zeros((3, 2)), dev.zeros(3, "f64"), 1)
+    fails(yo.Error, fill, dev.zeros((3, 2)), dev.zeros(4), 1)
+
+    T = TypeVar("T")
+
+    @yo.func
+    def halves(x: yo.Array[T, ...]):
+        return x[: x.shape[0] // 2], x.astype(T)
+
+    a, b = halves(dev.arange(6))
+    assert a.tolist() == [0, 1, 2] and b.dtype is yo.i32
+
+    @yo.func
+    def middle(x: yo.f32["n"]):
+        n = x.shape[0]
+        return x[1 : n - 1], x[-1], yo.mean(x)
+
+    for n in (5, 9):
+        a, b, c = middle(dev.arange(n, dtype="f32"))
+        same(a, np.arange(1, n - 1))
+        assert b.item() == n - 1 and c.item() == (n - 1) / 2
+
+
+@test
+def results():
+    weights = dev.array([1.0, 2.0, 3.0])
+
+    @yo.func
+    def f(x):
+        total = yo.var((), "f32")
+        total[...] = 0
+        for _ in yo.loop(3):
+            total += (x * weights).sum()
+        return total, x + weights, 7
+
+    a, b, c = f(dev.ones(3))
+    assert a.item() == 18 and b.tolist() == [2, 3, 4] and c.item() == 7
+    weights[0] = 100
+    assert f(dev.ones(3))[1].tolist() == [2, 3, 4]
+
+    @yo.func
+    def twice(g, x):
+        return g(g(x))
+
+    square = yo.func(lambda x: x * x)
+    assert twice(square, dev.array([2.0])).tolist() == [16]
+
+    @yo.func
+    def everything(x):
+        y = x.cumsum(1)
+        z = x.sort(1)
+        return y, z, x.reshape(-1), x.reshape(3, -1), yo.concatenate([x, x]), x.argmax(1)
+
+    a = reals(6, 20)
+    y, z, r, q, d, m = everything(dev.array(a))
+    same(y, a.cumsum(1), 1e-4)
+    same(z, np.sort(a, 1))
+    same(r, a.reshape(-1))
+    same(q, a.reshape(3, -1))
+    same(d, np.concatenate([a, a]))
+    same(m, a.argmax(1))
+
+
+@test
+def saved():
+    @yo.func
+    def f(x: yo.f32["n"], by: yo.f32, plus):
+        return x * by + plus
+
+    c = f.compile(dev.ones(4), 2.0, 1)
+    g = dev.load(c.save())
+    assert g(dev.ones(7), 3.0).tolist() == [4.0] * 7
+    assert c.steps == 1 and "yo." in c.text
+    fails(ValueError, dev.load, b"nothing")
+    assert f.__name__ == "f"
+
+
+@test
+def mistakes():
+    leaked = []
+
+    @yo.kernel
+    def leak(x):
+        leaked.append(x[0])
+        x[0] = 1
+
+    leak(dev.zeros(2))
+    fails(RuntimeError, lambda: leaked[0] + 1)
+    fails(RuntimeError, yo.axis, 3)
+
+    @yo.kernel
+    def returns(x):
+        return x
+
+    fails(TypeError, returns, dev.zeros(2))
+
+    @yo.func
+    def writes(x):
+        y = x + 1
+        y[0] = 1
+        return y
+
+    fails(TypeError, writes, dev.zeros(2))
+    fails(TypeError, leak, np.zeros(2))
+    fails(TypeError, leak, 3)
+
+    @yo.kernel
+    def raises(x):
+        raise KeyError("a")
+
+    fails(KeyError, raises, dev.zeros(2))
+    leak(dev.zeros(2))
+
+
+failures = 0
+for name in sys.argv[2:] or tests:
+    try:
+        tests[name]()
+        print("ok  ", name)
+    except Exception:
+        import traceback
+
+        failures += 1
+        print("FAIL", name)
+        traceback.print_exc()
+sys.exit(failures > 0)

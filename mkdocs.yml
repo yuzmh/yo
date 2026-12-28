@@ -69,4 +69,5 @@ nav:
   - Performance: performance.md
   - C reference: reference.md
   - C++: cpp.md
+  - Python: python.md
   - The compiler: compiler.md

@@ -69,6 +69,26 @@ store(B(I), 2 * A(I) + B(I));
 
 [C++](doc/cpp.md) has the whole program.
 
+## The same in Python
+
+The module `yothon` has kernels that look like formulas, and arrays like those of NumPy:
+
+```python
+import yothon as yo
+
+@yo.kernel
+def axpy(a, b):
+    i = yo.axis(a.shape[0])
+    b[i] = 2 * a[i] + b[i]
+
+dev = yo.device("cpu")
+x, y = dev.array([1.0, 2, 3, 4]), dev.array([10.0, 20, 30, 40])
+axpy(x, y)
+print(y.tolist(), (x * y).sum().item())  # [12.0, 24.0, 36.0, 48.0] 360.0
+```
+
+[Python](doc/python.md) has more.
+
 ## Features
 
 |            |                                                                                              |
@@ -123,6 +143,7 @@ target_link_libraries(program PRIVATE Yo::Yo)
 - [Performance](doc/performance.md): what makes kernels fast.
 - [C reference](doc/reference.md): every type, function and macro.
 - [C++](doc/cpp.md): the other interface, and how the names of both go together.
+- [Python](doc/python.md): kernels, functions and arrays of the module `yothon`.
 - [The compiler](doc/compiler.md): what happens to a kernel, the cache, and how to look inside.
 
 Yo is young, and its interface still changes.

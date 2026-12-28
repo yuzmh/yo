@@ -1,0 +1,37 @@
+"""Fast kernels and arrays in Python.
+
+    import yothon as yo
+
+    @yo.kernel
+    def matmul(a, b, y):
+        i, j, k = yo.axes(*y.shape, b.shape[0])
+        y[i, j] = yo.sum(a[i, k] * b[k, j], k)
+
+    dev = yo.device("cpu")
+    a, b = dev.ones((256, 512)), dev.ones((512, 128))
+    y = dev.empty((256, 128))
+    matmul(a, b, y)
+
+``yo.kernel`` stores into its arguments, and ``yo.func`` returns new arrays. Arrays also
+compute on their own, with the operators and methods of NumPy, when somebody needs the
+result. The same functions work on arrays and on the values of a kernel.
+"""
+
+from yothon import _core
+from yothon._core import *  # noqa: F403
+from yothon.functions import *  # noqa: F403
+
+for _name in (
+    "u1 u2 u4 u8 u16 u32 u64 i2 i4 i8 i16 i32 i64 f16 bf16 f32 f64 index".split()
+):
+    globals()[_name] = _core.dtype(_name)
+
+#: Groups of types, for parameters such as ``T: yo.Float``.
+UInt = tuple(map(_core.dtype, "u1 u2 u4 u8 u16 u32 u64".split()))
+SInt = tuple(map(_core.dtype, "i2 i4 i8 i16 i32 i64".split()))
+Float = tuple(map(_core.dtype, "f16 bf16 f32 f64".split()))
+Int = UInt + SInt
+Num = Int + Float
+
+__version__ = "0.2.0"
+del functions

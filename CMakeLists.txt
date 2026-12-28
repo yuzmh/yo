@@ -21,6 +21,7 @@ set(YO_LLVM_VERSION 23)
 option(YO_NATIVE "Only build for processors like this one" OFF)
 option(YO_INCLUDE_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(YO_INCLUDE_BENCHMARKS "Build the measurements" ${PROJECT_IS_TOP_LEVEL})
+option(YO_PYTHON "Build the module yothon for Python" ${PROJECT_IS_TOP_LEVEL})
 set(YO_DEVICES "cpu" CACHE STRING
     "The devices of the tests and measurements, such as \"cpu;rocm:0\"")
 
@@ -113,6 +114,16 @@ set_target_properties(Yo PROPERTIES
 yo_link_library(Yo)
 add_library(Yo::Yo ALIAS Yo)
 add_library(Yo::YoStatic ALIAS YoStatic)
+
+if(YO_PYTHON)
+  find_package(Python 3.13 COMPONENTS Interpreter Development.Module)
+  if(Python_FOUND)
+    add_subdirectory(src/yothon)
+  else()
+    message(STATUS "Python 3.13 with its headers was not found, so there is no "
+                   "yothon")
+  endif()
+endif()
 
 #===------------------------------------------------------------------------===#
 # Tests, measurements and tools

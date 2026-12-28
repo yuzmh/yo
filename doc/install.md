@@ -6,6 +6,7 @@
 | --------------- | ----------------------------------------------------------------------------------------- |
 | building        | CMake 3.25, and LLVM 23 with MLIR: headers, shared libraries and `mlir-tblgen`            |
 | building        | GCC or Clang with C++20: the one that built MLIR                                          |
+| Python          | Python 3.13 with its headers; NumPy only for the tests                                    |
 | kernels on GPUs | a GPU of AMD, and the libraries `amdhip64` 6 or 7 and `amd_comgr` 3 of ROCm               |
 
 Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first in
@@ -37,6 +38,7 @@ sudo cmake --install build
 | `-DLLVM_DIR=/path`             |           | the folder with `LLVMConfig.cmake` of LLVM 23             |
 | `-DCMAKE_CXX_COMPILER=clang++` |           | another compiler                                          |
 | `-DYO_NATIVE=ON`               | `OFF`     | build Yo only for processors like this one                |
+| `-DYO_PYTHON=OFF`              | `ON`      | do not build the module `yothon` for Python               |
 | `-DYO_DEVICES="cpu;rocm:0"`    | `cpu`     | the devices of the tests and measurements                 |
 | `-DCMAKE_INSTALL_PREFIX=/path` |           | where to install                                          |
 
@@ -52,6 +54,7 @@ What is installed:
 | `include/yo-c/Core.h`, `include/yo/Yo.h`      | the headers for C and for C++                              |
 | `lib/libyo.so`, `lib/libyo.a`                 | the shared and the static library                          |
 | `lib/cmake/yo`, `lib/pkgconfig/yo.pc`         | what CMake and pkg-config need                             |
+| `lib/python3.N/site-packages/yothon`          | the module for [Python](python.md)                         |
 
 The names of the libraries differ on macOS, and some systems use `lib64`.
 

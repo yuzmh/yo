@@ -41,3 +41,26 @@ foreach(SOURCE ${YO_TESTS})
   endforeach()
 endforeach()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cache")
+
+# The module for Python, which is compared with NumPy.
+if(TARGET yothon)
+  execute_process(COMMAND "${Python_EXECUTABLE}" -c "import numpy"
+                  RESULT_VARIABLE YO_NO_NUMPY OUTPUT_QUIET ERROR_QUIET)
+  if(NOT YO_NO_NUMPY AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/python/check.py")
+    file(STRINGS "${SOURCE}" LINES REGEX "^def [a-z]+\\(\\):")
+    foreach(DEVICE ${YO_DEVICES})
+      foreach(LINE IN LISTS LINES)
+        string(REGEX REPLACE "def ([a-z]+).*" "\\1" NAME "${LINE}")
+        set(TEST "${DEVICE}.Python.${NAME}")
+        add_test(NAME "${TEST}"
+                 COMMAND "${Python_EXECUTABLE}" "${SOURCE}" "${DEVICE}" ${NAME})
+        set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
+          "PYTHONPATH=${PROJECT_BINARY_DIR}/python;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache")
+        if(NOT DEVICE STREQUAL "cpu")
+          set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
+        endif()
+      endforeach()
+    endforeach()
+  endif()
+endif()

@@ -56,7 +56,8 @@ yo::Tensor I = K.createAxis(4);
 store(B(I), 2 * A(I) + B(I));
 ```
 
-[C++](cpp.md) has the whole program.
+[C++](cpp.md) has the whole program. There is also a module for [Python](python.md), with kernels that
+look like formulas, and arrays like those of NumPy.
 
 ## Features
 
