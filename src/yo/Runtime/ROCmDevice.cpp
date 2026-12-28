@@ -178,30 +178,23 @@ void StagingRing::close(const HIPRuntime &HIP) {
 
 LogicalResult StagingRing::mark(const HIPRuntime &HIP, HIPStream Stream,
                                 size_t I) {
-  if (failed(HIP.check(HIP.Record(Events[I], Stream), "mark a copy")))
-    return failure();
   Busy[I] = true;
-
-  return success();
+  return HIP.check(HIP.Record(Events[I], Stream), "mark a copy");
 }
 
 LogicalResult StagingRing::finish(const HIPRuntime &HIP, size_t I) {
-  if (!Busy[I])
+  if (!std::exchange(Busy[I], false))
     return success();
-
-  if (failed(HIP.check(HIP.WaitEvent(Events[I]), "finish earlier work")))
-    return failure();
-  Busy[I] = false;
-
-  return success();
+  return HIP.check(HIP.WaitEvent(Events[I]), "finish earlier work");
 }
 
 struct ROCmDevice : Device {
   const HIPRuntime &HIP;
   const int Idx;
 
-  /// The name of the chip with its settings.
+  /// The name of the chip with its settings, and the work items of a wave.
   std::string Chip;
+  int Wave = 0;
 
   HIPStream Stream = nullptr;
   GPUHeap TheHeap;
@@ -296,17 +289,15 @@ LogicalResult ROCmDevice::open() {
 
 /// Find out what the compiler has to know.
 LogicalResult ROCmDevice::describeTarget() {
-  int Wave = 0, Items = 0, Cache = 0, Units = 0;
+  int Items = 0, Cache = 0, Units = 0;
+  auto Read = [&](int &To, auto Attribute) {
+    return HIP.check(HIP.GetAttribute(&To, Attribute, Idx),
+                     "read the properties of the GPU");
+  };
 
-  if (failed(HIP.getChipName(Idx, Chip)) ||
-      failed(HIP.check(HIP.GetAttribute(&Wave, HIPWaveSize, Idx),
-                       "read the wave size")) ||
-      failed(HIP.check(HIP.GetAttribute(&Items, HIPMostItems, Idx),
-                       "read the group size")) ||
-      failed(HIP.check(HIP.GetAttribute(&Cache, HIPSecondCache, Idx),
-                       "read the cache size")) ||
-      failed(HIP.check(HIP.GetAttribute(&Units, HIPNumUnits, Idx),
-                       "read the number of compute units")))
+  if (failed(HIP.getChipName(Idx, Chip)) || failed(Read(Wave, HIPWaveSize)) ||
+      failed(Read(Items, HIPMostItems)) ||
+      failed(Read(Cache, HIPSecondCache)) || failed(Read(Units, HIPNumUnits)))
     return failure();
 
   if (!StringRef(Chip).starts_with("gfx") || (Wave != 32 && Wave != 64) ||
@@ -433,16 +424,13 @@ void ROCmDevice::trim() {
 
 DeviceInfo ROCmDevice::getInfo() {
   CurrentDevice Current(HIP, Idx);
-  int Wave = 0, Cache = 0;
   DeviceInfo Info;
   Info.Name = HIP.getProductName(Idx);
   Info.Chip = Chip;
   Info.IsGPU = true;
   Info.NumCores = Target.NumCores;
-  if (!HIP.GetAttribute(&Wave, HIPWaveSize, Idx) && Wave > 0)
-    Info.VectorBits = unsigned(Wave) * 32;
-  if (!HIP.GetAttribute(&Cache, HIPSecondCache, Idx) && Cache > 0)
-    Info.L2Bytes = size_t(Cache);
+  Info.VectorBits = unsigned(Wave) * 32;
+  Info.L2Bytes = Target.L2Bytes;
   if (HIP.GetMemorySize(&Info.MemoryBytes, Idx))
     Info.MemoryBytes = 0;
   return Info;

@@ -20,7 +20,7 @@ bool isSmallFloat(Type T) {
 
 /// Return the integer without a sign that has the bits of the small float \p T,
 /// and other types as they are.
-static Type getBitWidth(Type T) {
+static Type getPlainType(Type T) {
   return isSmallFloat(T)
              ? IntegerType::get(T.getContext(), T.getIntOrFloatBitWidth(),
                                 IntegerType::Unsigned)
@@ -28,7 +28,7 @@ static Type getBitWidth(Type T) {
 }
 
 Type getSignlessType(Type T) {
-  T = getBitWidth(T);
+  T = getPlainType(T);
   if (auto Integer = dyn_cast<IntegerType>(T))
     return IntegerType::get(T.getContext(), Integer.getWidth());
 
@@ -40,7 +40,7 @@ unsigned getStorageWidth(Type T) {
 }
 
 Type getStoredType(Type T) {
-  T = getBitWidth(T);
+  T = getPlainType(T);
   if (isa<IndexType>(T))
     return IntegerType::get(T.getContext(), 64);
   if (auto Integer = dyn_cast<IntegerType>(T))
@@ -51,13 +51,13 @@ Type getStoredType(Type T) {
 }
 
 /// Return the element type of \p V.
-static Type convertType(Value V) { return getElementTypeOrSelf(V.getType()); }
+static Type getNumberType(Value V) { return getElementTypeOrSelf(V.getType()); }
 
 /// Whether numbers of type \p T have a sign.
 static bool isSigned(Type T) { return !T.isUnsignedInteger(); }
 
 /// The changes of numbers that the interface permits.
-static arith::FastMathFlagsAttr joined(OpBuilder &B) {
+static arith::FastMathFlagsAttr getFastMath(OpBuilder &B) {
   return arith::FastMathFlagsAttr::get(B.getContext(),
                                        arith::FastMathFlags::contract);
 }
@@ -162,13 +162,13 @@ static Type getMemoryType(Type T) {
 }
 
 Value convertToMemory(OpBuilder &B, Value V, Type T) {
-  T = getBitWidth(T);
+  T = getPlainType(T);
 
   return convertNumber(B, V, T, getMemoryType(T));
 }
 
 Value convertFromMemory(OpBuilder &B, Value V, Type T) {
-  T = getBitWidth(T);
+  T = getPlainType(T);
 
   return convertNumber(B, V, getMemoryType(T), T);
 }
@@ -204,15 +204,7 @@ arith::AtomicRMWKind getArithKind(ReductionKind Kind, Type T) {
   llvm_unreachable("unknown kind");
 }
 
-// Operations. Each helper takes the operations for floats and integers.
-
-template <typename Float, typename Int>
-static Value either(OpBuilder &B, Location Loc, ValueRange In) {
-  if (isa<FloatType>(In[0].getType()))
-    return Float::create(B, Loc, In[0], In[1], joined(B));
-
-  return Int::create(B, Loc, In[0], In[1]);
-}
+// Operations.
 
 template <typename Signed, typename Unsigned>
 static Value bySign(OpBuilder &B, Location Loc, ValueRange In, bool Sign) {
@@ -222,57 +214,17 @@ static Value bySign(OpBuilder &B, Location Loc, ValueRange In, bool Sign) {
   return Unsigned::create(B, Loc, In[0], In[1]);
 }
 
-Value AddOp::emit(OpBuilder &B, ValueRange In) {
-  return either<arith::AddFOp, arith::AddIOp>(B, getLoc(), In);
-}
-
-Value SubOp::emit(OpBuilder &B, ValueRange In) {
-  return either<arith::SubFOp, arith::SubIOp>(B, getLoc(), In);
-}
-
-Value MulOp::emit(OpBuilder &B, ValueRange In) {
-  return either<arith::MulFOp, arith::MulIOp>(B, getLoc(), In);
-}
-
-Value MinOp::emit(OpBuilder &B, ValueRange In) {
-  auto Kind = getArithKind(ReductionKind::Min, convertType(getA()));
-
-  return arith::getReductionOp(Kind, B, getLoc(), In[0], In[1]);
-}
-
-Value MaxOp::emit(OpBuilder &B, ValueRange In) {
-  auto Kind = getArithKind(ReductionKind::Max, convertType(getA()));
-
-  return arith::getReductionOp(Kind, B, getLoc(), In[0], In[1]);
-}
-
-Value AndOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::AndIOp::create(B, getLoc(), In[0], In[1]);
-}
-
-Value OrOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::OrIOp::create(B, getLoc(), In[0], In[1]);
-}
-
-Value XorOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::XOrIOp::create(B, getLoc(), In[0], In[1]);
-}
-
-Value ShlOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::ShLIOp::create(B, getLoc(), In[0], In[1]);
-}
-
 Value ShrOp::emit(OpBuilder &B, ValueRange In) {
-  return bySign<arith::ShRSIOp, arith::ShRUIOp>(B, getLoc(), In,
-                                                isSigned(convertType(getA())));
+  return bySign<arith::ShRSIOp, arith::ShRUIOp>(
+      B, getLoc(), In, isSigned(getNumberType(getA())));
 }
 
 Value DivOp::emit(OpBuilder &B, ValueRange In) {
   if (isa<FloatType>(In[0].getType()))
     return arith::DivFOp::create(B, getLoc(), In[0], In[1]);
 
-  return bySign<arith::DivSIOp, arith::DivUIOp>(B, getLoc(), In,
-                                                isSigned(convertType(getA())));
+  return bySign<arith::DivSIOp, arith::DivUIOp>(
+      B, getLoc(), In, isSigned(getNumberType(getA())));
 }
 
 Value RemOp::emit(OpBuilder &B, ValueRange In) {
@@ -285,45 +237,55 @@ Value RemOp::emit(OpBuilder &B, ValueRange In) {
   if (isa<FloatType>(In[0].getType()))
     return arith::RemFOp::create(B, getLoc(), In[0], In[1]);
 
-  return bySign<arith::RemSIOp, arith::RemUIOp>(B, getLoc(), In,
-                                                isSigned(convertType(getA())));
+  return bySign<arith::RemSIOp, arith::RemUIOp>(
+      B, getLoc(), In, isSigned(getNumberType(getA())));
 }
 
-/// Compare numbers of type \p T. The predicates are for floats, and for
-/// integers with and without a sign.
-static Value compare(OpBuilder &B, Location Loc, ValueRange In, Type T,
-                     arith::CmpFPredicate Real, arith::CmpIPredicate Sign,
-                     arith::CmpIPredicate NoSign) {
-  if (isa<FloatType>(T))
-    return arith::CmpFOp::create(B, Loc, Real, In[0], In[1]);
+/// Each has an operation for floats, and one for integers.
+#define YO_ARITH(Op, Float, Int)                                               \
+  Value Op::emit(OpBuilder &B, ValueRange In) {                                \
+    if (isa<FloatType>(In[0].getType()))                                       \
+      return arith::Float::create(B, getLoc(), In[0], In[1], getFastMath(B));  \
+    return arith::Int::create(B, getLoc(), In[0], In[1]);                      \
+  }
 
-  return arith::CmpIOp::create(B, Loc, isSigned(T) ? Sign : NoSign, In[0],
-                               In[1]);
-}
+YO_ARITH(AddOp, AddFOp, AddIOp)
+YO_ARITH(SubOp, SubFOp, SubIOp)
+YO_ARITH(MulOp, MulFOp, MulIOp)
 
-Value EqOp::emit(OpBuilder &B, ValueRange In) {
-  return compare(B, getLoc(), In, convertType(getA()),
-                 arith::CmpFPredicate::OEQ, arith::CmpIPredicate::eq,
-                 arith::CmpIPredicate::eq);
-}
+#undef YO_ARITH
 
-Value NeOp::emit(OpBuilder &B, ValueRange In) {
-  return compare(B, getLoc(), In, convertType(getA()),
-                 arith::CmpFPredicate::UNE, arith::CmpIPredicate::ne,
-                 arith::CmpIPredicate::ne);
-}
+#define YO_EXTREME(Op, Kind)                                                   \
+  Value Op::emit(OpBuilder &B, ValueRange In) {                                \
+    return arith::getReductionOp(                                              \
+        getArithKind(ReductionKind::Kind, getNumberType(getA())), B, getLoc(), \
+        In[0], In[1]);                                                         \
+  }
 
-Value LtOp::emit(OpBuilder &B, ValueRange In) {
-  return compare(B, getLoc(), In, convertType(getA()),
-                 arith::CmpFPredicate::OLT, arith::CmpIPredicate::slt,
-                 arith::CmpIPredicate::ult);
-}
+YO_EXTREME(MinOp, Min)
+YO_EXTREME(MaxOp, Max)
 
-Value LeOp::emit(OpBuilder &B, ValueRange In) {
-  return compare(B, getLoc(), In, convertType(getA()),
-                 arith::CmpFPredicate::OLE, arith::CmpIPredicate::sle,
-                 arith::CmpIPredicate::ule);
-}
+#undef YO_EXTREME
+
+/// The predicates are for floats, and for integers with and without a sign.
+#define YO_COMPARE(Op, Real, Sign, NoSign)                                     \
+  Value Op::emit(OpBuilder &B, ValueRange In) {                                \
+    Type T = getNumberType(getA());                                            \
+    if (isa<FloatType>(T))                                                     \
+      return arith::CmpFOp::create(B, getLoc(), arith::CmpFPredicate::Real,    \
+                                   In[0], In[1]);                              \
+    return arith::CmpIOp::create(B, getLoc(),                                  \
+                                 isSigned(T) ? arith::CmpIPredicate::Sign      \
+                                             : arith::CmpIPredicate::NoSign,   \
+                                 In[0], In[1]);                                \
+  }
+
+YO_COMPARE(EqOp, OEQ, eq, eq)
+YO_COMPARE(NeOp, UNE, ne, ne)
+YO_COMPARE(LtOp, OLT, slt, ult)
+YO_COMPARE(LeOp, OLE, sle, ule)
+
+#undef YO_COMPARE
 
 /// Return the integer \p X with the type of \p V.
 static Value number(OpBuilder &B, Value V, int64_t X) {
@@ -348,45 +310,26 @@ Value NotOp::emit(OpBuilder &B, ValueRange In) {
 Value AbsOp::emit(OpBuilder &B, ValueRange In) {
   if (isa<FloatType>(In[0].getType()))
     return math::AbsFOp::create(B, getLoc(), In[0]);
-  if (isSigned(convertType(getA())))
+  if (isSigned(getNumberType(getA())))
     return math::AbsIOp::create(B, getLoc(), In[0]);
 
   return In[0];
 }
 
-Value SelectOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::SelectOp::create(B, getLoc(), In[0], In[1], In[2]);
-}
-
-Value FmaOp::emit(OpBuilder &B, ValueRange In) {
-  return math::FmaOp::create(B, getLoc(), In[0], In[1], In[2]);
-}
-
-Value PowOp::emit(OpBuilder &B, ValueRange In) {
-  return math::PowFOp::create(B, getLoc(), In[0], In[1]);
-}
-
-Value Atan2Op::emit(OpBuilder &B, ValueRange In) {
-  return math::Atan2Op::create(B, getLoc(), In[0], In[1]);
-}
-
-Value CopysignOp::emit(OpBuilder &B, ValueRange In) {
-  return math::CopySignOp::create(B, getLoc(), In[0], In[1]);
-}
-
 Value MulhiOp::emit(OpBuilder &B, ValueRange In) {
-  if (isSigned(convertType(getA())))
+  if (isSigned(getNumberType(getA())))
     return arith::MulSIExtendedOp::create(B, getLoc(), In[0], In[1]).getHigh();
 
   return arith::MulUIExtendedOp::create(B, getLoc(), In[0], In[1]).getHigh();
 }
 
 Value CastOp::emit(OpBuilder &B, ValueRange In) {
-  return convertNumber(B, In[0], convertType(getA()), convertType(getResult()));
+  return convertNumber(B, In[0], getNumberType(getA()),
+                       getNumberType(getResult()));
 }
 
 Value BitsOp::emit(OpBuilder &B, ValueRange In) {
-  Type To = getSignlessType(convertType(getResult()));
+  Type To = getSignlessType(getNumberType(getResult()));
   if (In[0].getType() == To)
     return In[0];
 
@@ -403,46 +346,55 @@ Value IsinfOp::emit(OpBuilder &B, ValueRange In) {
                                math::AbsFOp::create(B, getLoc(), In[0]), Most);
 }
 
-// These are the same in the dialect math.
-#define YO_MATH(Op, Math)                                                      \
-  Value Op::emit(OpBuilder &b, ValueRange in) {                                \
-    return math::Math::create(b, getLoc(), in[0]);                             \
+// These are the same in another dialect.
+#define YO_SAME(Op, Other)                                                     \
+  Value Op::emit(OpBuilder &B, ValueRange In) {                                \
+    return Other::create(B, getLoc(), In);                                     \
   }
 
-YO_MATH(PopcntOp, CtPopOp)
-YO_MATH(SqrtOp, SqrtOp)
-YO_MATH(ExpOp, ExpOp)
-YO_MATH(LogOp, LogOp)
-YO_MATH(SinOp, SinOp)
-YO_MATH(CosOp, CosOp)
-YO_MATH(TanhOp, TanhOp)
-YO_MATH(FloorOp, FloorOp)
-YO_MATH(CeilOp, CeilOp)
-YO_MATH(RoundOp, RoundEvenOp)
-YO_MATH(TruncOp, TruncOp)
-YO_MATH(RsqrtOp, RsqrtOp)
-YO_MATH(CbrtOp, CbrtOp)
-YO_MATH(Exp2Op, Exp2Op)
-YO_MATH(Expm1Op, ExpM1Op)
-YO_MATH(Log2Op, Log2Op)
-YO_MATH(Log10Op, Log10Op)
-YO_MATH(Log1pOp, Log1pOp)
-YO_MATH(TanOp, TanOp)
-YO_MATH(AsinOp, AsinOp)
-YO_MATH(AcosOp, AcosOp)
-YO_MATH(AtanOp, AtanOp)
-YO_MATH(SinhOp, SinhOp)
-YO_MATH(CoshOp, CoshOp)
-YO_MATH(AsinhOp, AsinhOp)
-YO_MATH(AcoshOp, AcoshOp)
-YO_MATH(AtanhOp, AtanhOp)
-YO_MATH(ErfOp, ErfOp)
-YO_MATH(ErfcOp, ErfcOp)
-YO_MATH(ClzOp, CountLeadingZerosOp)
-YO_MATH(CtzOp, CountTrailingZerosOp)
-YO_MATH(IsnanOp, IsNaNOp)
-YO_MATH(IsfiniteOp, IsFiniteOp)
+YO_SAME(AndOp, arith::AndIOp)
+YO_SAME(OrOp, arith::OrIOp)
+YO_SAME(XorOp, arith::XOrIOp)
+YO_SAME(ShlOp, arith::ShLIOp)
+YO_SAME(SelectOp, arith::SelectOp)
+YO_SAME(FmaOp, math::FmaOp)
+YO_SAME(PowOp, math::PowFOp)
+YO_SAME(Atan2Op, math::Atan2Op)
+YO_SAME(CopysignOp, math::CopySignOp)
+YO_SAME(PopcntOp, math::CtPopOp)
+YO_SAME(SqrtOp, math::SqrtOp)
+YO_SAME(ExpOp, math::ExpOp)
+YO_SAME(LogOp, math::LogOp)
+YO_SAME(SinOp, math::SinOp)
+YO_SAME(CosOp, math::CosOp)
+YO_SAME(TanhOp, math::TanhOp)
+YO_SAME(FloorOp, math::FloorOp)
+YO_SAME(CeilOp, math::CeilOp)
+YO_SAME(RoundOp, math::RoundEvenOp)
+YO_SAME(TruncOp, math::TruncOp)
+YO_SAME(RsqrtOp, math::RsqrtOp)
+YO_SAME(CbrtOp, math::CbrtOp)
+YO_SAME(Exp2Op, math::Exp2Op)
+YO_SAME(Expm1Op, math::ExpM1Op)
+YO_SAME(Log2Op, math::Log2Op)
+YO_SAME(Log10Op, math::Log10Op)
+YO_SAME(Log1pOp, math::Log1pOp)
+YO_SAME(TanOp, math::TanOp)
+YO_SAME(AsinOp, math::AsinOp)
+YO_SAME(AcosOp, math::AcosOp)
+YO_SAME(AtanOp, math::AtanOp)
+YO_SAME(SinhOp, math::SinhOp)
+YO_SAME(CoshOp, math::CoshOp)
+YO_SAME(AsinhOp, math::AsinhOp)
+YO_SAME(AcoshOp, math::AcoshOp)
+YO_SAME(AtanhOp, math::AtanhOp)
+YO_SAME(ErfOp, math::ErfOp)
+YO_SAME(ErfcOp, math::ErfcOp)
+YO_SAME(ClzOp, math::CountLeadingZerosOp)
+YO_SAME(CtzOp, math::CountTrailingZerosOp)
+YO_SAME(IsnanOp, math::IsNaNOp)
+YO_SAME(IsfiniteOp, math::IsFiniteOp)
 
-#undef YO_MATH
+#undef YO_SAME
 
 } // namespace yo

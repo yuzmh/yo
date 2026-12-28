@@ -218,8 +218,9 @@ LogicalResult UpdateOp::verify() {
 
 // Functions and loops.
 
-static ParseResult parsefunc(OpAsmParser &Parser, OperationState &State,
-                             StringAttr Ty, StringAttr Args, StringAttr Res) {
+static ParseResult parseFunction(OpAsmParser &Parser, OperationState &State,
+                                 StringAttr Ty, StringAttr Args,
+                                 StringAttr Res) {
   auto Make = [](Builder &B, ArrayRef<Type> In, ArrayRef<Type> Out,
                  function_interface_impl::VariadicFlag,
                  std::string &) { return B.getFunctionType(In, Out); };
@@ -229,7 +230,7 @@ static ParseResult parsefunc(OpAsmParser &Parser, OperationState &State,
 }
 
 template <typename Func>
-static void buildfunc(OpBuilder &B, OperationState &State, StringRef Name) {
+static void buildFunction(OpBuilder &B, OperationState &State, StringRef Name) {
   State.addAttribute(SymbolTable::getSymbolAttrName(), B.getStringAttr(Name));
   State.addAttribute(Func::getFunctionTypeAttrName(State.name),
                      TypeAttr::get(B.getFunctionType({}, {})));
@@ -238,9 +239,9 @@ static void buildfunc(OpBuilder &B, OperationState &State, StringRef Name) {
 
 #define YO_FUNC(Func)                                                          \
   ParseResult Func::parse(OpAsmParser &parser, OperationState &state) {        \
-    return parsefunc(parser, state, getFunctionTypeAttrName(state.name),       \
-                     getArgAttrsAttrName(state.name),                          \
-                     getResAttrsAttrName(state.name));                         \
+    return parseFunction(parser, state, getFunctionTypeAttrName(state.name),   \
+                         getArgAttrsAttrName(state.name),                      \
+                         getResAttrsAttrName(state.name));                     \
   }                                                                            \
                                                                                \
   void Func::print(OpAsmPrinter &p) {                                          \
@@ -250,7 +251,7 @@ static void buildfunc(OpBuilder &B, OperationState &State, StringRef Name) {
   }                                                                            \
                                                                                \
   void Func::build(OpBuilder &b, OperationState &state, StringRef name) {      \
-    buildfunc<Func>(b, state, name);                                           \
+    buildFunction<Func>(b, state, name);                                       \
   }
 
 YO_FUNC(DefOp)

@@ -11,6 +11,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/CommonFolders.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -59,18 +61,10 @@ static Attribute getNumberAs(Type Ty, int64_t X) {
   return One;
 }
 
-/// Return \p Fn of two integer constants, or null if A or \p B is something
-/// else.
-static Attribute
-foldIntegers(Attribute A, Attribute B,
-             function_ref<APInt(const APInt &, const APInt &)> Fn) {
-  auto X = dyn_cast_or_null<IntegerAttr>(A);
-  auto Y = dyn_cast_or_null<IntegerAttr>(B);
-
-  if (!X || !Y)
-    return {};
-
-  return IntegerAttr::get(X.getType(), Fn(X.getValue(), Y.getValue()));
+/// Return \p Fn of two integer constants, or null if they are something else.
+template <typename Fn>
+static Attribute foldIntegers(ArrayRef<Attribute> In, Fn Compute) {
+  return constFoldBinaryOp<IntegerAttr>(In, Compute);
 }
 
 static bool isInteger(Type T) {
@@ -82,6 +76,18 @@ static OpFoldResult foldIfSameType(Value V, Type Want) {
   return V.getType() == Want ? OpFoldResult(V) : OpFoldResult();
 }
 
+/// Return \p V if \p By is the number \p Neutral, which does not change it.
+static OpFoldResult foldNeutral(Value V, Attribute By, int64_t Neutral,
+                                Type Want) {
+  return isNumber(By, Neutral) ? foldIfSameType(V, Want) : OpFoldResult();
+}
+
+/// Return what \p V was before OpT, which undoes itself, or null.
+template <typename OpT> static Value foldTwice(Value V) {
+  auto Inner = V.getDefiningOp<OpT>();
+  return Inner ? Inner.getA() : Value();
+}
+
 OpFoldResult ConstOp::fold(FoldAdaptor) { return getValue(); }
 
 // Arithmetic. Operands that are constants are on the right of commutative
@@ -91,7 +97,7 @@ OpFoldResult AddOp::fold(FoldAdaptor In) {
   if (isInteger(getType()) && isNumber(In.getB(), 0))
     return foldIfSameType(getA(), getType());
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A + B; });
 }
 
@@ -101,7 +107,7 @@ OpFoldResult SubOp::fold(FoldAdaptor In) {
   if (isInteger(getType()) && isNumber(In.getB(), 0))
     return foldIfSameType(getA(), getType());
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A - B; });
 }
 
@@ -111,22 +117,22 @@ OpFoldResult MulOp::fold(FoldAdaptor In) {
   if (isInteger(getType()) && isNumber(In.getB(), 0))
     return getNumberAs(getType(), 0);
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A * B; });
 }
 
-OpFoldResult DivOp::fold(FoldAdaptor In) {
-  return isNumber(In.getB(), 1) ? foldIfSameType(getA(), getType())
-                                : OpFoldResult();
-}
+#define YO_FOLD(Op, Fold)                                                      \
+  OpFoldResult Op::fold([[maybe_unused]] FoldAdaptor In) { return Fold; }
 
-OpFoldResult MinOp::fold(FoldAdaptor) {
-  return getA() == getB() ? getA() : Value();
-}
+YO_FOLD(MinOp, getA() == getB() ? getA() : Value())
+YO_FOLD(MaxOp, getA() == getB() ? getA() : Value())
+YO_FOLD(DivOp, foldNeutral(getA(), In.getB(), 1, getType()))
+YO_FOLD(ShlOp, foldNeutral(getA(), In.getB(), 0, getType()))
+YO_FOLD(ShrOp, foldNeutral(getA(), In.getB(), 0, getType()))
+YO_FOLD(NegOp, foldTwice<NegOp>(getA()))
+YO_FOLD(NotOp, foldTwice<NotOp>(getA()))
 
-OpFoldResult MaxOp::fold(FoldAdaptor) {
-  return getA() == getB() ? getA() : Value();
-}
+#undef YO_FOLD
 
 OpFoldResult AndOp::fold(FoldAdaptor In) {
   if (getA() == getB() || isNumber(In.getB(), -1))
@@ -134,7 +140,7 @@ OpFoldResult AndOp::fold(FoldAdaptor In) {
   if (isNumber(In.getB(), 0))
     return getNumberAs(getType(), 0);
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A & B; });
 }
 
@@ -144,7 +150,7 @@ OpFoldResult OrOp::fold(FoldAdaptor In) {
   if (isNumber(In.getB(), -1))
     return getNumberAs(getType(), -1);
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A | B; });
 }
 
@@ -154,30 +160,8 @@ OpFoldResult XorOp::fold(FoldAdaptor In) {
   if (isNumber(In.getB(), 0))
     return foldIfSameType(getA(), getType());
 
-  return foldIntegers(In.getA(), In.getB(),
+  return foldIntegers(In.getOperands(),
                       [](const APInt &A, const APInt &B) { return A ^ B; });
-}
-
-OpFoldResult ShlOp::fold(FoldAdaptor In) {
-  return isNumber(In.getB(), 0) ? foldIfSameType(getA(), getType())
-                                : OpFoldResult();
-}
-
-OpFoldResult ShrOp::fold(FoldAdaptor In) {
-  return isNumber(In.getB(), 0) ? foldIfSameType(getA(), getType())
-                                : OpFoldResult();
-}
-
-OpFoldResult NegOp::fold(FoldAdaptor) {
-  auto Inner = getA().getDefiningOp<NegOp>();
-
-  return Inner ? Inner.getA() : Value();
-}
-
-OpFoldResult NotOp::fold(FoldAdaptor) {
-  auto Inner = getA().getDefiningOp<NotOp>();
-
-  return Inner ? Inner.getA() : Value();
 }
 
 OpFoldResult SelectOp::fold(FoldAdaptor In) {
@@ -243,7 +227,7 @@ namespace {
 
 /// Return \p V with the axes \p From replaced by the values \p To. \p V has no
 /// reductions, so that there are no axes that belong to a part of it.
-Value replaceaxes(RewriterBase &B, Value V, ValueRange From, ValueRange To,
+Value replaceAxes(RewriterBase &B, Value V, ValueRange From, ValueRange To,
                   llvm::DenseMap<Value, Value> &Done) {
   if (Value Old = Done.lookup(V))
     return Old;
@@ -259,7 +243,7 @@ Value replaceaxes(RewriterBase &B, Value V, ValueRange From, ValueRange To,
 
   IRMapping Map;
   for (Value Operand : Op->getOperands())
-    Map.map(Operand, replaceaxes(B, Operand, From, To, Done));
+    Map.map(Operand, replaceAxes(B, Operand, From, To, Done));
 
   return Done[V] = B.clone(*Op, Map)->getResult(0);
 }
@@ -274,7 +258,7 @@ struct InlineBind : OpRewritePattern<LoadOp> {
       return failure();
 
     llvm::DenseMap<Value, Value> Done;
-    B.replaceOp(Load, replaceaxes(B, Bind.getValue(), Bind.getAxes(),
+    B.replaceOp(Load, replaceAxes(B, Bind.getValue(), Bind.getAxes(),
                                   Load.getIndices(), Done));
 
     return success();
