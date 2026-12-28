@@ -28,19 +28,22 @@ microseconds:
 
 | Kernel                               | Processor, known | Processor, dynamic | GPU, known | GPU, dynamic |
 | ------------------------------------ | ---------------- | ------------------ | ---------- | ------------ |
-| product of 64 x 64, `F32`            | 1.3              | 4.1                | 17         | 24           |
-| product of 256 x 256                 | 64               | 65                 | 31         | 47           |
-| product of 1024 x 1024               | 3470             | 4840               | 367        | 529          |
-| matrix of 1024 x 1024 times vector   | 9.4              | 9.4                | 25         | 30           |
+| product of 64 x 64, `F32`            | 1.3              | 1.4                | 17         | 24           |
+| product of 256 x 256                 | 64               | 67                 | 29         | 45           |
+| product of 1024 x 1024               | 3400             | 4100               | 367        | 480          |
+| matrix of 1024 x 1024 times vector   | 9.0              | 9.4                | 24         | 28           |
 | sum of products of 4 million         | 653              | 630                | 68         | 78           |
-| transposition of 2048 x 2048         | 677              | 744                | 66         | 66           |
+| transposition of 2048 x 2048         | 676              | 753                | 65         | 71           |
 | `tanh` of 1024 x 1024                | 202              | 186                | 31         | 42           |
 
-- Most kernels take about the same time. Products take longer, most of all small ones.
+- Most kernels take about the same time. Large products take longer, and all products on a GPU.
+- Products with few rows, like 8 x 1024 x 1024, stay on few threads if the rows are dynamic: threads
+  share the rows then.
+- Dynamic products and transpositions take about 120 to 160 ms to compile, and known ones 15 to 40.
 - Only leave those lengths open that change. `N` rows of 64 known columns are better than `N` rows of
   `M` columns.
 - Elements of less than a byte run on one thread if their length is dynamic.
-- On a processor, products of bits and of small integers have special code for known lengths only.
+- On a processor, products of bits have special code for known lengths only.
 
 ## Put more into one kernel
 

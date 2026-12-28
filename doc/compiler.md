@@ -51,6 +51,10 @@ compare come from the registers and caches of the device.
 
 - **Products** compute a block of results that fills the registers. The size of the block depends on
   their number and width, and on the loops that the operands do not have.
+- **One size for all blocks.** If the last block of a row or column is not whole, or if nobody knows,
+  it is computed as a whole one in memory of its own, and only the needed part is kept. So there is
+  no slow code for the edges. While the step runs, it decides whether to copy the operands: small
+  ones with whole blocks are read where they are.
 - **Transpositions** go through squares of whole cache lines.
 - **Rows** that are far apart are loaded before they are needed.
 - **Pairs.** A product of integers of at most 16 bits with sums of 32 bits takes two iterations at
@@ -77,6 +81,8 @@ an element that a whole wave needs is computed or read once.
 
 - **Products** give each item a block of up to 128 results, which stay in its registers. Large blocks
   read the operands less often. Short products get smaller blocks, so that all units have work.
+- **The last block moves back** if it would not be whole. It computes some results of its neighbor
+  again, which is faster than loops for the rest. Steps that add to their result cannot do this.
 - **Small elements** are read as whole words. For `I8`, LLVM then finds the instructions that add
   four products at once.
 - **Cheap results are computed again**, up to about the cost of `Exp`. The memory of a GPU is slower
@@ -89,8 +95,9 @@ an element that a whole wave needs is computed or read once.
 A dynamic length is an argument of the steps that need it. Blocks, vectors and unrolled loops keep
 their fixed size, and loops for the rest follow them. Where a decision needs a length, the compiler
 takes 1024. The kernel keeps a formula for all that depends on the length: units of work, the size of
-temporary memory, and lengths that follow from others, like the number of pieces of a sum. A launch
-fills them in, and keeps the result until the shapes change.
+temporary memory, and lengths that follow from others, like the number of pieces of a sum. For
+products, a launch joins units until each core has about three, since each unit copies operands. A
+launch fills them in, and keeps the result until the shapes change.
 
 ## Launches
 
