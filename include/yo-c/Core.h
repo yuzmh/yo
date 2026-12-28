@@ -52,11 +52,11 @@ typedef struct YoOpaqueBuffer *YoBufferRef;
 typedef uint32_t YoType;
 
 typedef enum {
-  YoUnsignedTypeKind = 1,
-  YoSignedTypeKind,
+  YoUIntTypeKind = 1,
+  YoSIntTypeKind,
   YoIEEETypeKind,
   YoBrainTypeKind,
-  YoPositionTypeKind,
+  YoIndexTypeKind,
   YoE5M2TypeKind,
   YoE4M3TypeKind,
   YoE3M4TypeKind,
@@ -142,18 +142,26 @@ typedef enum {
 static inline YoTypeKind YoGetTypeKind(YoType Ty) {
   return (YoTypeKind)(Ty >> 24);
 }
-static inline unsigned YoGetTypeWidth(YoType Ty) { return Ty & 0xffffff; }
+static inline unsigned YoGetTypeBitWidth(YoType Ty) { return Ty & 0xffffff; }
 
 /** Return the type of integers with Width bits, from 1 to 128. */
-static inline YoType YoSignedType(unsigned Width) {
-  return (YoType)YoSignedTypeKind << 24 | Width;
+static inline YoType YoSIntType(unsigned Width) {
+  return (YoType)YoSIntTypeKind << 24 | Width;
 }
-static inline YoType YoUnsignedType(unsigned Width) {
-  return (YoType)YoUnsignedTypeKind << 24 | Width;
+static inline YoType YoUIntType(unsigned Width) {
+  return (YoType)YoUIntTypeKind << 24 | Width;
 }
 
+static inline YoType YoSI8Type(void) { return YoSIntType(8); }
+static inline YoType YoSI16Type(void) { return YoSIntType(16); }
+static inline YoType YoSI32Type(void) { return YoSIntType(32); }
+static inline YoType YoSI64Type(void) { return YoSIntType(64); }
+static inline YoType YoUI8Type(void) { return YoUIntType(8); }
+static inline YoType YoUI16Type(void) { return YoUIntType(16); }
+static inline YoType YoUI32Type(void) { return YoUIntType(32); }
+static inline YoType YoUI64Type(void) { return YoUIntType(64); }
 static inline YoType YoBoolType(void) {
-  return (YoType)YoUnsignedTypeKind << 24 | 1;
+  return (YoType)YoUIntTypeKind << 24 | 1;
 }
 static inline YoType YoF16Type(void) {
   return (YoType)YoIEEETypeKind << 24 | 16;
@@ -174,7 +182,7 @@ static inline YoType YoBF16Type(void) {
   return (YoType)YoBrainTypeKind << 24 | 16;
 }
 static inline YoType YoIndexType(void) {
-  return (YoType)YoPositionTypeKind << 24 | 64;
+  return (YoType)YoIndexTypeKind << 24 | 64;
 }
 static inline YoType YoF8E5M2Type(void) {
   return (YoType)YoE5M2TypeKind << 24 | 8;
@@ -216,8 +224,12 @@ static inline YoType YoF4E2M1FNType(void) {
     The text is valid until the next error. */
 YO_ABI const char *YoGetLastError(void);
 
-/** Free what YoPrintFunctionToString or YoSaveKernel returned. */
+/** Free what YoSaveKernel or a function that prints returned. */
 YO_ABI void YoDisposeMemory(void *Memory);
+
+/** Return the name of the type, such as "si32", "ui1", "f32" or "index". Free
+   it with YoDisposeMemory. */
+YO_ABI char *YoPrintTypeToString(YoType Ty);
 
 /*===-- Devices and contexts ----------------------------------------------===*/
 
@@ -276,7 +288,7 @@ YO_ABI YoBool YoContextIsIdle(YoContextRef C);
 YO_ABI void YoContextTrim(YoContextRef C);
 
 /** Set Info to what is known about the device. */
-YO_ABI void YoContextGetDevice(YoContextRef C, YoDeviceInfo *Info);
+YO_ABI void YoContextGetDeviceInfo(YoContextRef C, YoDeviceInfo *Info);
 
 /** Return 1 if the device can compute with elements of type Ty, or convert them
     if they are small floats. All devices store all types. */
@@ -327,12 +339,14 @@ YO_ABI YoBool YoCopyBuffer(YoBufferRef B, size_t Offset, YoBufferRef Source,
 /** Set all bytes to Byte. */
 YO_ABI YoBool YoFillBuffer(YoBufferRef B, uint8_t Byte);
 
-/** Return the type, the number of dimensions, the length of dimension I and the
-    size in bytes. For NULL, they are 0, -1, -1 and 0. */
-YO_ABI YoType YoGetBufferType(YoBufferRef B);
+/** Return the type, the number of dimensions, the length of dimension I, the
+    number of elements and the size in bytes. For NULL, they are 0, -1, -1, 0
+   and 0. */
+YO_ABI YoType YoGetBufferElementType(YoBufferRef B);
 YO_ABI int YoGetBufferRank(YoBufferRef B);
-YO_ABI int64_t YoGetBufferDim(YoBufferRef B, int I);
-YO_ABI size_t YoGetBufferSize(YoBufferRef B);
+YO_ABI int64_t YoGetBufferDimSize(YoBufferRef B, int I);
+YO_ABI int64_t YoGetBufferNumElements(YoBufferRef B);
+YO_ABI size_t YoGetBufferSizeInBytes(YoBufferRef B);
 
 /** Return the memory, for access without a copy. It is NULL if the host cannot
     access the memory of the device. */
@@ -355,6 +369,16 @@ YO_ABI YoFunctionRef YoCreateKernel(YoContextRef C);
 YO_ABI YoTensorRef YoAddArgument(YoFunctionRef F, YoType Ty,
                                  const int64_t *Shape, unsigned Rank);
 
+/** Return the number of arguments so far, and argument I, which is NULL if
+   there is none. */
+YO_ABI unsigned YoGetNumArguments(YoFunctionRef F);
+YO_ABI YoTensorRef YoGetArgument(YoFunctionRef F, unsigned I);
+
+/** Set or return the name, which errors tell. It is empty at first, and need
+   not be unique. The returned text is valid until the name changes. */
+YO_ABI void YoSetFunctionName(YoFunctionRef F, const char *Name);
+YO_ABI const char *YoGetFunctionName(YoFunctionRef F);
+
 /** Return the tensor with the elements Data, which are copied and have the
     layout of a buffer. */
 YO_ABI YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty,
@@ -362,8 +386,8 @@ YO_ABI YoTensorRef YoCreateConstant(YoFunctionRef F, YoType Ty,
                                     const void *Data);
 
 /** Return the number V as a scalar of type Ty. */
-YO_ABI YoTensorRef YoCreateInt(YoFunctionRef F, YoType Ty, int64_t V);
-YO_ABI YoTensorRef YoCreateReal(YoFunctionRef F, YoType Ty, double V);
+YO_ABI YoTensorRef YoConstInt(YoFunctionRef F, YoType Ty, int64_t V);
+YO_ABI YoTensorRef YoConstFloat(YoFunctionRef F, YoType Ty, double V);
 
 /** Return a new axis, which stands for all indices from 0 to Size - 1. A value
     that depends on axes is computed for each of their indices, in any order and
@@ -418,19 +442,21 @@ YO_ABI YoFunctionRef YoLoadKernel(YoContextRef C, const void *Bytes,
     each on all cores, and the bytes of its temporary memory. Both are 0 before
     YoCompileKernel. */
 YO_ABI unsigned YoGetNumSteps(YoFunctionRef K);
-YO_ABI size_t YoGetTempSize(YoFunctionRef K);
+YO_ABI size_t YoGetTempSizeInBytes(YoFunctionRef K);
 
 /*===-- Values ------------------------------------------------------------===*/
 
-/** Return the type of the elements, the number of dimensions, and the length of
-    dimension I. For NULL, they are 0, -1 and -1. */
-YO_ABI YoType YoTypeOf(YoTensorRef A);
+/** Return the type of the elements, the number of dimensions, the length of
+    dimension I, and the number of elements. For NULL, they are 0, -1, -1 and
+    0. */
+YO_ABI YoType YoGetElementType(YoTensorRef A);
 YO_ABI int YoGetRank(YoTensorRef A);
-YO_ABI int64_t YoGetDim(YoTensorRef A, int I);
+YO_ABI int64_t YoGetDimSize(YoTensorRef A, int I);
+YO_ABI int64_t YoGetNumElements(YoTensorRef A);
 
 /** Return a number with the type of Like. */
-YO_ABI YoTensorRef YoConstInt(YoTensorRef Like, int64_t V);
-YO_ABI YoTensorRef YoConstReal(YoTensorRef Like, double V);
+YO_ABI YoTensorRef YoConstIntLike(YoTensorRef Like, int64_t V);
+YO_ABI YoTensorRef YoConstFloatLike(YoTensorRef Like, double V);
 
 /** Operations work on each element. Both operands have the same type, and the
     same shape unless one of them is a scalar without axes. */

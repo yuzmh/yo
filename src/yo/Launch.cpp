@@ -151,8 +151,9 @@ static LogicalResult checkShared(const CompiledKernel &Program,
       continue;
     size_t Out = size_t(Slot.Value);
     for (size_t I = 0; I < Args.size(); ++I) {
-      if (I != Out && GetBegin(I) < GetBegin(Out) + Args[Out].getSize() &&
-          GetBegin(Out) < GetBegin(I) + Args[I].getSize())
+      if (I != Out &&
+          GetBegin(I) < GetBegin(Out) + Args[Out].getSizeInBytes() &&
+          GetBegin(Out) < GetBegin(I) + Args[I].getSizeInBytes())
         return reportError("the kernel stores into buffer %zu, which shares "
                            "memory with buffer %zu",
                            Out, I);
@@ -164,14 +165,20 @@ static LogicalResult checkShared(const CompiledKernel &Program,
 bool Kernel::compile() {
   if (!Impl || !Impl->IsKernel)
     return succeeded(reportError("only a kernel can be compiled"));
-  return compileKernel(*Impl) != nullptr;
+  if (compileKernel(*Impl))
+    return true;
+  // The name comes first, if the mistake does not tell it yet.
+  std::string Text = getLastError();
+  if (!Impl->Name.empty() && !StringRef(Text).starts_with(Impl->Name + ": "))
+    (void)reportError("%s: %s", Impl->Name.c_str(), Text.c_str());
+  return false;
 }
 
 unsigned Kernel::getNumSteps() const {
   return Impl && Impl->Program ? unsigned(Impl->Program->Names.size()) : 0;
 }
 
-size_t Kernel::getTempSize() const {
+size_t Kernel::getTempSizeInBytes() const {
   return Impl && Impl->Program ? size_t(Impl->Program->ArenaSize) : 0;
 }
 

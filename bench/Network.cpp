@@ -12,7 +12,7 @@ static Kernel K;
 /// Normalize the rows of the T x D tensor X, and return the element at I
 /// and E.
 static Tensor norm(Tensor X, Tensor I, Tensor E) {
-  Tensor V = X(I, E), N = V.getFloat((double)X.getDim(1));
+  Tensor V = X(I, E), N = V.getFloat((double)X.getDimSize(1));
   Tensor D = sub(V, div(reduce(BinaryOp::Add, V, {E}), N));
   Tensor Var = div(reduce(BinaryOp::Add, mul(D, D), {E}), N);
 
@@ -21,8 +21,8 @@ static Tensor norm(Tensor X, Tensor I, Tensor E) {
 
 /// Return the T x H x E tensor IN W, for a T x D and a D x H x E one.
 static Tensor heads(Tensor In, Tensor W) {
-  Tensor I = K.createAxis(In.getDim(0)), D = K.createAxis(In.getDim(1));
-  Tensor H = K.createAxis(W.getDim(1)), E = K.createAxis(W.getDim(2));
+  Tensor I = K.createAxis(In.getDimSize(0)), D = K.createAxis(In.getDimSize(1));
+  Tensor H = K.createAxis(W.getDimSize(1)), E = K.createAxis(W.getDimSize(2));
   Tensor P = mul(In(I, D), W(D, H, E));
 
   return bind(reduce(BinaryOp::Add, P, {D}), {I, H, E});
@@ -30,9 +30,9 @@ static Tensor heads(Tensor In, Tensor W) {
 
 /// Return the T x H x E results of the attention.
 static Tensor attend(Tensor Q, Tensor Key, Tensor V) {
-  int64_t T = Q.getDim(0), Width = Q.getDim(2);
+  int64_t T = Q.getDimSize(0), Width = Q.getDimSize(2);
   Tensor I = K.createAxis(T), J = K.createAxis(T);
-  Tensor H = K.createAxis(Q.getDim(1)), E = K.createAxis(Width);
+  Tensor H = K.createAxis(Q.getDimSize(1)), E = K.createAxis(Width);
   Tensor P = mul(Q(I, H, E), Key(J, H, E));
   Tensor S = reduce(BinaryOp::Add, P, {E});
 

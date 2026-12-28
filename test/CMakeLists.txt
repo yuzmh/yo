@@ -37,6 +37,10 @@ foreach(SOURCE ${YO_TESTS})
         set(ONLY)
       endif()
       add_test(NAME "${TEST}" COMMAND test-${NAME} "${DEVICE}" ${ONLY})
+      # The driver of ROCm loses copies if many processes share a GPU.
+      if(NOT DEVICE STREQUAL "cpu")
+        set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
+      endif()
       # The passes of the compiler are checked. Each test has its own cache.
       set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
         "YO_VERIFY=1;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache")

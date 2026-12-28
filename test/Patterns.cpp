@@ -113,11 +113,11 @@ static void matVec(ElementType T, int64_t M, int64_t N) {
   if (!RUN(K, makeBuffer(T, {M, N}, P), makeBuffer(T, {N}, Q), B) ||
       !NEAR(B, T, M, Want, isReal(T) ? 1e-3 : 0))
     printf("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N,
-           T.getRaw());
+           T.getAsOpaqueValue());
 }
 
 static void matVecs() {
-  for (ElementType T : {F32, F64, I32, U8}) {
+  for (ElementType T : {F32, F64, SI32, UI8}) {
     for (int64_t M : {1, 4, 7, 130}) {
       for (int64_t N : {31, 32, 45, 300})
         matVec(T, M, N);
@@ -129,7 +129,7 @@ static void matVecs() {
 static void border(int64_t Steps) {
   enum { SizeL = 9, SizeM = 12, SizeN = 31, Size = SizeL * SizeM * SizeN };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeL, SizeM, SizeN});
+  Tensor X = K.addArgument(SI32, {SizeL, SizeM, SizeN});
   K.loop(Steps, [&](Tensor) {
     Tensor H = K.createAxis(SizeL - 3), I = K.createAxis(SizeM - 2);
     Tensor J = K.createAxis(SizeN - 5);
@@ -137,7 +137,7 @@ static void border(int64_t Steps) {
   });
 
   std::vector<int32_t> Now(Size), Next;
-  void *A = some(I32, Size);
+  void *A = some(SI32, Size);
   memcpy(Now.data(), A, sizeof(int32_t) * Size);
   auto At = [&](std::vector<int32_t> &V, int H, int I, int J) -> int32_t & {
     return V[size_t((H * SizeM + I) * SizeN + J)];
@@ -153,8 +153,8 @@ static void border(int64_t Steps) {
     Now = Next;
   }
 
-  Buffer B = makeBuffer(I32, {SizeL, SizeM, SizeN}, A);
-  if (!RUN(K, B) || !EXPECT(B, I32, Size, Now.data()))
+  Buffer B = makeBuffer(SI32, {SizeL, SizeM, SizeN}, A);
+  if (!RUN(K, B) || !EXPECT(B, SI32, Size, Now.data()))
     printf("  %lld steps\n", (long long)Steps);
 }
 
@@ -185,16 +185,16 @@ static void manyUpdates(BinaryOp Op, ElementType T) {
   }
   if (!RUN(K, makeBuffer(T, {SizeM, SizeN}, A), B) ||
       !NEAR(B, T, 2 * Bins, Want, isReal(T) ? 1e-3 : 0))
-    printf("  operation %d on type 0x%x\n", int(Op), T.getRaw());
+    printf("  operation %d on type 0x%x\n", int(Op), T.getAsOpaqueValue());
 }
 
 static void updates() {
   for (BinaryOp Op : {BinaryOp::Add, BinaryOp::Min, BinaryOp::Max}) {
-    for (ElementType T : {F32, F64, I32, U8, I64})
+    for (ElementType T : {F32, F64, SI32, UI8, SI64})
       manyUpdates(Op, T);
   }
-  manyUpdates(BinaryOp::Mul, I32);
-  manyUpdates(BinaryOp::Xor, U16);
+  manyUpdates(BinaryOp::Mul, SI32);
+  manyUpdates(BinaryOp::Xor, UI16);
 }
 
 /// The largest and smallest number of rows, which may have a NaN.
@@ -255,18 +255,19 @@ static void bitProduct(ElementType To, int64_t M, int64_t Z, int64_t N,
            makeBuffer(Bool, {Turned ? N : Z, Turned ? Z : N}, Q), Out) ||
       !EXPECT(Out, To, M * N, Want))
     printf("  %lld x %lld x %lld, turned %d, flip %d, type 0x%x\n",
-           (long long)M, (long long)Z, (long long)N, Turned, Flip, To.getRaw());
+           (long long)M, (long long)Z, (long long)N, Turned, Flip,
+           To.getAsOpaqueValue());
 }
 
 static void bitProducts() {
   for (bool Turned : {false, true}) {
     for (bool Flip : {false, true}) {
-      bitProduct(U32, 17, 128, 64, Turned, Flip);
-      bitProduct(U32, 40, 2048, 128, Turned, Flip);
-      bitProduct(U8, 9, 64, 192, Turned, Flip);
-      bitProduct(U64, 12, 192, 65, Turned, Flip);
-      bitProduct(U32, 64, 100, 64, Turned, Flip);
-      bitProduct(U32, 33, 50, 128, Turned, Flip);
+      bitProduct(UI32, 17, 128, 64, Turned, Flip);
+      bitProduct(UI32, 40, 2048, 128, Turned, Flip);
+      bitProduct(UI8, 9, 64, 192, Turned, Flip);
+      bitProduct(UI64, 12, 192, 65, Turned, Flip);
+      bitProduct(UI32, 64, 100, 64, Turned, Flip);
+      bitProduct(UI32, 33, 50, 128, Turned, Flip);
     }
   }
 }
@@ -295,11 +296,11 @@ static void masks(ElementType T, int64_t M, int64_t N) {
   if (!RUN(K, makeBuffer(T, {M, N}, A), makeBuffer(T, {M, N}, B), Bits, Out) ||
       !EXPECT(Bits, Bool, Size, WantLess) || !EXPECT(Out, T, Size, WantZ))
     printf("  %lld x %lld of type 0x%x\n", (long long)M, (long long)N,
-           T.getRaw());
+           T.getAsOpaqueValue());
 }
 
 static void allMasks() {
-  for (ElementType T : {F32, F64, I8, U16, I64}) {
+  for (ElementType T : {F32, F64, SI8, UI16, SI64}) {
     for (int64_t N : {40, 64, 77, 200, 1000, 70001})
       masks(T, 1, N);
     for (int64_t N : {64, 72, 77, 136})
@@ -350,7 +351,8 @@ static void largeProduct(ElementType T, ElementType To, int64_t M, int64_t Z,
            makeBuffer(To, {N}, Bias)) ||
       !EXPECT(Out, To, M * N, Want))
     printf("  %lld x %lld x %lld, turned %d, more %d, type 0x%x\n",
-           (long long)M, (long long)Z, (long long)N, Turned, More, T.getRaw());
+           (long long)M, (long long)Z, (long long)N, Turned, More,
+           T.getAsOpaqueValue());
 }
 
 static void largeProducts() {
@@ -361,7 +363,7 @@ static void largeProducts() {
       largeProduct(F64, F64, 256, 515, 264, Turned, More);
     }
   }
-  largeProduct(I8, I32, 259, 1025, 1040, false, false);
+  largeProduct(SI8, SI32, 259, 1025, 1040, false, false);
   largeProduct(F32, F32, 1001, 1100, 272, false, false);
 }
 
@@ -435,9 +437,9 @@ static void turns() {
   turn<float>(F32, 1024, 33);
   turn<float>(F32, 40, 1027);
   turn<double>(F64, 777, 600);
-  turn<uint8_t>(U8, 1001, 131);
-  turn<uint8_t>(U8, 640, 1000);
-  turn<uint16_t>(U16, 517, 523);
+  turn<uint8_t>(UI8, 1001, 131);
+  turn<uint8_t>(UI8, 640, 1000);
+  turn<uint16_t>(UI16, 517, 523);
 }
 
 /// A launch with the buffers of the last one skips the checks. It must not use
@@ -445,11 +447,11 @@ static void turns() {
 static void launchAgain() {
   enum { N = 5000 };
   Kernel K = Ctx->createKernel(), Big = Ctx->createKernel();
-  Tensor A = K.addArgument(I32, {N}), C = K.addArgument(I32, {N});
+  Tensor A = K.addArgument(SI32, {N}), C = K.addArgument(SI32, {N});
   Tensor I = K.createAxis(N);
   store(C(I), A(I) + A.getInt(1));
   // Its temporary values need more memory than those before.
-  Tensor D = Big.addArgument(I32, {N}), E = Big.addArgument(I32, {N});
+  Tensor D = Big.addArgument(SI32, {N}), E = Big.addArgument(SI32, {N});
   Tensor J = Big.createAxis(N), L = Big.createAxis(N);
   Tensor T = bind(D(J) * D.getInt(3), {J});
   store(E(L), T(L) + T(L.getInt(N - 1) - L));
@@ -460,20 +462,20 @@ static void launchAgain() {
       X[size_t(P)] = P * (Round + 1), Want[size_t(P)] = P * (Round + 1) + 1;
     for (int P = 0; P < N; ++P)
       Twice[size_t(P)] = 3 * (X[size_t(P)] + X[size_t(N - 1 - P)]);
-    Buffer In = makeBuffer(I32, {N}, X.data());
-    Buffer Out = makeBuffer(I32, {N}, nullptr);
-    Buffer Other = makeBuffer(I32, {N}, nullptr);
+    Buffer In = makeBuffer(SI32, {N}, X.data());
+    Buffer Out = makeBuffer(SI32, {N}, nullptr);
+    Buffer Other = makeBuffer(SI32, {N}, nullptr);
     for (int Time = 0; Time < 3; ++Time) {
       if (RUN(K, In, Out))
-        EXPECT(Out, I32, N, Want.data());
+        EXPECT(Out, SI32, N, Want.data());
       if (RUN(Big, In, Other))
-        EXPECT(Other, I32, N, Twice.data());
+        EXPECT(Other, SI32, N, Twice.data());
     }
     // These are errors, also right after a launch that worked.
     CHECK(!K.launch({In, In}));
     CHECK(!K.launch({In}));
     if (RUN(K, In, Out))
-      EXPECT(Out, I32, N, Want.data());
+      EXPECT(Out, SI32, N, Want.data());
     In.release(), Out.release(), Other.release();
   }
 }
@@ -485,9 +487,9 @@ static void smallProduct(ElementType A, ElementType B, int64_t M, int64_t Z,
                          int64_t N) {
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(A, {M, Z}), Y = K.addArgument(B, {Z, N});
-  Tensor C = K.addArgument(I32, {M, N});
+  Tensor C = K.addArgument(SI32, {M, N});
   Tensor I = K.createAxis(M), J = K.createAxis(N), L = K.createAxis(Z);
-  store(C(I, J), sum(cast(X(I, L), I32) * cast(Y(L, J), I32), {L}));
+  store(C(I, J), sum(cast(X(I, L), SI32) * cast(Y(L, J), SI32), {L}));
 
   std::vector<S> P(size_t(M * Z));
   std::vector<T> Q(size_t(Z * N));
@@ -509,12 +511,12 @@ static void smallProduct(ElementType A, ElementType B, int64_t M, int64_t Z,
                                    uint32_t(int32_t(Q[size_t(E * N + F)]));
     }
   }
-  Buffer Out = makeBuffer(I32, {M, N}, nullptr);
+  Buffer Out = makeBuffer(SI32, {M, N}, nullptr);
   if (!RUN(K, makeBuffer(A, {M, Z}, P.data()), makeBuffer(B, {Z, N}, Q.data()),
            Out) ||
-      !EXPECT(Out, I32, M * N, Want.data()))
+      !EXPECT(Out, SI32, M * N, Want.data()))
     printf("  %lld x %lld x %lld, 0x%x and 0x%x\n", (long long)M, (long long)Z,
-           (long long)N, A.getRaw(), B.getRaw());
+           (long long)N, A.getAsOpaqueValue(), B.getAsOpaqueValue());
 }
 
 static void smallProducts() {
@@ -524,12 +526,12 @@ static void smallProducts() {
                          {49, 33, 41},
                          {200, 515, 64},
                          {200, 1301, 272}}) {
-    smallProduct<int8_t, int8_t>(I8, I8, M, Z, N);
-    smallProduct<uint8_t, int8_t>(U8, I8, M, Z, N);
-    smallProduct<uint8_t, uint8_t>(U8, U8, M, Z, N);
-    smallProduct<int16_t, int16_t>(I16, I16, M, Z, N);
-    smallProduct<uint16_t, int16_t>(U16, I16, M, Z, N);
-    smallProduct<int16_t, int8_t>(I16, I8, M, Z, N);
+    smallProduct<int8_t, int8_t>(SI8, SI8, M, Z, N);
+    smallProduct<uint8_t, int8_t>(UI8, SI8, M, Z, N);
+    smallProduct<uint8_t, uint8_t>(UI8, UI8, M, Z, N);
+    smallProduct<int16_t, int16_t>(SI16, SI16, M, Z, N);
+    smallProduct<uint16_t, int16_t>(UI16, SI16, M, Z, N);
+    smallProduct<int16_t, int8_t>(SI16, SI8, M, Z, N);
   }
 }
 
@@ -558,7 +560,7 @@ static void hugeResults() {
   }
   turn<float>(F32, M, Z);
   turn<float>(F32, 4096, 1200);
-  turn<uint8_t>(U8, 6007, 4099);
+  turn<uint8_t>(UI8, 6007, 4099);
 }
 
 /// Products and sums whose sizes do not fit the tiles, also with something

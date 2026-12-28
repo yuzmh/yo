@@ -19,13 +19,13 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
   if (!getStorageBits(Ty))
     return {};
 
-  unsigned Width = Ty.getWidth();
+  unsigned Width = Ty.getBitWidth();
   switch (Ty.getKind()) {
   case ElementType::Invalid:
     return {};
-  case ElementType::Unsigned:
+  case ElementType::UInt:
     return IntegerType::get(Ctx, Width, IntegerType::Unsigned);
-  case ElementType::Signed:
+  case ElementType::SInt:
     return IntegerType::get(Ctx, Width, IntegerType::Signed);
   case ElementType::IEEE:
     switch (Width) {
@@ -42,7 +42,7 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
     }
   case ElementType::Brain:
     return BFloat16Type::get(Ctx);
-  case ElementType::Position:
+  case ElementType::Index:
     return IndexType::get(Ctx);
   case ElementType::E5M2:
     return Float8E5M2Type::get(Ctx);
@@ -71,17 +71,17 @@ Type yo::convertType(MLIRContext *Ctx, ElementType Ty) {
 }
 
 static bool isValid(ElementType Ty) {
-  unsigned Width = Ty.getWidth();
+  unsigned Width = Ty.getBitWidth();
   switch (Ty.getKind()) {
-  case ElementType::Unsigned:
-  case ElementType::Signed:
+  case ElementType::UInt:
+  case ElementType::SInt:
     return Width >= 1 && Width <= 128;
   case ElementType::IEEE:
     return Width == 16 || Width == 32 || Width == 64 || Width == 80 ||
            Width == 128;
   case ElementType::Brain:
     return Width == 16;
-  case ElementType::Position:
+  case ElementType::Index:
     return Width == 64;
   case ElementType::E3M2FN:
   case ElementType::E2M3FN:
@@ -95,7 +95,24 @@ static bool isValid(ElementType Ty) {
 }
 
 unsigned yo::getStorageBits(ElementType Ty) {
-  return isValid(Ty) ? unsigned(llvm::PowerOf2Ceil(Ty.getWidth())) : 0;
+  return isValid(Ty) ? unsigned(llvm::PowerOf2Ceil(Ty.getBitWidth())) : 0;
+}
+
+std::string ElementType::str() const {
+  if (!isValid(*this))
+    return "invalid";
+  // The names are those of MLIR.
+  MLIRContext Ctx(MLIRContext::Threading::DISABLED);
+  std::string Text;
+  llvm::raw_string_ostream(Text) << convertType(&Ctx, *this);
+  return Text;
+}
+
+int64_t yo::getNumElements(ArrayRef<int64_t> Shape) {
+  int64_t Count = 1;
+  for (int64_t N : Shape)
+    Count *= N;
+  return Count;
 }
 
 size_t yo::getNumBytes(ElementType Ty, ArrayRef<int64_t> Shape) {

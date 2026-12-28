@@ -97,8 +97,11 @@ LogicalResult FunctionImpl::close() {
       setFault("the function has no result");
   }
 
-  if (!Fault.empty())
-    return reportError("%s", Fault.c_str());
+  if (!Fault.empty()) {
+    if (Name.empty())
+      return reportError("%s", Fault.c_str());
+    return reportError("%s: %s", Name.c_str(), Fault.c_str());
+  }
   if (IsClosed)
     return success();
 
@@ -122,7 +125,7 @@ LogicalResult FunctionImpl::close() {
 static bool isValidShape(FunctionImpl &F, ElementType Ty,
                          ListRef<int64_t> Shape) {
   if (!getStorageBits(Ty)) {
-    F.setFault("0x%x is not a type of elements", Ty.getRaw());
+    F.setFault("0x%x is not a type of elements", Ty.getAsOpaqueValue());
     return false;
   }
   if (Shape.size() > MaxRank) {
@@ -160,8 +163,25 @@ Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
   Impl->ArgShapes.push_back(ArrayRef<int64_t>());
   if (auto TensorTy = dyn_cast<RankedTensorType>(ArgTy))
     Impl->ArgShapes.back() = TensorTy.getShape();
-  return Impl->IsKernel ? Impl->createPlace(Ty, V) : Impl->createTensor(Ty, V);
+  Impl->Args.push_back(Impl->IsKernel ? Impl->createPlace(Ty, V)
+                                      : Impl->createTensor(Ty, V));
+  return Impl->Args.back();
 }
+
+unsigned Function::getNumArguments() const {
+  return Impl ? unsigned(Impl->Args.size()) : 0;
+}
+
+Tensor Function::getArgument(unsigned I) const {
+  return I < getNumArguments() ? Impl->Args[I] : Tensor();
+}
+
+void Function::setName(const std::string &Name) {
+  if (Impl)
+    Impl->Name = Name;
+}
+
+std::string Function::getName() const { return Impl ? Impl->Name : ""; }
 
 /// Return the elements \p Data, of which each takes \p Bits bits.
 static DenseElementsAttr getElements(RankedTensorType Ty, unsigned Bits,
@@ -212,7 +232,7 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
                                       getStorageBits(Ty), Data)));
 }
 
-std::string Function::getText() const {
+std::string Function::str() const {
   std::string Text;
   if (Impl) {
     llvm::raw_string_ostream Stream(Text);
@@ -257,7 +277,7 @@ void Function::setResult(Tensor V) {
   }
 
   Impl->finish(Result);
-  Impl->ResultTy = V.getType();
+  Impl->ResultTy = V.getElementType();
 }
 
 /// Check the arguments of a call of \p F in \p Caller.

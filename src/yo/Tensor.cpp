@@ -38,14 +38,27 @@ ArrayRef<int64_t> TensorImpl::getShape() const {
   return Ty ? Ty.getShape() : ArrayRef<int64_t>();
 }
 
-ElementType Tensor::getType() const { return Impl ? Impl->Ty : ElementType(); }
+ElementType Tensor::getElementType() const {
+  return Impl ? Impl->Ty : ElementType();
+}
 
 int Tensor::getRank() const { return Impl ? int(Impl->getShape().size()) : -1; }
 
-int64_t Tensor::getDim(int I) const {
+int64_t Tensor::getDimSize(int I) const {
   if (I < 0 || I >= getRank())
     return -1;
   return Impl->getShape()[size_t(I)];
+}
+
+ListRef<int64_t> Tensor::getShape() const {
+  if (!Impl)
+    return {};
+  ArrayRef<int64_t> Shape = Impl->getShape();
+  return {Shape.data(), Shape.size()};
+}
+
+int64_t Tensor::getNumElements() const {
+  return Impl ? yo::getNumElements(Impl->getShape()) : 0;
 }
 
 FunctionImpl *yo::getCommonFunction(ListRef<Tensor> In) {
@@ -79,7 +92,7 @@ static bool addPositions(FunctionImpl *F, ListRef<Tensor> Positions,
     return false;
 
   for (Tensor T : Positions) {
-    if (!T.getType().isPosition()) {
+    if (!T.getElementType().isIndex()) {
       F->setFault("a position needs the type of an index; cast it");
       return false;
     }
@@ -111,7 +124,7 @@ Tensor Tensor::at(ListRef<Tensor> Positions) const {
 static Tensor createInt(FunctionImpl &F, ElementType Ty, int64_t V) {
   Type T = convertType(&F.Ctx.MLIRCtx, Ty);
   if (!T)
-    return F.setFault("0x%x is not a type of elements", Ty.getRaw());
+    return F.setFault("0x%x is not a type of elements", Ty.getAsOpaqueValue());
 
   TypedAttr Attr;
   if (isa<FloatType>(T))
@@ -244,7 +257,7 @@ Tensor yo::unary(UnaryOp Op, Tensor A) {
     return F->setFault("there is no unary operation %d", int(Op));
 
   return createOp(*F, Names[size_t(Op)],
-                  Op >= UnaryOp::IsNaN ? Bool : A.getType(),
+                  Op >= UnaryOp::IsNaN ? Bool : A.getElementType(),
                   A.getImpl()->getValue());
 }
 
@@ -261,33 +274,35 @@ Tensor yo::binary(BinaryOp Op, Tensor A, Tensor B) {
     return {};
   if (size_t(Op) >= std::size(Names))
     return F->setFault("there is no binary operation %d", int(Op));
-  if (A.getType() != B.getType())
+  if (A.getElementType() != B.getElementType())
     return F->setFault("two operands have different types; cast one of them");
 
   Value In[] = {A.getImpl()->getValue(), B.getImpl()->getValue()};
   if (!areCompatible(*F, In))
     return {};
   return createOp(*F, Names[size_t(Op)],
-                  Op >= BinaryOp::Eq ? Bool : A.getType(), In);
+                  Op >= BinaryOp::Eq ? Bool : A.getElementType(), In);
 }
 
 Tensor yo::select(Tensor Condition, Tensor A, Tensor B) {
   FunctionImpl *F = getCommonFunction({Condition, A, B});
   if (!F)
     return {};
-  if (Condition.getType() != Bool || A.getType() != B.getType())
+  if (Condition.getElementType() != Bool ||
+      A.getElementType() != B.getElementType())
     return F->setFault("a selection needs a Bool and two equal types");
-  return createTernary(*F, "yo.select", A.getType(), {Condition, A, B});
+  return createTernary(*F, "yo.select", A.getElementType(), {Condition, A, B});
 }
 
 Tensor yo::fma(Tensor A, Tensor B, Tensor C) {
   FunctionImpl *F = getCommonFunction({A, B, C});
   if (!F)
     return {};
-  if (!A.getType().isFloat() || A.getType() != B.getType() ||
-      A.getType() != C.getType())
+  if (!A.getElementType().isFloat() ||
+      A.getElementType() != B.getElementType() ||
+      A.getElementType() != C.getElementType())
     return F->setFault("a fused product needs three floats of one type");
-  return createTernary(*F, "yo.fma", A.getType(), {A, B, C});
+  return createTernary(*F, "yo.fma", A.getElementType(), {A, B, C});
 }
 
 Tensor yo::cast(Tensor A, ElementType Ty) {
@@ -295,7 +310,7 @@ Tensor yo::cast(Tensor A, ElementType Ty) {
   if (!F)
     return {};
   if (!getStorageBits(Ty))
-    return F->setFault("0x%x is not a type of elements", Ty.getRaw());
+    return F->setFault("0x%x is not a type of elements", Ty.getAsOpaqueValue());
   return createOp(*F, "yo.cast", Ty, A.getImpl()->getValue());
 }
 
@@ -303,9 +318,10 @@ Tensor yo::bitCast(Tensor A, ElementType Ty) {
   FunctionImpl *F = getCommonFunction({A});
   if (!F)
     return {};
-  if (!getStorageBits(Ty) || Ty.getWidth() != A.getType().getWidth())
+  if (!getStorageBits(Ty) ||
+      Ty.getBitWidth() != A.getElementType().getBitWidth())
     return F->setFault("a cast of bits needs a type of the same width");
-  if (Ty.isPosition() || A.getType().isPosition())
+  if (Ty.isIndex() || A.getElementType().isIndex())
     return F->setFault("the bits of a position cannot be used; cast it");
   return createOp(*F, "yo.bits", Ty, A.getImpl()->getValue());
 }
@@ -338,7 +354,8 @@ Tensor yo::bind(Tensor V, ListRef<Tensor> Axes) {
 
   auto Ty = RankedTensorType::get(Shape, Scalar.getType());
   return F->createChecked(
-      V.getType(), BindOp::create(F->Builder, Scalar.getLoc(), Ty, Scalar, At));
+      V.getElementType(),
+      BindOp::create(F->Builder, Scalar.getLoc(), Ty, Scalar, At));
 }
 
 /// Return \p Op as an operation that reductions can use on numbers of \p Ty.
@@ -352,7 +369,7 @@ static std::optional<ReductionKind> getReductionKind(BinaryOp Op,
                 int(BinaryOp::Or) == int(ReductionKind::Or) &&
                 int(BinaryOp::Xor) == int(ReductionKind::Xor));
 
-  if (unsigned(Op) > unsigned(BinaryOp::Xor) || Ty.isPosition() ||
+  if (unsigned(Op) > unsigned(BinaryOp::Xor) || Ty.isIndex() ||
       (Ty.isFloat() && Op >= BinaryOp::And))
     return std::nullopt;
   return ReductionKind(Op);
@@ -367,10 +384,10 @@ Tensor yo::reduce(BinaryOp Op, Tensor V, ListRef<Tensor> Axes) {
     return F->setFault("a reduction needs a scalar; use an element of the "
                        "tensor");
 
-  auto Kind = getReductionKind(Op, V.getType());
+  auto Kind = getReductionKind(Op, V.getElementType());
   if (!Kind)
     return F->setFault("a reduction does not exist for its type");
-  return F->createChecked(V.getType(),
+  return F->createChecked(V.getElementType(),
                           ReduceOp::create(F->Builder, F->getLoc(), *Kind,
                                            V.getImpl()->getValue(), At));
 }
@@ -406,7 +423,7 @@ static FunctionImpl *getForStore(Tensor Place, Tensor V) {
     F->setFault("only the memory of a kernel can be changed");
     return nullptr;
   }
-  if (Place.getType() != V.getType()) {
+  if (Place.getElementType() != V.getElementType()) {
     F->setFault("a value has another type than its memory; cast it");
     return nullptr;
   }
@@ -462,7 +479,7 @@ void yo::update(BinaryOp Op, Tensor Place, Tensor V) {
   if (!F)
     return;
 
-  auto Kind = getReductionKind(Op, Place.getType());
+  auto Kind = getReductionKind(Op, Place.getElementType());
   if (!Kind) {
     F->setFault("an update does not exist for its type");
     return;

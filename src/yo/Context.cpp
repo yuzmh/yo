@@ -102,9 +102,9 @@ void Context::trim() {
   Impl->Dev->trim();
 }
 
-DeviceInfo Context::getDevice() const { return Impl->Dev->getInfo(); }
+DeviceInfo Context::getDeviceInfo() const { return Impl->Dev->getInfo(); }
 
-bool Context::supports(ElementType Ty) const {
+bool Context::supportsType(ElementType Ty) const {
   Type T = convertType(&Impl->MLIRCtx, Ty);
   return T && isSupported(Impl->Dev->Target, T);
 }
@@ -235,7 +235,9 @@ static LogicalResult checkPart(const BufferImpl *B, size_t Offset,
   return success();
 }
 
-bool Buffer::write(const void *Source) { return write(Source, 0, getSize()); }
+bool Buffer::write(const void *Source) {
+  return write(Source, 0, getSizeInBytes());
+}
 
 bool Buffer::write(const void *Source, size_t Offset, size_t Size) {
   if (failed(checkPart(Impl, Offset, Size)))
@@ -246,7 +248,9 @@ bool Buffer::write(const void *Source, size_t Offset, size_t Size) {
       static_cast<char *>(Impl->Memory) + Offset, Source, Size));
 }
 
-bool Buffer::read(void *Target) const { return read(Target, 0, getSize()); }
+bool Buffer::read(void *Target) const {
+  return read(Target, 0, getSizeInBytes());
+}
 
 bool Buffer::read(void *Target, size_t Offset, size_t Size) const {
   if (failed(checkPart(Impl, Offset, Size)))
@@ -257,14 +261,14 @@ bool Buffer::read(void *Target, size_t Offset, size_t Size) const {
       Target, static_cast<char *>(Impl->Memory) + Offset, Size));
 }
 
-bool Buffer::copy(Buffer Source) {
-  if (Source.getSize() != getSize())
+bool Buffer::copyFrom(Buffer Source) {
+  if (Source.getSizeInBytes() != getSizeInBytes())
     return succeeded(reportError("a copy needs buffers of the same size"));
-  return copy(Source, 0, 0, getSize());
+  return copyFrom(Source, 0, 0, getSizeInBytes());
 }
 
-bool Buffer::copy(Buffer Source, size_t SourceOffset, size_t Offset,
-                  size_t Size) {
+bool Buffer::copyFrom(Buffer Source, size_t SourceOffset, size_t Offset,
+                      size_t Size) {
   if (failed(checkPart(Source.Impl, SourceOffset, Size)) ||
       failed(checkPart(Impl, Offset, Size)))
     return false;
@@ -284,15 +288,27 @@ bool Buffer::fill(uint8_t Byte) {
   return succeeded(Impl->Ctx.Dev->fill(Impl->Memory, Byte, Impl->Size));
 }
 
-ElementType Buffer::getType() const { return Impl ? Impl->Ty : ElementType(); }
+ElementType Buffer::getElementType() const {
+  return Impl ? Impl->Ty : ElementType();
+}
 
 int Buffer::getRank() const { return Impl ? int(Impl->Shape.size()) : -1; }
 
-int64_t Buffer::getDim(int I) const {
+int64_t Buffer::getDimSize(int I) const {
   return I >= 0 && I < getRank() ? Impl->Shape[size_t(I)] : -1;
 }
 
-size_t Buffer::getSize() const { return Impl ? Impl->Size : 0; }
+ListRef<int64_t> Buffer::getShape() const {
+  if (!Impl)
+    return {};
+  return {Impl->Shape.data(), Impl->Shape.size()};
+}
+
+int64_t Buffer::getNumElements() const {
+  return Impl ? yo::getNumElements(Impl->Shape) : 0;
+}
+
+size_t Buffer::getSizeInBytes() const { return Impl ? Impl->Size : 0; }
 
 void *Buffer::getData() const {
   return Impl && !Impl->Ctx.Dev->Target.IsGPU ? Impl->Memory : nullptr;

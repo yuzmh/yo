@@ -126,15 +126,15 @@ static void nested() {
 static void capture() {
   enum { SizeN = 30, SizeM = 8 };
   Function D = Ctx->createFunction();
-  Tensor X = D.addArgument(I32, {}), L = D.createAxis(SizeM);
+  Tensor X = D.addArgument(SI32, {}), L = D.createAxis(SizeM);
   Kernel K = Ctx->createKernel();
-  Tensor Y = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
-  Tensor N = cast(I, I32);
+  Tensor Y = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN);
+  Tensor N = cast(I, SI32);
   int32_t Want[SizeN];
-  Buffer B = makeBuffer(I32, {SizeN}, nullptr);
+  Buffer B = makeBuffer(SI32, {SizeN}, nullptr);
 
   // The sum of x^2 + l is 8 x^2 + 28.
-  D.setResult(reduce(BinaryOp::Add, add(mul(X, X), cast(L, I32)), {L}));
+  D.setResult(reduce(BinaryOp::Add, add(mul(X, X), cast(L, SI32)), {L}));
   store(Y(I), D(add(D(N), N)));
   for (int E = 0; E < SizeN; E++) {
     int32_t V = 8 * E * E + 28 + E;
@@ -143,35 +143,35 @@ static void capture() {
   }
 
   if (RUN(K, B))
-    EXPECT(B, I32, SizeN, Want);
+    EXPECT(B, SI32, SizeN, Want);
 }
 
 /// A deep chain of definitions, each of which calls the one before twice.
 static void deep() {
   enum { SizeN = 10 };
   Function Before = Ctx->createFunction();
-  Tensor X = Before.addArgument(U32, {SizeN});
+  Tensor X = Before.addArgument(UI32, {SizeN});
   Kernel K = Ctx->createKernel();
-  uint32_t *A = some(U32, SizeN), B[SizeN];
+  uint32_t *A = some(UI32, SizeN), B[SizeN];
   Buffer C;
 
   Before.setResult(add(X, X.getInt(1)));
   for (int S = 0; S < 6; S++) {
     Function D = Ctx->createFunction();
 
-    X = D.addArgument(U32, {SizeN});
+    X = D.addArgument(UI32, {SizeN});
     D.setResult(Before(Before(X)));
     Before = D;
   }
 
   for (int E = 0; E < SizeN; E++)
     B[E] = A[E] + 64;
-  X = K.addArgument(U32, {SizeN});
+  X = K.addArgument(UI32, {SizeN});
   store(X, Before(X));
-  C = makeBuffer(U32, {SizeN}, A);
+  C = makeBuffer(UI32, {SizeN}, A);
 
   if (RUN(K, C))
-    EXPECT(C, U32, SizeN, B);
+    EXPECT(C, UI32, SizeN, B);
 }
 
 /// A definition in two kernels, in a loop, and with a constant inside.

@@ -6,3 +6,6 @@
 /.cache/
 /.idea/
 /.vscode/
+
+# Dumps of a GPU.
+/gpucore.*

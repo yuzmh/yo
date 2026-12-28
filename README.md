@@ -31,7 +31,7 @@ int main(void) {
   YoTensorRef A = YO_ARGUMENT(K, YoF32Type(), 4);
   YoTensorRef B = YO_ARGUMENT(K, YoF32Type(), 4);
   YoTensorRef I = YoCreateAxis(K, 4);
-  YoTensorRef Twice = YoBuildMul(YO_AT(A, I), YoConstInt(A, 2));
+  YoTensorRef Twice = YoBuildMul(YO_AT(A, I), YoConstIntLike(A, 2));
   YoBuildStore(YO_AT(B, I), YoBuildAdd(Twice, YO_AT(B, I)));
 
   YoBufferRef In = YO_BUFFER(C, YoF32Type(), 4);

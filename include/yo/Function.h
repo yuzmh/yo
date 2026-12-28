@@ -41,6 +41,16 @@ public:
   /// kernel are memory, and those of a function are values.
   Tensor addArgument(ElementType Ty, ListRef<int64_t> Shape = {});
 
+  /// Return the number of arguments so far, and argument \p I, which is null if
+  /// there is none.
+  unsigned getNumArguments() const;
+  Tensor getArgument(unsigned I) const;
+
+  /// Set or return the name, which errors tell. It is empty at first, and need
+  /// not be unique.
+  void setName(const std::string &Name);
+  std::string getName() const;
+
   /// Return the tensor with the elements \p Data, in the order of rows. The
   /// data is copied, and has the layout of a buffer.
   Tensor createConstant(ElementType Ty, ListRef<int64_t> Shape,
@@ -67,7 +77,7 @@ public:
   }
 
   /// Return the function as text, in the form of MLIR, to look at it.
-  std::string getText() const;
+  std::string str() const;
 
   detail::FunctionImpl *getImpl() const { return Impl; }
 
@@ -110,7 +120,7 @@ public:
   /// each on all cores, and the bytes of its temporary memory. Both are 0
   /// before compile().
   unsigned getNumSteps() const;
-  size_t getTempSize() const;
+  size_t getTempSizeInBytes() const;
 
   /// Run the kernel with one buffer for each argument. Return true on success.
   ///

@@ -96,12 +96,12 @@ static void words(int64_t N) {
     return;
 
   int64_t W = N / 64;
-  Tensor A = J.in(U64, {N, W}), B = J.in(U64, {N, W});
-  Tensor C = J.out(U32, {N, N});
+  Tensor A = J.in(UI64, {N, W}), B = J.in(UI64, {N, W});
+  Tensor C = J.out(UI32, {N, N});
   Tensor X = J.K.createAxis(N), Y = J.K.createAxis(N);
   Tensor Z = J.K.createAxis(W);
   Tensor Same = bitNot(bitXor(A(X, Z), B(Y, Z)));
-  Tensor Bits = cast(popCount(Same), U32);
+  Tensor Bits = cast(popCount(Same), UI32);
 
   store(C(X, Y), reduce(BinaryOp::Add, Bits, {Z}));
 
@@ -136,10 +136,10 @@ static void all() {
   for (int64_t N = 16; N <= 1024; N *= 4)
     product("mat-f64", "mat64", F64, F64, N, N, N);
   for (int64_t N = 64; N <= 1024; N *= 4)
-    product("mat-i8", "mat8", I8, I32, N, N, N);
+    product("mat-i8", "mat8", SI8, SI32, N, N, N);
   for (int64_t N = 64; N <= 256; N *= 4)
-    product("mat-u4", "mat4", getUnsigned(4), I32, N, N, N);
-  product("mat-u1", "mat1", Bool, U32, 256, 256, 256);
+    product("mat-u4", "mat4", ElementType::getUInt(4), SI32, N, N, N);
+  product("mat-u1", "mat1", Bool, UI32, 256, 256, 256);
   words(256);
   words(2048);
 

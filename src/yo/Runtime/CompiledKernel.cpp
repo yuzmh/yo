@@ -17,17 +17,17 @@ namespace {
 struct BlobWriter {
   std::vector<char> Bytes;
 
-  void getRaw(const void *From, size_t Size) {
+  void writeBytes(const void *From, size_t Size) {
     auto *P = static_cast<const char *>(From);
     Bytes.insert(Bytes.end(), P, P + Size);
   }
 
-  void number(uint64_t V) { getRaw(&V, sizeof V); }
+  void number(uint64_t V) { writeBytes(&V, sizeof V); }
 
   template <typename T> void list(const T *From, size_t Count) {
     static_assert(std::is_trivially_copyable_v<T>);
     number(Count);
-    getRaw(From, Count * sizeof(T));
+    writeBytes(From, Count * sizeof(T));
   }
 };
 
@@ -36,7 +36,7 @@ struct BlobReader {
   llvm::ArrayRef<char> Bytes;
   bool Good = true;
 
-  void getRaw(void *To, size_t Size) {
+  void readBytes(void *To, size_t Size) {
     if (!Good || Size > Bytes.size()) {
       Good = false;
       return;
@@ -48,7 +48,7 @@ struct BlobReader {
 
   uint64_t number() {
     uint64_t V = 0;
-    getRaw(&V, sizeof V);
+    readBytes(&V, sizeof V);
     return Good ? V : 0;
   }
 
@@ -61,7 +61,7 @@ struct BlobReader {
       return;
     }
     To.resize(Count);
-    getRaw(To.data(), Count * sizeof(T));
+    readBytes(To.data(), Count * sizeof(T));
   }
 };
 
@@ -109,7 +109,7 @@ std::vector<char> pack(const CompiledKernel &P) {
     W.number(C.A);
     W.number(C.B);
     W.number(C.Size);
-    W.getRaw(&C.Extent, sizeof C.Extent);
+    W.writeBytes(&C.Extent, sizeof C.Extent);
     W.list(C.Slots.data(), C.Slots.size());
     W.list(C.Loops.data(), C.Loops.size());
     W.list(C.Pieces.data(), C.Pieces.size());
@@ -139,7 +139,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
     C.A = uint32_t(R.number());
     C.B = uint32_t(R.number());
     C.Size = R.number();
-    R.getRaw(&C.Extent, sizeof C.Extent);
+    R.readBytes(&C.Extent, sizeof C.Extent);
     R.list(C.Slots);
     R.list(C.Loops);
     R.list(C.Pieces);

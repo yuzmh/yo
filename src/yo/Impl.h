@@ -71,6 +71,9 @@ struct FunctionImpl {
   mlir::Block *Body;
   mlir::OpBuilder Builder;
 
+  /// What errors call the function, or an empty text.
+  std::string Name;
+
   /// Whether nothing can be added any more.
   bool IsClosed = false;
 
@@ -80,6 +83,7 @@ struct FunctionImpl {
   ElementType ResultTy;
   std::vector<ElementType> ArgTys;
   std::vector<llvm::ArrayRef<int64_t>> ArgShapes;
+  std::vector<Tensor> Args;
   std::vector<MemoryPlace> Places;
   std::vector<OpenLoop> Loops;
   std::deque<TensorImpl> Values;
@@ -161,6 +165,9 @@ struct ContextImpl {
 
 /// Return the type of the dialect for \p Ty, or null if it is not valid.
 mlir::Type convertType(mlir::MLIRContext *Ctx, ElementType Ty);
+
+/// Return the product of the lengths \p Shape.
+int64_t getNumElements(llvm::ArrayRef<int64_t> Shape);
 
 /// Return the bits that an element of type \p Ty takes in memory, or 0 if the
 /// type is not valid.

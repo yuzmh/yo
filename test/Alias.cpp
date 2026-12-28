@@ -15,9 +15,9 @@ static Tensor plus(Tensor I, int64_t X) { return add(I, I.getInt(X)); }
 /// x = f (x), which can work in place.
 static void inplace() {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN});
-  uint32_t *A = some(I32, SizeN);
-  Buffer B = makeBuffer(I32, {SizeN}, A);
+  Tensor X = K.addArgument(SI32, {SizeN});
+  uint32_t *A = some(SI32, SizeN);
+  Buffer B = makeBuffer(SI32, {SizeN}, A);
 
   store(X, add(mul(X, X), X.getInt(1)));
 
@@ -25,21 +25,21 @@ static void inplace() {
     for (int E = 0; E < SizeN; E++)
       A[E] = A[E] * A[E] + 1;
     if (RUN(K, B))
-      EXPECT(B, I32, SizeN, A);
+      EXPECT(B, SI32, SizeN, A);
   }
 }
 
 /// x[i + TO] = x[i + FROM] for N - 9 indices, which overlap.
 static void shift(int64_t From, int64_t To) {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN - 9);
-  int32_t *A = some(I32, SizeN);
-  Buffer B = makeBuffer(I32, {SizeN}, A);
+  Tensor X = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN - 9);
+  int32_t *A = some(SI32, SizeN);
+  Buffer B = makeBuffer(SI32, {SizeN}, A);
 
   store(X(plus(I, To)), X(plus(I, From)));
   memmove(A + To, A + From, 4 * (SizeN - 9));
 
-  if (!RUN(K, B) || !EXPECT(B, I32, SizeN, A))
+  if (!RUN(K, B) || !EXPECT(B, SI32, SizeN, A))
     printf("  from %d to %d\n", (int)From, (int)To);
 }
 
@@ -55,13 +55,13 @@ static void shifts() {
 static void turn() {
   enum { SizeM = 70 };
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
-  Tensor Y = K.addArgument(I32, {SizeM, SizeM});
+  Tensor X = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN);
+  Tensor Y = K.addArgument(SI32, {SizeM, SizeM});
   Tensor P = K.createAxis(SizeM), Q = K.createAxis(SizeM);
-  int32_t *A = some(I32, SizeN), *B = some(I32, SizeM * SizeM);
+  int32_t *A = some(SI32, SizeN), *B = some(SI32, SizeM * SizeM);
   int32_t *C = allocate(4 * SizeN), *D = allocate(4 * SizeM * SizeM);
-  Buffer E = makeBuffer(I32, {SizeN}, A);
-  Buffer F = makeBuffer(I32, {SizeM, SizeM}, B);
+  Buffer E = makeBuffer(SI32, {SizeN}, A);
+  Buffer F = makeBuffer(SI32, {SizeM, SizeM}, B);
 
   store(X(I), X(sub(I.getInt(SizeN - 1), I)));
   store(Y(P, Q), Y(Q, P));
@@ -71,8 +71,8 @@ static void turn() {
     D[S] = B[S % SizeM * SizeM + S / SizeM];
 
   if (RUN(K, E, F)) {
-    EXPECT(E, I32, SizeN, C);
-    EXPECT(F, I32, SizeM * SizeM, D);
+    EXPECT(E, SI32, SizeN, C);
+    EXPECT(F, SI32, SizeM * SizeM, D);
   }
 }
 
@@ -80,12 +80,12 @@ static void turn() {
 static void swap() {
   for (int S = 0; S < 2; S++) {
     Kernel K = Ctx->createKernel();
-    Tensor X = K.addArgument(I32, {SizeN});
-    Tensor Y = K.addArgument(I32, {SizeN}), I = K.createAxis(SizeN);
+    Tensor X = K.addArgument(SI32, {SizeN});
+    Tensor Y = K.addArgument(SI32, {SizeN}), I = K.createAxis(SizeN);
     Tensor P = X(I), Q = Y(I);
-    int32_t *A = some(I32, SizeN), *B = some(I32, SizeN);
-    Buffer C = makeBuffer(I32, {SizeN}, A);
-    Buffer D = makeBuffer(I32, {SizeN}, B);
+    int32_t *A = some(SI32, SizeN), *B = some(SI32, SizeN);
+    Buffer C = makeBuffer(SI32, {SizeN}, A);
+    Buffer D = makeBuffer(SI32, {SizeN}, B);
 
     if (S)
       store(X, bind(Q, {I}));
@@ -94,8 +94,8 @@ static void swap() {
     store(Y(I), P);
 
     if (RUN(K, C, D)) {
-      EXPECT(C, I32, SizeN, B);
-      EXPECT(D, I32, SizeN, A);
+      EXPECT(C, SI32, SizeN, B);
+      EXPECT(D, SI32, SizeN, A);
     }
   }
 }
@@ -108,11 +108,11 @@ static void rotate() {
   Buffer B[3];
 
   for (int E = 0; E < 3; E++) {
-    X[E] = K.addArgument(I32, {SizeN});
+    X[E] = K.addArgument(SI32, {SizeN});
     I = I ? I : K.createAxis(SizeN);
     V[E] = X[E](I);
-    A[E] = some(I32, SizeN);
-    B[E] = makeBuffer(I32, {SizeN}, A[E]);
+    A[E] = some(SI32, SizeN);
+    B[E] = makeBuffer(SI32, {SizeN}, A[E]);
   }
   for (int E = 0; E < 3; E++)
     store(X[E](I), bitXor(V[(E + 1) % 3], V[0].getInt(E)));
@@ -125,20 +125,20 @@ static void rotate() {
 
     for (int S = 0; S < SizeN; S++)
       Want[S] = A[(E + 1) % 3][S] ^ E;
-    EXPECT(B[E], I32, SizeN, Want);
+    EXPECT(B[E], SI32, SizeN, Want);
   }
 }
 
 /// A copy of one argument, before the argument changes, and one after it.
 static void copies() {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN});
-  Tensor Y = K.addArgument(I32, {SizeN});
-  Tensor Z = K.addArgument(I32, {SizeN});
-  int32_t *A = some(I32, SizeN), *B = allocate(4 * SizeN);
-  Buffer C = makeBuffer(I32, {SizeN}, A);
-  Buffer D = makeBuffer(I32, {SizeN}, nullptr);
-  Buffer E = makeBuffer(I32, {SizeN}, nullptr);
+  Tensor X = K.addArgument(SI32, {SizeN});
+  Tensor Y = K.addArgument(SI32, {SizeN});
+  Tensor Z = K.addArgument(SI32, {SizeN});
+  int32_t *A = some(SI32, SizeN), *B = allocate(4 * SizeN);
+  Buffer C = makeBuffer(SI32, {SizeN}, A);
+  Buffer D = makeBuffer(SI32, {SizeN}, nullptr);
+  Buffer E = makeBuffer(SI32, {SizeN}, nullptr);
 
   store(Y, X);
   store(X, bitNot(X));
@@ -147,19 +147,19 @@ static void copies() {
     B[S] = ~A[S];
 
   if (RUN(K, C, D, E)) {
-    EXPECT(C, I32, SizeN, B);
-    EXPECT(D, I32, SizeN, A);
-    EXPECT(E, I32, SizeN, B);
+    EXPECT(C, SI32, SizeN, B);
+    EXPECT(D, SI32, SizeN, A);
+    EXPECT(E, SI32, SizeN, B);
   }
 }
 
 /// Elements that are stored one after another into the same argument.
 static void sequence() {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {4}), I = K.createAxis(4);
+  Tensor X = K.addArgument(SI32, {4}), I = K.createAxis(4);
   Tensor P[4], T;
   int32_t A[4] = {10, 20, 30, 40}, B[4] = {40, 40, 33, 33};
-  Buffer C = makeBuffer(I32, {4}, A);
+  Buffer C = makeBuffer(SI32, {4}, A);
 
   for (int E = 0; E < 4; E++)
     P[E] = I.getInt(E);
@@ -170,19 +170,19 @@ static void sequence() {
   store(X(P[1]), X(P[0]));
 
   if (RUN(K, C))
-    EXPECT(C, I32, 4, B);
+    EXPECT(C, SI32, 4, B);
 }
 
 /// A buffer that is written must not be another argument too, but two
 /// inputs may share one.
 static void twice() {
   Kernel K = Ctx->createKernel();
-  Tensor X = K.addArgument(I32, {SizeN});
-  Tensor Y = K.addArgument(I32, {SizeN});
-  Tensor Z = K.addArgument(I32, {SizeN});
-  int32_t *A = some(I32, SizeN), *B = allocate(4 * SizeN);
-  Buffer C = makeBuffer(I32, {SizeN}, A);
-  Buffer D = makeBuffer(I32, {SizeN}, A);
+  Tensor X = K.addArgument(SI32, {SizeN});
+  Tensor Y = K.addArgument(SI32, {SizeN});
+  Tensor Z = K.addArgument(SI32, {SizeN});
+  int32_t *A = some(SI32, SizeN), *B = allocate(4 * SizeN);
+  Buffer C = makeBuffer(SI32, {SizeN}, A);
+  Buffer D = makeBuffer(SI32, {SizeN}, A);
 
   store(Z, add(X, Y));
   for (int S = 0; S < SizeN; S++)
@@ -191,8 +191,8 @@ static void twice() {
   CHECK(!K.launch({C, D, C}));
   CHECK(strstr(getLastError(), "stores into buffer 2"));
   CHECK(!K.launch({C, D, D}));
-  if (EXPECT(D, I32, SizeN, A) && RUN(K, C, C, D))
-    EXPECT(D, I32, SizeN, B);
+  if (EXPECT(D, SI32, SizeN, A) && RUN(K, C, C, D))
+    EXPECT(D, SI32, SizeN, B);
 }
 
 MAIN(TEST(inplace), TEST(shifts), TEST(turn), TEST(swap), TEST(rotate),

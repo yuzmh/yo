@@ -30,12 +30,12 @@ start only once. Between two kernels, all intermediate results have to go throug
 YoFunctionRef K = YoCreateKernel(C);
 YoTensorRef X = YO_ARGUMENT(K, YoF32Type(), 1000000);
 YoTensorRef Y = YO_ARGUMENT(K, YoF32Type(), 1000000);
-YoTensorRef V = YoBuildMul(X, YoConstReal(X, 0.5));
-V = YoBuildAdd(V, YoConstReal(V, 1));
-YoBuildStore(Y, YoBuildMax(V, YoConstReal(V, 0)));
+YoTensorRef V = YoBuildMul(X, YoConstFloatLike(X, 0.5));
+V = YoBuildAdd(V, YoConstFloatLike(V, 1));
+YoBuildStore(Y, YoBuildMax(V, YoConstFloatLike(V, 0)));
 
 if (!YoCompileKernel(K))
-  printf("%u step, %zu bytes\n", YoGetNumSteps(K), YoGetTempSize(K));
+  printf("%u step, %zu bytes\n", YoGetNumSteps(K), YoGetTempSizeInBytes(K));
 ```
 
 ```text
@@ -43,7 +43,7 @@ if (!YoCompileKernel(K))
 ```
 
 `YoGetNumSteps` tells how many *steps* a kernel has, which run one after another, and
-`YoGetTempSize` how much memory it needs for results in between. Fewer steps are often better, but
+`YoGetTempSizeInBytes` how much memory it needs for results in between. Fewer steps are often better, but
 not always: the compiler keeps an expensive result in memory if it would be computed again and again
 otherwise.
 
@@ -108,7 +108,7 @@ The last dimension of a shape is contiguous in memory. Caches and vectors work b
 - **Bits.** Elements of `YoBoolType()` take one bit in memory. Sums of logic on bits, such as the
   [products of bits](cookbook.md#products-of-bits), count 64 of them at once. Data that is already in words
   works with `YoBuildPopCount`.
-- **Numbers that are known** should be `YoConstReal`, `YoConstInt` or `YoCreateConstant`, and not
+- **Numbers that are known** should be `YoConstFloatLike`, `YoConstIntLike` or `YoCreateConstant`, and not
   arguments. The compiler can use their values.
 - A plain product and sum may be joined to one operation where the device has it. So `YoBuildFMA` is
   only needed if the result has to be rounded once.
