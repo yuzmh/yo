@@ -14,11 +14,12 @@
 #include "yo/Support/Error.h"
 #include "yo/Support/Host.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/CachePruning.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +32,10 @@ namespace yo {
 namespace {
 
 /// The oldest files go when all together are larger than this.
-constexpr uintmax_t MaxBytes = uintmax_t(512) << 20;
+constexpr uint64_t MaxBytes = uint64_t(512) << 20;
+
+/// LLVM only removes files that begin like this.
+constexpr char Prefix[] = "llvmcache-";
 
 constexpr char Magic[8] = {'Y', 'O', 0, 0, 0, 0, 0, 3};
 
@@ -40,13 +44,6 @@ struct FileHeader {
   char Magic[8];
   uint64_t Size;
   uint64_t Sum;
-};
-
-/// A file of the cache, for cleaning.
-struct CacheEntry {
-  fs::path Path;
-  uintmax_t Size;
-  fs::file_time_type Used;
 };
 
 uint64_t checksum(llvm::ArrayRef<char> Data) {
@@ -104,66 +101,28 @@ std::optional<std::vector<char>> contents(const fs::path &Path) {
   return Data.vec();
 }
 
-/// Return whether \p Name can be a file of the cache: a key, or one that was
-/// not finished. Others in the folder are left alone.
-bool isOwnFile(const std::string &Name) {
-  size_t Digits = Name.find_first_not_of("0123456789abcdef");
-
-  return Digits == std::string::npos ? Name.size() == 32
-                                     : Digits == 32 && Name[32] == '.';
-}
-
-/// Return the files of the cache in the folder \p Home. Other processes may
-/// remove some of them meanwhile.
-std::vector<CacheEntry> listFiles(const fs::path &Home) {
-  std::vector<CacheEntry> All;
-  std::error_code Bad;
-
-  for (fs::directory_iterator I(Home, Bad), End; !Bad && I != End;
-       I.increment(Bad)) {
-    std::error_code Gone;
-
-    if (!isOwnFile(I->path().filename().u8string()) ||
-        I->symlink_status(Gone).type() != fs::file_type::regular)
-      continue;
-
-    uintmax_t Size = I->file_size(Gone);
-    if (Gone)
-      continue;
-
-    fs::file_time_type Used = I->last_write_time(Gone);
-    if (!Gone)
-      All.push_back({I->path(), Size, Used});
-  }
-
-  return All;
-}
-
-/// Remove the oldest files of the folder \p Home if there are too many bytes.
+/// Remove the files of the folder \p Home that were not used for the longest
+/// time if there are too many bytes. LLVM looks at most every 20 minutes.
 void clean(const fs::path &Home) {
-  std::vector<CacheEntry> All = listFiles(Home);
-  uintmax_t Total = 0;
+  llvm::CachePruningPolicy Policy;
+  Policy.Expiration = std::chrono::seconds(0);
+  Policy.MaxSizePercentageOfAvailableSpace = 0;
+  Policy.MaxSizeBytes = MaxBytes;
+  if (auto Done = llvm::pruneCache(Home.u8string(), Policy); !Done)
+    llvm::consumeError(Done.takeError());
+}
 
-  for (const CacheEntry &Entry : All)
-    Total += Entry.Size;
-  if (Total <= MaxBytes)
+/// Note that the file \p Path is still in use.
+void touch(const fs::path &Path) {
+  auto File = llvm::sys::fs::openNativeFileForReadWrite(
+      Path.u8string(), llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None);
+  if (!File) {
+    llvm::consumeError(File.takeError());
     return;
-
-  std::sort(
-      All.begin(), All.end(),
-      [](const CacheEntry &A, const CacheEntry &B) { return A.Used < B.Used; });
-
-  // Remove a quarter more, so that this does not happen each time.
-  for (const CacheEntry &Entry : All) {
-    std::error_code Bad;
-
-    if (Total <= MaxBytes / 4 * 3)
-      break;
-
-    fs::remove(Entry.Path, Bad);
-    if (!Bad)
-      Total -= Entry.Size;
   }
+  (void)llvm::sys::fs::setLastAccessAndModificationTime(
+      *File, std::chrono::system_clock::now());
+  (void)llvm::sys::fs::closeFile(*File);
 }
 
 /// Write \p Head and \p Data to the new file \p Fd, and close it. Return
@@ -191,12 +150,12 @@ std::optional<std::vector<char>> loadFromCache(const std::string &Key) {
   if (Home.empty())
     return std::nullopt;
 
-  fs::path Path = Home / Key;
+  fs::path Path = Home / (Prefix + Key);
   auto Data = contents(Path);
 
   // The time tells which files are still in use.
   if (Data)
-    fs::last_write_time(Path, fs::file_time_type::clock::now(), Bad);
+    touch(Path);
   else
     fs::remove(Path, Bad);
 
@@ -217,7 +176,7 @@ void saveToCache(const std::string &Key, llvm::ArrayRef<char> Data) {
   if (Home.empty())
     return;
 
-  fs::path Path = Home / Key;
+  fs::path Path = Home / (Prefix + Key);
   if (createUniqueFile(Path.u8string() + ".%%%%%%%%%%%%", Fd, Name, OF_None,
                        owner_read | owner_write))
     return;

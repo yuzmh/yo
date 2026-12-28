@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "yo/Runtime/CompiledKernel.h"
+#include "yo/Support/Bytes.h"
 #include "yo/Support/Size.h"
 #include "llvm/Support/MathExtras.h"
 #include <algorithm>
@@ -15,58 +16,6 @@
 namespace yo {
 
 namespace {
-
-/// Appends numbers and lists to bytes.
-struct BlobWriter {
-  std::vector<char> Bytes;
-
-  void writeBytes(const void *From, size_t Size) {
-    auto *P = static_cast<const char *>(From);
-    Bytes.insert(Bytes.end(), P, P + Size);
-  }
-
-  void number(uint64_t V) { writeBytes(&V, sizeof V); }
-
-  template <typename T> void list(const T *From, size_t Count) {
-    static_assert(std::is_trivially_copyable_v<T>);
-    number(Count);
-    writeBytes(From, Count * sizeof(T));
-  }
-};
-
-/// Takes them again. After the first problem, all results are empty.
-struct BlobReader {
-  llvm::ArrayRef<char> Bytes;
-  bool Good = true;
-
-  void readBytes(void *To, size_t Size) {
-    if (!Good || Size > Bytes.size()) {
-      Good = false;
-      return;
-    }
-    if (Size)
-      memcpy(To, Bytes.data(), Size);
-    Bytes = Bytes.drop_front(Size);
-  }
-
-  uint64_t number() {
-    uint64_t V = 0;
-    readBytes(&V, sizeof V);
-    return Good ? V : 0;
-  }
-
-  template <typename List> void list(List &To) {
-    using T = typename List::value_type;
-    uint64_t Count = number();
-
-    if (Count > Bytes.size() / sizeof(T)) {
-      Good = false;
-      return;
-    }
-    To.resize(Count);
-    readBytes(To.data(), Count * sizeof(T));
-  }
-};
 
 /// Return whether all numbers of \p P point to something that exists.
 bool isValid(const CompiledKernel &P, size_t Depth = 0) {
@@ -157,7 +106,7 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
 } // namespace
 
 std::vector<char> pack(const CompiledKernel &P) {
-  BlobWriter W;
+  ByteWriter W;
 
   W.number(P.ArenaSize);
   W.number(P.HasUnknown);
@@ -178,7 +127,7 @@ std::vector<char> pack(const CompiledKernel &P) {
     W.number(C.A);
     W.number(C.B);
     W.number(C.Size);
-    W.writeBytes(&C.Extent, sizeof C.Extent);
+    W.append(&C.Extent, sizeof C.Extent);
     W.list(C.Slots.data(), C.Slots.size());
     W.list(C.Numbers.data(), C.Numbers.size());
     W.list(C.Lengths.data(), C.Lengths.size());
@@ -200,7 +149,7 @@ std::vector<char> pack(const CompiledKernel &P) {
 
 std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   auto P = std::make_unique<CompiledKernel>();
-  BlobReader R{Bytes};
+  ByteReader R{Bytes};
 
   P->ArenaSize = R.number();
   P->HasUnknown = R.number();
@@ -222,7 +171,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
     C.A = uint32_t(R.number());
     C.B = uint32_t(R.number());
     C.Size = R.number();
-    R.readBytes(&C.Extent, sizeof C.Extent);
+    R.value(C.Extent);
     R.list(C.Slots);
     R.list(C.Numbers);
     R.list(C.Lengths);

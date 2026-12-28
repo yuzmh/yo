@@ -34,7 +34,7 @@ static int files() {
   int Count = 0;
 
   while (Dir && (Item = readdir(Dir))) {
-    if (Item->d_name[0] == '.')
+    if (strncmp(Item->d_name, "llvmcache-", 10))
       continue;
     snprintf(File, sizeof File, "%s/%s", Home, Item->d_name);
     Count++;
@@ -50,7 +50,9 @@ static int files() {
 static void leave() {
   while (files())
     unlink(File);
-  rmdir(Home);
+  snprintf(File, sizeof File, "%s/llvmcache.timestamp", Home);
+  unlink(File);
+  CHECK(!rmdir(Home));
 }
 
 /// Compute 3 x + PLUS in a new context. Return whether it is right.
@@ -152,6 +154,22 @@ static void damaged() {
   leave();
 }
 
+/// The files stay below 512 MiB.
+static void full() {
+  char Old[PATH_MAX];
+  struct stat Info;
+
+  enter();
+  snprintf(Old, sizeof Old, "%s/llvmcache-old", Home);
+  FILE *F = fopen(Old, "wb");
+  CHECK(F && !fclose(F) && !truncate(Old, off_t(600) << 20));
+  CHECK(works(1));
+  CHECK(files() == 1);
+  CHECK(stat(Old, &Info));
+  CHECK(works(1));
+  leave();
+}
+
 static void off() {
   enter();
   setenv("YO_CACHE", "0", 1);
@@ -206,5 +224,5 @@ static void parallel() {
   leave();
 }
 
-MAIN(TEST(shared), TEST(again), TEST(damaged), TEST(off), TEST(unusable),
-     TEST(parallel))
+MAIN(TEST(shared), TEST(again), TEST(damaged), TEST(full), TEST(off),
+     TEST(unusable), TEST(parallel))
