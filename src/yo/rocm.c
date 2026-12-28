@@ -371,13 +371,14 @@ yo_link (const char *chip, int count, const yo_block_t *files, size_t *size)
 
 /* Copies go through memory of the host that the system cannot move, since the
    GPU is slow with other memory.  It is a row of pieces that are used in
-   turns: while the GPU copies some, the host works with another.  */
+   turns: while the GPU copies some, the host works with another.  Such memory
+   takes long to reserve, so each piece is made when it is first used.  */
 #define npieces 4
 #define piecesize ((size_t)2 << 20)
 
 struct ring
 {
-    char *bytes;
+    char *pieces[npieces];
     void *events[npieces];
     bool busy[npieces];
 };
@@ -428,33 +429,18 @@ leave (int old, int result)
     return result;
 }
 
-/* Allocate the memory and the events of G.  */
-static int
-openring (ring_t *g)
-{
-    void *bytes = NULL;
-    int bad = check (hip.hostmalloc (&bytes, npieces * piecesize, 0),
-                     "reserve memory for copies");
-
-    g->bytes = bytes;
-
-    for (int i = 0; i < npieces && !bad; i++)
-        bad = check (hip.newevent (&g->events[i], hipplainevent),
-                     "create an event");
-
-    return bad;
-}
-
-/* Free what openring allocated, also after it failed.  */
+/* Free all pieces of G.  */
 static void
 closering (ring_t *g)
 {
     for (int i = 0; i < npieces; i++)
+    {
         if (g->events[i])
             hip.freeevent (g->events[i]);
 
-    if (g->bytes)
-        hip.hostfree (g->bytes);
+        if (g->pieces[i])
+            hip.hostfree (g->pieces[i]);
+    }
 }
 
 /* Note that the work so far uses piece I.  */
@@ -476,6 +462,25 @@ finish (ring_t *g, size_t i)
     g->busy[i] = false;
 
     return check (hip.syncevent (g->events[i]), "finish earlier work");
+}
+
+/* Return piece I of G when the GPU does not use it, or NULL.  */
+static char *
+piece (ring_t *g, size_t i)
+{
+    void *bytes = NULL;
+
+    if (g->pieces[i])
+        return finish (g, i) ? NULL : g->pieces[i];
+
+    if ((!g->events[i]
+         && check (hip.newevent (&g->events[i], hipplainevent),
+                   "create an event"))
+        || check (hip.hostmalloc (&bytes, piecesize, 0),
+                  "reserve memory for copies"))
+        return NULL;
+
+    return g->pieces[i] = bytes;
 }
 
 /* Return SIZE bytes of the GPU, or NULL.  */
@@ -511,10 +516,12 @@ sendpiece (rocm_t *r, char *restrict to, const char *restrict from,
         r->taken = 0;
     }
 
-    if (finish (&r->up, r->now))
+    char *room = piece (&r->up, r->now);
+
+    if (!room)
         return -1;
 
-    char *room = r->up.bytes + r->now * piecesize + r->taken;
+    room += r->taken;
 
     if (*size > piecesize - r->taken)
         *size = piecesize - r->taken;
@@ -586,11 +593,13 @@ rocmread (yo_dev_t *d, void *restrict to, const void *restrict from,
              sent += piecesize)
         {
             size_t i = sent / piecesize % npieces;
+            char *room = piece (g, i);
 
-            bad = check (hip.download (g->bytes + i * piecesize, source + sent,
-                                       least (piecesize, size - sent),
-                                       r->stream),
-                         "copy from the GPU")
+            bad = !room
+                  || check (hip.download (room, source + sent,
+                                          least (piecesize, size - sent),
+                                          r->stream),
+                            "copy from the GPU")
                   || mark (r, g, i);
         }
 
@@ -599,7 +608,7 @@ rocmread (yo_dev_t *d, void *restrict to, const void *restrict from,
         bad = bad || finish (g, i);
 
         if (!bad)
-            memcpy (target + done, g->bytes + i * piecesize,
+            memcpy (target + done, g->pieces[i],
                     least (piecesize, size - done));
     }
 
@@ -870,7 +879,7 @@ yo_openrocm (int i)
     r->d.keepmost = SIZE_MAX;
 
     int old = enter (r);
-    int bad = describe (r) || openring (&r->up) || openring (&r->down)
+    int bad = describe (r)
               || check (hip.newstream (&r->stream, 0), "create a stream");
 
     leave (old, 0);

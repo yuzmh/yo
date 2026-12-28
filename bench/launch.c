@@ -77,12 +77,13 @@ static const sample_t samples[]
 /* The folder for the files of the compilers and of Yo.  */
 static char folder[256];
 
-/* Open a context, compile S, and return the seconds without the closing.  */
+/* Compile S in a new context, and return the seconds without those of opening
+   and closing it.  */
 static double
 fresh (const sample_t *s)
 {
-    double start = now ();
     yo_ctx_t *c = yo_open (device);
+    double start = now ();
 
     if (!c || yo_compile (s->build (c)))
         die (s->name);
@@ -92,6 +93,32 @@ fresh (const sample_t *s)
     yo_close (c);
 
     return seconds;
+}
+
+/* Measure how long it takes to open a context.  The first one of a process
+   takes longer, and is not measured.  */
+static void
+opening (void)
+{
+    bench_t c = { .name = "open", .loop = "" };
+    best_t t = notimes ();
+
+    if (!strstr ("open", filter))
+        return;
+
+    for (int i = 0; i < 4 * tries; i++)
+    {
+        double start = now ();
+        yo_ctx_t *new = yo_open (device);
+
+        if (!new)
+            die ("open");
+
+        t.best[ours] = fmin (t.best[ours], now () - start);
+        yo_close (new);
+    }
+
+    report (&c, t);
 }
 
 /* Compile the C code of S with CC, load it, and return the seconds.  NUMBER
@@ -215,6 +242,7 @@ all (void)
     /* Compilation does not depend on the threads.  */
     if (threads > 1)
     {
+        opening ();
         compile (&samples[0]);
         compile (&samples[1]);
     }
