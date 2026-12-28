@@ -1,8 +1,8 @@
 # Cookbook
 
-Complete kernels to copy and change, in C. Each recipe is a function that builds a kernel for given
-sizes. The caller compiles and launches it. The recipes need `#include "yo-c/Core.h"`, and some of
-them `#include <math.h>`. The [guide](guide.md) explains the parts.
+Complete kernels to copy and change. Each recipe is a function that builds a kernel for given sizes.
+The caller launches it. The recipes need `#include <yo.h>`, and attention also `#include <math.h>`.
+The [guide](guide.md) explains the parts.
 
 ## How to use a recipe
 
@@ -10,47 +10,44 @@ This program has the first recipe and all that is needed to run it. The others t
 open a context, build the kernel, create one buffer for each argument, write, launch and read.
 
 ```c
-#include "yo-c/Core.h"
 #include <stdio.h>
+#include <yo.h>
 
-/* Y = A * X + Y for N numbers. A is a buffer with one number. */
-static YoFunctionRef buildAxpy(YoContextRef C, int64_t N) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YoAddArgument(K, F32, NULL, 0);
-  YoTensorRef X = YO_ARGUMENT(K, F32, N);
-  YoTensorRef Y = YO_ARGUMENT(K, F32, N);
+/* y = a * x + y for n numbers. a is a single number. */
+static yo_fn_t *
+axpy (yo_ctx_t *c, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "axpy");
+    yo_val_t a = yo_arg (f, yo_f32);
+    yo_val_t x = yo_arg (f, yo_f32, n), y = yo_arg (f, yo_f32, n);
 
-  YoBuildStore(Y, YoBuildAdd(YoBuildMul(A, X), Y));
-  return K;
+    yo_store (f, y, yo_add (f, yo_mul (f, x, a), y));
+
+    return f;
 }
 
-int main(void) {
-  enum { N = 5 };
-  float A = 10, X[N] = {1, 2, 3, 4, 5}, Y[N] = {1, 1, 1, 1, 1};
+int
+main (void)
+{
+    float a = 10, x[5] = { 1, 2, 3, 4, 5 }, y[5] = { 1, 1, 1, 1, 1 };
+    yo_ctx_t *c = yo_open ("cpu");
 
-  YoContextRef C = YoContextCreate("cpu");
-  if (!C) {
-    fprintf(stderr, "no device: %s\n", YoGetLastError());
-    return 1;
-  }
+    if (!c)
+        return puts (yo_error ()), 1;
 
-  YoFunctionRef K = buildAxpy(C, N);
-  YoBufferRef BufferA = YoCreateBuffer(C, YoF32Type(), NULL, 0);
-  YoBufferRef BufferX = YO_BUFFER(C, YoF32Type(), N);
-  YoBufferRef BufferY = YO_BUFFER(C, YoF32Type(), N);
+    yo_fn_t *f = axpy (c, 5);
+    yo_buf_t *ab = yo_bufnew (c, yo_f32);
+    yo_buf_t *xb = yo_bufnew (c, yo_f32, 5), *yb = yo_bufnew (c, yo_f32, 5);
 
-  int Failed = YoWriteBuffer(BufferA, &A) || YoWriteBuffer(BufferX, X) ||
-               YoWriteBuffer(BufferY, Y) ||
-               YO_LAUNCH(K, BufferA, BufferX, BufferY) ||
-               YoReadBuffer(BufferY, Y);
-  if (Failed)
-    fprintf(stderr, "error: %s\n", YoGetLastError());
-  else
-    printf("%g %g %g %g %g\n", Y[0], Y[1], Y[2], Y[3], Y[4]);
+    if (yo_bufwrite (ab, 0, &a, sizeof a) || yo_bufwrite (xb, 0, x, sizeof x)
+        || yo_bufwrite (yb, 0, y, sizeof y) || yo_launch (f, ab, xb, yb)
+        || yo_bufread (yb, 0, y, sizeof y))
+        return puts (yo_error ()), 1;
 
-  YoContextDispose(C);
-  return Failed;
+    printf ("%g %g %g %g %g\n", y[0], y[1], y[2], y[3], y[4]);
+    yo_close (c);
+
+    return 0;
 }
 ```
 
@@ -58,148 +55,159 @@ int main(void) {
 11 21 31 41 51
 ```
 
-A number that changes between launches, like `A` here, is an argument without dimensions. A number
-that is always the same is better as `YoConstReal`, since the compiler can then use its value.
+A number that changes between launches, like `a` here, is an argument without dimensions. A number
+that is always the same is better as `yo_num` or `yo_real`, since the compiler can then use its value.
 
 ## Matrix product
 
-`R[I][J]` is the sum of `A[I][L] * B[L][J]` over all `L`.
+`r[i][j]` is the sum of `a[i][k] * b[k][j]` over all `k`.
 
 ```c
-/* R = A * B, for an M x N matrix A and an N x P matrix B. */
-YoFunctionRef buildProduct(YoContextRef C, int64_t M, int64_t N, int64_t P) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef B = YO_ARGUMENT(K, F32, N, P);
-  YoTensorRef R = YO_ARGUMENT(K, F32, M, P);
-  YoTensorRef I = YoCreateAxis(K, M);
-  YoTensorRef J = YoCreateAxis(K, P);
-  YoTensorRef L = YoCreateAxis(K, N);
+/* r = a * b, for an m x k matrix a and a k x n matrix b. */
+static yo_fn_t *
+product (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "product");
+    yo_val_t a = yo_arg (f, yo_f32, m, k), b = yo_arg (f, yo_f32, k, n);
+    yo_val_t r = yo_arg (f, yo_f32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
+    yo_val_t ab = yo_mul (f, yo_load (f, a, i, l), yo_load (f, b, l, j));
 
-  YoTensorRef Product = YoBuildMul(YO_AT(A, I, L), YO_AT(B, L, J));
-  YoBuildStore(YO_AT(R, I, J), YO_SUM(Product, L));
-  return K;
+    yo_store (f, r, yo_sum (f, ab, l), i, j);
+
+    return f;
 }
 ```
 
-Other products only differ in the positions. `YO_AT(B, J, L)` reads `B` transposed. One more axis
-`T` in all three, as in `YO_AT(A, T, I, L)`, makes many products of small matrices at once.
+Other products only differ in the positions. `yo_load (f, b, j, l)` reads `b` transposed. One more
+axis `t` in all three, as in `yo_load (f, a, t, i, l)`, makes many products of small matrices at once.
 
 ## Matrix times vector
 
 ```c
-/* Y = A * X, for an M x N matrix A. */
-YoFunctionRef buildMatrixVector(YoContextRef C, int64_t M, int64_t N) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef X = YO_ARGUMENT(K, F32, N);
-  YoTensorRef Y = YO_ARGUMENT(K, F32, M);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+/* y = a * x, for an m x n matrix a. */
+static yo_fn_t *
+matvec (yo_ctx_t *c, int64_t m, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "matvec");
+    yo_val_t a = yo_arg (f, yo_f32, m, n), x = yo_arg (f, yo_f32, n);
+    yo_val_t y = yo_arg (f, yo_f32, m);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
+    yo_val_t ax = yo_mul (f, yo_load (f, a, i, j), yo_load (f, x, j));
 
-  YoBuildStore(YO_AT(Y, I),
-               YO_SUM(YoBuildMul(YO_AT(A, I, J), YO_AT(X, J)), J));
-  return K;
+    yo_store (f, y, yo_sum (f, ax, j), i);
+
+    return f;
 }
 ```
 
 ## Transposition
 
 ```c
-/* B[J][I] = A[I][J], for an M x N matrix A with elements of any type. */
-YoFunctionRef buildTranspose(YoContextRef C, YoType Ty, int64_t M, int64_t N) {
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, Ty, M, N);
-  YoTensorRef B = YO_ARGUMENT(K, Ty, N, M);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+/* b[j][i] = a[i][j], for an m x n matrix a of any type. */
+static yo_fn_t *
+transpose (yo_ctx_t *c, yo_type_t type, int64_t m, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "transpose");
+    yo_val_t a = yo_arg (f, type, m, n), b = yo_arg (f, type, n, m);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
 
-  YoBuildStore(YO_AT(B, J, I), YO_AT(A, I, J));
-  return K;
+    yo_store (f, b, yo_load (f, a, i, j), j, i);
+
+    return f;
 }
 ```
 
-A square matrix can also be transposed in place, with one argument `A` and
-`YoBuildStore(YO_AT(A, J, I), YO_AT(A, I, J))`: the value is read before anything is stored.
+A square matrix can also be transposed in place, with one argument `a` and
+`yo_store (f, a, yo_load (f, a, i, j), j, i)`: the value is read before anything is stored.
 
 ## Convolution
 
-A position may be a sum of axes. This one computes only the results for which the whole window lies
-in the image, so that no position is out of bounds.
+A position may be a sum of axes. This one computes only the results for which the whole window lies in
+the image, so that no position is out of bounds.
 
 ```c
-/* Convolve an image of H x W points and D channels with S x S windows. The
-   result has H - S + 1 rows, W - S + 1 columns and E channels. */
-YoFunctionRef buildConvolution(YoContextRef C, int64_t H, int64_t W, int64_t D,
-                               int64_t S, int64_t E) {
-  YoType F32 = YoF32Type();
-  int64_t Rows = H - S + 1, Columns = W - S + 1;
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Image = YO_ARGUMENT(K, F32, H, W, D);
-  YoTensorRef Weights = YO_ARGUMENT(K, F32, S, S, D, E);
-  YoTensorRef Result = YO_ARGUMENT(K, F32, Rows, Columns, E);
-  YoTensorRef Y = YoCreateAxis(K, Rows), X = YoCreateAxis(K, Columns);
-  YoTensorRef U = YoCreateAxis(K, S), V = YoCreateAxis(K, S);
-  YoTensorRef In = YoCreateAxis(K, D), Out = YoCreateAxis(K, E);
+/* Convolve an image of h x w points and d channels with s x s windows. The
+   result has h - s + 1 rows, w - s + 1 columns and e channels. */
+static yo_fn_t *
+convolution (yo_ctx_t *c, int64_t h, int64_t w, int64_t d, int64_t s, int64_t e)
+{
+    int64_t rows = h - s + 1, columns = w - s + 1;
+    yo_fn_t *f = yo_kernel (c, "convolution");
+    yo_val_t image = yo_arg (f, yo_f32, h, w, d);
+    yo_val_t weights = yo_arg (f, yo_f32, s, s, d, e);
+    yo_val_t result = yo_arg (f, yo_f32, rows, columns, e);
+    yo_val_t y = yo_axis (f, rows), x = yo_axis (f, columns);
+    yo_val_t u = yo_axis (f, s), v = yo_axis (f, s);
+    yo_val_t in = yo_axis (f, d), out = yo_axis (f, e);
+    yo_val_t row = yo_add (f, y, u), column = yo_add (f, x, v);
+    yo_val_t point = yo_load (f, image, row, column, in);
+    yo_val_t term = yo_mul (f, point, yo_load (f, weights, u, v, in, out));
 
-  YoTensorRef Point = YO_AT(Image, YoBuildAdd(Y, U), YoBuildAdd(X, V), In);
-  YoTensorRef Product = YoBuildMul(Point, YO_AT(Weights, U, V, In, Out));
-  YoBuildStore(YO_AT(Result, Y, X, Out), YO_SUM(Product, U, V, In));
-  return K;
+    yo_store (f, result, yo_sum (f, term, u, v, in), y, x, out);
+
+    return f;
 }
 ```
 
 To get a result of the same size as the image, move the points outside to the closest edge.
-`YoBuildClamp` keeps a position between two others:
+`yo_clamp` keeps a position between two others:
 
 ```c
-/* The mean of the 3 x 3 points around each point of an H x W image. */
-YoFunctionRef buildBlur(YoContextRef C, int64_t H, int64_t W) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Image = YO_ARGUMENT(K, F32, H, W);
-  YoTensorRef Result = YO_ARGUMENT(K, F32, H, W);
-  YoTensorRef Y = YoCreateAxis(K, H), X = YoCreateAxis(K, W);
-  YoTensorRef U = YoCreateAxis(K, 3), V = YoCreateAxis(K, 3);
-  YoTensorRef Zero = YoConstInt(Y, 0), One = YoConstInt(Y, 1);
+/* The mean of the 3 x 3 points around each point of an h x w image. */
+static yo_fn_t *
+blur (yo_ctx_t *c, int64_t h, int64_t w)
+{
+    yo_fn_t *f = yo_kernel (c, "blur");
+    yo_val_t image = yo_arg (f, yo_f32, h, w), result = yo_arg (f, yo_f32, h, w);
+    yo_val_t y = yo_axis (f, h), x = yo_axis (f, w);
+    yo_val_t u = yo_axis (f, 3), v = yo_axis (f, 3);
+    yo_val_t zero = yo_num (f, y, 0), one = yo_num (f, y, 1);
+    yo_val_t row = yo_sub (f, yo_add (f, y, u), one);
+    yo_val_t column = yo_sub (f, yo_add (f, x, v), one);
 
-  YoTensorRef Row = YoBuildClamp(YoBuildSub(YoBuildAdd(Y, U), One), Zero,
-                                 YoConstInt(Y, H - 1));
-  YoTensorRef Column = YoBuildClamp(YoBuildSub(YoBuildAdd(X, V), One), Zero,
-                                    YoConstInt(X, W - 1));
-  YoTensorRef Sum = YO_SUM(YO_AT(Image, Row, Column), U, V);
-  YoBuildStore(YO_AT(Result, Y, X), YoBuildDiv(Sum, YoConstReal(Sum, 9)));
-  return K;
+    row = yo_clamp (f, row, zero, yo_num (f, y, h - 1));
+    column = yo_clamp (f, column, zero, yo_num (f, x, w - 1));
+
+    yo_val_t sum = yo_sum (f, yo_load (f, image, row, column), u, v);
+
+    yo_store (f, result, yo_div (f, sum, yo_num (f, sum, 9)), y, x);
+
+    return f;
 }
 ```
 
 ## Stencil in a loop
 
-The values are read before any is stored, so one array is enough. The points at the edge stay as
-they are.
+The values are read before any is stored, so one array is enough. The points at the edge stay as they
+are.
 
 ```c
-/* Let heat flow on a grid of N x N points, for a number of steps, in place. */
-YoFunctionRef buildHeat(YoContextRef C, int64_t N, int64_t Steps) {
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Grid = YO_ARGUMENT(K, YoF32Type(), N, N);
+/* Let heat flow on a grid of n x n points, for a number of steps, in place. */
+static yo_fn_t *
+heat (yo_ctx_t *c, int64_t n, int64_t steps)
+{
+    yo_fn_t *f = yo_kernel (c, "heat");
+    yo_val_t grid = yo_arg (f, yo_f32, n, n);
 
-  YoBeginLoop(K, Steps);
-  YoTensorRef I = YoCreateAxis(K, N - 2), J = YoCreateAxis(K, N - 2);
-  YoTensorRef One = YoConstInt(I, 1), Two = YoConstInt(I, 2);
-  YoTensorRef Y = YoBuildAdd(I, One), X = YoBuildAdd(J, One);
+    yo_loop (f, steps);
 
-  YoTensorRef Sides = YoBuildAdd(YO_AT(Grid, Y, J),
-                                 YO_AT(Grid, Y, YoBuildAdd(J, Two)));
-  YoTensorRef Ends = YoBuildAdd(YO_AT(Grid, I, X),
-                                YO_AT(Grid, YoBuildAdd(I, Two), X));
-  YoTensorRef Around = YoBuildAdd(Sides, Ends);
-  YoTensorRef Middle = YO_AT(Grid, Y, X);
-  YoTensorRef Next = YoBuildAdd(YoBuildMul(Middle, YoConstReal(Middle, 0.5)),
-                                YoBuildMul(Around, YoConstReal(Around, 0.125)));
-  YoBuildStore(YO_AT(Grid, Y, X), Next);
-  YoEndLoop(K);
-  return K;
+    yo_val_t i = yo_axis (f, n - 2), j = yo_axis (f, n - 2);
+    yo_val_t one = yo_num (f, i, 1), two = yo_num (f, i, 2);
+    yo_val_t y = yo_add (f, i, one), x = yo_add (f, j, one);
+    yo_val_t left = yo_load (f, grid, y, j);
+    yo_val_t right = yo_load (f, grid, y, yo_add (f, j, two));
+    yo_val_t up = yo_load (f, grid, i, x);
+    yo_val_t down = yo_load (f, grid, yo_add (f, i, two), x);
+    yo_val_t around = yo_add (f, yo_add (f, left, right), yo_add (f, up, down));
+    yo_val_t middle = yo_load (f, grid, y, x);
+    yo_val_t half = yo_mul (f, middle, yo_num (f, middle, 0.5));
+    yo_val_t rest = yo_mul (f, around, yo_num (f, around, 0.125));
+
+    yo_store (f, grid, yo_add (f, half, rest), y, x);
+    yo_endloop (f);
+
+    return f;
 }
 ```
 
@@ -208,81 +216,87 @@ YoFunctionRef buildHeat(YoContextRef C, int64_t N, int64_t Steps) {
 The largest number of a row is taken away first, so that `exp` never overflows.
 
 ```c
-/* The softmax of each row of an M x N matrix. */
-YoFunctionRef buildSoftmax(YoContextRef C, int64_t M, int64_t N) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef Y = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+/* The softmax of each row of an m x n matrix. */
+static yo_fn_t *
+softmax (yo_ctx_t *c, int64_t m, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "softmax");
+    yo_val_t x = yo_arg (f, yo_f32, m, n), y = yo_arg (f, yo_f32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
+    yo_val_t v = yo_load (f, x, i, j);
+    yo_val_t e = yo_exp (f, yo_sub (f, v, yo_maxof (f, v, j)));
 
-  YoTensorRef V = YO_AT(X, I, J);
-  YoTensorRef E = YoBuildExp(YoBuildSub(V, YO_REDUCE(YoMax, V, J)));
-  YoBuildStore(YO_AT(Y, I, J), YoBuildDiv(E, YO_SUM(E, J)));
-  return K;
+    yo_store (f, y, yo_div (f, e, yo_sum (f, e, j)), i, j);
+
+    return f;
 }
 ```
 
 ## Layer normalization
 
 ```c
-/* Give each row of an M x N matrix the mean 0 and the variance 1, and then
+/* Give each row of an m x n matrix the mean 0 and the variance 1, and then
    scale and shift each column. */
-YoFunctionRef buildLayerNorm(YoContextRef C, int64_t M, int64_t N) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef Scale = YO_ARGUMENT(K, F32, N);
-  YoTensorRef Shift = YO_ARGUMENT(K, F32, N);
-  YoTensorRef Y = YO_ARGUMENT(K, F32, M, N);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+static yo_fn_t *
+layernorm (yo_ctx_t *c, int64_t m, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "layernorm");
+    yo_val_t x = yo_arg (f, yo_f32, m, n);
+    yo_val_t scale = yo_arg (f, yo_f32, n), shift = yo_arg (f, yo_f32, n);
+    yo_val_t y = yo_arg (f, yo_f32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
+    yo_val_t v = yo_load (f, x, i, j), count = yo_num (f, v, n);
+    yo_val_t far = yo_sub (f, v, yo_div (f, yo_sum (f, v, j), count));
+    yo_val_t squares = yo_sum (f, yo_mul (f, far, far), j);
+    yo_val_t variance = yo_div (f, squares, count);
+    yo_val_t factor = yo_rsqrt (f, yo_add (f, variance, yo_num (f, v, 1e-5)));
+    yo_val_t unit = yo_mul (f, far, factor);
+    yo_val_t a = yo_load (f, scale, j), b = yo_load (f, shift, j);
 
-  YoTensorRef V = YO_AT(X, I, J);
-  YoTensorRef Count = YoConstInt(V, N);
-  YoTensorRef Far = YoBuildSub(V, YoBuildDiv(YO_SUM(V, J), Count));
-  YoTensorRef Variance = YoBuildDiv(YO_SUM(YoBuildMul(Far, Far), J), Count);
-  YoTensorRef Factor = YoBuildRsqrt(YoBuildAdd(Variance, YoConstReal(V, 1e-5)));
+    yo_store (f, y, yo_fma (f, unit, a, b), i, j);
 
-  YoBuildStore(YO_AT(Y, I, J),
-               YoBuildFMA(YoBuildMul(Far, Factor), YO_AT(Scale, J),
-                          YO_AT(Shift, J)));
-  return K;
+    return f;
 }
 ```
 
 ## Attention
 
-`T` tokens have queries, keys and values for `H` heads of `D` numbers each. The weights are used for
-all `D` numbers of a result, so `YO_BIND` makes a tensor of them. With `IsCausal`, a token only sees
+`t` tokens have queries, keys and values for `h` heads of `d` numbers each. The weights are used for
+all `d` numbers of a result, so `yo_bind` makes a tensor of them. With `causal`, a token only sees
 itself and those before it.
 
 ```c
 #include <math.h>
 
-/* R[I][G] = the sum over J of softmax(Q[I][G] . Key[J][G] / sqrt(D)) * V[J][G],
-   for each head G. */
-YoFunctionRef buildAttention(YoContextRef C, int64_t T, int64_t H, int64_t D,
-                             int IsCausal) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Query = YO_ARGUMENT(K, F32, T, H, D);
-  YoTensorRef Key = YO_ARGUMENT(K, F32, T, H, D);
-  YoTensorRef V = YO_ARGUMENT(K, F32, T, H, D);
-  YoTensorRef R = YO_ARGUMENT(K, F32, T, H, D);
-  YoTensorRef I = YoCreateAxis(K, T), J = YoCreateAxis(K, T);
-  YoTensorRef G = YoCreateAxis(K, H), E = YoCreateAxis(K, D);
+/* r[i][g] = the sum over j of softmax(q[i][g] . key[j][g] / sqrt(d)) * v[j][g],
+   for each head g. */
+static yo_fn_t *
+attention (yo_ctx_t *c, int64_t t, int64_t h, int64_t d, int causal)
+{
+    yo_fn_t *f = yo_kernel (c, "attention");
+    yo_val_t query = yo_arg (f, yo_f32, t, h, d);
+    yo_val_t key = yo_arg (f, yo_f32, t, h, d);
+    yo_val_t value = yo_arg (f, yo_f32, t, h, d);
+    yo_val_t r = yo_arg (f, yo_f32, t, h, d);
+    yo_val_t i = yo_axis (f, t), j = yo_axis (f, t);
+    yo_val_t g = yo_axis (f, h), e = yo_axis (f, d);
+    yo_val_t q = yo_load (f, query, i, g, e), k = yo_load (f, key, j, g, e);
+    yo_val_t s = yo_sum (f, yo_mul (f, q, k), e);
 
-  YoTensorRef S = YO_SUM(YoBuildMul(YO_AT(Query, I, G, E), YO_AT(Key, J, G, E)), E);
-  S = YoBuildMul(S, YoConstReal(S, 1 / sqrt((double)D)));
-  if (IsCausal)
-    S = YoBuildSelect(YoBuildLe(J, I), S, YoConstReal(S, -INFINITY));
+    s = yo_mul (f, s, yo_num (f, s, 1 / sqrt (d)));
 
-  YoTensorRef X = YoBuildExp(YoBuildSub(S, YO_REDUCE(YoMax, S, J)));
-  YoTensorRef Weights = YO_BIND(YoBuildDiv(X, YO_SUM(X, J)), G, I, J);
+    if (causal)
+        s = yo_select (f, yo_le (f, j, i), s, yo_num (f, s, -INFINITY));
 
-  YoTensorRef Product = YoBuildMul(YO_AT(Weights, G, I, J), YO_AT(V, J, G, E));
-  YoBuildStore(YO_AT(R, I, G, E), YO_SUM(Product, J));
-  return K;
+    yo_val_t x = yo_exp (f, yo_sub (f, s, yo_maxof (f, s, j)));
+    yo_val_t share = yo_div (f, x, yo_sum (f, x, j));
+    yo_val_t weights = yo_bind (f, share, g, i, j);
+    yo_val_t term = yo_mul (f, yo_load (f, weights, g, i, j),
+                            yo_load (f, value, j, g, e));
+
+    yo_store (f, r, yo_sum (f, term, j), i, g, e);
+
+    return f;
 }
 ```
 
@@ -291,17 +305,19 @@ YoFunctionRef buildAttention(YoContextRef C, int64_t T, int64_t H, int64_t D,
 Several indices lead to the same bin, so this needs an update. A store would lose some of them.
 
 ```c
-/* Count how often each of the 256 values is in N bytes. */
-YoFunctionRef buildHistogram(YoContextRef C, int64_t N) {
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoUnsignedType(8), N);
-  YoTensorRef Bins = YO_ARGUMENT(K, YoUnsignedType(32), 256);
-  YoTensorRef I = YoCreateAxis(K, N);
-  YoTensorRef Bin = YoBuildCast(YO_AT(X, I), YoIndexType());
+/* Count how often each of the 256 values is in n bytes. */
+static yo_fn_t *
+histogram (yo_ctx_t *c, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "histogram");
+    yo_val_t x = yo_arg (f, yo_u8, n), bins = yo_arg (f, yo_u32, 256);
+    yo_val_t i = yo_axis (f, n);
+    yo_val_t bin = yo_cast (f, yo_load (f, x, i), yo_index);
 
-  YoBuildStore(Bins, YoConstInt(Bins, 0));
-  YoBuildUpdate(YoAdd, YO_AT(Bins, Bin), YoConstInt(Bins, 1));
-  return K;
+    yo_store (f, bins, yo_num (f, bins, 0));
+    yo_update (f, yo_op_add, bins, yo_int (f, yo_u32, 1), bin);
+
+    return f;
 }
 ```
 
@@ -311,113 +327,113 @@ The result of an operation has the type of its operands, so a sum of products of
 around. Cast before the product:
 
 ```c
-/* R = A * B with elements of 8 bits, and sums of 32 bits. */
-YoFunctionRef buildProduct8(YoContextRef C, int64_t M, int64_t N, int64_t P) {
-  YoType I8 = YoSignedType(8), I32 = YoSignedType(32);
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, I8, M, N);
-  YoTensorRef B = YO_ARGUMENT(K, I8, N, P);
-  YoTensorRef R = YO_ARGUMENT(K, I32, M, P);
-  YoTensorRef I = YoCreateAxis(K, M);
-  YoTensorRef J = YoCreateAxis(K, P);
-  YoTensorRef L = YoCreateAxis(K, N);
+/* r = a * b with elements of 8 bits, and sums of 32 bits. */
+static yo_fn_t *
+product8 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "product8");
+    yo_val_t a = yo_arg (f, yo_i8, m, k), b = yo_arg (f, yo_i8, k, n);
+    yo_val_t r = yo_arg (f, yo_i32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
+    yo_val_t x = yo_cast (f, yo_load (f, a, i, l), yo_i32);
+    yo_val_t y = yo_cast (f, yo_load (f, b, l, j), yo_i32);
 
-  YoTensorRef Product = YoBuildMul(YoBuildCast(YO_AT(A, I, L), I32),
-                                   YoBuildCast(YO_AT(B, L, J), I32));
-  YoBuildStore(YO_AT(R, I, J), YO_SUM(Product, L));
-  return K;
+    yo_store (f, r, yo_sum (f, yo_mul (f, x, y), l), i, j);
+
+    return f;
 }
 ```
 
-The way back to 8 bits needs a factor, rounding and limits, since `YoBuildCast` alone keeps the
-lowest bits of a number that is too large:
+The way back to 8 bits needs a factor, rounding and limits, since `yo_cast` alone keeps the lowest
+bits of a number that is too large:
 
 ```c
-/* Y = X * Factor, rounded and limited to 8 bits, for N numbers. */
-YoFunctionRef buildQuantize(YoContextRef C, int64_t N, double Factor) {
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoSignedType(32), N);
-  YoTensorRef Y = YO_ARGUMENT(K, YoSignedType(8), N);
+/* y = x * factor, rounded and limited to 8 bits, for n numbers. */
+static yo_fn_t *
+quantize (yo_ctx_t *c, int64_t n, double factor)
+{
+    yo_fn_t *f = yo_kernel (c, "quantize");
+    yo_val_t x = yo_arg (f, yo_i32, n), y = yo_arg (f, yo_i8, n);
+    yo_val_t v = yo_cast (f, x, yo_f32);
+    yo_val_t low = yo_num (f, v, -128), high = yo_num (f, v, 127);
 
-  YoTensorRef V = YoBuildCast(X, YoF32Type());
-  V = YoBuildRound(YoBuildMul(V, YoConstReal(V, Factor)));
-  V = YoBuildClamp(V, YoConstInt(V, -128), YoConstInt(V, 127));
-  YoBuildStore(Y, YoBuildCast(V, YoSignedType(8)));
-  return K;
+    v = yo_round (f, yo_mul (f, v, yo_num (f, v, factor)));
+    yo_store (f, y, yo_cast (f, yo_clamp (f, v, low, high), yo_i8));
+
+    return f;
 }
 ```
 
 ## Products of bits
 
 If the bits of a word stand for the numbers 1 and -1, the product of two rows is a count of equal
-bits. Here, all rows of `A` meet all rows of `B`, so each row should have its bits next to each
-other.
+bits. Here, all rows of `a` meet all rows of `b`.
 
 ```c
-/* R[I][J] = the number of equal bits in row I of A and row J of B. A has M
-   rows, B has P rows, and each row has W words of 64 bits. */
-YoFunctionRef buildEqualBits(YoContextRef C, int64_t M, int64_t P, int64_t W) {
-  YoType U32 = YoUnsignedType(32), U64 = YoUnsignedType(64);
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, U64, M, W);
-  YoTensorRef B = YO_ARGUMENT(K, U64, P, W);
-  YoTensorRef R = YO_ARGUMENT(K, U32, M, P);
-  YoTensorRef I = YoCreateAxis(K, M);
-  YoTensorRef J = YoCreateAxis(K, P);
-  YoTensorRef L = YoCreateAxis(K, W);
+/* r[i][j] = the number of equal bits in row i of a and row j of b. a has m
+   rows, b has n rows, and each row has w words of 64 bits. */
+static yo_fn_t *
+equalbits (yo_ctx_t *c, int64_t m, int64_t n, int64_t w)
+{
+    yo_fn_t *f = yo_kernel (c, "equalbits");
+    yo_val_t a = yo_arg (f, yo_u64, m, w), b = yo_arg (f, yo_u64, n, w);
+    yo_val_t r = yo_arg (f, yo_u32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, w);
+    yo_val_t same = yo_not (f, yo_xor (f, yo_load (f, a, i, l),
+                                       yo_load (f, b, j, l)));
+    yo_val_t count = yo_cast (f, yo_popcount (f, same), yo_u32);
 
-  YoTensorRef Same = YoBuildNot(YoBuildXor(YO_AT(A, I, L), YO_AT(B, J, L)));
-  YoTensorRef Count = YoBuildCast(YoBuildPopCount(Same), U32);
-  YoBuildStore(YO_AT(R, I, J), YO_SUM(Count, L));
-  return K;
+    yo_store (f, r, yo_sum (f, count, l), i, j);
+
+    return f;
 }
 ```
 
-The product of the rows as numbers is `2 * R[I][J] - 64 * W`.
+The product of the rows as numbers is `2 * r[i][j] - 64 * w`.
 
-Single bits work too: with `YoBoolType()`, memory has 8 elements in each byte. This is a product of
-two matrices of bits, where `And` is the product:
+Single bits work too: with `yo_bool`, memory has 8 elements in each byte. This is a product of two
+matrices of bits, where `and` is the product:
 
 ```c
-/* R[I][J] = the number of L for which A[I][L] and B[L][J] are both 1. */
-YoFunctionRef buildProduct1(YoContextRef C, int64_t M, int64_t N, int64_t P) {
-  YoType U32 = YoUnsignedType(32);
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, YoBoolType(), M, N);
-  YoTensorRef B = YO_ARGUMENT(K, YoBoolType(), N, P);
-  YoTensorRef R = YO_ARGUMENT(K, U32, M, P);
-  YoTensorRef I = YoCreateAxis(K, M);
-  YoTensorRef J = YoCreateAxis(K, P);
-  YoTensorRef L = YoCreateAxis(K, N);
+/* r[i][j] = the number of l for which a[i][l] and b[l][j] are both 1. */
+static yo_fn_t *
+product1 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "product1");
+    yo_val_t a = yo_arg (f, yo_bool, m, k), b = yo_arg (f, yo_bool, k, n);
+    yo_val_t r = yo_arg (f, yo_u32, m, n);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
+    yo_val_t both = yo_and (f, yo_load (f, a, i, l), yo_load (f, b, l, j));
 
-  YoTensorRef Both = YoBuildAnd(YO_AT(A, I, L), YO_AT(B, L, J));
-  YoBuildStore(YO_AT(R, I, J), YO_SUM(YoBuildCast(Both, U32), L));
-  return K;
+    yo_store (f, r, yo_sum (f, yo_cast (f, both, yo_u32), l), i, j);
+
+    return f;
 }
 ```
 
 ## Position of the largest number
 
-There is no operation for this, but two reductions do it: the first finds the largest number, and
-the second the first position that has it. Reductions do not work on the type of positions, so this
-casts them to integers of 64 bits.
+There is no operation for this, but two reductions do it: the first finds the largest number, and the
+second the first position that has it. Reductions do not work on positions, so this casts them to
+integers of 64 bits.
 
 ```c
-/* P[I] = the first position of the largest number in row I. If the row has a
-   NaN, P[I] is N. */
-YoFunctionRef buildArgMax(YoContextRef C, int64_t M, int64_t N) {
-  YoType I64 = YoSignedType(64);
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoF32Type(), M, N);
-  YoTensorRef P = YO_ARGUMENT(K, I64, M);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, N);
+/* p[i] = the first position of the largest number in row i. If the row has a
+   NaN, p[i] is n. */
+static yo_fn_t *
+argmax (yo_ctx_t *c, int64_t m, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "argmax");
+    yo_val_t x = yo_arg (f, yo_f32, m, n), p = yo_arg (f, yo_i64, m);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
+    yo_val_t v = yo_load (f, x, i, j);
+    yo_val_t ismost = yo_eq (f, v, yo_maxof (f, v, j));
+    yo_val_t position = yo_cast (f, j, yo_i64);
 
-  YoTensorRef V = YO_AT(X, I, J);
-  YoTensorRef IsMost = YoBuildEq(V, YO_REDUCE(YoMax, V, J));
-  YoTensorRef Position = YoBuildCast(J, I64);
-  Position = YoBuildSelect(IsMost, Position, YoConstInt(Position, N));
-  YoBuildStore(YO_AT(P, I), YO_REDUCE(YoMin, Position, J));
-  return K;
+    position = yo_select (f, ismost, position, yo_num (f, position, n));
+    yo_store (f, p, yo_minof (f, position, j), i);
+
+    return f;
 }
 ```
 
@@ -427,90 +443,102 @@ There is no operation for prefix sums either. This kernel adds each element to t
 then 2 after it, then 4, and so on. A store reads the old elements, so it works in place.
 
 ```c
-/* X[I] = the sum of X[0] to X[I], for N numbers. */
-YoFunctionRef buildPrefixSum(YoContextRef C, int64_t N) {
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef X = YO_ARGUMENT(K, YoSignedType(32), N);
+/* x[i] = the sum of x[0] to x[i], for n numbers. */
+static yo_fn_t *
+prefixsum (yo_ctx_t *c, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "prefixsum");
+    yo_val_t x = yo_arg (f, yo_i32, n);
 
-  for (int64_t Distance = 1; Distance < N; Distance *= 2) {
-    YoTensorRef I = YoCreateAxis(K, N - Distance);
-    YoTensorRef Place = YO_AT(X, YoBuildAdd(I, YoConstInt(I, Distance)));
-    YoBuildStore(Place, YoBuildAdd(Place, YO_AT(X, I)));
-  }
-  return K;
+    for (int64_t distance = 1; distance < n; distance *= 2)
+    {
+        yo_val_t i = yo_axis (f, n - distance);
+        yo_val_t to = yo_add (f, i, yo_num (f, i, distance));
+        yo_val_t sum = yo_add (f, yo_load (f, x, to), yo_load (f, x, i));
+
+        yo_store (f, x, sum, to);
+    }
+
+    return f;
 }
 ```
 
-This is more work than one pass over the array: about `log2(N)` passes. A plain loop in C can be the
-better choice for a prefix sum alone. The loop in the recipe is one of C, which runs while the
-kernel is built.
+This is more work than one pass over the array: about `log2(n)` passes. A plain loop in C can be the
+better choice for a prefix sum alone. The loop in the recipe is one of C, which runs while the kernel
+is built.
 
 ## Access by an index
 
-A position may come from memory. It has to be cast to `YoIndexType()`, and Yo does not check whether
-it is inside of the shape. This reads rows of a table, as for the embeddings of tokens:
+A position may come from memory. It has to be cast to `yo_index`, and Yo does not check whether it is
+inside of the shape. This reads rows of a table, as for the embeddings of tokens:
 
 ```c
-/* Out[I] = Table[Rows[I]], for M rows out of a table of N rows with D numbers. */
-YoFunctionRef buildGather(YoContextRef C, int64_t M, int64_t N, int64_t D) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Table = YO_ARGUMENT(K, F32, N, D);
-  YoTensorRef Rows = YO_ARGUMENT(K, YoSignedType(32), M);
-  YoTensorRef Out = YO_ARGUMENT(K, F32, M, D);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, D);
+/* out[i] = table[rows[i]], for m rows out of a table of n rows with d
+   numbers. */
+static yo_fn_t *
+gather (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
+{
+    yo_fn_t *f = yo_kernel (c, "gather");
+    yo_val_t table = yo_arg (f, yo_f32, n, d), rows = yo_arg (f, yo_i32, m);
+    yo_val_t out = yo_arg (f, yo_f32, m, d);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, d);
+    yo_val_t row = yo_cast (f, yo_load (f, rows, i), yo_index);
 
-  YoTensorRef Row = YoBuildCast(YO_AT(Rows, I), YoIndexType());
-  YoBuildStore(YO_AT(Out, I, J), YO_AT(Table, Row, J));
-  return K;
+    yo_store (f, out, yo_load (f, table, row, j), i, j);
+
+    return f;
 }
 ```
 
 This is the opposite, which adds rows into a table. The same row may come several times:
 
 ```c
-/* Table[Rows[I]] += In[I], for M rows. */
-YoFunctionRef buildScatter(YoContextRef C, int64_t M, int64_t N, int64_t D) {
-  YoType F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef In = YO_ARGUMENT(K, F32, M, D);
-  YoTensorRef Rows = YO_ARGUMENT(K, YoSignedType(32), M);
-  YoTensorRef Table = YO_ARGUMENT(K, F32, N, D);
-  YoTensorRef I = YoCreateAxis(K, M), J = YoCreateAxis(K, D);
+/* table[rows[i]] += in[i], for m rows. */
+static yo_fn_t *
+scatter (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
+{
+    yo_fn_t *f = yo_kernel (c, "scatter");
+    yo_val_t in = yo_arg (f, yo_f32, m, d), rows = yo_arg (f, yo_i32, m);
+    yo_val_t table = yo_arg (f, yo_f32, n, d);
+    yo_val_t i = yo_axis (f, m), j = yo_axis (f, d);
+    yo_val_t row = yo_cast (f, yo_load (f, rows, i), yo_index);
 
-  YoTensorRef Row = YoBuildCast(YO_AT(Rows, I), YoIndexType());
-  YoBuildUpdate(YoAdd, YO_AT(Table, Row, J), YO_AT(In, I, J));
-  return K;
+    yo_update (f, yo_op_add, table, yo_load (f, in, i, j), row, j);
+
+    return f;
 }
 ```
 
 ## Random numbers
 
-There is no generator with a state, as all elements are computed at once. Instead, mix the bits of
-the position and of a seed. This is the generator SplitMix64, whose state is only a counter:
+There is no generator with a state, as all elements are computed at once. Instead, mix the bits of the
+position and of a seed. This is the generator SplitMix64, whose state is only a counter:
 
 ```c
-/* Fill X with N random numbers from 0 to 1, without 1. Each seed gives other
+/* Fill x with n random numbers from 0 to 1, without 1. Each seed gives other
    numbers, and the same seed always the same ones. */
-YoFunctionRef buildRandom(YoContextRef C, int64_t N) {
-  YoType U64 = YoUnsignedType(64), F32 = YoF32Type();
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef Seed = YoAddArgument(K, U64, NULL, 0);
-  YoTensorRef X = YO_ARGUMENT(K, F32, N);
-  YoTensorRef I = YoCreateAxis(K, N);
+static yo_fn_t *
+randoms (yo_ctx_t *c, int64_t n)
+{
+    yo_fn_t *f = yo_kernel (c, "randoms");
+    yo_val_t seed = yo_arg (f, yo_u64), x = yo_arg (f, yo_f32, n);
+    yo_val_t i = yo_axis (f, n);
+    yo_val_t step = yo_int (f, yo_u64, 0x9e3779b97f4a7c15u);
+    yo_val_t one = yo_int (f, yo_u64, 1);
+    yo_val_t count = yo_add (f, yo_cast (f, i, yo_u64), one);
+    yo_val_t z = yo_add (f, seed, yo_mul (f, count, step));
 
-  YoTensorRef Step = YoCreateInt(K, U64, (int64_t)0x9e3779b97f4a7c15u);
-  YoTensorRef Count = YoBuildAdd(YoBuildCast(I, U64), YoCreateInt(K, U64, 1));
-  YoTensorRef Z = YoBuildAdd(Seed, YoBuildMul(Count, Step));
-  Z = YoBuildXor(Z, YoBuildShr(Z, YoConstInt(Z, 30)));
-  Z = YoBuildMul(Z, YoConstInt(Z, (int64_t)0xbf58476d1ce4e5b9u));
-  Z = YoBuildXor(Z, YoBuildShr(Z, YoConstInt(Z, 27)));
-  Z = YoBuildMul(Z, YoConstInt(Z, (int64_t)0x94d049bb133111ebu));
-  Z = YoBuildXor(Z, YoBuildShr(Z, YoConstInt(Z, 31)));
+    z = yo_xor (f, z, yo_shr (f, z, yo_num (f, z, 30)));
+    z = yo_mul (f, z, yo_int (f, yo_u64, 0xbf58476d1ce4e5b9u));
+    z = yo_xor (f, z, yo_shr (f, z, yo_num (f, z, 27)));
+    z = yo_mul (f, z, yo_int (f, yo_u64, 0x94d049bb133111ebu));
+    z = yo_xor (f, z, yo_shr (f, z, yo_num (f, z, 31)));
 
-  /* The upper 24 bits fit into a float without rounding. */
-  YoTensorRef V = YoBuildCast(YoBuildShr(Z, YoConstInt(Z, 40)), F32);
-  YoBuildStore(YO_AT(X, I), YoBuildMul(V, YoConstReal(V, 0x1p-24)));
-  return K;
+    /* The upper 24 bits fit into a float without rounding. */
+    yo_val_t v = yo_cast (f, yo_shr (f, z, yo_num (f, z, 40)), yo_f32);
+
+    yo_store (f, x, yo_mul (f, v, yo_num (f, v, 0x1p-24)), i);
+
+    return f;
 }
 ```

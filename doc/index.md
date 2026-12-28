@@ -1,63 +1,45 @@
 # Yo
 
-Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and
-Yo compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the
-hard part. The interface is one header of C. There is also one for C++, with the same features.
+Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and Yo
+compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the hard
+part. The interface is one header of C, `yo.h`, which also works from C++.
 
 ```c
-#include "yo-c/Core.h"
 #include <stdio.h>
+#include <yo.h>
 
-int main(void) {
-  float X[4] = {1, 2, 3, 4}, Y[4] = {10, 20, 30, 40};
+int
+main (void)
+{
+    float x[4] = { 1, 2, 3, 4 }, y[4] = { 10, 20, 30, 40 };
+    yo_ctx_t *c = yo_open ("cpu");
 
-  YoContextRef C = YoContextCreate("cpu");
-  if (!C)
-    return puts(YoGetLastError()), 1;
+    if (!c)
+        return puts (yo_error ()), 1;
 
-  /* Y[I] = 2 * X[I] + Y[I] for all I from 0 to 3. */
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, YoF32Type(), 4);
-  YoTensorRef B = YO_ARGUMENT(K, YoF32Type(), 4);
-  YoTensorRef I = YoCreateAxis(K, 4);
-  YoTensorRef Twice = YoBuildMul(YO_AT(A, I), YoConstInt(A, 2));
-  YoBuildStore(YO_AT(B, I), YoBuildAdd(Twice, YO_AT(B, I)));
+    /* b[i] = 2 * a[i] + b[i] for all i from 0 to 3. */
+    yo_fn_t *f = yo_kernel (c, "axpy");
+    yo_val_t a = yo_arg (f, yo_f32, 4), b = yo_arg (f, yo_f32, 4);
+    yo_val_t i = yo_axis (f, 4);
+    yo_val_t twice = yo_mul (f, yo_load (f, a, i), yo_num (f, a, 2));
 
-  YoBufferRef In = YO_BUFFER(C, YoF32Type(), 4);
-  YoBufferRef Out = YO_BUFFER(C, YoF32Type(), 4);
-  if (YoWriteBuffer(In, X) || YoWriteBuffer(Out, Y) || YO_LAUNCH(K, In, Out) ||
-      YoReadBuffer(Out, Y))
-    return puts(YoGetLastError()), 1;
+    yo_store (f, b, yo_add (f, twice, yo_load (f, b, i)), i);
 
-  printf("%g %g %g %g\n", Y[0], Y[1], Y[2], Y[3]); /* 12 24 36 48 */
-  YoContextDispose(C);
-  return 0;
+    yo_buf_t *in = yo_bufnew (c, yo_f32, 4), *out = yo_bufnew (c, yo_f32, 4);
+
+    if (yo_bufwrite (in, 0, x, sizeof x) || yo_bufwrite (out, 0, y, sizeof y)
+        || yo_launch (f, in, out) || yo_bufread (out, 0, y, sizeof y))
+        return puts (yo_error ()), 1;
+
+    printf ("%g %g %g %g\n", y[0], y[1], y[2], y[3]); /* 12 24 36 48 */
+    yo_close (c);
+
+    return 0;
 }
 ```
 
 A kernel is made of *axes*, which stand for all their indices at once, and of operations on single
-elements. The compiler decides about the order, threads, vectors and memory. This is a matrix
-product:
-
-```c
-YoTensorRef Product = YoBuildMul(YO_AT(A, I, L), YO_AT(B, L, J));
-YoBuildStore(YO_AT(R, I, J), YO_SUM(Product, L));
-```
-
-## The same in C++
-
-`#include "yo/Yo.h"` has operators and shorter names:
-
-```cpp
-yo::Kernel K = Ctx->createKernel();
-yo::Tensor A = K.addArgument(yo::F32, {4});
-yo::Tensor B = K.addArgument(yo::F32, {4});
-yo::Tensor I = K.createAxis(4);
-store(B(I), 2 * A(I) + B(I));
-```
-
-[C++](cpp.md) has the whole program. There is also a module for [Python](python.md), with kernels that
-look like formulas, and arrays like those of NumPy.
+elements. The compiler decides about the order, threads, vectors and memory.
 
 ## Features
 
@@ -65,7 +47,7 @@ look like formulas, and arrays like those of NumPy.
 | ---------- | -------------------------------------------------------------------------------------------- |
 | Devices    | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                |
 | Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
-| Floats     | `F16`, `BF16`, `F32`, `F64`, `F80`, `F128`, and eleven formats of 4, 6 and 8 bits            |
+| Floats     | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits            |
 | Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
 | Structure  | loops, `while`, `if`, variables, constants, and functions that kernels call                  |
 | Sizes      | known for the fastest code, or dynamic for one kernel that takes any size                    |
@@ -73,44 +55,17 @@ look like formulas, and arrays like those of NumPy.
 | Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
 | Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |
 
-What a device does not support is an error. Yo does not imitate it.
+There is also a module for [Python](python.md), with kernels that look like formulas, and arrays like
+those of NumPy.
 
-## Build
+## Where to go
 
-This takes CMake 3.25, LLVM 23 with MLIR, and the compiler that built them, GCC or Clang:
-
-```sh
-cmake --preset release
-cmake --build build
-ctest --test-dir build -j4
-sudo cmake --install build
-```
-
-[Install](install.md) has the details, also for macOS and the BSD family.
-
-## Compile a program
-
-With pkg-config:
-
-```sh
-cc program.c $(pkg-config --cflags --libs yo) -o program
-```
-
-With CMake:
-
-```cmake
-find_package(Yo REQUIRED)
-target_link_libraries(program PRIVATE Yo::Yo)
-```
-
-## Documentation
-
+- [Install](install.md): build Yo and use it in a project.
 - [Guide](guide.md): how to write kernels, from the start.
 - [Cookbook](cookbook.md): complete kernels to copy, from `axpy` to attention.
 - [Devices and memory](devices.md): choice of devices, threads, copies, slices and saved kernels.
 - [Performance](performance.md): what makes kernels fast.
-- [C reference](reference.md): every type, function and macro.
-- [C++](cpp.md): the other interface, and how the names of both go together.
+- [Reference](reference.md): every type, function and macro.
 - [The compiler](compiler.md): what happens to a kernel, the cache, and how to look inside.
 
 Yo is young, and its interface still changes.
