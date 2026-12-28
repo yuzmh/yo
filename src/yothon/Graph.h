@@ -97,6 +97,9 @@ struct Storage {
   yo::Buffer Data;
   std::shared_ptr<Storage> Whole;
 
+  /// What the memory belongs to, if it is not of Yo.
+  std::shared_ptr<void> Owner = nullptr;
+
   ~Storage() { Data.release(); }
 
   Device &getDevice() const { return Box<Device>::get(Dev); }
@@ -104,7 +107,7 @@ struct Storage {
 
 enum class OpKind : uint8_t {
   Leaf,      ///< The elements are in memory.
-  Number,    ///< One number, whose bits are the parameter.
+  Number,    ///< One number, whose bits are the parameter. See NumberKind.
   Count,     ///< The numbers from 0 to the parameter.
   Unary,     ///< The code is a UnaryOp, and so on.
   Binary,    ///
@@ -117,6 +120,7 @@ enum class OpKind : uint8_t {
   Index,     ///< Parameters: four for each IndexItem.
   Permute,   ///< Parameters: the old axis for each new one.
   Broadcast, ///< Parameters: the new shape.
+  Reshape    ///< Parameters: the new shape.
 };
 
 struct Op {
@@ -125,12 +129,17 @@ struct Op {
   std::vector<int64_t> Params = {};
 };
 
+/// The code of a Number. A position is likely to change from one run of a loop
+/// to the next, so it is never a constant of the compiled code.
+enum NumberKind : int { IntegerNumber, FloatNumber, PositionNumber };
+
 /// A part of a key such as a[2, 1:5, None, i].
 enum IndexItem : int64_t {
   AtPosition, ///< One position, which counts from the end if it is negative.
   AtSlice,    ///< The start, the step and the length.
   AtNew,      ///< A new axis of length 1.
-  AtArray     ///< The positions are the input with this number.
+  AtArray,    ///< The positions are the input with this number.
+  AtSliceFrom ///< As a slice, but the start is the input with this number.
 };
 
 struct Node;
@@ -211,6 +220,13 @@ NodeRef upload(PyObject *Dev, const Info &Facts, const void *Bytes);
 /// Return the elements of \p N, which is in memory, in the shape \p Dims.
 NodeRef view(const NodeRef &N, const Shape &Dims);
 
+/// Return some elements of the first axis without a copy.
+NodeRef slice(const NodeRef &N, int64_t First, int64_t Count);
+
+/// Return memory that is not of Yo as an array, which keeps \p Owner.
+NodeRef wrapMemory(PyObject *Dev, const Info &Facts, void *Memory,
+                   std::shared_ptr<void> Owner);
+
 /// Compute \p N, so that it is in memory.
 void evaluate(Node &N);
 
@@ -223,6 +239,9 @@ void makeUnique(NodeRef &N);
 
 /// Return the device for operations on \p In, which may be null.
 Ref getDevice(const std::vector<Value> &In);
+
+/// Return the number \p What, as an array of any device or in the open kernel.
+Value createNumber(Op What, ElementType Ty);
 
 /// Return the result of \p What for \p In, as an array or in the open kernel.
 Value apply(Op What, std::vector<Value> In);

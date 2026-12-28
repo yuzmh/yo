@@ -1,7 +1,10 @@
 # Python
 
-`yothon` is Yo for Python: kernels that look like formulas, and arrays that compute like those of
-NumPy. It is one small module, which needs Python 3.13. NumPy is not required.
+`yothon` is Yo for Python: kernels that look like formulas, arrays, and all that the library in C
+can do. It is one small module, which needs Python 3.13. NumPy is not required.
+
+It has what is needed to write kernels, and leaves networks, gradients or random numbers to you and
+to other libraries.
 
 ```python
 import yothon as yo
@@ -59,15 +62,15 @@ become a part of it.
 
 ```python
 @yo.func
-def normalize(x):
-    return (x - x.mean(-1, keepdims=True)) / (x.std(-1, keepdims=True) + 1e-5)
+def softmax(x):
+    e = yo.exp(x - x.max(-1, keepdims=True))
+    return e / e.sum(-1, keepdims=True)
 
 @yo.func
 def attention(q, k, v):
-    scores = yo.einsum("bic,bjc->bij", q, k) / q.shape[-1] ** 0.5
-    return yo.softmax(scores) @ v
+    return softmax(q @ k.T / q.shape[-1] ** 0.5) @ v
 
-q = normalize(dev.normal((2, 16, 32)))
+q = dev.ones((16, 32))
 out = attention(q, q, q)
 ```
 
@@ -82,7 +85,7 @@ def histogram(x, h):
     h[x[i]] += 1
 
 h = dev.zeros(10, "i32")
-histogram(dev.integers(1000, 0, 10), h)
+histogram(dev.arange(1000) % 10, h)
 ```
 
 `yo.update(op, place, value, where=None)` has the other operations: `"add"`, `"mul"`, `"min"`,
@@ -95,7 +98,7 @@ def largest(x, group, out):
     yo.update("max", out[group[i]], x[i], where=x[i] > 0)
 
 out = dev.zeros(4)
-largest(dev.normal(100), dev.integers(100, 0, 4), out)
+largest(dev.arange(100, dtype="f32"), dev.arange(100) % 4, out)
 ```
 
 ### Loops and conditions
@@ -111,21 +114,22 @@ def solve(a, b, x, error):
     for _ in yo.loop(1000, when=error[()] > 1e-6):
         r[i] = b[i] - yo.sum(a[i, j] * x[j], j)
         x[i] += r[i] * 0.2
-        error[...] = yo.norm(r)
+        error[...] = yo.sqrt((r * r).sum())
 
     with yo.when(error[()] > 1e-6):
         x[...] = yo.constant(float("nan"))
     with yo.other():
         error[...] = 0
 
-a = dev.eye(4) * 3 + 0.25
+i = dev.arange(4)
+a = yo.where(i == i[:, None], 3.25, 0.25)
 x, error = dev.zeros(4), dev.ones(())
 solve(a, dev.ones(4), x, error)
 ```
 
 `yo.loop(n)` gives the number of the iteration. With `when`, it ends as soon as that is false.
-`yo.var(shape, dtype)` is memory for one launch, and comes before the loops that use it. A normal `for` over a `range` writes its body out
-several times, which is right for a few iterations.
+`yo.var(shape, dtype)` is memory for one launch, and comes before the loops that use it. A normal
+`for` over a `range` writes its body out several times, which is right for a few iterations.
 
 ### Types and lengths
 
@@ -160,12 +164,12 @@ Type parameters stand for a type or a length, and have their value in the body. 
 ```python
 @yo.func
 def polynomial[T: yo.Float, N](x: yo.Array[T, "n"], c: yo.Array[T, N]):
-    out = yo.cast(0, T)
+    out = T(0)
     for i in range(N):
         out = out * x + c[i]
     return out
 
-polynomial(dev.linspace(0, 1, 9), dev.array([1.0, 2.0, 3.0]))
+polynomial(dev.arange(9) / 8, dev.array([1.0, 2.0, 3.0]))
 ```
 
 `typing.TypeVar` works in the same way.
@@ -186,7 +190,7 @@ the same kind of device. You rarely need them, as Yo keeps compiled code on disk
 
 ```python
 x = dev.array([[1.0, 2.0], [3.0, 4.0]])  # also from NumPy, or any buffer
-z = (x - x.mean(0)) / x.std(0)           # nothing runs yet
+z = (x - x.mean(0)) / x.max(0)           # nothing runs yet
 z[0].tolist()                            # now all of it does, as one kernel
 ```
 
@@ -202,20 +206,50 @@ Operators, `@`, indexing and methods are those of NumPy, with these differences:
 `numpy.asarray(x)` reads an array of the processor without a copy, and `x.numpy()` is a copy.
 `x.to(other_device)` moves one.
 
-|            |                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| New        | `array empty full zeros ones arange linspace eye uniform normal integers`, all of a device     |
-| Elements   | `where clip cast fma min max mulhi quot rem atan2 copysign`, `exp log sin …`, `relu gelu silu` |
-| Bits       | `popcount clz ctz`, `x.bitcast(dtype)`                                                       |
-| Reductions | `sum prod min max any all mean std argmin argmax norm logsumexp`, `x.var()`, `reduce(op, x)` |
-| Products   | `@`, `dot`, `einsum`                                                                         |
-| Scans      | `cumsum cumprod`, `scan(op, x)` with `"min"` and `"max"` too                                 |
-| Order      | `sort argsort topk bincount`                                                                 |
-| Shape      | `reshape permute broadcast_to squeeze expand_dims concatenate stack split pad flip roll`     |
-| Parts      | `take diff tril triu`                                                                        |
+|            |                                                                                          |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| New        | `array empty full zeros ones arange wrap`, all of a device                               |
+| Elements   | `where fma min max mulhi quot rem power atan2 copysign`, `abs sqrt exp log sin tanh erf …` |
+| Bits       | `popcount clz ctz`, `x.bitcast(dtype)`                                                   |
+| Types      | `x.astype(dtype)`, or `yo.f32(x)`                                                        |
+| Reductions | `sum prod min max any all mean`, `reduce(op, x)`                                         |
+| Products   | `@`                                                                                      |
+| Order      | `sort argsort cumsum`, and `scan(op, x)` with `"mul"`, `"min"` and `"max"` too           |
+| Shape      | `reshape permute broadcast_to`, `x.T`, `x[None]`                                         |
 
 `yo.min(x, y)` and `yo.max(x, y)` compare two values, and `x.min()` is the reduction. All of these
 also work in a kernel.
+
+## Memory
+
+These work with the bytes of arrays, and with other libraries. None of them starts a kernel.
+
+```python
+import numpy as np
+
+x = dev.zeros((64, 16))
+x.write(np.ones(16, "f4"), offset=64)   # the second row
+row = np.empty(16, "f4")
+x.read(row, offset=64)
+y = x.slice(16, 8)                      # the rows 16 to 23, without a copy
+x.copy_from(y, offset=0)                # between arrays of a device
+x.fill(0)                               # all bytes
+```
+
+| Name                           | Meaning                                                               |
+| ------------------------------ | --------------------------------------------------------------------- |
+| `dev.wrap(data)`               | use the memory of an array of NumPy, or another buffer, without a copy |
+| `dev.wrap(ptr, shape, dtype)`  | the same for an address, which is one of the GPU for a GPU            |
+| `x.ptr`, `x.nbytes`            | the address on the device, and the size                               |
+| `dev.queue`                    | the `hipStream_t` that all work of a GPU goes through                 |
+| `dev.sync()`, `dev.is_idle`    | wait for all work, or only ask                                        |
+| `dev.trim()`                   | give memory that is not used back                                     |
+| `dev.info`, `dev.supports(t)`  | cores, caches and memory, and whether it computes with a type         |
+| `yo.device(name, threads, cache)` | the most threads, and whether to keep compiled code on disk        |
+
+Wrapped memory has to be aligned to 64 bytes, and an address has to stay valid. A kernel that writes
+to such an array writes to this memory. Arrays are values: if another one still needs the old elements,
+as `y` above does, a write goes to a copy. `x.ptr` is right until the next write.
 
 ## Speed
 
@@ -223,7 +257,10 @@ also work in a kernel.
   processor, and about 20 on a GPU.
 - Annotate a number that changes, as in `lr: yo.f32`. Otherwise each value is compiled.
 - A GPU works while Python goes on. `dev.sync()` waits, which is needed to measure.
-- On a processor, `sort` and the scans of arrays do not use a kernel, but code of their own.
+- On a processor, `sort` and the scans of arrays do not use a kernel, but code of their own, which
+  uses vectors and all threads. On a GPU and in kernels, `sort` merges blocks.
+- The start of a slice is no part of the compiled code, so `x[i:i + n]` is fast in a loop. Other
+  lengths are another kernel.
 
 ## Mistakes
 

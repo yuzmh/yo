@@ -3,6 +3,7 @@
 python test/python/check.py DEVICE [NAME...]
 """
 
+import resource
 import sys
 from typing import TypeVar
 
@@ -65,8 +66,6 @@ def data():
     assert [x.item() for x in dev.arange(3)] == [0, 1, 2]
     same(dev.arange(2, 9, 3), np.arange(2, 9, 3))
     same(dev.arange(0, 1, 0.125), np.arange(0, 1, 0.125))
-    same(dev.linspace(0, 1, 5), np.linspace(0, 1, 5))
-    same(dev.eye(3, 5, 1), np.eye(3, 5, 1))
     same(dev.full((2, 3), 7), np.full((2, 3), 7))
     fails(ValueError, dev.array, [[1, 2], [3]])
     fails(ValueError, dev.array, [])
@@ -138,36 +137,24 @@ def functions():
     same(yo.log(abs(x)), np.log(abs(a)), 1e-5)
     same(yo.where(x > 0, x, 0), np.where(a > 0, a, 0))
     same(yo.max(x, 0.1), np.maximum(a, np.float32(0.1)))
-    same(yo.clip(x, -1, 1), a.clip(-1, 1))
     same(yo.fma(x, x, 1), a * a + 1, 1e-6)
     same(yo.isnan(x / 0 * 0), [True] * 300)
     same(yo.popcount(dev.arange(9)), [0, 1, 1, 2, 1, 2, 2, 3, 1])
-    e = np.exp(a - a.max())
-    same(yo.softmax(x), e / e.sum(), 1e-5)
-    same(yo.logsumexp(x), np.log(np.exp(a).sum()), 1e-5)
-    same(yo.relu(x) - yo.relu(-x), a)
-    same(yo.sigmoid(x), 1 / (1 + np.exp(-a)), 1e-5)
-    same(yo.softplus(x), np.log1p(np.exp(a)), 1e-5)
-    assert abs(yo.gelu(dev.array(1.0)).item() - 0.8413447) < 1e-5
 
 
 @test
 def reductions():
     a = reals(4, 5, 6)
     x = dev.array(a)
-    for name in "sum prod min max mean var std".split():
+    for name in "sum prod min max mean".split():
         for axis in (None, 0, 1, -1, (0, 2), (0, 1, 2)):
             for keep in (False, True):
                 want = getattr(a, name)(axis=axis, keepdims=keep)
                 same(getattr(x, name)(axis=axis, keepdims=keep), want, 1e-4)
-    for axis in (None, 0, 1, 2):
-        same(x.argmin(axis), a.argmin(axis))
-        same(x.argmax(axis), a.argmax(axis))
     same((x > 1).any(1), (a > 1).any(1))
     same((x > -2).all(), (a > -2).all())
-    same(yo.norm(x, axis=1), np.linalg.norm(a, axis=1), 1e-5)
     a[1, 2, 3] = np.nan
-    same(dev.array(a).argmax(), a.argmax())
+    assert np.isnan(dev.array(a).max().item())
     n = rng.integers(-128, 128, 5000).astype("i1")
     assert dev.array(n).sum().item() == n.astype("i4").sum()
     assert dev.array(n > 0).sum().item() == (n > 0).sum()
@@ -181,18 +168,8 @@ def products():
     ):  # fmt: skip
         a, b = reals(*p), reals(*q)
         same(dev.array(a) @ dev.array(b), a @ b, 1e-4)
-    a, b = reals(4, 5), reals(5, 6)
-    x, y = dev.array(a), dev.array(b)
-    for formula, m, n in (
-        ("ij,jk->ik", a, b), ("ij,jk", a, b), ("ij->ji", a, None),
-        ("ij->", a, None), ("ij,ij->i", a, a), ("ij,kl->ijkl", a, b),
-    ):  # fmt: skip
-        args = [k for k in (m, n) if k is not None]
-        want = np.einsum(formula, *args)
-        same(yo.einsum(formula, *map(dev.array, args)), want, 1e-4)
+    x = dev.array(reals(4, 5))
     fails(ValueError, lambda: x @ x)
-    fails(ValueError, yo.einsum, "ij,jk->ik", x, x)
-    same(yo.dot(x, x), (a * a).sum(), 1e-5)
 
 
 @test
@@ -241,17 +218,7 @@ def shapes():
     same((x + 1).reshape(3, -1), (a + 1).reshape(3, 8))
     same(x.sum(0).reshape(1, 6, 1), a.sum(0).reshape(1, 6, 1), 1e-6)
     same(x.reshape(2, 2, 6).permute(2, 0, 1), a.reshape(2, 2, 6).transpose(2, 0, 1))
-    same(x[None, :, None].squeeze(), a)
-    same(yo.concatenate([x, x * 2], 1), np.concatenate([a, a * 2], 1))
-    same(yo.stack([x, x], 1), np.stack([a, a], 1))
-    for mine, want in zip(yo.split(x, 3, 1), np.split(a, 3, 1)):
-        same(mine, want)
-    same(yo.pad(x, ((1, 2), (0, 3)), 9), np.pad(a, ((1, 2), (0, 3)), constant_values=9))
-    same(yo.roll(x, 5, 1), np.roll(a, 5, 1))
-    same(yo.flip(x, 1), a[:, ::-1])
-    same(yo.diff(x), np.diff(a))
-    same(yo.tril(x, -1), np.tril(a, -1))
-    same(yo.triu(x), np.triu(a))
+    same(x[None, :, None], a[None, :, None])
     same(x[0].broadcast_to((3, 6)), np.broadcast_to(a[0], (3, 6)))
     fails(ValueError, x.reshape, 5, 5)
 
@@ -274,6 +241,52 @@ def values():
 
 
 @test
+def memory():
+    """The bytes of arrays, without a kernel."""
+    a = reals(64, 16)
+    x = dev.array(a)
+    assert x.nbytes == a.nbytes and x.ptr
+    y = x.slice(16, 8)
+    same(y, a[16:24])
+    x.fill(0)
+    same(x, a * 0)
+    same(y, a[16:24])
+    fails(yo.Error, x.slice, 60, 8)
+
+    out = np.zeros(16, "f4")
+    y.read(out, offset=64)
+    same(out, a[17])
+    y.write(a[3], offset=64)
+    same(y[1], a[3])
+    x.copy_from(y, source_offset=64, offset=128, size=64)
+    same(x[2], a[3])
+    fails(yo.Error, y.read, out, y.nbytes)
+    fails(yo.Error, y.write, a)
+    dev.sync()
+    assert dev.is_idle and bool(dev.queue) == dev.is_gpu
+
+    if dev.is_gpu:
+        z = dev.wrap(x.ptr, x.shape, x.dtype)
+        same(z, x)
+        fails(TypeError, dev.wrap, a)
+        return
+    data = np.zeros(1024 + 16, "f4")
+    data = data[-data.ctypes.data % 64 // 4 :][:1024].reshape(64, 16)
+    z = dev.wrap(data)
+    assert z.ptr == data.ctypes.data
+
+    @yo.kernel
+    def change(x):
+        x += 1
+
+    change(z)
+    dev.sync()
+    same(data, np.ones((64, 16), "f4"))
+    same(dev.wrap(data.ctypes.data, (4, 4), "f32"), np.ones((4, 4)))
+    fails(BufferError, dev.wrap, b"a" * 64)
+
+
+@test
 def scans():
     for n in (1, 7, 16, 17, 256, 1000, 5000):
         a = rng.integers(-9, 9, n).astype("i4")
@@ -290,7 +303,7 @@ def scans():
     a = reals(5, 40, 3)
     for axis in (0, 1, 2):
         same(dev.array(a).cumsum(axis), a.cumsum(axis), 1e-4)
-        same(dev.array(a).cumprod(axis), a.cumprod(axis), 1e-4)
+        same(yo.scan("mul", dev.array(a), axis), a.cumprod(axis), 1e-4)
 
 
 @test
@@ -312,22 +325,32 @@ def sorts():
         same(dev.array(a).sort(axis), np.sort(a, axis))
         same(dev.array(a).sort(axis, True), np.flip(np.sort(a, axis), axis))
     assert dev.array([1, 3, 1, 3]).argsort(descending=True).tolist() == [1, 3, 0, 2]
-    v, i = yo.topk(dev.array(a), 4)
-    same(v, np.sort(a)[:, ::-1][:, :4])
-    same(i, np.argsort(-a)[:, :4])
 
 
 @test
-def randoms():
-    x = dev.normal((200, 500), 3.0, 2.0, seed=5)
-    assert abs(x.mean().item() - 3) < 0.03 and abs(x.std().item() - 2) < 0.03
-    same(x, dev.normal((200, 500), 3.0, 2.0, seed=5))
-    u = dev.uniform(100000, -1, 1, dtype="f64").numpy()
-    assert u.min() >= -1 and u.max() < 1 and abs(u.mean()) < 0.02
-    i = dev.integers(60000, 5, 11, seed=1)
-    count = yo.bincount(i, 11).numpy()
-    assert count[:5].sum() == 0 and abs(count[5:] - 10000).max() < 500
-    assert (dev.uniform(9) != dev.uniform(9)).any().item()
+def large():
+    """These are cut into parts, which many equal or very different numbers make hard."""
+    n = 100000
+    few = rng.integers(0, 3, n).astype("i4")
+    far = reals(n)
+    far[7] = 1e30
+    near = rng.integers(0, 1000, n).astype("i8")
+    near[[5, 50000]] = 1 << 62, -(1 << 62)
+    holes = reals(n)
+    holes[::3] = np.nan
+    bytes_ = rng.integers(-128, 128, n).astype("i1")
+    for a in (few, far, near, holes, bytes_, np.ones(n, "f4"), np.arange(n)[::-1].copy()):
+        x = dev.array(a)
+        same(x.sort(), np.sort(a))
+        same(x.argsort(), np.argsort(a, kind="stable"))
+    a = reals(2, n)
+    same(dev.array(a).sort(), np.sort(a))
+    same(dev.array(few).cumsum(), few.cumsum())
+    same(yo.scan("max", dev.array(few.reshape(2, -1))), np.maximum.accumulate(few))
+    f = yo.func(lambda x: (x.sort(), x.argsort()))
+    y, i = f(dev.array(holes[:5000]))
+    same(y, np.sort(holes[:5000]))
+    same(i, np.argsort(holes[:5000], kind="stable"))
 
 
 # Kernels and functions
@@ -445,7 +468,7 @@ def generics():
         assert isinstance(N, int) and isinstance(T, yo.DType)
         n = x.shape[0]
         i, j = yo.axes(n, N)
-        x[i, j] = yo.cast(i, T) * b + n
+        x[i, j] = T(i) * b + n
         y[...] = x.sum(1)
 
     for n, m, t in ((3, 2, "f32"), (5, 2, "f32"), (3, 4, "f64"), (70, 2, "f32")):
@@ -506,16 +529,14 @@ def results():
     def everything(x):
         y = x.cumsum(1)
         z = x.sort(1)
-        return y, z, x.reshape(-1), x.reshape(3, -1), yo.concatenate([x, x]), x.argmax(1)
+        return y, z, x.reshape(-1), x.reshape(3, -1)
 
     a = reals(6, 20)
-    y, z, r, q, d, m = everything(dev.array(a))
+    y, z, r, q = everything(dev.array(a))
     same(y, a.cumsum(1), 1e-4)
     same(z, np.sort(a, 1))
     same(r, a.reshape(-1))
     same(q, a.reshape(3, -1))
-    same(d, np.concatenate([a, a]))
-    same(m, a.argmax(1))
 
 
 @test
@@ -568,6 +589,12 @@ def mistakes():
     fails(KeyError, raises, dev.zeros(2))
     leak(dev.zeros(2))
 
+
+# A mistake should end this program, and not take the memory of all others.
+# The checks of memory in a debug build reserve far more than they use.
+MOST_BYTES = 4 << 30
+if dev.name == "cpu" and "libasan" not in open("/proc/self/maps").read():
+    resource.setrlimit(resource.RLIMIT_DATA, (MOST_BYTES, MOST_BYTES))
 
 failures = 0
 for name in sys.argv[2:] or tests:

@@ -5,8 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Graph.h"
-#include "Trace.h"
+#include "Array.h"
 #include <bit>
 #include <cmath>
 
@@ -50,6 +49,23 @@ NodeRef yothon::view(const NodeRef &N, const Shape &Dims) {
                                                   S.Data.getDevicePointer());
   return createLeaf(S.Dev, {N->Facts.Ty, Dims}, Data,
                     S.Whole ? S.Whole : N->Memory);
+}
+
+NodeRef yothon::slice(const NodeRef &N, int64_t First, int64_t Count) {
+  Storage &S = *N->Memory;
+  Info Facts = N->Facts;
+  Facts.Dims[0] = Count;
+  return createLeaf(S.Dev, Facts, S.Data.slice(First, Count),
+                    S.Whole ? S.Whole : N->Memory);
+}
+
+NodeRef yothon::wrapMemory(PyObject *Dev, const Info &Facts, void *Memory,
+                           std::shared_ptr<void> Owner) {
+  NodeRef N = createLeaf(
+      Dev, Facts,
+      Box<Device>::get(Dev).Ctx->wrapMemory(Facts.Ty, Facts.Dims, Memory));
+  N->Memory->Owner = std::move(Owner);
+  return N;
 }
 
 void yothon::makeUnique(NodeRef &N) {
@@ -104,8 +120,11 @@ private:
 
 /// Return whether the compiler should know a number, as in x * 2.
 static bool isSpecial(const Node &N) {
-  double X = N.What.Code ? std::bit_cast<double>(N.What.Params[0])
-                         : double(N.What.Params[0]);
+  if (N.What.Code == PositionNumber)
+    return false;
+  double X = N.What.Code == FloatNumber
+                 ? std::bit_cast<double>(N.What.Params[0])
+                 : double(N.What.Params[0]);
   if (!std::isfinite(X) || std::fabs(X) == 0.5)
     return true;
   return X == std::trunc(X) && (std::fabs(X) <= 64 || std::fabs(X) >= 0x1p53);
@@ -189,7 +208,8 @@ yo::Kernel Program::build(const Node &Dest, const Op *Part,
     if (N->Memory)
       continue;
     if (N->What.Kind == OpKind::Number && !isSpecial(*N))
-      Values[N->Place] = getNumber(K, All, Next++, N->What.Code, N->Facts.Ty);
+      Values[N->Place] =
+          getNumber(K, All, Next++, N->What.Code == FloatNumber, N->Facts.Ty);
     else
       Values[N->Place] = emit(K, N->What, Get(N->In), N->Facts);
   }
@@ -261,9 +281,13 @@ void yothon::evaluate(Node &N) {
 void yothon::assign(NodeRef &Dest, const Op &Part,
                     const std::vector<NodeRef> &In, const NodeRef &V) {
   // Only then can the value not use the memory in another shape.
-  evaluate(*V);
+  auto Settle = [](Node &N) {
+    if (N.What.Kind != OpKind::Number)
+      evaluate(N);
+  };
+  Settle(*V);
   for (const NodeRef &X : In)
-    evaluate(*X);
+    Settle(*X);
   makeUnique(Dest);
   Program P(Dest->Dev);
   P.add(Dest);
@@ -287,6 +311,15 @@ Ref yothon::getDevice(const std::vector<Value> &In) {
     Dev = V.Array->Dev;
   }
   return Ref::share(Dev);
+}
+
+Value yothon::createNumber(Op What, ElementType Ty) {
+  if (Trace *T = Trace::Current)
+    return Value(emit(T->getKernel(), What, {}, {Ty, {}}));
+  auto N = std::make_shared<Node>();
+  N->Facts.Ty = Ty;
+  N->What = std::move(What);
+  return N;
 }
 
 Value yothon::apply(Op What, std::vector<Value> In) {

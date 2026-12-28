@@ -11,6 +11,8 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <algorithm>
+#include <array>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -107,14 +109,12 @@ template <auto Fn> void *slot() {
 
 /// Methods with the arguments (Self), (Self, X), (Self, Args, Count) and (Self,
 /// Args, Count, Names).
-template <auto Fn> PyMethodDef method(const char *Name, const char *Doc) {
+template <auto Fn>
+PyMethodDef method(const char *Name, const char *Doc = nullptr) {
   auto F = Guarded<Fn>;
   auto Raw = reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(F));
   if constexpr (std::is_invocable_v<decltype(F), PyObject *, PyObject *const *,
-                                    Py_ssize_t, PyObject *>)
-    return {Name, Raw, METH_FASTCALL | METH_KEYWORDS, Doc};
-  else if constexpr (std::is_invocable_v<decltype(F), PyObject *,
-                                         PyObject *const *, Py_ssize_t>)
+                                    Py_ssize_t>)
     return {Name, Raw, METH_FASTCALL, Doc};
   else if constexpr (std::is_invocable_v<decltype(F), PyObject *, PyObject *>)
     return {Name, Raw, METH_O, Doc};
@@ -129,7 +129,10 @@ template <typename T> struct Box {
   /// The type of these objects, which the module creates.
   static inline PyTypeObject *Type = nullptr;
 
-  static Ref create(T V) {
+  static Ref create(T V) { return create(Type, std::move(V)); }
+
+  /// Create an object of \p Type, which may be a subclass in Python.
+  static Ref create(PyTypeObject *Type, T V) {
     Ref O = Ref::take(Type->tp_alloc(Type, 0));
     new (&reinterpret_cast<Box *>(O.get())->V) T(std::move(V));
     return O;
@@ -149,48 +152,34 @@ template <typename T> struct Box {
 
   /// Create the type \p Name with \p Slots, and add it to \p Module.
   static void define(PyObject *Module, const char *Name, PyType_Slot *Slots,
-                     unsigned Flags = 0) {
+                     unsigned Flags = Py_TPFLAGS_DISALLOW_INSTANTIATION) {
     PyType_Spec Spec = {Name, int(sizeof(Box)), 0,
-                        unsigned(Py_TPFLAGS_DEFAULT) |
-                            unsigned(Py_TPFLAGS_DISALLOW_INSTANTIATION) | Flags,
-                        Slots};
+                        unsigned(Py_TPFLAGS_DEFAULT) | Flags, Slots};
     Type = reinterpret_cast<PyTypeObject *>(
         Ref::take(PyType_FromSpec(&Spec)).release());
     check(PyModule_AddType(Module, Type));
   }
 };
 
-/// Assign the arguments of a call to \p Out, in the order of \p Names. Those
-/// that are missing stay as they are, but the first \p Needed must be there.
+/// Return the N arguments of a call.
 template <size_t N>
-void parseArguments(const char *Function, const char *const (&Names)[N],
-                    size_t Needed, PyObject *const *Args, Py_ssize_t Count,
-                    PyObject *Keywords, PyObject *(&Out)[N]) {
-  if (size_t(Count) > N)
-    fail(PyExc_TypeError, "%s() takes at most %zu arguments, not %zd", Function,
-         N, Count);
-  bool Have[N] = {};
-  for (Py_ssize_t I = 0; I < Count; ++I) {
-    Out[I] = Args[I];
-    Have[I] = true;
-  }
-  Py_ssize_t More = Keywords ? PyTuple_GET_SIZE(Keywords) : 0;
-  for (Py_ssize_t K = 0; K < More; ++K) {
-    PyObject *Name = PyTuple_GET_ITEM(Keywords, K);
-    size_t I = 0;
-    while (I < N && !PyUnicode_EqualToUTF8(Name, Names[I]))
-      ++I;
-    if (I == N || Have[I])
-      fail(PyExc_TypeError, "%s() got an unexpected or repeated argument '%U'",
-           Function, Name);
-    Out[I] = Args[Count + K];
-    Have[I] = true;
-  }
-  for (size_t I = 0; I < Needed; ++I) {
-    if (!Have[I])
-      fail(PyExc_TypeError, "%s() needs the argument '%s'", Function, Names[I]);
-  }
+std::array<PyObject *, N> take(PyObject *const *Args, Py_ssize_t Count) {
+  if (Count != Py_ssize_t(N))
+    fail(PyExc_TypeError, "expected %zu arguments, not %zd", N, Count);
+  std::array<PyObject *, N> Out;
+  std::copy_n(Args, N, Out.begin());
+  return Out;
 }
+
+/// Return the \p Size objects that \p Get makes as a tuple.
+template <typename FnTy> Ref createTuple(size_t Size, FnTy Get) {
+  Ref Out = Ref::take(PyTuple_New(Py_ssize_t(Size)));
+  for (size_t I = 0; I < Size; ++I)
+    PyTuple_SET_ITEM(Out.get(), Py_ssize_t(I), Ref(Get(I)).release());
+  return Out;
+}
+
+inline Ref toBool(bool X) { return Ref::share(X ? Py_True : Py_False); }
 
 } // namespace yothon
 

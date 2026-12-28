@@ -15,12 +15,8 @@ static int fill(PyObject *Module) {
   addTypes(Module);
   addArray(Module);
   addDevice(Module);
-  addFunction(Module);
-  addFlow(Module);
-  static PyMethodDef Functions[] = {method<sortArray>("sort", nullptr),
-                                    method<scanArray>("scan", nullptr),
-                                    {}};
-  check(PyModule_AddFunctions(Module, Functions));
+  addKernel(Module);
+  addSort(Module);
   return 0;
 }
 

@@ -1,0 +1,317 @@
+"""Kernels and functions: what their bodies use, and how these become kernels."""
+
+import functools
+import inspect
+from contextlib import contextmanager
+from types import CellType, FunctionType, GenericAlias
+from typing import TypeVar
+
+from yothon import _core
+from yothon._core import Array, DType, in_kernel
+from yothon.arr import CODES, _code, is_known
+
+# What bodies use
+
+
+def _need_kernel(name):
+    if not in_kernel():
+        raise RuntimeError(f"{name}() only works in a kernel or a function")
+
+
+def axes(*lengths):
+    """Return an axis for each length."""
+    return tuple(map(_core.axis, lengths))
+
+
+def var(shape, dtype="f32"):
+    """Return memory for one launch."""
+    return _core._var(shape, dtype)
+
+
+def constant(data):
+    """Return numbers, lists or a buffer as a value of the kernel."""
+    _need_kernel("constant")
+    return _core._value(data)
+
+
+def update(op, place, value, where=None):
+    """Combine elements of memory with values, also if positions repeat."""
+    _core._update(_code(op), place, value, where)
+
+
+def store(place, value, where=None):
+    """Store to an element of memory such as ``y[i]``, only where a condition is true."""
+    _core._update(-1, place, value, where)
+
+
+def loop(count=None, when=None):
+    """Repeat the body of a ``for`` statement in the kernel, as often as the count
+    says and while a condition is true."""
+    _need_kernel("loop")
+    if count is None and when is None:
+        raise TypeError("a loop needs a count, a condition or both")
+
+    # The body runs once in Python.
+    def run():
+        yield _core._begin_loop(count, when)
+        _core._end_loop()
+
+    return run()
+
+
+@contextmanager
+def when(condition):
+    """Run a block of the kernel only if a condition is true."""
+    _core._begin_if(condition)
+    yield
+    _core._leave_if()
+
+
+@contextmanager
+def other():
+    """Run a block if the condition of the ``when()`` before it is false."""
+    _core._begin_else()
+    yield
+    _core._end_else()
+
+
+# Parameters
+
+
+class _Parameter:
+    """A parameter, and what its annotation says about the type and the lengths."""
+
+    def __init__(self, parameter):
+        note = parameter.annotation
+        self.name = parameter.name
+        self.type = self.dims = None
+        self.is_number = isinstance(note, (DType, TypeVar))
+        if self.is_number:
+            self.type = note
+        elif isinstance(note, GenericAlias) and note.__origin__ is Array:
+            self.type, *dims = note.__args__
+            if not isinstance(self.type, TypeVar):
+                self.type = _core.dtype(self.type)
+            if ... not in dims:
+                self.dims = dims
+            elif len(dims) > 1:
+                raise TypeError("... stands for all axes, so it is alone")
+
+    def get_facts(self):
+        """Return what the core needs to find a compiled form."""
+        dynamic = sum(1 << i for i, n in enumerate(self.dims or ()) if type(n) is str)
+        return self.is_number, isinstance(self.type, TypeVar), dynamic
+
+
+class _Match:
+    """What the type parameters and the names of lengths stand for in a call."""
+
+    def __init__(self, get_size):
+        self.get_size = get_size
+        self.types = {}
+        self.sizes = {}
+
+    def bind(self, parameter, value):
+        """Let a type parameter stand for a type or a length, or check that it does."""
+        old = self.types.setdefault(parameter, value)
+        if old is not value and not (is_known(old) and is_known(value) and old == value):
+            raise TypeError(f"{parameter} stands for both {old} and {value}")
+        limits = parameter.__bound__ or parameter.__constraints__
+        if isinstance(value, DType) and limits:
+            if value not in (limits if isinstance(limits, tuple) else (limits,)):
+                raise TypeError(f"{parameter} cannot be {value}")
+
+    def array(self, p, dtype, shape):
+        """Check an array, and return its shape with the dynamic lengths."""
+        if isinstance(p.type, TypeVar):
+            self.bind(p.type, dtype)
+        elif p.type not in (None, dtype) and not p.is_number:
+            raise TypeError(f"'{p.name}' has the type {p.type}, not {dtype}")
+        if p.dims is None:
+            return shape
+        if len(p.dims) != len(shape):
+            raise TypeError(f"'{p.name}' has {len(p.dims)} axes, not {len(shape)}")
+        out = []
+        for want, n in zip(p.dims, shape):
+            if type(want) is str:
+                n = self.sizes[want] = self.get_size(self.sizes.get(want), n)
+            elif isinstance(want, TypeVar):
+                self.bind(want, n)
+            elif not is_known(n) or want != n:
+                raise ValueError(f"'{p.name}' has an axis with the length {want}, not {n}")
+            out.append(n)
+        return tuple(out)
+
+    def number(self, p, x):
+        """Return the type of a number."""
+        if not isinstance(p.type, TypeVar):
+            return p.type
+        if p.type not in self.types:
+            self.bind(p.type, _core._value(x).dtype)
+        return self.types[p.type]
+
+    def specialize(self, body):
+        """Return a function whose type parameters have their values."""
+        if not self.types or not isinstance(body, FunctionType):
+            return body
+
+        def replace(x):
+            return self.types.get(x, x) if isinstance(x, TypeVar) else x
+
+        cells = []
+        for cell in body.__closure__ or ():
+            try:
+                old = cell.cell_contents
+            except ValueError:
+                old = None
+            new = replace(old)
+            cells.append(cell if new is old else CellType(new))
+        names = {n: replace(x) for n, x in body.__globals__.items()}
+        changed = any(names[n] is not x for n, x in body.__globals__.items())
+        return FunctionType(
+            body.__code__,
+            names if changed else body.__globals__,
+            body.__name__,
+            None,
+            tuple(cells),
+        )
+
+
+def _new_size(old, n):
+    return old if old is not None else _core._size()
+
+
+def _same_size(old, n):
+    if old is not None and old is not n and not (is_known(old) and old == n):
+        raise ValueError(f"a length is both {old} and {n}")
+    return n
+
+
+# Functions
+
+
+class Function(_core._Function):
+    """What ``kernel`` and ``func`` return. There is one compiled form for each
+    combination of types, shapes and constants."""
+
+    def __init__(self, body, is_kernel):
+        functools.update_wrapper(self, body)
+        self._is_kernel = is_kernel
+        self._signature = None
+
+    def __repr__(self):
+        return f"<{'kernel' if self._is_kernel else 'function'} {self.__name__}>"
+
+    def compile(self, *args, **kwargs):
+        """Compile for some arguments, and return this form."""
+        return self._find(self._order(args, kwargs))
+
+    def _order(self, args, kwargs):
+        """Return the arguments of a call in the order of the parameters."""
+        if self._signature is None:
+            # The annotations may use names that come after the function.
+            signature = inspect.signature(self.__wrapped__, eval_str=True)
+            known = list(signature.parameters.values())
+            if any(p.kind in (p.KEYWORD_ONLY, p.VAR_KEYWORD) for p in known):
+                raise TypeError(f"{self.__name__}: only *args may come last")
+            self._parameters = list(map(_Parameter, known))
+            facts = [x for p in self._parameters for x in p.get_facts()]
+            self._set_parameters(bool(known and known[-1].kind == 2), *facts)
+            self._signature = signature
+        bound = self._signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return bound.args
+
+    def _call(self, *args, **kwargs):
+        """Run for arguments in any order. The core calls this."""
+        args = self._order(args, kwargs)
+        if not in_kernel():
+            if not args:
+                raise TypeError(f"{self.__name__}() needs an array")
+            return self(*args)
+        match = _Match(_same_size)
+        for p, x in self._pair(args):
+            if isinstance(x, Array):
+                match.array(p, x.dtype, x.shape)
+        values = [
+            match.number(p, x)(x)
+            if p.is_number and not isinstance(x, Array)
+            else x
+            for p, x in self._pair(args)
+        ]
+        return match.specialize(self.__wrapped__)(*values)
+
+    def _pair(self, args):
+        """Return each argument with its parameter."""
+        last = len(self._parameters) - 1
+        return [(self._parameters[min(i, last)], x) for i, x in enumerate(args)]
+
+    def _build(self, *args):
+        """Return the compiled form for some arguments. The core calls this."""
+        devices = {x.device for x in args if isinstance(x, Array)} - {None}
+        if len(devices) != 1:
+            raise TypeError(f"{self.__name__}() needs arrays of one device")
+        device = devices.pop()
+        shapes = [x.shape if isinstance(x, Array) else None for x in args]
+        types = [x.dtype if isinstance(x, Array) else None for x in args]
+
+        # An array that the body uses, or results after variables, need another try,
+        # as arguments come first.
+        captures, results = [], []
+        for _ in range(100):
+            _core._begin(device, self.__name__)
+            try:
+                return self._trace(args, types, shapes, captures, results)
+            except _core._Retry as retry:
+                captures += retry.args
+            finally:
+                _core._end()
+        raise RuntimeError(f"{self.__name__}() uses other arrays each time that it runs")
+
+    def _trace(self, args, types, shapes, captures, results):
+        """Run the body once, and compile what it added to the open kernel."""
+        match = _Match(_new_size)
+        pairs = self._pair(args)
+        values, slots, numbers = list(args), [None] * len(args), []
+        for i, (p, x) in enumerate(pairs):
+            if shapes[i] is not None:
+                shape = match.array(p, types[i], shapes[i])
+                values[i] = slots[i] = _core._argument(types[i], shape)
+            elif p.is_number:
+                numbers.append(i)
+        for x in captures:
+            _core._capture(x)
+        if numbers:
+            bits = _core._argument("i64", len(numbers))
+            for n, i in enumerate(numbers):
+                p, x = pairs[i]
+                if not isinstance(x, (int, float)):
+                    raise TypeError(f"'{p.name}' is a number, not {type(x).__name__}")
+                kind = slots[i] = match.number(p, x)
+                values[i] = kind(bits[n].bitcast("f64") if kind.is_float else bits[n])
+        places = [_core._argument(*facts) for facts in results]
+
+        out = match.specialize(self.__wrapped__)(*values)
+        if self._is_kernel and out is not None:
+            raise TypeError(
+                "a kernel stores its results into arguments; yo.func returns values"
+            )
+        is_one = not isinstance(out, tuple)
+        out = [_core._value(x) for x in ((out,) if is_one else out) if x is not None]
+        if not places:
+            results += [(x.dtype, x.shape) for x in out]
+            places = [_core._argument(*facts) for facts in results]
+        for place, x in zip(places, out):
+            place[...] = x
+        slots = tuple(x for x in slots if x is not None)
+        return _core._compile(slots, tuple(places), is_one)
+
+
+def kernel(body):
+    """Turn a function that stores into its arguments into a kernel."""
+    return Function(body, True)
+
+
+def func(body):
+    """Turn a function that returns values into one that returns new arrays."""
+    return Function(body, False)

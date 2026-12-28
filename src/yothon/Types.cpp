@@ -6,7 +6,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "Array.h"
-#include "Trace.h"
 #include <cstring>
 
 using namespace yothon;
@@ -69,12 +68,6 @@ Ref yothon::getDType(ElementType Ty) {
 ElementType yothon::toType(PyObject *O) {
   if (DType::is(O))
     return DType::get(O);
-  if (Trace *T = Trace::Current) {
-    for (auto &[Param, Bound] : T->Bindings) {
-      if (Param == O && DType::is(Bound))
-        return DType::get(Bound);
-    }
-  }
   if (PyUnicode_Check(O)) {
     const char *Name = PyUnicode_AsUTF8(O);
     if (ElementType Ty = Name ? findType(Name) : ElementType();
@@ -124,29 +117,19 @@ static Ref getBits(PyObject *Self, void *) {
 }
 static Ref getTypeName(PyObject *Self, void *) { return getText(Self); }
 static Ref getIsFloat(PyObject *Self, void *) {
-  return Ref::share(DType::get(Self).isFloat() ? Py_True : Py_False);
+  return toBool(DType::get(Self).isFloat());
 }
 static Ref getIsSigned(PyObject *Self, void *) {
-  ElementType Ty = DType::get(Self);
-  return Ref::share(Ty.isUnsigned() ? Py_False : Py_True);
+  return toBool(!DType::get(Self).isUnsigned());
 }
 
-/// f32(x) converts, and f32["n", 8] is the type of an array.
+/// f32(x) converts.
 static Ref convert(PyObject *Self, PyObject *Args, PyObject *) {
   PyObject *X;
   if (!PyArg_ParseTuple(Args, "O", &X))
     throw Failure();
   ElementType Ty = DType::get(Self);
   return wrap(isNumber(X) ? createNumber(X, Ty) : cast(toValue(X), Ty));
-}
-
-static Ref describe(PyObject *Self, PyObject *Dims) {
-  Ref All =
-      PyTuple_Check(Dims) ? Ref::share(Dims) : Ref::take(PyTuple_Pack(1, Dims));
-  Ref First = Ref::take(PyTuple_Pack(1, Self));
-  Ref Args = Ref::take(PySequence_Concat(First, All));
-  return Ref::take(
-      Py_GenericAlias(reinterpret_cast<PyObject *>(Array::Type), Args));
 }
 
 void yothon::addTypes(PyObject *Module) {
@@ -161,7 +144,6 @@ void yothon::addTypes(PyObject *Module) {
       {Py_tp_dealloc, reinterpret_cast<void *>(DType::free)},
       {Py_tp_repr, slot<getText>()},
       {Py_tp_call, slot<convert>()},
-      {Py_mp_subscript, slot<describe>()},
       {Py_tp_getset, Properties},
       {0, nullptr}};
   DType::define(Module, "yothon.DType", Slots);

@@ -1,0 +1,214 @@
+"""Reductions, scans and sorting, for arrays and for the values of a kernel."""
+
+import math
+
+from yothon import _core
+from yothon._core import Array, bind, in_kernel
+from yothon.arr import _BINARY, CODES, _axis, extend, is_known, reduce, where, widen
+from yothon.fn import axes, func, kernel, var
+
+_maximum, _minimum = _core.max, _core.min
+
+
+def _last(x, axis):
+    """Return ``x`` as rows along ``axis``, and a function that undoes this."""
+    if axis is None:
+        x, axis = x.reshape(-1), 0
+    axis = _axis(x, axis)
+    order = [i for i in range(x.ndim) if i != axis] + [axis]
+    y = x.permute(order)
+    back = sorted(range(x.ndim), key=order.__getitem__)
+    return y.reshape(-1, y.shape[-1]), lambda z: z.reshape(
+        *y.shape[:-1], z.shape[-1]
+    ).permute(back)
+
+
+def _new(like, shape, dtype):
+    """Return new memory, which is a variable in a kernel."""
+    return var(shape, dtype) if in_kernel() else like.device.empty(shape, dtype)
+
+
+# Reductions. The axes are the numbers of those of an array, or axes of a kernel.
+
+
+def _axes(x, axes, axis):
+    """Return the axes of a reduction as a tuple."""
+    axes = axes or (axis if axis is not None else tuple(range(x.ndim)),)
+    return axes[0] if isinstance(axes[0], tuple) else axes
+
+
+def _reduction(op, doc, of=lambda x: x):
+    def reduction(x, *axes, axis=None, keepdims=False):
+        return reduce(op, of(x), _axes(x, axes, axis), keepdims)
+
+    reduction.__doc__ = doc
+    return reduction
+
+
+sum = _reduction("add", "Return the sum. Integers below 32 bits get this width.")
+prod = _reduction("mul", "Return the product.")
+any = _reduction("or", "Return whether an element is not 0.", lambda x: x != 0)
+all = _reduction("and", "Return whether no element is 0.", lambda x: x != 0)
+
+
+def _get_size(x, axes):
+    """Return how many elements a reduction combines."""
+    n = 1
+    for i in axes:
+        if not is_known(i):
+            raise TypeError("for an axis of a kernel, divide the sum by its length")
+        n = n * x.shape[i]
+    return n
+
+
+def mean(x, *axes, axis=None, keepdims=False):
+    """Return the mean, as floats."""
+    axes = _axes(x, axes, axis)
+    return reduce("add", x, axes, keepdims) / _get_size(x, axes)
+
+
+# Scans. Each round adds up blocks, and the next one scans what these give. This needs
+# more additions than a loop, but all of them run at once.
+
+_BLOCK = 16
+
+
+@func
+def _scan_blocks(op, x, carry):
+    """Scan each block of the rows, after what comes before it."""
+    code, n = CODES[op], x.shape[1]
+    m, i, t = axes(*x.shape, _BLOCK)
+    start = i // _BLOCK * _BLOCK
+    nothing = code if code < 2 else x[m, start]
+    out = reduce(op, where(start + t <= i, x[m, _minimum(start + t, n - 1)], nothing), t)
+    if carry is not None:
+        before = carry[m, _maximum(i // _BLOCK - 1, 0)]
+        both = _core._apply(_BINARY, code, (), out, before)
+        out = where(i >= _BLOCK, both, out)
+    return bind(out, m, i)
+
+
+@func
+def _reduce_blocks(op, x):
+    """Combine the elements of each block but the last one."""
+    m, k, t = axes(x.shape[0], (x.shape[1] - 1) // _BLOCK, _BLOCK)
+    return bind(reduce(op, x[m, k * _BLOCK + t], t), m, k)
+
+
+def _scan(op, x):
+    if x.shape[1] <= _BLOCK:
+        return _scan_blocks(op, x, None)
+    return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x)))
+
+
+def scan(op, x, axis=None):
+    """Combine each element with all before it, with "add", "mul", "min" or "max"."""
+    if CODES.get(op, 4) >= 4:
+        raise ValueError(f"there is no scan with {op!r}")
+    if op in ("add", "mul"):
+        x = widen(x)
+    if axis is None:
+        x, axis = x.reshape(-1), 0
+    if not in_kernel() and not x.device.is_gpu:
+        axis = _axis(x, axis)
+        rows = x.reshape(-1, x.shape[axis], math.prod(x.shape[axis + 1 :]))
+        out = _core._scan(rows, CODES[op])
+        if out is not None:
+            return out.reshape(x.shape)
+    rows, back = _last(x, axis)
+    return back(_scan(op, rows))
+
+
+def cumsum(x, axis=None):
+    """Return the sums of all elements up to each one."""
+    return scan("add", x, axis)
+
+
+# Sorting. A processor has code for this. Otherwise, sorted blocks are merged in pairs.
+# Each element looks in the other block of its pair for the number of those before it.
+
+
+def _is_before(a, b, or_equal):
+    """Return whether ``a`` comes before ``b``. NaN comes last."""
+    out = (a < b) | (or_equal & (a == b))
+    if a.dtype.is_float:
+        out |= (a == a) & (b != b) | or_equal & (a != a) & (b != b)
+    return out
+
+
+@kernel
+def _sort_blocks(rows, out, places, size):
+    r, i, t = axes(*rows.shape, size)
+    n = rows.shape[1]
+    other = i // size * size + t
+    x = rows[r, i]
+    before = _is_before(rows[r, _minimum(other, n - 1)], x, other < i) & (other < n)
+    to = i // size * size + sum(before, t).astype("index")
+    out[r, to] = x
+    if places is not None:
+        places[r, to] = i.astype("i32")
+
+
+@kernel
+def _merge(rows, out, places, out_places, size):
+    r, i = axes(*rows.shape)
+    n = rows.shape[1]
+    x = rows[r, i]
+    i32 = i.astype("i32")
+    is_right = (i32 & size) != 0
+    other = (i32 ^ size) & -size
+    before = i32 * 0
+    for step in (*(size >> k for k in range(1, size.bit_length())), 1):
+        at = other + before + step - 1
+        y = rows[r, _minimum(at, n - 1).astype("index")]
+        before += where((at < n) & _is_before(y, x, is_right), step, 0)
+    to = ((i32 & -2 * size) + (i32 & size - 1) + before).astype("index")
+    out[r, to] = x
+    if places is not None:
+        out_places[r, to] = places[r, i]
+
+
+def _sort(x, want_places):
+    old = x.dtype
+    if old.bits < 8:
+        x = x.astype("i8" if old.is_signed else "u8")
+    if not in_kernel() and not x.device.is_gpu:
+        out = _core._sort(x, want_places)
+        return out if want_places else out.astype(old)
+    size, n = 32, x.shape[1]
+    out = _new(x, x.shape, x.dtype), _new(x, x.shape, "i32") if want_places else None
+    _sort_blocks(x, *out, size)
+    if size < n:
+        other = tuple(y if y is None else _new(x, x.shape, y.dtype) for y in out)
+    while size < n:
+        _merge(out[0], other[0], out[1], other[1], size)
+        out, other = other, out
+        size *= 2
+    return out[1] if want_places else out[0].astype(old)
+
+
+def sort(x, axis=-1, descending=False):
+    """Return the elements in their order along ``axis``. NaN comes last."""
+    rows, back = _last(x, axis)
+    out = _sort(rows, False)
+    return back(out[:, ::-1] if descending else out)
+
+
+def argsort(x, axis=-1, descending=False):
+    """Return the positions, as i32, that sort ``x``. Equal elements keep their order."""
+    rows, back = _last(x, axis)
+    if not descending:
+        return back(_sort(rows, True))
+    return back(rows.shape[1] - 1 - _sort(rows[:, ::-1], True)[:, ::-1])
+
+
+extend(
+    Array,
+    {
+        "min": _reduction("min", "Return the least element, or NaN if there is one."),
+        "max": _reduction("max", "Return the greatest one, or NaN if there is one."),
+        "reduce": lambda x, op, axis=None, keepdims=False: reduce(op, x, axis, keepdims),
+        **{f.__name__: f for f in (mean, cumsum, sort, argsort)},
+        **{"sum": sum, "prod": prod, "any": any, "all": all},
+    },
+)

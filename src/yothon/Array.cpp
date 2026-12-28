@@ -1,13 +1,18 @@
-//===- Array.cpp - The type of arrays and values --------------------------===//
+//===- Array.cpp - Arrays and values of kernels ---------------------------===//
 //
 // Part of the Yo project, under the MIT License.
 // SPDX-License-Identifier: MIT
 //
 //===----------------------------------------------------------------------===//
+//
+// This has what runs often: operators, keys and buffers. The other methods are
+// written in Python, with apply().
+//
+//===----------------------------------------------------------------------===//
 
 #include "Array.h"
-#include "Operators.h"
-#include "Trace.h"
+#include <bit>
+#include <cmath>
 
 using namespace yothon;
 
@@ -24,6 +29,118 @@ NodeRef &yothon::toMemory(PyObject *O) {
 }
 
 //===----------------------------------------------------------------------===//
+// Operands
+//===----------------------------------------------------------------------===//
+
+ElementType yothon::getNumberType(PyObject *O, ElementType Other) {
+  const bool IsKnown = Other != ElementType();
+  if (PyFloat_Check(O))
+    return Other.isFloat() ? Other : yo::F32;
+  if (PyBool_Check(O))
+    return IsKnown ? Other : yo::Bool;
+  if (IsKnown && Other != yo::Bool)
+    return Other;
+  int Overflow;
+  long long N = PyLong_AsLongLongAndOverflow(O, &Overflow);
+  return Overflow || N != int32_t(N) ? yo::I64 : yo::I32;
+}
+
+Value yothon::createNumber(PyObject *O, ElementType Ty) {
+  Op What = {OpKind::Number, Ty.isFloat(), {}};
+  if (PyFloat_Check(O) || Ty.isFloat()) {
+    double X = PyFloat_AsDouble(O);
+    if (PyErr_Occurred())
+      throw Failure();
+    if (!Ty.isFloat() && !std::isfinite(X))
+      fail(PyExc_ValueError, "%R is no integer", O);
+    What.Params = {Ty.isFloat() ? std::bit_cast<int64_t>(X) : int64_t(X)};
+  } else {
+    What.Params = {int64_t(PyLong_AsUnsignedLongLongMask(O))};
+  }
+  return createNumber(std::move(What), Ty);
+}
+
+Value yothon::toValue(PyObject *O, PyObject *Dev) {
+  if (Array::is(O))
+    return getValue(O);
+  if (isNumber(O))
+    return createNumber(O, getNumberType(O));
+  return fromData(O, Dev);
+}
+
+Value yothon::cast(const Value &V, ElementType Ty) {
+  if (V.getInfo().Ty == Ty)
+    return V;
+  return apply({OpKind::Cast, 0, {int64_t(Ty.getRaw())}}, {V});
+}
+
+Value yothon::toValue(PyObject *O, ElementType Ty, PyObject *Dev) {
+  if (isNumber(O) && (Ty.isFloat() || !PyFloat_Check(O)))
+    return createNumber(O, Ty);
+  Value V = toValue(O, Dev);
+  if (V.getInfo().Ty.isFloat() && !Ty.isFloat())
+    fail(PyExc_TypeError, "a %s is not stored as %s on its own; use astype()",
+         getName(V.getInfo().Ty).c_str(), getName(Ty).c_str());
+  return cast(V, Ty);
+}
+
+std::vector<Value> yothon::toOperands(yo::ListRef<PyObject *> In) {
+  std::vector<Value> Out(In.size());
+  Ref Dev;
+  for (PyObject *O : In) {
+    if (Array::is(O) && !Dev)
+      Dev = getDevice({getValue(O)});
+  }
+  ElementType Ty;
+  for (size_t I = 0; I < In.size(); ++I) {
+    if (isNumber(In[I]))
+      continue;
+    Out[I] = toValue(In[I], Dev);
+    ElementType Next = Out[I].getInfo().Ty;
+    Ty = Ty == ElementType() ? Next : promote(Ty, Next);
+  }
+  for (PyObject *O : In) {
+    if (isNumber(O))
+      Ty = getNumberType(O, Ty);
+  }
+  for (size_t I = 0; I < In.size(); ++I)
+    Out[I] = isNumber(In[I]) ? createNumber(In[I], Ty) : cast(Out[I], Ty);
+  return Out;
+}
+
+int64_t yothon::toSize(PyObject *O) {
+  if (Array::is(O) && getValue(O).Size)
+    return getValue(O).Size;
+  if (!PyIndex_Check(O))
+    fail(PyExc_TypeError, "%R is not a length", O);
+  long long N = PyLong_AsLongLong(Ref::take(PyNumber_Index(O)));
+  if (N == -1 && PyErr_Occurred())
+    throw Failure();
+  return N;
+}
+
+/// Return the lengths or other numbers in \p O, which may be a single one.
+static std::vector<int64_t> toNumbers(PyObject *O) {
+  if (PyIndex_Check(O) || Array::is(O))
+    return {toSize(O)};
+  std::vector<int64_t> Out;
+  Ref List = Ref::take(PySequence_Fast(O, "a shape is a length or a sequence"));
+  for (Py_ssize_t I = 0; I < PySequence_Fast_GET_SIZE(List.get()); ++I)
+    Out.push_back(toSize(PySequence_Fast_GET_ITEM(List.get(), I)));
+  return Out;
+}
+
+Shape yothon::toShape(PyObject *O) { return Shape(toNumbers(O)); }
+
+Ref yothon::fromSize(int64_t N) {
+  if (!yo::isDynamicSize(N))
+    return Ref::take(PyLong_FromLongLong(N));
+  Value V;
+  V.Size = N;
+  return wrap(V);
+}
+
+//===----------------------------------------------------------------------===//
 // Keys
 //===----------------------------------------------------------------------===//
 
@@ -31,12 +148,23 @@ NodeRef &yothon::toMemory(PyObject *O) {
 struct Selection {
   Op What = {OpKind::Index};
   std::vector<Value> In;
-};
 
-static void addItem(Selection &S, int64_t Kind, int64_t A = 0, int64_t B = 0,
-                    int64_t C = 0) {
-  S.What.Params.insert(S.What.Params.end(), {Kind, A, B, C});
-}
+  void add(IndexItem Kind, int64_t A = 0, int64_t B = 0, int64_t C = 0) {
+    What.Params.insert(What.Params.end(), {Kind, A, B, C});
+  }
+
+  /// Add the position or slice \p Kind that begins at \p Start. The first
+  /// position is special, and a kernel knows all of them.
+  void addAt(IndexItem Kind, int64_t Start, int64_t Step = 0,
+             int64_t Count = 0) {
+    if (!Start || Trace::Current)
+      return add(Kind, Start, Step, Count);
+    add(Kind == AtSlice ? AtSliceFrom : AtArray, int64_t(In.size()), Step,
+        Count);
+    In.push_back(
+        createNumber({OpKind::Number, PositionNumber, {Start}}, yo::Index));
+  }
+};
 
 /// Add the slice \p Item of an axis with the length \p Size.
 static void addSlice(Selection &S, PyObject *Item, int64_t Size) {
@@ -48,7 +176,7 @@ static void addSlice(Selection &S, PyObject *Item, int64_t Size) {
     int64_t Count = PySlice_AdjustIndices(Size, &Start, &Stop, Step);
     if (!Count)
       fail(PyExc_IndexError, "the slice has no elements");
-    return addItem(S, AtSlice, Start, Step, Count);
+    return S.addAt(AtSlice, Start, Step, Count);
   }
 
   auto Get = [&](PyObject *O, int64_t Default) {
@@ -60,167 +188,162 @@ static void addSlice(Selection &S, PyObject *Item, int64_t Size) {
       yo::isDynamicSize(Start))
     fail(PyExc_IndexError, "a slice of a dynamic length begins at a known "
                            "position, and takes each element");
-  addItem(S, AtSlice, Start, 1, Stop - Start);
+  S.add(AtSlice, Start, 1, Stop - Start);
 }
 
-/// Return what \p Key selects from an array with \p Facts.
-static Selection parseKey(PyObject *Key, const Info &Facts, PyObject *Dev) {
+/// Return what \p Key selects from an array with the shape \p Dims.
+static Selection parseKey(PyObject *Key, const Shape &Dims, PyObject *Dev) {
   Ref Items =
       PyTuple_Check(Key) ? Ref::share(Key) : Ref::take(PyTuple_Pack(1, Key));
-  Py_ssize_t Count = PyTuple_GET_SIZE(Items.get());
-  auto Get = [&](Py_ssize_t I) { return PyTuple_GET_ITEM(Items.get(), I); };
-  unsigned Used = 0;
-  for (Py_ssize_t I = 0; I < Count; ++I)
-    Used += Get(I) != Py_None && Get(I) != Py_Ellipsis;
-  if (Used > Facts.Dims.Rank)
+  yo::ListRef<PyObject *> List(&PyTuple_GET_ITEM(Items.get(), 0),
+                               size_t(PyTuple_GET_SIZE(Items.get())));
+  auto Used = unsigned(std::count_if(List.begin(), List.end(), [](auto *O) {
+    return O != Py_None && O != Py_Ellipsis;
+  }));
+  if (Used > Dims.Rank)
     fail(PyExc_IndexError, "%u positions for an array with %u axes", Used,
-         Facts.Dims.Rank);
+         Dims.Rank);
 
   Selection S;
   unsigned Axis = 0;
   bool HasRest = false;
   auto AddRest = [&] {
+    for (unsigned N = HasRest ? 0 : Dims.Rank - Used; N; --N)
+      S.add(AtSlice, 0, 1, Dims[Axis++]);
     HasRest = true;
-    for (unsigned N = Facts.Dims.Rank - Used; N; --N)
-      addItem(S, AtSlice, 0, 1, Facts.Dims[Axis++]);
   };
-  for (Py_ssize_t I = 0; I < Count; ++I) {
-    PyObject *Item = Get(I);
+  for (PyObject *Item : List) {
     if (Item == Py_None) {
-      addItem(S, AtNew);
+      S.add(AtNew);
     } else if (Item == Py_Ellipsis) {
       if (HasRest)
         fail(PyExc_IndexError, "a key has at most one ...");
       AddRest();
     } else if (PySlice_Check(Item)) {
-      addSlice(S, Item, Facts.Dims[Axis++]);
+      addSlice(S, Item, Dims[Axis++]);
     } else if (PyLong_Check(Item)) {
-      int64_t N = toSize(Item), Size = Facts.Dims[Axis++];
+      int64_t N = toSize(Item), Size = Dims[Axis++];
       if (!yo::isDynamicSize(Size)) {
         if (N < -Size || N >= Size)
           fail(PyExc_IndexError,
-               "position %lld is outside of axis %u, which "
-               "has the length %lld",
+               "position %lld is outside of axis %u, which has the length %lld",
                (long long)N, Axis - 1, (long long)Size);
         N += N < 0 ? Size : 0;
       }
-      addItem(S, AtPosition, N);
+      S.addAt(AtPosition, N);
     } else {
       Value V = toValue(Item, Dev);
       ElementType Ty = V.getInfo().Ty;
       if (Ty == yo::Bool || !(Ty.isInteger() || Ty.isPosition()))
         fail(PyExc_IndexError, "a position is an integer, not %s",
              getName(Ty).c_str());
-      addItem(S, AtArray, int64_t(S.In.size()));
+      S.add(AtArray, int64_t(S.In.size()));
       S.In.push_back(cast(V, yo::Index));
       ++Axis;
     }
   }
-  if (!HasRest)
-    AddRest();
+  AddRest();
   return S;
-}
-
-/// Return \p Key as a mask if it is one Boolean array.
-static std::optional<Value> toMask(PyObject *Key) {
-  if (Array::is(Key) && getValue(Key).getInfo().Ty == yo::Bool)
-    return getValue(Key);
-  return std::nullopt;
 }
 
 static Ref getItem(PyObject *Self, PyObject *Key) {
   Value &V = getValue(Self);
-  if (toMask(Key))
+  if (Array::is(Key) && getValue(Key).getInfo().Ty == yo::Bool)
     fail(PyExc_IndexError, "the number of elements would only be known later; "
                            "use where()");
-  Ref Dev = getDevice({V});
-  Selection S = parseKey(Key, V.getInfo(), Dev);
+  Selection S = parseKey(Key, V.getInfo().Dims, getDevice({V}));
   // The number of an input is its place among all of them.
-  for (size_t I = 0; I < S.What.Params.size(); I += 4)
-    S.What.Params[I + 1] += S.What.Params[I] == AtArray;
+  for (size_t I = 0; I < S.What.Params.size(); I += 4) {
+    int64_t Kind = S.What.Params[I];
+    S.What.Params[I + 1] += Kind == AtArray || Kind == AtSliceFrom;
+  }
   S.In.insert(S.In.begin(), V);
   Ref Out = wrap(apply(std::move(S.What), std::move(S.In)));
   if (V.Memory != NoMemory) {
-    ArrayData &Data = Array::get(Out);
-    Data.Home = Ref::share(Self);
-    Data.Index = Ref::share(Key);
+    Array::get(Out).Home = Ref::share(Self);
+    Array::get(Out).Index = Ref::share(Key);
   }
   return Out;
 }
 
-/// Store \p V to the elements \p Key of the memory \p Home of the open kernel.
-static void storeInKernel(PyObject *Home, PyObject *Key, PyObject *V,
-                          const BinaryOp *Update, PyObject *Where) {
-  Trace &T = Trace::get("a store");
-  Value &To = getValue(Home);
-  T.setWritten(To);
+/// Store \p New to the elements \p Key of \p Self, or combine them with \p
+/// Update, only where \p Mask is true if there is one.
+static void storeItem(PyObject *Self, PyObject *Key, PyObject *New,
+                      const BinaryOp *Update = nullptr,
+                      PyObject *Mask = nullptr) {
+  Trace *T = Trace::Current;
+  Value &To = getValue(Self);
+  T ? T->setWritten(To) : void(toMemory(Self));
   Info Facts = To.getInfo();
+  Ref Dev = getDevice({To});
 
-  std::optional<Value> Mask;
-  Selection S;
-  if (Mask = toMask(Key); Mask)
-    S = parseKey(Py_Ellipsis, Facts, nullptr);
-  else
-    S = parseKey(Key, Facts, nullptr);
-  if (Where)
-    Mask = toValue(Where);
-
-  std::vector<Tensor> In;
-  std::vector<Info> InFacts;
-  for (const Value &X : S.In) {
-    In.push_back(T.toTensor(X));
-    InFacts.push_back(X.getInfo());
+  if (Array::is(Key) && getValue(Key).getInfo().Ty == yo::Bool) {
+    Mask = Key;
+    Key = Py_Ellipsis;
   }
+  Selection S = parseKey(Key, Facts.Dims, Dev);
+  Value From = toValue(New, Facts.Ty, Dev), If;
+  std::vector<Info> InFacts;
+  for (const Value &X : S.In)
+    InFacts.push_back(X.getInfo());
   Info Out = infer(S.What, InFacts);
   Out.Ty = Facts.Ty;
-  Value From = toValue(V, Facts.Ty, nullptr);
   // Check that the shapes fit.
   Op Extend = {OpKind::Broadcast, 0, {Out.Dims.begin(), Out.Dims.end()}};
   infer(Extend, {From.getInfo()});
+  if (Mask) {
+    If = toValue(Mask);
+    infer(Extend, {If.getInfo()});
+  }
+
+  if (T) {
+    std::vector<Tensor> In;
+    for (const Value &X : S.In)
+      In.push_back(T->toTensor(X));
+    Tensor Values = T->toTensor(From);
+    Tensor Where = Mask ? T->toTensor(If) : Tensor();
+    return emitStore(T->getKernel(), To.Traced, S.What, In, Out, Values, Update,
+                     Where);
+  }
   if (Mask)
-    infer(Extend, {Mask->getInfo()});
-  Tensor Values = T.toTensor(From), If = Mask ? T.toTensor(*Mask) : Tensor();
-  emitStore(T.getKernel(), To.Traced, S.What, In, Out, Values, Update, If);
+    From = apply({OpKind::Select}, {If, From, To});
+  // A number needs no memory of its own.
+  if (!From.Array->Dev)
+    From.Array->Dev = Dev;
+  std::vector<NodeRef> In;
+  for (const Value &X : S.In)
+    In.push_back(X.Array);
+  assign(To.Array, S.What, In, From.Array);
 }
 
 static int setItem(PyObject *Self, PyObject *Key, PyObject *New) {
   if (!New)
     fail(PyExc_TypeError, "elements cannot be deleted");
-  if (Trace::Current) {
-    if (Array::is(New)) {
-      ArrayData &Data = Array::get(New);
-      if (Data.Operand && Data.Home == Self && Data.Index == Key) {
-        storeInKernel(Self, Key, Data.Operand, &Data.Update, nullptr);
-        return 0;
-      }
+  if (Trace::Current && Array::is(New)) {
+    ArrayData &Data = Array::get(New);
+    if (Data.Operand && Data.Home == Self && Data.Index == Key) {
+      storeItem(Self, Key, Data.Operand, &Data.Update);
+      return 0;
     }
-    storeInKernel(Self, Key, New, nullptr, nullptr);
-    return 0;
   }
-
-  NodeRef &To = toMemory(Self);
-  Info Facts = To->Facts;
-  Value From = toValue(New, Facts.Ty, To->Dev);
-  Selection S;
-  if (auto Mask = toMask(Key)) {
-    From = apply({OpKind::Select}, {*Mask, From, To});
-    S = parseKey(Py_Ellipsis, Facts, To->Dev);
-  } else {
-    S = parseKey(Key, Facts, To->Dev);
-  }
-  std::vector<NodeRef> In;
-  std::vector<Info> InFacts;
-  for (const Value &X : S.In) {
-    In.push_back(X.Array);
-    InFacts.push_back(X.getInfo());
-  }
-  Shape Out = infer(S.What, InFacts).Dims;
-  infer({OpKind::Broadcast, 0, {Out.begin(), Out.end()}}, {From.getInfo()});
-  // A number needs no memory of its own.
-  if (!From.Array->Dev)
-    From.Array->Dev = To->Dev;
-  assign(To, S.What, In, From.Array);
+  storeItem(Self, Key, New);
   return 0;
+}
+
+/// Store to an element of memory, or combine it with an operation unless its
+/// number is negative.
+static Ref update(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
+  auto [Number, Place, New, Mask] = take<4>(Args, Count);
+  Trace::get();
+  if (!Array::is(Place) ||
+      (!Array::get(Place).Home && getValue(Place).Memory == NoMemory))
+    fail(PyExc_TypeError, "the place is an element of memory, such as y[i]");
+  ArrayData &Data = Array::get(Place);
+  auto Code = BinaryOp(toSize(Number));
+  storeItem(Data.Home ? Data.Home.get() : Place,
+            Data.Home ? Data.Index.get() : Py_Ellipsis, New,
+            int(Code) < 0 ? nullptr : &Code, Mask == Py_None ? nullptr : Mask);
+  return none();
 }
 
 //===----------------------------------------------------------------------===//
@@ -233,62 +356,60 @@ static bool isOperand(PyObject *O) {
          PyObject_CheckBuffer(O);
 }
 
-/// Return A + X for a Size A and a number X, or null.
-static Ref addToSize(Arith Kind, PyObject *A, PyObject *B) {
-  if (Kind != Arith(BinaryOp::Add) && Kind != Arith(BinaryOp::Sub))
-    return nullptr;
-  auto IsSize = [](PyObject *O) { return Array::is(O) && getValue(O).Size; };
-  if (IsSize(A) && PyLong_CheckExact(B)) {
-    int64_t N = toSize(B);
-    return fromSize(getValue(A).Size + (Kind == Arith(BinaryOp::Add) ? N : -N));
-  }
-  if (IsSize(B) && PyLong_CheckExact(A) && Kind == Arith(BinaryOp::Add))
-    return fromSize(getValue(B).Size + toSize(A));
-  return nullptr;
+static Value toReal(const Value &V) {
+  return V.getInfo().Ty.isFloat() ? V : cast(V, yo::F32);
 }
 
-template <int Kind> static Ref binaryOperator(PyObject *A, PyObject *B) {
+/// Return A + B if one of them is the length of a dynamic axis, or null.
+static Ref addToSize(BinaryOp Code, PyObject *A, PyObject *B) {
+  auto IsSize = [](PyObject *O) { return Array::is(O) && getValue(O).Size; };
+  if (Code == BinaryOp::Add && IsSize(B))
+    std::swap(A, B);
+  if ((Code != BinaryOp::Add && Code != BinaryOp::Sub) || !IsSize(A) ||
+      !PyLong_CheckExact(B))
+    return nullptr;
+  int64_t N = toSize(B);
+  return fromSize(getValue(A).Size + (Code == BinaryOp::Add ? N : -N));
+}
+
+template <BinaryOp Code> static Ref binaryOperator(PyObject *A, PyObject *B) {
   if (!isOperand(A) || !isOperand(B))
     return Ref::share(Py_NotImplemented);
-  if (Ref Sum = addToSize(Arith(Kind), A, B))
+  if (Ref Sum = addToSize(Code, A, B))
     return Sum;
-  return wrap(compute(Arith(Kind), A, B));
-}
-
-template <int Kind>
-static Ref powerOperator(PyObject *A, PyObject *B, PyObject *) {
-  return binaryOperator<Kind>(A, B);
+  std::vector<Value> In = toOperands({A, B});
+  // As in Python, a quotient has a fraction.
+  if (Code == BinaryOp::Div)
+    In = {toReal(In[0]), toReal(In[1])};
+  return wrap(apply({OpKind::Binary, int(Code)}, std::move(In)));
 }
 
 /// Return A += B, which only changes memory in a kernel. For an element it does
 /// so when the result is stored again.
 template <BinaryOp Code>
 static Ref updateOperator(PyObject *Self, PyObject *B) {
-  constexpr bool IsSub = Code == BinaryOp::Sub;
   if (!isOperand(B))
     return Ref::share(Py_NotImplemented);
   ArrayData &Data = Array::get(Self);
-  BinaryOp Update = IsSub ? BinaryOp::Add : Code;
-  auto GetOperand = [&] {
-    if (!IsSub)
-      return Ref::share(B);
-    Value V = toValue(B, Data.V.getInfo().Ty, nullptr);
-    return wrap(apply({OpKind::Unary, int(UnaryOp::Neg)}, {V}));
-  };
-  if (Data.V.Memory != NoMemory && Trace::Current) {
-    Ref Operand = GetOperand();
-    storeInKernel(Self, Py_Ellipsis, Operand, &Update, nullptr);
+  const bool IsMemory = Data.V.Memory != NoMemory;
+  if (!Trace::Current || !(IsMemory || (Data.Home && !Data.Operand)))
+    return binaryOperator<Code>(Self, B);
+
+  Ref Operand = Ref::share(B);
+  BinaryOp Update = Code;
+  if (Code == BinaryOp::Sub) {
+    Update = BinaryOp::Add;
+    Operand = wrap(apply({OpKind::Unary, int(UnaryOp::Neg)},
+                         {toValue(B, Data.V.getInfo().Ty, nullptr)}));
+  }
+  if (IsMemory) {
+    storeItem(Self, Py_Ellipsis, Operand, &Update);
     return Ref::share(Self);
   }
-  if (Data.Home && !Data.Operand && Trace::Current) {
-    // The new value may depend on axes that the update adds up.
-    ArrayData Out = Data;
-    Out.V = compute(Arith(Code), Self, B);
-    Out.Operand = GetOperand();
-    Out.Update = Update;
-    return Array::create(std::move(Out));
-  }
-  return binaryOperator<int(Code)>(Self, B);
+  // The new value may depend on axes that the update adds up.
+  Ref Out = binaryOperator<Code>(Self, B);
+  Array::get(Out) = {getValue(Out), Data.Home, Data.Index, Operand, Update};
+  return Out;
 }
 
 template <UnaryOp Code> static Ref unaryOperator(PyObject *A) {
@@ -296,12 +417,20 @@ template <UnaryOp Code> static Ref unaryOperator(PyObject *A) {
 }
 
 static Ref compare(PyObject *A, PyObject *B, int Kind) {
-  if (!isOperand(B))
-    return Ref::share(Py_NotImplemented);
-  static constexpr Arith Kinds[] = {Arith(BinaryOp::Lt), Arith(BinaryOp::Le),
-                                    Arith(BinaryOp::Eq), Arith(BinaryOp::Ne),
-                                    Arith::Gt,           Arith::Ge};
-  return wrap(compute(Kinds[Kind], A, B));
+  switch (Kind) {
+  case Py_LT:
+    return binaryOperator<BinaryOp::Lt>(A, B);
+  case Py_LE:
+    return binaryOperator<BinaryOp::Le>(A, B);
+  case Py_EQ:
+    return binaryOperator<BinaryOp::Eq>(A, B);
+  case Py_NE:
+    return binaryOperator<BinaryOp::Ne>(A, B);
+  case Py_GT:
+    return binaryOperator<BinaryOp::Lt>(B, A);
+  default:
+    return binaryOperator<BinaryOp::Le>(B, A);
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -315,19 +444,15 @@ static std::pair<ElementType, const char *> getHostType(ElementType Ty) {
   if (Ty.isPosition())
     return {yo::I64, "q"};
   unsigned Width = Ty.getWidth();
+  if (Ty == yo::F16)
+    return {Ty, "e"};
   if (Ty.isFloat())
-    return Ty == yo::F16                 ? std::pair(Ty, "e")
-           : Ty == yo::F64 || Width > 64 ? std::pair(yo::F64, "d")
-                                         : std::pair(yo::F32, "f");
-  bool S = Ty.isSigned();
-  auto Get = [&](unsigned Bits, const char *Signed, const char *Unsigned) {
-    return std::pair(S ? yo::getSigned(Bits) : yo::getUnsigned(Bits),
-                     S ? Signed : Unsigned);
-  };
-  return Width <= 8    ? Get(8, "b", "B")
-         : Width <= 16 ? Get(16, "h", "H")
-         : Width <= 32 ? Get(32, "i", "I")
-                       : Get(64, "q", "Q");
+    return Width >= 64 ? std::pair(yo::F64, "d") : std::pair(yo::F32, "f");
+  static constexpr const char *Formats[] = {"b", "B", "h", "H",
+                                            "i", "I", "q", "Q"};
+  unsigned Bits = std::clamp(std::bit_ceil(Width), 8u, 64u);
+  return {Ty.isSigned() ? yo::getSigned(Bits) : yo::getUnsigned(Bits),
+          Formats[2 * std::countr_zero(Bits / 8) + Ty.isUnsigned()]};
 }
 
 namespace {
@@ -347,92 +472,45 @@ static int getBuffer(PyObject *Self, Py_buffer *Out, int Flags) {
     fail(PyExc_BufferError, "the elements of an array can only be read");
   NodeRef N = toMemory(Self);
   auto [Ty, Format] = getHostType(N->Facts.Ty);
-  if (N->Facts.Ty != Ty) {
-    N = cast(N, Ty).Array;
-    evaluate(*N);
-  }
+  N = cast(N, Ty).Array;
+  evaluate(*N);
 
   auto View = std::make_unique<HostView>();
   yo::Buffer Data = N->Memory->Data;
-  Out->buf = Data.getData();
-  if (!Out->buf) {
+  void *Bytes = Data.getData();
+  if (!Bytes) {
     View->Copy.resize(Data.getSize());
-    if (!Data.read(View->Copy.data()))
+    Bytes = View->Copy.data();
+    if (!Data.read(Bytes))
       failWithLastError();
-    Out->buf = View->Copy.data();
   }
   const Shape &Dims = N->Facts.Dims;
-  Out->len = Py_ssize_t(Data.getSize());
-  Out->itemsize = Py_ssize_t(Ty.getWidth() / 8);
-  Out->readonly = 1;
-  Out->ndim = int(Dims.Rank);
-  Out->format = Flags & PyBUF_FORMAT ? const_cast<char *>(Format) : nullptr;
-  Py_ssize_t Stride = Out->itemsize;
+  const Py_ssize_t Size = Ty.getWidth() / 8;
+  Py_ssize_t Stride = Size;
   for (unsigned I = Dims.Rank; I--;) {
     View->Sizes[I] = Py_ssize_t(Dims[I]);
     View->Strides[I] = Stride;
     Stride *= View->Sizes[I];
   }
-  Out->shape = Flags & PyBUF_ND ? View->Sizes : nullptr;
-  Out->strides =
-      (Flags & PyBUF_STRIDES) == PyBUF_STRIDES ? View->Strides : nullptr;
-  Out->suboffsets = nullptr;
+  const bool HasStrides = (Flags & PyBUF_STRIDES) == PyBUF_STRIDES;
+  *Out = {.buf = Bytes,
+          .obj = Py_NewRef(Self),
+          .len = Stride,
+          .itemsize = Size,
+          .readonly = 1,
+          .ndim = int(Dims.Rank),
+          .format = Flags & PyBUF_FORMAT ? const_cast<char *>(Format) : nullptr,
+          .shape = Flags & PyBUF_ND ? View->Sizes : nullptr,
+          .strides = HasStrides ? View->Strides : nullptr,
+          .suboffsets = nullptr,
+          .internal = View.get()};
   View->Array = std::move(N);
-  Out->internal = View.release();
-  Out->obj = Py_NewRef(Self);
+  View.release();
   return 0;
 }
 
 static void releaseBuffer(PyObject *, Py_buffer *View) {
   delete static_cast<HostView *>(View->internal);
-}
-
-static Ref toList(PyObject *Self) {
-  Ref View = Ref::take(PyMemoryView_FromObject(Self));
-  return Ref::take(PyObject_CallMethod(View, "tolist", nullptr));
-}
-
-static Ref getOnly(PyObject *Self) {
-  NodeRef N = toMemory(Self);
-  if (N->Facts.Dims.getNumElements() != 1)
-    fail(PyExc_ValueError, "only an array with one element is a number");
-  if (!N->Facts.Dims.Rank)
-    return toList(Self);
-  Ref Single = wrap(view(N, Shape()));
-  return toList(Single);
-}
-
-static int isTrue(PyObject *Self) {
-  if (Trace::Current)
-    fail(PyExc_TypeError,
-         "Python cannot decide with a value that only the kernel knows; use "
-         "yo.where, yo.when or yo.loop(when=...)");
-  return check(PyObject_IsTrue(getOnly(Self)));
-}
-
-static Ref toLong(PyObject *Self) {
-  return Ref::take(PyNumber_Long(getOnly(Self)));
-}
-static Ref toFloat(PyObject *Self) {
-  return Ref::take(PyNumber_Float(getOnly(Self)));
-}
-
-static Ref getText(PyObject *Self) {
-  Value &V = getValue(Self);
-  Info Facts = V.getInfo();
-  Ref Dims = Ref::take(PyObject_GetAttrString(Self, "shape"));
-  std::string Name = getName(Facts.Ty);
-  if (!V.Array)
-    return Ref::take(PyUnicode_FromFormat(
-        "<%s of a kernel, %s, %U>", V.Size ? "length" : "value", Name.c_str(),
-        V.Size ? Ref::take(PyUnicode_FromString("dynamic")).get()
-               : Ref::take(PyObject_Str(Dims)).get()));
-  constexpr int64_t MostElements = 1000;
-  if (Facts.Dims.getNumElements() > MostElements)
-    return Ref::take(
-        PyUnicode_FromFormat("<array of %s, %S>", Name.c_str(), Dims.get()));
-  return Ref::take(
-      PyUnicode_FromFormat("array(%S, %s)", toList(Self).get(), Name.c_str()));
 }
 
 //===----------------------------------------------------------------------===//
@@ -441,14 +519,7 @@ static Ref getText(PyObject *Self) {
 
 static Ref getDims(PyObject *Self, void *) {
   Shape Dims = getValue(Self).getInfo().Dims;
-  Ref Out = Ref::take(PyTuple_New(Py_ssize_t(Dims.Rank)));
-  for (unsigned I = 0; I < Dims.Rank; ++I)
-    PyTuple_SET_ITEM(Out.get(), I, fromSize(Dims[I]).release());
-  return Out;
-}
-
-static Ref getRank(PyObject *Self, void *) {
-  return Ref::take(PyLong_FromLong(long(getValue(Self).getInfo().Dims.Rank)));
+  return createTuple(Dims.Rank, [&](size_t I) { return fromSize(Dims[I]); });
 }
 static Ref getType(PyObject *Self, void *) {
   return getDType(getValue(Self).getInfo().Ty);
@@ -458,6 +529,80 @@ static Ref getOwner(PyObject *Self, void *) {
     return T->Dev;
   Ref Dev = getDevice({getValue(Self)});
   return Dev ? Dev : none();
+}
+
+//===----------------------------------------------------------------------===//
+// Bytes
+//===----------------------------------------------------------------------===//
+
+/// Return the memory of an array, which no other array uses, for a write.
+static yo::Buffer toOwnMemory(PyObject *Self) {
+  NodeRef &N = toMemory(Self);
+  makeUnique(N);
+  return N->Memory->Data;
+}
+
+/// Call \p Copy with the bytes of the buffer \p O.
+template <typename FnTy>
+static Ref withBytes(PyObject *O, int Flags, FnTy Copy) {
+  Py_buffer View;
+  check(PyObject_GetBuffer(O, &View, Flags));
+  bool IsDone = Copy(View.buf, size_t(View.len));
+  PyBuffer_Release(&View);
+  if (!IsDone)
+    failWithLastError();
+  return none();
+}
+
+static Ref readBytes(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
+  auto [To, Offset] = take<2>(Args, Count);
+  yo::Buffer Data = toMemory(Self)->Memory->Data;
+  return withBytes(To, PyBUF_CONTIG,
+                   [&, At = size_t(toSize(Offset))](void *Bytes, size_t Size) {
+                     return Data.read(Bytes, At, Size);
+                   });
+}
+
+static Ref writeBytes(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
+  auto [From, Offset] = take<2>(Args, Count);
+  yo::Buffer Data = toOwnMemory(Self);
+  return withBytes(From, PyBUF_CONTIG_RO,
+                   [&, At = size_t(toSize(Offset))](void *Bytes, size_t Size) {
+                     return Data.write(Bytes, At, Size);
+                   });
+}
+
+/// Copy bytes of another array: its offset, the offset here, and how many.
+static Ref copyBytes(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
+  auto [From, FromOffset, Offset, Size] = take<4>(Args, Count);
+  yo::Buffer Source = toMemory(From)->Memory->Data;
+  if (!toOwnMemory(Self).copy(Source, size_t(toSize(FromOffset)),
+                              size_t(toSize(Offset)), size_t(toSize(Size))))
+    failWithLastError();
+  return none();
+}
+
+static Ref fillBytes(PyObject *Self, PyObject *Byte) {
+  if (!toOwnMemory(Self).fill(uint8_t(toSize(Byte))))
+    failWithLastError();
+  return none();
+}
+
+static Ref sliceArray(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
+  auto [First, Size] = take<2>(Args, Count);
+  NodeRef &N = toMemory(Self);
+  if (!N->Facts.Dims.Rank)
+    fail(PyExc_ValueError, "an array without axes has no parts");
+  return wrap(slice(N, toSize(First), toSize(Size)));
+}
+
+static Ref getAddress(PyObject *Self, void *) {
+  return Ref::take(
+      PyLong_FromVoidPtr(toMemory(Self)->Memory->Data.getDevicePointer()));
+}
+
+static Ref getNumBytes(PyObject *Self, void *) {
+  return Ref::take(PyLong_FromSize_t(toMemory(Self)->Memory->Data.getSize()));
 }
 
 static Ref evaluateArray(PyObject *Self) {
@@ -478,374 +623,110 @@ static Ref reinterpret(PyObject *Self, PyObject *Ty) {
       apply({OpKind::BitCast, 0, {int64_t(To.getRaw())}}, {getValue(Self)}));
 }
 
-static Ref reshape(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
-  Shape Dims;
-  if (Count == 1) {
-    Dims = toShape(Args[0]);
-  } else {
-    for (Py_ssize_t I = 0; I < Count; ++I)
-      Dims.push(toSize(Args[I]));
-  }
-  Value &V = getValue(Self);
-  Shape Old = V.getInfo().Dims;
-  auto IsDynamic = [](const Shape &S) {
-    return std::any_of(S.begin(), S.end(), yo::isDynamicSize);
-  };
-  if (!IsDynamic(Old) && !IsDynamic(Dims)) {
-    int64_t All = Old.getNumElements(), Known = 1;
-    int64_t *Open = nullptr;
-    for (unsigned I = 0; I < Dims.Rank; ++I) {
-      if (Dims[I] == -1 && !Open)
-        Open = &Dims[I];
-      else
-        Known *= Dims[I];
-    }
-    if (Open && Known > 0)
-      *Open = All / Known;
-    if (Dims.getNumElements() != All)
-      fail(PyExc_ValueError, "an array of %lld elements has no such shape",
-           (long long)All);
-  }
-  if (Dims == Old)
-    return Ref::share(Self);
-
-  // Axes of length 1 come and go without any computation.
-  Op What = {OpKind::Index};
-  unsigned I = 0;
-  bool IsSimple = true;
-  for (int64_t N : Dims) {
-    while (I < Old.Rank && Old[I] == 1 && N != 1) {
-      What.Params.insert(What.Params.end(), {AtPosition, 0, 0, 0});
-      ++I;
-    }
-    if (I < Old.Rank && Old[I] == N) {
-      What.Params.insert(What.Params.end(), {AtSlice, 0, 1, N});
-      ++I;
-    } else if (N == 1) {
-      What.Params.insert(What.Params.end(), {AtNew, 0, 0, 0});
-    } else {
-      IsSimple = false;
-    }
-  }
-  for (; I < Old.Rank; ++I) {
-    IsSimple &= Old[I] == 1;
-    What.Params.insert(What.Params.end(), {AtPosition, 0, 0, 0});
-  }
-  if (!Trace::Current && (V.Array->Memory || !IsSimple))
-    return wrap(view(toMemory(Self), Dims));
-  if (IsSimple)
-    return wrap(apply(std::move(What), {V}));
-  if (IsDynamic(Old) || IsDynamic(Dims))
-    fail(PyExc_ValueError, "axes of a dynamic length cannot be joined or cut");
-
-  // In a kernel, each element computes where it comes from.
-  Trace &T = *Trace::Current;
-  yo::Kernel K = T.getKernel();
-  std::vector<Tensor> Axes, At(Old.Rank);
-  Tensor Place = K.getInt(yo::Index, 0);
-  for (int64_t N : Dims) {
-    Axes.push_back(K.createAxis(N));
-    Place = Place * N + Axes.back();
-  }
-  for (unsigned D = Old.Rank; D--;) {
-    At[D] = D ? Place % Old[D] : Place;
-    Place = Place / Old[D];
-  }
-  Tensor From = T.toTensor(V);
-  Tensor Out = bind(Old.Rank ? From.at(At) : From, Axes);
-  if (!Out)
-    failWithLastError();
-  return wrap(Value(Out));
-}
-
-static Ref permute(PyObject *Self, PyObject *const *Args, Py_ssize_t Count) {
-  Value &V = getValue(Self);
-  int64_t Rank = V.getInfo().Dims.Rank;
-  Op What = {OpKind::Permute};
-  uint64_t Seen = 0;
-  Shape Order;
-  if (Count == 1)
-    Order = toShape(Args[0]);
-  else
-    for (Py_ssize_t I = 0; I < Count; ++I)
-      Order.push(toSize(Args[I]));
-  for (int64_t N : Order) {
-    N += N < 0 ? Rank : 0;
-    if (N < 0 || N >= Rank || Seen >> N & 1)
-      break;
-    Seen |= uint64_t(1) << N;
-    What.Params.push_back(N);
-  }
-  if (int64_t(What.Params.size()) != Rank || int64_t(Order.Rank) != Rank)
-    fail(PyExc_ValueError, "permute() needs each axis once");
-  if (std::is_sorted(What.Params.begin(), What.Params.end()))
-    return Ref::share(Self);
-  return wrap(apply(std::move(What), {V}));
-}
-
-static Ref extend(PyObject *Self, PyObject *Dims) {
+/// Return the elements in another shape, with as many of them. In memory, this
+/// is a view.
+static Ref reshape(PyObject *Self, PyObject *Dims) {
   Shape Out = toShape(Dims);
-  return wrap(apply({OpKind::Broadcast, 0, {Out.begin(), Out.end()}},
-                    {getValue(Self)}));
-}
-
-/// Return the reduction or update with the name \p O.
-static BinaryOp toReduction(PyObject *O) {
-  static constexpr const char *Names[] = {"add", "mul", "min", "max",
-                                          "and", "or",  "xor"};
-  for (int I = 0; I < 7; ++I) {
-    if (PyUnicode_Check(O) && PyUnicode_EqualToUTF8(O, Names[I]))
-      return BinaryOp(I);
-  }
-  fail(PyExc_ValueError,
-       "%R is none of 'add', 'mul', 'min', 'max', 'and', 'or' and 'xor'", O);
-}
-
-/// Combine all elements along some axes, or a value over axes of a kernel.
-static Ref reduceArray(PyObject *Self, PyObject *const *Args, Py_ssize_t Count,
-                       PyObject *Names) {
-  static constexpr const char *Known[] = {"op", "axis", "keepdims"};
-  PyObject *All[] = {nullptr, Py_None, Py_False};
-  parseArguments("reduce", Known, 1, Args, Count, Names, All);
-  BinaryOp Code = toReduction(All[0]);
-  Value V = getValue(Self);
-  if (Code == BinaryOp::Add || Code == BinaryOp::Mul)
-    V = widen(V);
-  Ref Axes = All[1] == Py_None || PyTuple_Check(All[1])
-                 ? Ref::share(All[1])
-                 : Ref::take(PyTuple_Pack(1, All[1]));
-  Shape Dims = V.getInfo().Dims;
-  uint64_t Mask = (uint64_t(1) << Dims.Rank) - 1;
-  if (Axes != Py_None) {
-    Mask = 0;
-    std::vector<Tensor> Traced;
-    for (Py_ssize_t I = 0; I < PyTuple_GET_SIZE(Axes.get()); ++I) {
-      PyObject *Axis = PyTuple_GET_ITEM(Axes.get(), I);
-      if (Array::is(Axis)) {
-        Traced.push_back(Trace::get("an axis").toTensor(getValue(Axis)));
-        continue;
-      }
-      int64_t N = toSize(Axis);
-      N += N < 0 ? Dims.Rank : 0;
-      if (N < 0 || N >= Dims.Rank)
-        fail(PyExc_ValueError, "the array has no axis %R", Axis);
-      Mask |= uint64_t(1) << N;
-    }
-    if (!Traced.empty()) {
-      Trace &T = *Trace::Current;
-      yo::Kernel K = T.getKernel();
-      Tensor Out = reduce(Code, T.toTensor(V), Traced);
-      if (!Out) {
-        K.compile();
-        failWithLastError();
-      }
-      return wrap(Value(Out));
-    }
-  }
-  if (!Mask)
-    return wrap(V);
-  int Keep = check(PyObject_IsTrue(All[2]));
-  return wrap(apply({OpKind::Reduce, int(Code), {int64_t(Mask), Keep}}, {V}));
+  Op What = {OpKind::Reshape, 0, {Out.begin(), Out.end()}};
+  if (Trace::Current)
+    return wrap(apply(std::move(What), {getValue(Self)}));
+  return wrap(view(toMemory(Self), Out));
 }
 
 //===----------------------------------------------------------------------===//
 // Functions
 //===----------------------------------------------------------------------===//
 
-static constexpr struct {
-  const char *Name;
-  UnaryOp Code;
-  bool TakesIntegers;
-} UnaryFunctions[] = {{"abs", UnaryOp::Abs, true},
-                      {"popcount", UnaryOp::PopCount, true},
-                      {"clz", UnaryOp::Clz, true},
-                      {"ctz", UnaryOp::Ctz, true},
-                      {"sqrt", UnaryOp::Sqrt, false},
-                      {"exp", UnaryOp::Exp, false},
-                      {"log", UnaryOp::Log, false},
-                      {"sin", UnaryOp::Sin, false},
-                      {"cos", UnaryOp::Cos, false},
-                      {"tanh", UnaryOp::Tanh, false},
-                      {"floor", UnaryOp::Floor, false},
-                      {"ceil", UnaryOp::Ceil, false},
-                      {"round", UnaryOp::Round, false},
-                      {"trunc", UnaryOp::Trunc, false},
-                      {"rsqrt", UnaryOp::Rsqrt, false},
-                      {"cbrt", UnaryOp::Cbrt, false},
-                      {"exp2", UnaryOp::Exp2, false},
-                      {"expm1", UnaryOp::Expm1, false},
-                      {"log2", UnaryOp::Log2, false},
-                      {"log10", UnaryOp::Log10, false},
-                      {"log1p", UnaryOp::Log1p, false},
-                      {"tan", UnaryOp::Tan, false},
-                      {"asin", UnaryOp::Asin, false},
-                      {"acos", UnaryOp::Acos, false},
-                      {"atan", UnaryOp::Atan, false},
-                      {"sinh", UnaryOp::Sinh, false},
-                      {"cosh", UnaryOp::Cosh, false},
-                      {"asinh", UnaryOp::Asinh, false},
-                      {"acosh", UnaryOp::Acosh, false},
-                      {"atanh", UnaryOp::Atanh, false},
-                      {"erf", UnaryOp::Erf, false},
-                      {"erfc", UnaryOp::Erfc, false},
-                      {"isnan", UnaryOp::IsNaN, false},
-                      {"isinf", UnaryOp::IsInf, false},
-                      {"isfinite", UnaryOp::IsFinite, false}};
+/// The names of all functions with one operand, in the order of UnaryOp.
+static constexpr const char *UnaryNames[] = {
+    "negative", "invert",  "abs",  "popcount", "sqrt", "exp",   "log",
+    "sin",      "cos",     "tanh", "floor",    "ceil", "round", "trunc",
+    "rsqrt",    "cbrt",    "exp2", "expm1",    "log2", "log10", "log1p",
+    "tan",      "asin",    "acos", "atan",     "sinh", "cosh",  "asinh",
+    "acosh",    "atanh",   "erf",  "erfc",     "clz",  "ctz",   "isnan",
+    "isinf",    "isfinite"};
+static_assert(std::size(UnaryNames) == size_t(UnaryOp::IsFinite) + 1);
 
-static constexpr std::pair<const char *, BinaryOp> BinaryFunctions[] = {
+/// Those with two operands of the same type.
+static constexpr std::pair<const char *, BinaryOp> BinaryNames[] = {
     {"min", BinaryOp::Min},     {"max", BinaryOp::Max},
     {"atan2", BinaryOp::Atan2}, {"copysign", BinaryOp::CopySign},
     {"mulhi", BinaryOp::MulHi}, {"quot", BinaryOp::Div},
-    {"rem", BinaryOp::Rem}};
+    {"rem", BinaryOp::Rem},     {"power", BinaryOp::Pow}};
 
-/// The functions of the tables get their number as the object.
-static Ref callUnary(PyObject *Number, PyObject *X) {
-  const auto &F = UnaryFunctions[PyLong_AsLong(Number)];
+/// The functions of the tables get their code as the object.
+static Ref callUnary(PyObject *Code, PyObject *X) {
+  auto Kind = UnaryOp(PyLong_AsLong(Code));
   Value V = toValue(X);
-  return wrap(
-      apply({OpKind::Unary, int(F.Code)}, {F.TakesIntegers ? V : toReal(V)}));
-}
-
-static Ref callBinary(PyObject *Number, PyObject *const *Args,
-                      Py_ssize_t Count) {
-  const auto &[Name, Code] = BinaryFunctions[PyLong_AsLong(Number)];
-  if (Count != 2)
-    fail(PyExc_TypeError, "%s() takes 2 arguments, not %zd", Name, Count);
-  return wrap(compute(Arith(Code), Args[0], Args[1]));
-}
-
-static Ref selectElements(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
-  if (Count != 3)
-    fail(PyExc_TypeError, "where() takes 3 arguments, not %zd", Count);
-  Ref Dev;
-  for (int I = 0; I < 3 && !Dev; ++I) {
-    if (Array::is(Args[I]))
-      Dev = getDevice({getValue(Args[I])});
-  }
-  Value If = toValue(Args[0], Dev);
-  if (If.getInfo().Ty != yo::Bool)
-    fail(PyExc_TypeError, "a condition has the type u1; use a comparison");
-  std::vector<Value> In = toOperands({Args[1], Args[2]});
-  return wrap(apply({OpKind::Select}, {If, In[0], In[1]}));
-}
-
-static Ref fuse(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
-  if (Count != 3)
-    fail(PyExc_TypeError, "fma() takes 3 arguments, not %zd", Count);
-  std::vector<Value> In = toOperands({Args[0], Args[1], Args[2]});
-  for (Value &V : In)
+  if (Kind >= UnaryOp::Sqrt && Kind != UnaryOp::Clz && Kind != UnaryOp::Ctz)
     V = toReal(V);
-  return wrap(apply({OpKind::Fma}, std::move(In)));
+  return wrap(apply({OpKind::Unary, int(Kind)}, {V}));
 }
 
-/// Return the numbers from 0 to a length, on a device or where an array is.
-static Ref createCount(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
-  if (Count != 2)
-    fail(PyExc_TypeError, "count() takes 2 arguments, not %zd", Count);
-  int64_t N = toSize(Args[0]);
-  if (N < 1 && !yo::isDynamicSize(N))
-    fail(PyExc_ValueError, "an array has at least one element");
-  Value V = apply({OpKind::Count, 0, {N}}, {});
-  if (V.Array)
-    V.Array->Dev = Array::is(Args[1]) ? getDevice({getValue(Args[1])})
-                                      : Ref::share(Args[1]);
-  return wrap(V);
+static Ref callBinary(PyObject *Code, PyObject *const *Args, Py_ssize_t Count) {
+  auto [A, B] = take<2>(Args, Count);
+  return wrap(
+      apply({OpKind::Binary, int(PyLong_AsLong(Code))}, toOperands({A, B})));
 }
 
-static Ref isInKernel(PyObject *) {
-  return Ref::share(Trace::Current ? Py_True : Py_False);
+/// Return the operation with the kind, code and parameters that come first.
+static Ref applyTo(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
+  std::vector<Value> In;
+  for (Py_ssize_t I = 3; I < Count; ++I)
+    In.push_back(toValue(Args[I]));
+  return wrap(
+      apply({OpKind(toSize(Args[0])), int(toSize(Args[1])), toNumbers(Args[2])},
+            std::move(In)));
 }
 
-/// Return the type of an operation on all \p Args.
-static Ref getCommonType(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
-  ElementType Ty;
-  for (Py_ssize_t I = 0; I < Count; ++I) {
-    ElementType Next = toValue(Args[I]).getInfo().Ty;
-    Ty = I ? promote(Ty, Next) : Next;
-  }
-  return getDType(Ty);
+static Ref convertOperands(PyObject *, PyObject *const *Args,
+                           Py_ssize_t Count) {
+  std::vector<Value> In = toOperands({Args, size_t(Count)});
+  return createTuple(In.size(), [&](size_t I) { return wrap(In[I]); });
 }
 
-static Ref createConstant(PyObject *, PyObject *Data) {
-  Trace::get("constant()");
-  return wrap(toValue(Data));
-}
+static Ref getArray(PyObject *, PyObject *X) { return wrap(toValue(X)); }
 
-/// Return the element \p V of a tensor over some axes.
-static Ref bindAxes(PyObject *, PyObject *const *Args, Py_ssize_t Count) {
-  Trace &T = Trace::get("bind()");
-  std::vector<Tensor> In;
-  for (Py_ssize_t I = 0; I < Count; ++I)
-    In.push_back(T.toTensor(toValue(Args[I])));
-  if (In.empty())
-    fail(PyExc_TypeError, "bind() needs a value");
-  yo::Kernel K = T.getKernel();
-  Tensor Out = bind(In[0], {In.data() + 1, In.size() - 1});
-  if (!Out) {
-    K.compile();
-    failWithLastError();
-  }
-  return wrap(Value(Out));
-}
-
-/// Store to elements, or combine them with an operation unless it is None.
-static Ref updateElements(PyObject *, PyObject *const *Args, Py_ssize_t Count,
-                          PyObject *Names) {
-  static constexpr const char *Known[] = {"op", "place", "value", "where"};
-  PyObject *All[] = {nullptr, nullptr, nullptr, Py_None};
-  parseArguments("update", Known, 3, Args, Count, Names, All);
-  Trace::get("update()");
-  PyObject *Place = All[1];
-  if (!Array::is(Place) ||
-      (!Array::get(Place).Home && getValue(Place).Memory == NoMemory))
-    fail(PyExc_TypeError, "the place is an element of memory, such as y[i]");
-  ArrayData &Data = Array::get(Place);
-  std::optional<BinaryOp> Code;
-  if (All[0] != Py_None)
-    Code = toReduction(All[0]);
-  storeInKernel(Data.Home ? Data.Home.get() : Place,
-                Data.Home ? Data.Index.get() : Py_Ellipsis, All[2],
-                Code ? &*Code : nullptr, All[3] == Py_None ? nullptr : All[3]);
-  return none();
-}
-
-/// Add a function of a table to \p Module.
-static void addFunction(PyObject *Module, PyMethodDef *Def, long Number) {
-  Ref Self = Ref::take(PyLong_FromLong(Number));
-  Ref Function = Ref::take(PyCFunction_New(Def, Self));
-  check(PyModule_AddObjectRef(Module, Def->ml_name, Function));
+static void addFunction(PyObject *Module, PyMethodDef Def, int Code) {
+  auto *Own = new PyMethodDef(Def);
+  Ref Function =
+      Ref::take(PyCFunction_New(Own, Ref::take(PyLong_FromLong(Code))));
+  check(PyModule_AddObjectRef(Module, Def.ml_name, Function));
 }
 
 void yothon::addArray(PyObject *Module) {
   static PyGetSetDef Properties[] = {
       {"shape", Guarded<getDims>, nullptr, "The lengths of all axes.", nullptr},
-      {"ndim", Guarded<getRank>, nullptr, "The number of axes.", nullptr},
       {"dtype", Guarded<getType>, nullptr, "The type of the elements.",
        nullptr},
       {"device", Guarded<getOwner>, nullptr, "The device.", nullptr},
+      {"ptr", Guarded<getAddress>, nullptr,
+       "The address of the elements on the device.", nullptr},
+      {"nbytes", Guarded<getNumBytes>, nullptr, "The size of the memory.",
+       nullptr},
       {}};
   static PyMethodDef Methods[] = {
       method<evaluateArray>("eval", "Compute the elements now."),
-      method<toList>("tolist", "Return the elements as nested lists."),
-      method<getOnly>("item", "Return the only element as a number."),
+      method<fillBytes>("fill", "Set all bytes to a number."),
+      method<sliceArray>("slice", "Return some elements of the first axis "
+                                  "without a copy: the first, and how many."),
+      method<readBytes>("_read"),
+      method<writeBytes>("_write"),
+      method<copyBytes>("_copy"),
       method<convertType>("astype", "Convert the elements to a type."),
       method<reinterpret>("bitcast", "Return the same bits as another type."),
-      method<reshape>("reshape", "Return the elements in another shape."),
-      method<permute>("permute", "Return the axes in another order."),
-      method<extend>("broadcast_to", "Repeat axes of length 1."),
-      method<reduceArray>("reduce", "Combine the elements along axes."),
+      method<reshape>("_reshape"),
       {}};
 #define YO_OPERATOR(SLOT, KIND)                                                \
-  {Py_nb_##SLOT, slot<binaryOperator<int(KIND)>>()}
+  {Py_nb_##SLOT, slot<binaryOperator<BinaryOp::KIND>>()}
 #define YO_UPDATE(SLOT, KIND)                                                  \
-  {                                                                            \
+  YO_OPERATOR(SLOT, KIND), {                                                   \
     Py_nb_inplace_##SLOT, slot<updateOperator<BinaryOp::KIND>>()               \
   }
   static PyType_Slot Slots[] = {
       {Py_tp_doc, const_cast<char *>("An array on a device, or a value of a "
                                      "kernel that is being built.")},
       {Py_tp_dealloc, reinterpret_cast<void *>(Array::free)},
-      {Py_tp_repr, slot<getText>()},
       {Py_tp_getset, Properties},
       {Py_tp_methods, Methods},
       {Py_tp_hash, reinterpret_cast<void *>(PyObject_GenericHash)},
@@ -854,60 +735,31 @@ void yothon::addArray(PyObject *Module) {
       {Py_mp_ass_subscript, slot<setItem>()},
       {Py_bf_getbuffer, slot<getBuffer>()},
       {Py_bf_releasebuffer, reinterpret_cast<void *>(releaseBuffer)},
-      {Py_nb_bool, slot<isTrue>()},
-      {Py_nb_int, slot<toLong>()},
-      {Py_nb_float, slot<toFloat>()},
       {Py_nb_negative, slot<unaryOperator<UnaryOp::Neg>>()},
       {Py_nb_invert, slot<unaryOperator<UnaryOp::Not>>()},
       {Py_nb_absolute, slot<unaryOperator<UnaryOp::Abs>>()},
-      YO_OPERATOR(add, BinaryOp::Add),
-      YO_OPERATOR(subtract, BinaryOp::Sub),
-      YO_OPERATOR(multiply, BinaryOp::Mul),
-      YO_OPERATOR(and, BinaryOp::And),
-      YO_OPERATOR(or, BinaryOp::Or),
-      YO_OPERATOR(xor, BinaryOp::Xor),
-      YO_OPERATOR(lshift, BinaryOp::Shl),
-      YO_OPERATOR(rshift, BinaryOp::Shr),
-      YO_OPERATOR(true_divide, Arith::Div),
-      YO_OPERATOR(floor_divide, Arith::FloorDiv),
-      YO_OPERATOR(remainder, Arith::Mod),
-      YO_OPERATOR(matrix_multiply, Arith::Product),
-      {Py_nb_power, slot<powerOperator<int(Arith::Pow)>>()},
       YO_UPDATE(add, Add),
       YO_UPDATE(subtract, Sub),
       YO_UPDATE(multiply, Mul),
       YO_UPDATE(and, And),
       YO_UPDATE(or, Or),
       YO_UPDATE(xor, Xor),
+      YO_OPERATOR(lshift, Shl),
+      YO_OPERATOR(rshift, Shr),
+      YO_OPERATOR(true_divide, Div),
       {0, nullptr}};
 #undef YO_OPERATOR
 #undef YO_UPDATE
   Array::define(Module, "yothon.Array", Slots);
 
-  static std::vector<PyMethodDef> Tables;
-  Tables.reserve(std::size(UnaryFunctions) + std::size(BinaryFunctions));
-  for (size_t I = 0; I < std::size(UnaryFunctions); ++I) {
-    Tables.push_back(method<callUnary>(UnaryFunctions[I].Name, nullptr));
-    addFunction(Module, &Tables.back(), long(I));
-  }
-  for (size_t I = 0; I < std::size(BinaryFunctions); ++I) {
-    Tables.push_back(method<callBinary>(BinaryFunctions[I].first, nullptr));
-    addFunction(Module, &Tables.back(), long(I));
-  }
-  static PyMethodDef Functions[] = {
-      method<selectElements>(
-          "where", "Return elements of the second array where the first is "
-                   "true, and of the third elsewhere."),
-      method<fuse>("fma", "Return a * b + c, rounded once."),
-      method<createCount>("_count", nullptr),
-      method<isInKernel>("in_kernel", "Whether a kernel is being built."),
-      method<getCommonType>("_common_type", nullptr),
-      method<createConstant>("constant", "Return numbers, lists or a buffer as "
-                                         "a value of the kernel."),
-      method<bindAxes>("bind", "Return the tensor with an element for each "
-                               "index of the axes."),
-      method<updateElements>("update", "Combine elements of memory with "
-                                       "values."),
-      {}};
+  for (int I = int(UnaryOp::Abs); I <= int(UnaryOp::IsFinite); ++I)
+    addFunction(Module, method<callUnary>(UnaryNames[I]), I);
+  for (auto [Name, Code] : BinaryNames)
+    addFunction(Module, method<callBinary>(Name), int(Code));
+  static PyMethodDef Functions[] = {method<applyTo>("_apply"),
+                                    method<convertOperands>("_operands"),
+                                    method<getArray>("_value"),
+                                    method<update>("_update"),
+                                    {}};
   check(PyModule_AddFunctions(Module, Functions));
 }

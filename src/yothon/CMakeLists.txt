@@ -4,7 +4,7 @@ file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.cpp)
 file(GLOB YOTHON_FILES CONFIGURE_DEPENDS yothon/*)
 
 Python_add_library(yothon MODULE WITH_SOABI ${YOTHON_SOURCES})
-target_link_libraries(yothon PRIVATE Yo::Yo)
+target_link_libraries(yothon PRIVATE Yo::Yo OpenMP::OpenMP_CXX ${YOTHON_HWY})
 target_compile_options(yothon PRIVATE -Wno-missing-field-initializers
                        -Wno-cast-function-type)
 set_target_properties(yothon PROPERTIES

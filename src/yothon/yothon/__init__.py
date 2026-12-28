@@ -19,7 +19,21 @@ result. The same functions work on arrays and on the values of a kernel.
 
 from yothon import _core
 from yothon._core import *  # noqa: F403
-from yothon.functions import *  # noqa: F403
+from yothon.arr import device, fma, reduce, where
+from yothon.fn import (
+    Function,
+    axes,
+    constant,
+    func,
+    kernel,
+    loop,
+    other,
+    store,
+    update,
+    var,
+    when,
+)
+from yothon.ops import all, any, argsort, cumsum, mean, prod, scan, sort, sum
 
 for _name in (
     "u1 u2 u4 u8 u16 u32 u64 i2 i4 i8 i16 i32 i64 f16 bf16 f32 f64 index".split()
@@ -34,4 +48,3 @@ Int = UInt + SInt
 Num = Int + Float
 
 __version__ = "0.2.0"
-del functions

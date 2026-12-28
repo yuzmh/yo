@@ -64,7 +64,7 @@ jobs:
     container: archlinux:latest
     timeout-minutes: 60
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel ccache cmake git lld llvm mlir
+      - run: pacman -Syu --noconfirm --needed base-devel ccache cmake git highway lld llvm mlir python
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

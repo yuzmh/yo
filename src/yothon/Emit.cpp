@@ -54,7 +54,7 @@ static Shape inferIndex(const Op &What, const std::vector<Info> &In) {
   Shape Out;
   for (size_t I = 0; I < What.Params.size(); I += 4) {
     const int64_t *Item = &What.Params[I];
-    if (Item[0] == AtSlice)
+    if (Item[0] == AtSlice || Item[0] == AtSliceFrom)
       Out.push(Item[3]);
     else if (Item[0] == AtNew)
       Out.push(1);
@@ -114,6 +114,9 @@ Info yothon::infer(const Op &What, const std::vector<Info> &In) {
   case OpKind::Permute:
     for (size_t I = 0; I < What.Params.size(); ++I)
       Out.Dims[I] = In[0].Dims[size_t(What.Params[I])];
+    break;
+  case OpKind::Reshape:
+    Out.Dims = Shape(What.Params);
     break;
   case OpKind::Broadcast:
     Out.Dims = Shape(What.Params);
@@ -224,6 +227,21 @@ static Tensor emitProduct(yo::Kernel K, Tensor A, Tensor B, const Shape &Out) {
   return Axes.empty() ? Sum : bind(Sum, Axes);
 }
 
+/// Return the elements of \p T in the shape \p Out. Each one computes where it
+/// comes from.
+static Tensor emitReshape(yo::Kernel K, Tensor T, const Shape &Out) {
+  std::vector<Tensor> Axes = createAxes(K, Out), At(size_t(T.getRank()));
+  Tensor Place = K.getInt(yo::Index, 0);
+  for (size_t I = 0; I < Axes.size(); ++I)
+    Place = Place * Out[I] + Axes[I];
+  for (size_t I = At.size(); I--;) {
+    At[I] = I ? Place % T.getDim(int(I)) : Place;
+    Place = Place / T.getDim(int(I));
+  }
+  Tensor Element = At.empty() ? T : T.at(At);
+  return Axes.empty() ? Element : bind(Element, Axes);
+}
+
 /// Return the positions of \p Part in the tensor \p T for the indices \p Axes.
 static std::vector<Tensor> getPositions(yo::Kernel K, Tensor T, const Op &Part,
                                         const std::vector<Tensor> &In,
@@ -239,11 +257,16 @@ static std::vector<Tensor> getPositions(yo::Kernel K, Tensor T, const Op &Part,
       if (Item[1] < 0)
         At.back() = K.getSizeValue(T.getDim(int(At.size()) - 1)) + At.back();
       break;
-    case AtSlice: {
+    case AtSlice:
+    case AtSliceFrom: {
       Tensor X = Axes[Next++];
       if (Item[2] != 1)
         X = X * Item[2];
-      At.push_back(Item[1] ? X + Item[1] : X);
+      if (Item[0] == AtSliceFrom)
+        X = X + In[size_t(Item[1])];
+      else if (Item[1])
+        X = X + Item[1];
+      At.push_back(X);
       break;
     }
     case AtNew:
@@ -289,7 +312,7 @@ Tensor yothon::emit(yo::Kernel K, const Op &What, const std::vector<Tensor> &In,
     T = In[0];
     break;
   case OpKind::Number:
-    T = emitNumber(K, Out.Ty, What.Code, What.Params[0]);
+    T = emitNumber(K, Out.Ty, What.Code == FloatNumber, What.Params[0]);
     break;
   case OpKind::Count:
     T = K.createAxis(What.Params[0]);
@@ -341,6 +364,9 @@ Tensor yothon::emit(yo::Kernel K, const Op &What, const std::vector<Tensor> &In,
   }
   case OpKind::Broadcast:
     T = spread(K, In[0], Out.Dims);
+    break;
+  case OpKind::Reshape:
+    T = emitReshape(K, In[0], Out.Dims);
     break;
   }
   return checked(K, T);

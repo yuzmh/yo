@@ -6,7 +6,7 @@
 | --------------- | ----------------------------------------------------------------------------------------- |
 | building        | CMake 3.25, and LLVM 23 with MLIR: headers, shared libraries and `mlir-tblgen`            |
 | building        | GCC or Clang with C++20: the one that built MLIR                                          |
-| Python          | Python 3.13 with its headers; NumPy only for the tests                                    |
+| Python          | Python 3.13 with its headers, Highway and OpenMP; NumPy only for the tests                |
 | kernels on GPUs | a GPU of AMD, and the libraries `amdhip64` 6 or 7 and `amd_comgr` 3 of ROCm               |
 
 Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first in
@@ -15,9 +15,10 @@ Nothing of ROCm is needed to build Yo. It is looked up when a program opens the 
 
 | System              | Packages                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------- |
-| Arch Linux          | `cmake gcc lld llvm mlir`                                                             |
-| Debian, Ubuntu      | from apt.llvm.org: `clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools`         |
-| macOS               | `brew install cmake llvm`                                                             |
+| Arch Linux          | `cmake gcc lld llvm mlir`, and `highway` for Python                                   |
+| Debian, Ubuntu      | from apt.llvm.org: `clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools`; for    |
+|                     | Python also `libhwy-dev libomp-23-dev`                                                |
+| macOS               | `brew install cmake llvm`, and `highway libomp` for Python                            |
 | FreeBSD             | LLVM 23 with its option for MLIR, and `cmake`                                         |
 
 Linux is tested on the processor and on GPUs. For the other systems, the code has what they need,
