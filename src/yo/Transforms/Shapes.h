@@ -31,6 +31,30 @@ inline mlir::Value getIndex(mlir::OpBuilder &B, mlir::Location Loc, int64_t N) {
 /// Return the iterations of the loops of \p Op, or what is likely.
 llvm::SmallVector<int64_t> getLoopSizes(mlir::linalg::LinalgOp Op);
 
+/// Return all operations OpT in \p Root for which \p Keep is true, so that
+/// these can be replaced. Inner ones come first.
+template <typename OpT>
+llvm::SmallVector<OpT> collect(
+    mlir::Operation *Root,
+    llvm::function_ref<bool(OpT)> Keep = [](OpT) { return true; }) {
+  llvm::SmallVector<OpT> All;
+  Root->walk([&](OpT Op) {
+    if (Keep(Op))
+      All.push_back(Op);
+  });
+  return All;
+}
+
+/// Return the part of \p V with the lengths \p Sizes at \p Offsets.
+mlir::Value getPart(mlir::OpBuilder &B, mlir::Location Loc, mlir::Value V,
+                    llvm::ArrayRef<mlir::OpFoldResult> Offsets,
+                    llvm::ArrayRef<mlir::OpFoldResult> Sizes);
+
+/// Return \p V with \p Part at \p Offsets.
+mlir::Value setPart(mlir::OpBuilder &B, mlir::Location Loc, mlir::Value Part,
+                    mlir::Value V, llvm::ArrayRef<mlir::OpFoldResult> Offsets,
+                    llvm::ArrayRef<mlir::OpFoldResult> Sizes);
+
 /// The dimensions of the loops of an operation.
 struct LoopDims {
   llvm::SmallVector<unsigned> Parallel, Reduced;

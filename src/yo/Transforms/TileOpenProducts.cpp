@@ -27,21 +27,6 @@ using namespace mlir;
 using namespace yo;
 using linalg::LinalgOp;
 
-/// Return the part of \p V with the lengths \p Sizes at \p Offsets.
-static Value getPart(OpBuilder &B, Location Loc, Value V,
-                     ArrayRef<OpFoldResult> Offsets,
-                     ArrayRef<OpFoldResult> Sizes) {
-  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-  return tensor::ExtractSliceOp::create(B, Loc, V, Offsets, Sizes, Ones);
-}
-
-static Value setPart(OpBuilder &B, Location Loc, Value Part, Value V,
-                     ArrayRef<OpFoldResult> Offsets,
-                     ArrayRef<OpFoldResult> Sizes) {
-  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-  return tensor::InsertSliceOp::create(B, Loc, Part, V, Offsets, Sizes, Ones);
-}
-
 /// Copy \p V, which has the lengths \p Sizes, to the start of new memory of the
 /// type \p Room, and return this.
 static Value copyTo(OpBuilder &B, Location Loc, Value V,

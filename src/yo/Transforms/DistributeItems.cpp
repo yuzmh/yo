@@ -34,51 +34,20 @@ namespace {
 
 using linalg::LinalgOp;
 
-void setUnits(func::FuncOp Func, int64_t Units) {
-  Func->setAttr(mark::Units,
-                Builder(Func.getContext()).getI64IntegerAttr(Units));
-}
-
-/// Name of the attribute of the operation that reduces.
-constexpr llvm::StringLiteral IsCore = "yo.core";
-
-/// Return whether units may write so many \p Elements each without sharing a
-/// byte.
-bool isWholeBytes(LinalgOp Root, int64_t Elements) {
-  Value Out = Root.getDpsInits()[0];
-
-  return !Out.getDefiningOp<tensor::ExtractSliceOp>() &&
-         Elements * getBitWidth(Out) % 8 == 0;
-}
-
 /// Cut the loops of \p Root into tiles of \p Sizes, together with all that it
 /// reads from. \p Order lists the dimensions from the outermost loop.
 LogicalResult cut(IRRewriter &B, LinalgOp Root, ArrayRef<int64_t> Sizes,
                   ArrayRef<int64_t> Order) {
-  scf::SCFTileAndFuseOptions Options;
-  Options.tilingOptions
-      .setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes))
-      .setInterchange(Order);
-
-  B.setInsertionPoint(Root);
-  auto Done = scf::tileConsumerAndFuseProducersUsingSCF(
-      B, cast<TilingInterface>(Root.getOperation()), Options);
-  if (failed(Done))
-    return failure();
-  for (OpResult V : Root->getResults())
-    B.replaceAllUsesWith(V, Done->replacements.lookup(V));
-
-  return success();
+  scf::SCFTilingOptions Options;
+  Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes));
+  Options.setInterchange(Order);
+  return tileTogether(B, Root, Options);
 }
 
 /// Cut the sums of each core into single steps, whose results are in registers.
 LogicalResult cutSums(IRRewriter &B, func::FuncOp Func) {
-  SmallVector<LinalgOp> Cores;
-  Func.walk([&](LinalgOp Op) {
-    if (Op->removeAttr(IsCore))
-      Cores.push_back(Op);
-  });
-  for (LinalgOp Core : Cores) {
+  for (LinalgOp Core : collect<LinalgOp>(
+           Func, [](LinalgOp Op) { return bool(Op->removeAttr(IsCore)); })) {
     SmallVector<int64_t> Sizes;
     for (utils::IteratorType Kind : Core.getIteratorTypesArray())
       Sizes.push_back(Kind == utils::IteratorType::reduction);
@@ -239,12 +208,8 @@ int64_t ItemCutter::placeTiles() {
 void ItemCutter::splitEnds() {
   // Smaller tiles at the end get loops of their own, so that all have a known
   // size. Inner loops come first, as the others are copied with them.
-  SmallVector<scf::ForOp> Nest;
-  Func.walk([&](scf::ForOp Loop) {
-    if (Loop->hasAttr(LoopNumber))
-      Nest.push_back(Loop);
-  });
-  for (scf::ForOp Loop : Nest) {
+  for (scf::ForOp Loop : collect<scf::ForOp>(
+           Func, [](scf::ForOp Loop) { return Loop->hasAttr(LoopNumber); })) {
     const TileLoop &Tile =
         Loops[size_t(Loop->getAttrOfType<IntegerAttr>(LoopNumber).getInt())];
     scf::ForOp Rest = peelLoop(B, Loop);

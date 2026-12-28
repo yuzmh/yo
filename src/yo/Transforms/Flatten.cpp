@@ -249,9 +249,7 @@ void lower(IRRewriter &B, const TargetInfo &Target, ScatterOp Op) {
 LogicalResult flattenLoops(func::FuncOp Func, const TargetInfo &Target) {
   IRRewriter B(Func.getContext());
 
-  SmallVector<memref::CopyOp> Copies;
-  Func.walk([&](memref::CopyOp Op) { Copies.push_back(Op); });
-  for (memref::CopyOp Op : Copies) {
+  for (auto Op : collect<memref::CopyOp>(Func)) {
     if (Op.getSource() == Op.getTarget()) {
       Op.erase();
       continue;
@@ -269,18 +267,14 @@ LogicalResult flattenLoops(func::FuncOp Func, const TargetInfo &Target) {
     B.eraseOp(Op);
   }
 
-  SmallVector<linalg::LinalgOp> All;
-  Func.walk([&](linalg::LinalgOp Op) { All.push_back(Op); });
-  for (linalg::LinalgOp Op : All) {
+  for (auto Op : collect<linalg::LinalgOp>(Func)) {
     B.setInsertionPoint(Op);
     if (failed(linalg::linalgOpToLoops(B, Op)))
       return failure();
     B.eraseOp(Op);
   }
 
-  SmallVector<ScatterOp> Updates;
-  Func.walk([&](ScatterOp Op) { Updates.push_back(Op); });
-  for (ScatterOp Op : Updates)
+  for (auto Op : collect<ScatterOp>(Func))
     lower(B, Target, Op);
 
   RewritePatternSet Set(Func.getContext());

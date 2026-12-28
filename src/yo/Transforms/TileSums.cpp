@@ -117,12 +117,8 @@ LogicalResult Tiler::runSums(unsigned Row) {
       ReductionTilingStrategy::PartialReductionOuterReduction);
   Options.setReductionDims({Along});
 
-  SmallVector<LinalgOp> All;
-  Func.walk([&](LinalgOp Op) {
-    if (Op->hasAttr(IsCore))
-      All.push_back(Op);
-  });
-  for (LinalgOp Op : All) {
+  for (LinalgOp Op : collect<LinalgOp>(
+           Func, [](LinalgOp Op) { return Op->hasAttr(IsCore); })) {
     // The sums of a part whose size is not known would have no place.
     if (llvm::any_of(Loops.Parallel,
                      [&](unsigned Dim) { return isDynamic(Op, int(Dim)); }))

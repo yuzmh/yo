@@ -143,11 +143,9 @@ Value SumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
 
     SmallVector<OpFoldResult> Sizes = findLengths(X->get());
     SmallVector<OpFoldResult> Offsets(Sizes.size(), B.getIndexAttr(0));
-    SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
     Offsets[*At] = Offset;
     Sizes[*At] = Size;
-    Value Part =
-        tensor::ExtractSliceOp::create(B, Loc, X->get(), Offsets, Sizes, Ones);
+    Value Part = getPart(B, Loc, X->get(), Offsets, Sizes);
     if (Shape.size() > 1) {
       SmallVector<ReassociationIndices> Groups;
       int64_t Next = 0;

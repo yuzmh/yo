@@ -28,6 +28,7 @@
 #include "yo/Runtime/ThreadPool.h"
 #include "yo/Support/Error.h"
 #include "yo/Support/Host.h"
+#include "yo/Transforms/Shapes.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
@@ -115,10 +116,7 @@ LogicalResult useLibrary(ModuleOp Mod) {
 void moveStack(ModuleOp Mod) {
   constexpr int Space = 5;
   unsigned NumGlobals = 0;
-  SmallVector<memref::AllocaOp> All;
-  Mod.walk([&](memref::AllocaOp Op) { All.push_back(Op); });
-
-  for (memref::AllocaOp Op : All) {
+  for (auto Op : collect<memref::AllocaOp>(Mod)) {
     OpBuilder B(Op);
     MemRefType Ty = Op.getType();
     if (Ty.getMemorySpaceAsInt() == GroupSpace) {

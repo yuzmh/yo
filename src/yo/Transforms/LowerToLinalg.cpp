@@ -63,6 +63,14 @@ private:
   void visit(ForOp Op);
   void visit(IfOp Op);
   void visitBranch(OpBuilder &Inner, Block &Blk);
+
+  SmallVector<Value> lookup(ValueRange All) {
+    return llvm::map_to_vector(All, [&](Value V) { return Known.lookup(V); });
+  }
+  void replace(ValueRange Old, ValueRange Now) {
+    for (auto [From, To] : llvm::zip(Old, Now))
+      Known[From] = To;
+  }
 };
 
 /// Return a tensor without values over the axes \p Dims.
@@ -126,7 +134,6 @@ void KernelLowering::visit(StoreOp Op) {
   Value Dest = Known.lookup(Op.getDest());
   SmallVector<AxisOp> Loops;
   SmallVector<OpFoldResult> Offsets, Sizes;
-  SmallVector<OpFoldResult> Strides(Op.getIndices().size(), B.getIndexAttr(1));
 
   for (Value Idx : Op.getIndices()) {
     AxisOffset Spot = *getAxisOffset(Idx);
@@ -144,8 +151,7 @@ void KernelLowering::visit(StoreOp Op) {
 
   if (ArrayRef<int64_t>(getAxisLengths(Loops)) !=
       getLengths(Op.getDest().getType()))
-    Part = tensor::InsertSliceOp::create(B, Loc, Part, Dest, Offsets, Sizes,
-                                         Strides);
+    Part = setPart(B, Loc, Part, Dest, Offsets, Sizes);
   Known[Op] = Part;
 }
 
@@ -285,9 +291,7 @@ void KernelLowering::visitBranch(OpBuilder &Inner, Block &Blk) {
   OpBuilder::InsertionGuard Guard(B);
   B.setInsertionPointToEnd(Inner.getInsertionBlock());
   block(Blk);
-  SmallVector<Value> Last;
-  for (Value V : Blk.getTerminator()->getOperands())
-    Last.push_back(Known.lookup(V));
+  SmallVector<Value> Last = lookup(Blk.getTerminator()->getOperands());
   scf::YieldOp::create(B, Blk.getTerminator()->getLoc(), Last);
 }
 
@@ -302,8 +306,7 @@ void KernelLowering::visit(IfOp Op) {
       [&](OpBuilder &Inner, Location) {
         visitBranch(Inner, Op.getElse().front());
       });
-  for (auto [Old, Now] : llvm::zip(Op.getResults(), If.getResults()))
-    Known[Old] = Now;
+  replace(Op.getResults(), If.getResults());
 }
 
 void KernelLowering::visit(ForOp Op) {
@@ -316,9 +319,7 @@ void KernelLowering::visit(ForOp Op) {
   Value One = getIndex(B, Loc, 1);
   Value Count = getIndex(B, Loc, int64_t(Op.getCount()));
 
-  SmallVector<Value> Starts;
-  for (Value V : Op.getStarts())
-    Starts.push_back(Known.lookup(V));
+  SmallVector<Value> Starts = lookup(Op.getStarts());
 
   auto Loop = scf::ForOp::create(B, Loc, Zero, Count, One, Starts);
   OpBuilder::InsertionGuard Guard(B);
@@ -329,15 +330,11 @@ void KernelLowering::visit(ForOp Op) {
   else
     B.setInsertionPointToEnd(Loop.getBody());
 
-  for (auto [Old, Now] :
-       llvm::zip(Body.getArguments(), Loop.getBody()->getArguments()))
-    Known[Old] = Now;
+  replace(Body.getArguments(), Loop.getBody()->getArguments());
 
   block(Body);
 
-  SmallVector<Value> Last;
-  for (Value V : Body.getTerminator()->getOperands())
-    Last.push_back(Known.lookup(V));
+  SmallVector<Value> Last = lookup(Body.getTerminator()->getOperands());
   Value Next;
   if (Op.getTested())
     Next = TestOp::create(B, Loc, B.getI1Type(), Last.pop_back_val());
@@ -346,8 +343,7 @@ void KernelLowering::visit(ForOp Op) {
   if (!Starts.empty())
     scf::YieldOp::create(B, Loc, Last);
 
-  for (auto [Old, Now] : llvm::zip(Op.getResults(), Loop.getResults()))
-    Known[Old] = Now;
+  replace(Op.getResults(), Loop.getResults());
 }
 
 void KernelLowering::block(Block &Blk) {
@@ -375,14 +371,11 @@ void KernelLowering::run(KernOp Kern) {
   Block &Body = Kern.getBody().front();
   B.setInsertionPointToStart(Entry);
 
-  for (auto [Old, Now] : llvm::zip(Body.getArguments(), Entry->getArguments()))
-    Known[Old] = Now;
+  replace(Body.getArguments(), Entry->getArguments());
 
   block(Body);
 
-  SmallVector<Value> Last;
-  for (Value V : Body.getTerminator()->getOperands())
-    Last.push_back(Known.lookup(V));
+  SmallVector<Value> Last = lookup(Body.getTerminator()->getOperands());
   func::ReturnOp::create(B, Loc, Last);
 
   // Now all lengths that the kernel needs are arguments.

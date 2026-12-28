@@ -231,10 +231,7 @@ BlockArgument takeStep(func::FuncOp Func) {
 /// Move temporary memory of \p Func to the stack.
 LogicalResult moveToStack(func::FuncOp Func) {
   resolveLengths(Func);
-  SmallVector<memref::AllocOp> All;
-  Func.walk([&](memref::AllocOp Op) { All.push_back(Op); });
-
-  for (memref::AllocOp Op : All) {
+  for (auto Op : collect<memref::AllocOp>(Func)) {
     MemRefType Ty = Op.getType(), Own = Ty;
     if (!Ty.hasStaticShape()) {
       RankedTensorType Room = findRoom(Op.getMixedSizes(), Ty.getElementType());

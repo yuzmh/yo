@@ -15,10 +15,8 @@
 
 namespace yo {
 
-/// On operations of linalg: the one with the result of the step, and the one
-/// that takes the time.
+/// On the operation of linalg with the result of the step.
 constexpr llvm::StringLiteral IsRoot = "yo.root";
-constexpr llvm::StringLiteral IsCore = "yo.core";
 
 /// The loops of an operation, as numbers of dimensions.
 struct LoopNest : LoopDims {
@@ -26,6 +24,21 @@ struct LoopNest : LoopDims {
 
   explicit LoopNest(mlir::linalg::LinalgOp Op)
       : LoopDims(getDims(Op)), Sizes(getLoopSizes(Op)) {}
+
+  /// Return tiles of single elements for all loops without a sum.
+  llvm::SmallVector<int64_t> getSingles() const {
+    llvm::SmallVector<int64_t> Tiles(Sizes.size(), 0);
+    for (unsigned Dim : Parallel)
+      Tiles[Dim] = Sizes[Dim] > 1;
+    return Tiles;
+  }
+
+  /// Return all loops, with those of sums inside.
+  llvm::SmallVector<int64_t> getOrder() const {
+    llvm::SmallVector<int64_t> Order(Parallel.begin(), Parallel.end());
+    llvm::append_range(Order, Reduced);
+    return Order;
+  }
 };
 
 /// How to cut the loops for registers. Dimensions are -1 if there are none.
@@ -93,11 +106,9 @@ private:
   void setMany(MicroKernel &K);
   bool isTransposed(int &Row, int &Column);
 
-  void setUnits(int64_t Units);
   bool setOpenUnits(mlir::Value Length);
   void chooseSpread(llvm::ArrayRef<int64_t> Sizes);
   int64_t getOutputGap(int Dim);
-  bool isWholeBytes(int64_t Elements);
 
   llvm::LogicalResult tile(mlir::linalg::LinalgOp Op,
                            llvm::ArrayRef<mlir::OpFoldResult> Sizes,

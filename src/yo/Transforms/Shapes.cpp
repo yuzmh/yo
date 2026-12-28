@@ -159,6 +159,20 @@ SmallVector<OpFoldResult> yo::findLoopLengths(linalg::LinalgOp Op) {
   return Lengths;
 }
 
+Value yo::getPart(OpBuilder &B, Location Loc, Value V,
+                  ArrayRef<OpFoldResult> Offsets,
+                  ArrayRef<OpFoldResult> Sizes) {
+  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
+  return tensor::ExtractSliceOp::create(B, Loc, V, Offsets, Sizes, Ones);
+}
+
+Value yo::setPart(OpBuilder &B, Location Loc, Value Part, Value V,
+                  ArrayRef<OpFoldResult> Offsets,
+                  ArrayRef<OpFoldResult> Sizes) {
+  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
+  return tensor::InsertSliceOp::create(B, Loc, Part, V, Offsets, Sizes, Ones);
+}
+
 int64_t yo::getLengthOf(Value V) {
   auto Arg = dyn_cast<BlockArgument>(V);
   auto Func = Arg ? dyn_cast<func::FuncOp>(Arg.getOwner()->getParentOp())

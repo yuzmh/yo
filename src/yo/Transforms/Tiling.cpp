@@ -47,6 +47,34 @@ unsigned yo::getBitWidth(Value V) {
   return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
 }
 
+void yo::setUnits(func::FuncOp Func, int64_t Units) {
+  Func->setAttr(mark::Units,
+                Builder(Func.getContext()).getI64IntegerAttr(Units));
+}
+
+bool yo::isWholeBytes(LinalgOp Root, int64_t Elements) {
+  Value Out = Root.getDpsInits()[0];
+  unsigned Bits = getBitWidth(Out);
+  return Bits >= 8 || (cast<ShapedType>(Out.getType()).hasStaticShape() &&
+                       !Out.getDefiningOp<tensor::ExtractSliceOp>() &&
+                       Elements * Bits % 8 == 0);
+}
+
+FailureOr<SmallVector<LoopLikeOpInterface>>
+yo::tileTogether(IRRewriter &B, LinalgOp Op,
+                 const scf::SCFTilingOptions &Options) {
+  scf::SCFTileAndFuseOptions Both;
+  Both.setTilingOptions(Options);
+  B.setInsertionPoint(Op);
+  auto Done = scf::tileConsumerAndFuseProducersUsingSCF(
+      B, cast<TilingInterface>(Op.getOperation()), Both);
+  if (failed(Done))
+    return failure();
+  for (OpResult V : Op->getResults())
+    B.replaceAllUsesWith(V, Done->replacements.lookup(V));
+  return SmallVector<LoopLikeOpInterface>(Done->loops);
+}
+
 bool yo::hasPlainBody(LinalgOp Op) {
   return llvm::none_of(*Op.getBlock(), [](Operation &X) {
     return isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
