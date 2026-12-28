@@ -18,10 +18,10 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Math/Transforms/Passes.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
-#include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Num.h"
 #include "llvm/ADT/StringSet.h"
 #include <cmath>
 
@@ -31,130 +31,13 @@ namespace yo {
 
 namespace {
 
-/// A number of a formula: a value, or a literal that takes the type of what it
-/// is combined with. The values are floats or integers, or vectors of them.
-class Num {
-public:
-  Num(ImplicitLocOpBuilder &B, Value V) : B(&B), V(V) {}
-  Num(double X) : Real(X) {}
-  Num(int64_t X) : Real(double(X)), Integer(X) {}
-  Num(int X) : Num(int64_t(X)) {}
-
-  operator Value() const { return V; }
-
-  bool isWide() const {
-    return getElementTypeOrSelf(V).getIntOrFloatBitWidth() == 64;
-  }
-
-  /// Return this number as a value of the type of \p Like.
-  Num as(Num Like) const {
-    if (V)
-      return *this;
-    Type Element = getElementTypeOrSelf(Like.V);
-    TypedAttr One = isa<FloatType>(Element)
-                        ? TypedAttr(Like.B->getFloatAttr(Element, Real))
-                        : Like.B->getIntegerAttr(Element, Integer);
-    if (auto Shaped = dyn_cast<ShapedType>(Like.V.getType()))
-      One = DenseElementsAttr::get(Shaped, Attribute(One));
-    return {*Like.B, arith::ConstantOp::create(*Like.B, One)};
-  }
-
-  /// Return the result of OpT, which has this type.
-  template <typename OpT> Num apply() const { return {*B, OpT::create(*B, V)}; }
-
-  /// Return the result of the conversion OpT to elements of type \p Element.
-  template <typename OpT> Num convert(Type Element) const {
-    auto Shaped = dyn_cast<ShapedType>(V.getType());
-    return {*B,
-            OpT::create(*B, Shaped ? Type(Shaped.clone(Element)) : Element, V)};
-  }
-
-  /// Return the integer with the same bits, and the float.
-  Num bits() const {
-    return convert<arith::BitcastOp>(B->getIntegerType(isWide() ? 64 : 32));
-  }
-  Num real() const {
-    return convert<arith::BitcastOp>(isWide() ? Type(B->getF64Type())
-                                              : B->getF32Type());
-  }
-
-  /// Return the results of the operations for floats and for integers.
-  template <typename Float, typename Int> static Num join(Num X, Num Y) {
-    X = X.as(Y);
-    Y = Y.as(X);
-    if (isa<FloatType>(getElementTypeOrSelf(X.V)))
-      return {*X.B,
-              Float::create(*X.B, X.V, Y.V, arith::FastMathFlags::contract)};
-    return {*X.B, Int::create(*X.B, X.V, Y.V)};
-  }
-  template <typename OpT> static Num join(Num X, Num Y) {
-    X = X.as(Y);
-    return {*X.B, OpT::create(*X.B, X.V, Y.as(X).V)};
-  }
-  static Value compare(arith::CmpFPredicate How, Num X, Num Y) {
-    return arith::CmpFOp::create(*X.B, How, X.V, Y.as(X).V);
-  }
-
-  static Num fused(Num X, Num Y, Num Z) {
-    return {*X.B, math::FmaOp::create(*X.B, X.V, Y.V, Z.V)};
-  }
-
-  /// Return whether this integer is not 0.
-  Value isSet() const {
-    return arith::CmpIOp::create(*B, arith::CmpIPredicate::ne, V,
-                                 Num(0).as(*this));
-  }
-
-  friend Num operator+(Num X, Num Y) {
-    return join<arith::AddFOp, arith::AddIOp>(X, Y);
-  }
-  friend Num operator-(Num X, Num Y) {
-    return join<arith::SubFOp, arith::SubIOp>(X, Y);
-  }
-  friend Num operator*(Num X, Num Y) {
-    return join<arith::MulFOp, arith::MulIOp>(X, Y);
-  }
-  friend Num operator/(Num X, Num Y) { return join<arith::DivFOp>(X, Y); }
-  friend Num operator&(Num X, Num Y) { return join<arith::AndIOp>(X, Y); }
-  friend Num operator^(Num X, Num Y) { return join<arith::XOrIOp>(X, Y); }
-  friend Num operator<<(Num X, Num Y) { return join<arith::ShLIOp>(X, Y); }
-  friend Num operator>>(Num X, Num Y) { return join<arith::ShRSIOp>(X, Y); }
-
-  friend Value operator<(Num X, Num Y) {
-    return compare(arith::CmpFPredicate::OLT, X, Y);
-  }
-  friend Value operator>(Num X, Num Y) {
-    return compare(arith::CmpFPredicate::OGT, X, Y);
-  }
-  friend Value operator==(Num X, Num Y) {
-    return compare(arith::CmpFPredicate::OEQ, X, Y);
-  }
-  friend Value operator!=(Num X, Num Y) {
-    return compare(arith::CmpFPredicate::UNE, X, Y);
-  }
-
-  friend Num select(Value If, Num X, Num Y) {
-    X = X.as(Y);
-    return {*X.B, arith::SelectOp::create(*X.B, If, X.V, Y.as(X).V)};
-  }
-
-private:
-  ImplicitLocOpBuilder *B = nullptr;
-  Value V;
-  double Real = 0;
-  int64_t Integer = 0;
-};
-
 Num abs(Num X) { return X.apply<math::AbsFOp>(); }
 
 /// The size of \p X with the sign of \p Y.
 Num sign(Num X, Num Y) { return Num::join<math::CopySignOp>(X.as(Y), Y); }
 
 /// \p X * \p Y + \p Z, always as one operation.
-Num fma(Num X, Num Y, Num Z) { return Num::fused(X, Y.as(X), Z); }
-
-/// Return whether the integer \p N is odd.
-Value isOdd(Num N) { return (N & 1).isSet(); }
+Num fma(Num X, Num Y, Num Z) { return Num::join<math::FmaOp>(X, Y, Value(Z)); }
 
 /// The polynomial of \p X with the coefficients \p List, the highest first.
 Num polynomial(Num X, ArrayRef<double> List) {
@@ -214,7 +97,7 @@ template <int Shift> Num computeSinCos(Num X) {
 
   // A quarter of a turn exchanges them, and a half turns the sign.
   N = N + Shift;
-  Num Out = select(isOdd(N), Cosine, Sine);
+  Num Out = select((N & 1) != 0, Cosine, Sine);
   return (Out.bits() ^ ((N & 2) << 30)).real();
 }
 
@@ -335,7 +218,7 @@ template <typename OpT, auto Compute>
 LogicalResult lower(OpT Op, PatternRewriter &Rewriter) {
   if (!getElementTypeOrSelf(Op.getType()).isF32())
     return failure();
-  ImplicitLocOpBuilder B(Op.getLoc(), Rewriter);
+  OpBuilder &B = Rewriter;
   Value Out;
   if constexpr (std::is_invocable_v<decltype(Compute), Num>)
     Out = Compute({B, Op->getOperand(0)});

@@ -23,6 +23,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 #include "llvm/TargetParser/Triple.h"
 
 using namespace mlir;
@@ -176,7 +177,7 @@ void ProductLoop::runPairs(StringRef Instruction, int64_t Lanes) {
   }
 
   Value First = Loop.getLowerBound(), Last = Loop.getUpperBound();
-  Value Two = arith::ConstantIndexOp::create(B, Loc, 2);
+  Value Two = getIndex(B, Loc, 2);
   Value Trips = B.createOrFold<arith::SubIOp>(Loc, Last, First);
   Value Rest = B.createOrFold<arith::RemUIOp>(Loc, Trips, Two);
   Value Middle = B.createOrFold<arith::SubIOp>(Loc, Last, Rest);
@@ -184,7 +185,7 @@ void ProductLoop::runPairs(StringRef Instruction, int64_t Lanes) {
       scf::ForOp::create(B, Loc, Loop.getLowerBound(), Middle, Two, Sums);
 
   B.setInsertionPointToStart(Pairs.getBody());
-  Value One = arith::ConstantIndexOp::create(B, Loc, 1);
+  Value One = getIndex(B, Loc, 1);
   Value Counters[] = {
       Pairs.getInductionVar(),
       arith::AddIOp::create(B, Loc, Pairs.getInductionVar(), One)};

@@ -31,6 +31,17 @@ inline mlir::Value getIndex(mlir::OpBuilder &B, mlir::Location Loc, int64_t N) {
 /// Return the iterations of the loops of \p Op, or what is likely.
 llvm::SmallVector<int64_t> getLoopSizes(mlir::linalg::LinalgOp Op);
 
+/// The dimensions of the loops of an operation.
+struct LoopDims {
+  llvm::SmallVector<unsigned> Parallel, Reduced;
+};
+LoopDims getDims(mlir::linalg::LinalgOp Op);
+
+/// Return where \p Op has its first result.
+inline mlir::AffineMap getOutputMap(mlir::linalg::LinalgOp Op) {
+  return Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+}
+
 /// Return how often the body of \p Op runs, or what is likely.
 int64_t getNumIterations(mlir::linalg::LinalgOp Op);
 

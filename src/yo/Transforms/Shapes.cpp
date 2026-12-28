@@ -22,6 +22,13 @@ SmallVector<int64_t> yo::getLoopSizes(linalg::LinalgOp Op) {
   return llvm::map_to_vector(Op.getStaticLoopRanges(), getLikelySize);
 }
 
+LoopDims yo::getDims(linalg::LinalgOp Op) {
+  LoopDims Dims;
+  Op.getParallelDims(Dims.Parallel);
+  Op.getReductionDims(Dims.Reduced);
+  return Dims;
+}
+
 int64_t yo::getNumIterations(linalg::LinalgOp Op) {
   int64_t Runs = 1;
   for (int64_t N : getLoopSizes(Op))

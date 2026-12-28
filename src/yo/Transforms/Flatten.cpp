@@ -18,6 +18,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Num.h"
 #include "yo/Transforms/Shapes.h"
 
 using namespace mlir;
@@ -122,13 +123,13 @@ void waitForGroup(OpBuilder &B, Location Loc) {
 
 /// Return the indices of the element \p Number of a tensor with the lengths \p
 /// Sizes, whose last index is that of neighbors.
-SmallVector<Value> getIndices(OpBuilder &B, Location Loc, Value Number,
+SmallVector<Value> getIndices(OpBuilder &B, Location Loc, Num Number,
                               ArrayRef<OpFoldResult> Sizes) {
   SmallVector<Value> Indices(Sizes.size());
   for (size_t I = Sizes.size(); I--;) {
-    Value Size = getValueOrCreateConstantIndexOp(B, Loc, Sizes[I]);
-    Indices[I] = arith::RemUIOp::create(B, Loc, Number, Size);
-    Number = arith::DivUIOp::create(B, Loc, Number, Size);
+    Num Size(B, Loc, Sizes[I]);
+    Indices[I] = Number % Size;
+    Number = Number / Size;
   }
   return Indices;
 }
@@ -162,10 +163,8 @@ void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
   Location Loc = Op.getLoc();
   auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
   auto Func = Op->getParentOfType<func::FuncOp>();
-  Value Unit = Func.getArgument(Func.getNumArguments() - 2);
-  Value All = Number(GroupSize), Zero = Number(0), One = Number(1);
-  Value Item = arith::RemUIOp::create(B, Loc, Unit, All);
-  Value Group = arith::DivUIOp::create(B, Loc, Unit, All);
+  Num Unit(B, Func.getArgument(Func.getNumArguments() - 2));
+  Num Item = Unit % GroupSize, Group = Unit / GroupSize;
 
   auto Ty = cast<MemRefType>(Op.getDest().getType());
   auto OwnTy = MemRefType::get(Ty.getShape(), Ty.getElementType(), AffineMap(),
@@ -178,11 +177,11 @@ void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
   SmallVector<OpFoldResult> Shape =
       getAsIndexOpFoldResult(B.getContext(), Ty.getShape());
   auto ForOwn = [&](llvm::function_ref<void(ValueRange)> Do) {
-    auto Loop =
-        scf::ForOp::create(B, Loc, Item, Number(Ty.getNumElements()), All);
+    auto Loop = scf::ForOp::create(B, Loc, Item, Number(Ty.getNumElements()),
+                                   Number(GroupSize));
     OpBuilder::InsertionGuard Guard(B);
     B.setInsertionPointToStart(Loop.getBody());
-    Do(getIndices(B, Loc, Loop.getInductionVar(), Shape));
+    Do(getIndices(B, Loc, {B, Loop.getInductionVar()}, Shape));
   };
 
   ForOwn(
@@ -194,16 +193,11 @@ void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
     Updates *= N;
   {
     OpBuilder::InsertionGuard Guard(B);
-    auto Loop = scf::ForOp::create(B, Loc, Zero, Number(Batch), One);
+    auto Loop = scf::ForOp::create(B, Loc, Number(0), Number(Batch), Number(1));
     B.setInsertionPointToStart(Loop.getBody());
-    Value I = arith::MulIOp::create(B, Loc, Group, Number(Batch));
-    I = arith::AddIOp::create(B, Loc, I, Loop.getInductionVar());
-    I = arith::MulIOp::create(B, Loc, I, All);
-    I = arith::AddIOp::create(B, Loc, I, Item);
+    Num I = (Group * Batch + Num(B, Loop.getInductionVar())) * GroupSize + Item;
     if (Updates % (Batch * GroupSize)) {
-      Value IsReal = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::ult, I,
-                                           Number(Updates));
-      auto If = scf::IfOp::create(B, Loc, IsReal);
+      auto If = scf::IfOp::create(B, Loc, I < Updates);
       B.setInsertionPointToStart(If.thenBlock());
     }
     run(B, Target, Op, getIndices(B, Loc, I, Op.getMixedSizes()), Own);
@@ -212,13 +206,8 @@ void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
 
   // Many elements may have had no update.
   ForOwn([&](ValueRange At) {
-    Value V = memref::LoadOp::create(B, Loc, Own, At), IsNew;
-    if (isa<FloatType>(V.getType()))
-      IsNew =
-          arith::CmpFOp::create(B, Loc, arith::CmpFPredicate::UNE, V, Start);
-    else
-      IsNew = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::ne, V, Start);
-    auto If = scf::IfOp::create(B, Loc, IsNew);
+    Num V(B, memref::LoadOp::create(B, Loc, Own, At));
+    auto If = scf::IfOp::create(B, Loc, V != Num(B, Start));
     B.setInsertionPointToStart(If.thenBlock());
     update(B, Target, Op, Op.getDest(), At, V);
   });
@@ -233,13 +222,12 @@ void lower(IRRewriter &B, const TargetInfo &Target, ScatterOp Op) {
   if (auto Batch = Func->getAttrOfType<IntegerAttr>(mark::Batch)) {
     runBatch(B, Target, Op, Batch.getInt());
   } else if (Target.IsGPU) {
-    Value Unit = Func.getArgument(Func.getNumArguments() - 2);
+    Num Unit(B, Func.getArgument(Func.getNumArguments() - 2));
     run(B, Target, Op, getIndices(B, Loc, Unit, Op.getMixedSizes()),
         Op.getDest());
   } else {
     SmallVector<Value> Indices;
-    Value Zero = arith::ConstantIndexOp::create(B, Loc, 0);
-    Value One = arith::ConstantIndexOp::create(B, Loc, 1);
+    Value Zero = getIndex(B, Loc, 0), One = getIndex(B, Loc, 1);
     for (auto [I, N] : llvm::enumerate(Op.getMixedSizes())) {
       Value First = Zero, Last = getValueOrCreateConstantIndexOp(B, Loc, N);
       if (!I && Op.hasOwnRows()) {

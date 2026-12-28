@@ -28,7 +28,7 @@ namespace {
 /// Return the loop of \p Sum that adds the neighbors of a row, if no operand
 /// is read along the rows of the result.
 std::optional<unsigned> findRowSum(linalg::GenericOp Sum) {
-  AffineMap Out = Sum.getMatchingIndexingMap(Sum.getDpsInitOperand(0));
+  AffineMap Out = getOutputMap(Sum);
   std::optional<unsigned> Along;
   if (!Out.isProjectedPermutation())
     return {};
@@ -175,7 +175,7 @@ Value SumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
     Maps.push_back(Map);
   }
 
-  AffineMap Out = Move(Sum.getMatchingIndexingMap(Sum.getDpsInitOperand(0)));
+  AffineMap Out = Move(getOutputMap(Sum));
   SmallVector<utils::IteratorType> Kinds = Sum.getIteratorTypesArray();
   if (How.Lanes) {
     Out = Out.insertResult(B.getAffineDimExpr(Lane), Out.getNumResults());
@@ -255,9 +255,7 @@ void SumSplitter::split(linalg::GenericOp Sum) {
   if (Sum.getNumDpsInits() != 1 || !Sum.getNumReductionLoops() ||
       !Sum.hasPureTensorSemantics())
     return;
-  SmallVector<unsigned> Parallel, Reduced;
-  Sum.getParallelDims(Parallel);
-  Sum.getReductionDims(Reduced);
+  auto [Parallel, Reduced] = getDims(Sum);
   SmallVector<int64_t> Loops = getLoopSizes(Sum);
   int64_t Results = 1;
   for (unsigned Dim : Parallel)

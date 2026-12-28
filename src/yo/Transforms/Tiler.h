@@ -21,15 +21,11 @@ constexpr llvm::StringLiteral IsRoot = "yo.root";
 constexpr llvm::StringLiteral IsCore = "yo.core";
 
 /// The loops of an operation, as numbers of dimensions.
-struct LoopNest {
+struct LoopNest : LoopDims {
   llvm::SmallVector<int64_t> Sizes;
-  llvm::SmallVector<unsigned> Parallel;
-  llvm::SmallVector<unsigned> Reduced;
 
-  explicit LoopNest(mlir::linalg::LinalgOp Op) : Sizes(getLoopSizes(Op)) {
-    Op.getParallelDims(Parallel);
-    Op.getReductionDims(Reduced);
-  }
+  explicit LoopNest(mlir::linalg::LinalgOp Op)
+      : LoopDims(getDims(Op)), Sizes(getLoopSizes(Op)) {}
 };
 
 /// How to cut the loops for registers. Dimensions are -1 if there are none.

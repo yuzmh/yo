@@ -31,6 +31,7 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "yo/IR/YoDialect.h"
+#include "yo/Transforms/Num.h"
 #include "yo/Transforms/Tiler.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -49,7 +50,7 @@ bool Tiler::isTransposed(int &Row, int &Column) {
       Func.getBody().front().getOperations().size() > 6)
     return false;
 
-  Column = getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
+  Column = getLastDim(getOutputMap(Root));
   Row = -1;
 
   for (OpOperand *X : Root.getDpsInputOperands()) {
@@ -85,7 +86,7 @@ bool Tiler::setOpenUnits(Value Length) {
 /// dimension \p Dim.
 int64_t Tiler::getOutputGap(int Dim) {
   Value Out = Root.getDpsInits()[0];
-  AffineMap Map = Root.getMatchingIndexingMap(Root.getDpsInitOperand(0));
+  AffineMap Map = getOutputMap(Root);
   ArrayRef<int64_t> Shape = cast<ShapedType>(Out.getType()).getShape();
   int64_t Gap = 1;
 
@@ -280,7 +281,6 @@ void Tiler::cutSpread() {
     if (!Loop->removeAttr(IsSpread))
       return;
 
-    Location Loc = Loop.getLoc();
     B.setInsertionPoint(Loop);
 
     // The index of a single iteration is known, but whether this call runs it
@@ -291,17 +291,9 @@ void Tiler::cutSpread() {
       Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
 
     Loop->setAttr(IsCut, B.getUnitAttr());
-    Value Unit = arith::ConstantIndexOp::create(B, Loc, Grain);
-    auto Flags = arith::IntegerOverflowFlags::nsw;
-    if (Together)
-      Unit = arith::MulIOp::create(B, Loc, Unit, Together, Flags);
-    Value First = arith::MulIOp::create(B, Loc, Lo, Unit, Flags);
-    Value Last = arith::MulIOp::create(B, Loc, Hi, Unit, Flags);
-
-    Loop.setLowerBound(
-        arith::MaxSIOp::create(B, Loc, Loop.getLowerBound(), First));
-    Loop.setUpperBound(
-        arith::MinSIOp::create(B, Loc, Loop.getUpperBound(), Last));
+    Num Unit = Together ? Num(B, Together) * Grain : Num(Grain);
+    Loop.setLowerBound(max({B, Loop.getLowerBound()}, Num(B, Lo) * Unit));
+    Loop.setUpperBound(min({B, Loop.getUpperBound()}, Num(B, Hi) * Unit));
   });
 }
 

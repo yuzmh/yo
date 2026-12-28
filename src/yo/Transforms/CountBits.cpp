@@ -99,8 +99,7 @@ LogicalResult countWords(linalg::GenericOp Op, PatternRewriter &B) {
       !Op.hasPureTensorSemantics() || Op.getNumDpsInputs() == 0 ||
       !llvm::sys::IsLittleEndianHost || !hasKnownLoops(Op))
     return failure();
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
   unsigned Along = Reduced[0];
   int64_t Length = Op.getStaticLoopRanges()[Along];
   if (Length < 64)
@@ -145,7 +144,7 @@ LogicalResult countWords(linalg::GenericOp Op, PatternRewriter &B) {
             .getResult());
     Maps.push_back(AffineMap::get(Map.getNumDims(), 0, Exprs, B.getContext()));
   }
-  Maps.push_back(Op.getMatchingIndexingMap(Op.getDpsInitOperand(0)));
+  Maps.push_back(getOutputMap(Op));
 
   B.replaceOpWithNewOp<linalg::GenericOp>(
       Op, Op->getResultTypes(), Inputs, Op.getDpsInits(), Maps,
@@ -180,9 +179,8 @@ LogicalResult widenCounts(linalg::GenericOp Op, PatternRewriter &B) {
   if (!Less || !Less.getIn().getDefiningOp<math::CtPopOp>() ||
       !Less.getIn().getType().isInteger(64))
     return failure();
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
-  AffineMap Map = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
+  AffineMap Map = getOutputMap(Op);
   if (Op.getStaticLoopRanges()[Reduced[0]] < Least ||
       Reduced[0] != Op.getNumLoops() - 1 ||
       Map != B.getMultiDimIdentityMap(Op.getNumLoops())

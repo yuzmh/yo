@@ -197,10 +197,9 @@ Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
   Value Offset;
   if (Parts > 1) {
     Out.push_back(Body.addArgument(B.getIndexType(), Loc));
-    Offset = arith::MulIOp::create(
-        B, Loc, Out[0], arith::ConstantIndexOp::create(B, Loc, Count));
+    Offset = arith::MulIOp::create(B, Loc, Out[0], getIndex(B, Loc, Count));
   } else if (First) {
-    Offset = arith::ConstantIndexOp::create(B, Loc, First);
+    Offset = getIndex(B, Loc, First);
   }
 
   llvm::DenseMap<Operation *, Value> Indices;
@@ -313,9 +312,9 @@ void KernelLowering::visit(ForOp Op) {
   if (Op.getFirst())
     First = TestOp::create(B, Loc, B.getI1Type(), Known.lookup(Op.getFirst()));
 
-  Value Zero = arith::ConstantIndexOp::create(B, Loc, 0);
-  Value One = arith::ConstantIndexOp::create(B, Loc, 1);
-  Value Count = arith::ConstantIndexOp::create(B, Loc, int64_t(Op.getCount()));
+  Value Zero = getIndex(B, Loc, 0);
+  Value One = getIndex(B, Loc, 1);
+  Value Count = getIndex(B, Loc, int64_t(Op.getCount()));
 
   SmallVector<Value> Starts;
   for (Value V : Op.getStarts())

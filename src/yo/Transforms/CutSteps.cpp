@@ -70,11 +70,9 @@ bool isAligned(linalg::LinalgOp Root, OpOperand *Operand) {
 bool isProduct(linalg::GenericOp Op) {
   constexpr int64_t Least = 256;
   SmallVector<int64_t> Sizes = getLoopSizes(Op);
-  SmallVector<unsigned> Parallel, Reduced;
   int64_t Length = 1;
 
-  Op.getParallelDims(Parallel);
-  Op.getReductionDims(Reduced);
+  auto [Parallel, Reduced] = getDims(Op);
   for (unsigned Dim : Reduced)
     Length *= Sizes[Dim];
 
@@ -215,10 +213,9 @@ bool StepCutter::findRows(StepGroup &Group) {
   auto IsRow = [](linalg::GenericOp Op, unsigned Rows) {
     unsigned Parallel = Op.getNumParallelLoops();
     return Rows && Rows <= Parallel && Op.getNumDpsInits() == 1 &&
-           Op.getMatchingIndexingMap(Op.getDpsInitOperand(0)) ==
-               AffineMap::getMultiDimIdentityMap(Op.getNumLoops(),
-                                                 Op.getContext())
-                   .getMajorSubMap(Parallel);
+           getOutputMap(Op) == AffineMap::getMultiDimIdentityMap(
+                                   Op.getNumLoops(), Op.getContext())
+                                   .getMajorSubMap(Parallel);
   };
   unsigned Rows = Root.getNumReductionLoops() ? Root.getNumParallelLoops() : 0;
   if (isProduct(Root))

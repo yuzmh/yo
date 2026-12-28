@@ -24,6 +24,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Num.h"
 #include "yo/Transforms/Shapes.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -92,49 +93,31 @@ void unroll(func::FuncOp Func) {
 
 /// Return where the element \p At of memory with \p Ty is, in bytes.
 BitPlace BitPacker::find(OpBuilder &B, Location Loc, ValueRange At) {
-  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
-  auto Flags =
-      arith::IntegerOverflowFlags::nsw | arith::IntegerOverflowFlags::nuw;
-  Value Sum = Number(0);
+  Num Sum(B, getIndex(B, Loc, 0));
+  for (auto [N, I] : llvm::zip(Lengths, At))
+    Sum = Sum * Num(B, Loc, N) + Num(B, I);
 
-  for (auto [N, I] : llvm::zip(Lengths, At)) {
-    Sum = arith::MulIOp::create(
-        B, Loc, Sum, getValueOrCreateConstantIndexOp(B, Loc, N), Flags);
-    Sum = arith::AddIOp::create(B, Loc, Sum, I, Flags);
-  }
-
+  // Divisions are shifts later.
   unsigned Bits = Ty.getElementTypeBitWidth();
-  Value Unit =
-      arith::ShRUIOp::create(B, Loc, Sum, Number(llvm::Log2_32(8 / Bits)));
-  Value Rest = arith::AndIOp::create(B, Loc, Sum, Number(8 / Bits - 1));
-  Value Shift = arith::MulIOp::create(B, Loc, Rest, Number(Bits), Flags);
-
-  return {Unit, arith::IndexCastUIOp::create(B, Loc, B.getI8Type(), Shift)};
+  Num Shift = Sum % (8 / Bits) * Bits;
+  return {Sum / (8 / Bits),
+          arith::IndexCastUIOp::create(B, Loc, B.getI8Type(), Shift)};
 }
 
 /// Return the element \p Part of \p Byte.
 Value BitPacker::extract(OpBuilder &B, Location Loc, Value Byte,
                          BitPlace Part) {
-  Value V = arith::ShRUIOp::create(B, Loc, Byte, Part.Shift);
-
-  return arith::TruncIOp::create(B, Loc, Ty.getElementType(), V);
+  return arith::TruncIOp::create(B, Loc, Ty.getElementType(),
+                                 shiftZeros(Num(B, Byte), Num(B, Part.Shift)));
 }
 
 /// Return \p Byte with \p V as its element \p Part.
 Value BitPacker::insert(OpBuilder &B, Location Loc, Value Byte, Value V,
                         BitPlace Part) {
-  unsigned Bits = Ty.getElementTypeBitWidth();
-
-  Value Mask = arith::ConstantIntOp::create(B, Loc, (1 << Bits) - 1, 8);
-  Value Ones = arith::ConstantIntOp::create(B, Loc, -1, 8);
-  Mask = arith::ShLIOp::create(B, Loc, Mask, Part.Shift);
-  Mask = arith::XOrIOp::create(B, Loc, Mask, Ones);
-
-  V = arith::ExtUIOp::create(B, Loc, B.getI8Type(), V);
-  V = arith::ShLIOp::create(B, Loc, V, Part.Shift);
-  Byte = arith::AndIOp::create(B, Loc, Byte, Mask);
-
-  return arith::OrIOp::create(B, Loc, Byte, V);
+  Num Shift(B, Part.Shift);
+  Num Mask = Num((1 << Ty.getElementTypeBitWidth()) - 1) << Shift;
+  Num Bits(B, arith::ExtUIOp::create(B, Loc, B.getI8Type(), V));
+  return (Num(B, Byte) & (Mask ^ -1)) | (Bits << Shift);
 }
 
 void BitPacker::load(memref::LoadOp Op) {
@@ -239,7 +222,6 @@ LogicalResult BitPacker::write(vector::TransferWriteOp Op) {
 
 /// Return the transpose of the 64 x 64 bits \p Rows, a vector of words.
 Value turn(OpBuilder &B, Location Loc, Value Rows) {
-  auto Half = VectorType::get({32}, B.getI64Type());
   // Each round exchanges two quarters of all squares of twice the size.
   uint64_t Mask = 0xffffffff;
   for (int64_t Size = 32; Size; Size /= 2, Mask ^= Mask << Size) {
@@ -250,19 +232,11 @@ Value turn(OpBuilder &B, Location Loc, Value Rows) {
       int64_t Place = (I & (Size - 1)) | (I / (2 * Size) * Size);
       Back.push_back(I & Size ? 32 + Place : Place);
     }
-    auto Fill = [&](uint64_t N) -> Value {
-      return arith::ConstantOp::create(
-          B, Loc,
-          DenseElementsAttr::get(Half, B.getI64IntegerAttr(int64_t(N))));
-    };
-    Value X = vector::ShuffleOp::create(B, Loc, Rows, Rows, Upper);
-    Value Y = vector::ShuffleOp::create(B, Loc, Rows, Rows, Lower);
-    Value T = arith::ShRUIOp::create(B, Loc, X, Fill(uint64_t(Size)));
-    T = arith::XOrIOp::create(B, Loc, T, Y);
-    T = arith::AndIOp::create(B, Loc, T, Fill(Mask));
-    Y = arith::XOrIOp::create(B, Loc, Y, T);
-    T = arith::ShLIOp::create(B, Loc, T, Fill(uint64_t(Size)));
-    X = arith::XOrIOp::create(B, Loc, X, T);
+    Num X(B, vector::ShuffleOp::create(B, Loc, Rows, Rows, Upper));
+    Num Y(B, vector::ShuffleOp::create(B, Loc, Rows, Rows, Lower));
+    Num Changed = (shiftZeros(X, Size) ^ Y) & Mask;
+    Y = Y ^ Changed;
+    X = X ^ (Changed << Size);
     Rows = vector::ShuffleOp::create(B, Loc, X, Y, Back);
   }
   return Rows;
@@ -279,16 +253,10 @@ void BitPacker::words(WordsOp Op) {
   auto Args = Op->getParentOfType<func::FuncOp>().getArguments();
   Value First = Args.drop_back().back(), End = Args.back();
   auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
-  auto Add = [&](Value X, Value Y) -> Value {
-    return arith::AddIOp::create(B, Loc, X, Y);
-  };
-  auto Times = [&](Value X, int64_t N) -> Value {
-    return arith::MulIOp::create(B, Loc, X, Number(N));
-  };
-  auto Repeat = [&](Value Begin, Value End) -> Value {
+  auto Repeat = [&](Value Begin, Value End) -> Num {
     auto Loop = scf::ForOp::create(B, Loc, Begin, End, Number(1));
     B.setInsertionPointToStart(Loop.getBody());
-    return Loop.getInductionVar();
+    return {B, Loop.getInductionVar()};
   };
   auto Load = [&](Value Byte) -> Value {
     Value Bytes = vector::LoadOp::create(
@@ -305,35 +273,35 @@ void BitPacker::words(WordsOp Op) {
     Gaps[I] = Gap;
 
   bool Turned = Dim != Last;
-  Value Columns = Turned ? Repeat(First, End) : Value();
-  Value Byte = Turned ? Times(Columns, 8) : Number(0);
+  Num Columns = Turned ? Repeat(First, End) : Num(0);
+  Num Byte = Turned ? Columns * 8 : Num(B, Number(0));
   SmallVector<Value> Out;
   for (int64_t I = 0; I < Last; ++I) {
     if (I == Dim)
       continue;
-    Value Idx = !Turned && !I ? Repeat(First, End)
-                              : Repeat(Number(0), Number(Shape[I]));
-    Byte = Add(Byte, Times(Idx, Gaps[I]));
+    Num Idx = !Turned && !I ? Repeat(First, End)
+                            : Repeat(Number(0), Number(Shape[I]));
+    Byte = Byte + Idx * Gaps[I];
     Out.push_back(Idx);
   }
-  Value Word =
+  Num Word =
       Repeat(Number(0), Number(int64_t(llvm::divideCeil(Shape[Dim], 64))));
 
   if (!Turned) {
     Out.push_back(Word);
-    memref::StoreOp::create(B, Loc, Load(Add(Byte, Times(Word, 8))), To, Out);
+    memref::StoreOp::create(B, Loc, Load(Byte + Word * 8), To, Out);
     Op.erase();
     return;
   }
 
   auto Block = VectorType::get({64}, B.getI64Type());
   Value Zero = arith::ConstantOp::create(B, Loc, B.getZeroAttr(Block));
-  Byte = Add(Byte, Times(Word, 64 * Gaps[Dim]));
+  Byte = Byte + Word * (64 * Gaps[Dim]);
   auto Read = [&](int64_t Count) {
     Value Rows = Zero;
     for (int64_t I = 0; I < Count; ++I)
-      Rows = vector::InsertOp::create(
-          B, Loc, Load(Add(Byte, Number(I * Gaps[Dim]))), Rows, I);
+      Rows =
+          vector::InsertOp::create(B, Loc, Load(Byte + I * Gaps[Dim]), Rows, I);
     return Rows;
   };
   Value Rows;
@@ -344,9 +312,8 @@ void BitPacker::words(WordsOp Op) {
     Rows = Read(Rest);
   } else {
     // The last word is not full.
-    Value IsFull = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::slt,
-                                         Word, Number(Shape[Dim] / 64));
-    auto If = scf::IfOp::create(B, Loc, Block, IsFull, /*withElse=*/true);
+    auto If = scf::IfOp::create(B, Loc, Block, Word < Shape[Dim] / 64,
+                                /*withElse=*/true);
     OpBuilder::InsertionGuard Guard(B);
     B.setInsertionPointToStart(If.thenBlock());
     scf::YieldOp::create(B, Loc, Read(64));
@@ -356,11 +323,11 @@ void BitPacker::words(WordsOp Op) {
   }
   Rows = turn(B, Loc, Rows);
 
-  Value Column = Times(Columns, 64);
+  Num Column = Columns * 64;
   Out.push_back(Value());
   Out.push_back(Word);
   for (int64_t I = 0; I < 64; ++I) {
-    Out[Out.size() - 2] = Add(Column, Number(I));
+    Out[Out.size() - 2] = Column + I;
     Value Bits = vector::ExtractOp::create(B, Loc, Rows, I);
     memref::StoreOp::create(B, Loc, Bits, To, Out);
   }

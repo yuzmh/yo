@@ -21,6 +21,7 @@
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
 #include "yo/Transforms/ItemTile.h"
+#include "yo/Transforms/Num.h"
 #include "yo/Transforms/Shapes.h"
 #include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
@@ -163,11 +164,6 @@ private:
   /// The number of the tile loop over each dimension, or -1.
   SmallVector<int> Numbers;
 
-  static constexpr auto Flags = arith::IntegerOverflowFlags::nsw;
-
-  Value getNumber(int64_t N) {
-    return arith::ConstantIndexOp::create(B, Loc, N);
-  }
   int64_t placeTiles();
   void splitEnds();
   void runOwnTile(scf::ForOp Loop, const TileLoop &Tile);
@@ -205,38 +201,34 @@ int64_t ItemCutter::placeTiles() {
     Weights.push_back(Loop.Size);
 
   // What the digits so far count, as a number and as a value for the rest.
-  Value Before;
+  std::optional<Num> Before;
   for (auto [Position, Digit] : llvm::enumerate(Digits)) {
     auto [I, N] = Digit;
-    Value V = Unit;
+    Num V(B, Unit);
     if (Units > 1)
-      V = arith::DivUIOp::create(B, Loc, V, getNumber(Units));
+      V = V / Units;
     if (Before)
-      V = arith::DivUIOp::create(B, Loc, V, Before);
+      V = V / *Before;
 
     // How many tiles or groups of them a dynamic length has.
-    Value Count;
+    std::optional<Num> Count;
     auto Length = dyn_cast<Value>(Loops[size_t(I)].Length);
     if (Position >= NumInner && Length) {
       int64_t Weight = Weights[size_t(I)];
-      Count = arith::DivUIOp::create(
-          B, Loc,
-          arith::AddIOp::create(B, Loc, Length, getNumber(Weight - 1), Flags),
-          getNumber(Weight));
+      Count = (Num(B, Length) + (Weight - 1)) / Weight;
       Terms.append(
           {int64_t(cast<BlockArgument>(Length).getArgNumber()), Weight});
       N = 1;
     }
     if (Position + 1 < Digits.size())
-      V = arith::RemUIOp::create(B, Loc, V, Count ? Count : getNumber(N));
-    V = arith::MulIOp::create(B, Loc, V, getNumber(Weights[size_t(I)]), Flags);
+      V = V % (Count ? *Count : Num(N));
+    V = V * Weights[size_t(I)];
     Value &Start = Loops[size_t(I)].Start;
-    Start = Start ? arith::AddIOp::create(B, Loc, Start, V, Flags) : V;
+    Start = Start ? Num(B, Start) + V : V;
     Weights[size_t(I)] *= N;
     Units *= N;
     if (Count)
-      Before =
-          Before ? arith::MulIOp::create(B, Loc, Before, Count, Flags) : Count;
+      Before = Before ? *Before * *Count : *Count;
   }
   if (Func->hasAttr(mark::UnitTerms))
     Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
@@ -277,35 +269,24 @@ void ItemCutter::splitEnds() {
 /// iteration.
 void ItemCutter::runOwnTile(scf::ForOp Loop, const TileLoop &Tile) {
   B.setInsertionPoint(Loop);
-  Value First = Tile.Start;
-  Value Last =
-      arith::AddIOp::create(B, Loc, First, getNumber(Tile.Size), Flags);
-  bool Short = bool(Loop->removeAttr(IsShort));
+  Num First(B, Tile.Start), Last = First + Tile.Size;
+  const bool Short = bool(Loop->removeAttr(IsShort));
   if (Tile.IsMoved) {
-    Value Length = getValueOrCreateConstantIndexOp(B, Loc, Tile.Length);
-    auto Compare = [&](arith::CmpIPredicate Is, Value X, Value Y) -> Value {
-      return arith::CmpIOp::create(B, Loc, Is, X, Y);
-    };
-    Value Fits =
-        Compare(arith::CmpIPredicate::sge, Length, getNumber(Tile.Size));
+    Num Length(B, Loc, Tile.Length), Fits = Length >= Tile.Size;
     if (Short) {
-      Last = arith::SelectOp::create(B, Loc, Fits, First, Length);
+      Last = select(Fits, First, Length);
     } else {
-      Value Runs = arith::AndIOp::create(
-          B, Loc, Fits, Compare(arith::CmpIPredicate::slt, First, Length));
-      First = arith::MinSIOp::create(
-          B, Loc, First,
-          arith::SubIOp::create(B, Loc, Length, getNumber(Tile.Size), Flags));
-      Last = arith::AddIOp::create(B, Loc, First, getNumber(Tile.Size), Flags);
-      Last = arith::SelectOp::create(B, Loc, Runs, Last, First);
+      Num Runs = Fits & (First < Length);
+      First = min(First, Length - Tile.Size);
+      Last = select(Runs, First + Tile.Size, First);
     }
   } else if (Tile.IsPartial) {
     auto Begin = getConstantIntValue(Loop.getLowerBound());
     auto End = getConstantIntValue(Loop.getUpperBound());
     if (Begin && End && *End - *Begin <= Tile.Size)
       Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
-    First = arith::MaxSIOp::create(B, Loc, First, Loop.getLowerBound());
-    Last = arith::MinSIOp::create(B, Loc, Last, Loop.getUpperBound());
+    First = max(First, {B, Loop.getLowerBound()});
+    Last = min(Last, {B, Loop.getUpperBound()});
   }
   Loop.setLowerBound(First);
   Loop.setUpperBound(Last);
@@ -314,13 +295,10 @@ void ItemCutter::runOwnTile(scf::ForOp Loop, const TileLoop &Tile) {
 LogicalResult ItemCutter::run(int64_t Cores) {
   SmallVector<int64_t> All = getLoopSizes(Root);
   SmallVector<OpFoldResult> Lengths = findLoopLengths(Root);
-  SmallVector<unsigned> Parallel, Reduced;
-  Root.getParallelDims(Parallel);
-  Root.getReductionDims(Reduced);
+  auto [Parallel, Reduced] = getDims(Root);
   SmallVector<int64_t> Sizes(All.size(), 0), Order;
   unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
-  int Column =
-      getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
+  int Column = getLastDim(getOutputMap(Root));
 
   for (unsigned Dim : Parallel) {
     Sizes[Dim] = All[Dim] > 1;

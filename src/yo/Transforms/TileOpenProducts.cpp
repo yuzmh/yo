@@ -19,6 +19,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
+#include "yo/Transforms/Num.h"
 #include "yo/Transforms/Tiler.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -59,8 +60,7 @@ static Value copyTo(OpBuilder &B, Location Loc, Value V,
 bool Tiler::isOpen(const MicroKernel &K) {
   if (K.Tall < 0 || Core != Root || !K.Panels.empty() ||
       !isa<linalg::GenericOp>(Core.getOperation()) ||
-      !Core.getMatchingIndexingMap(Core.getDpsInitOperand(0))
-           .isProjectedPermutation())
+      !getOutputMap(Core).isProjectedPermutation())
     return false;
 
   int64_t Bytes = 1;
@@ -110,12 +110,7 @@ Value Tiler::packOpen(OpOperand *X, const MicroKernel &K) {
   Whole[At] = IsWide ? OpFoldResult(B.getIndexAttr(Block))
                      : affine::makeComposedFoldedAffineApply(
                            B, Loc, N.ceilDiv(Block) * Block, Sizes[At]);
-  auto GetValue = [&](OpFoldResult Size) {
-    return getValueOrCreateConstantIndexOp(B, Loc, Size);
-  };
-  Value IsWhole =
-      arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::eq,
-                            GetValue(Sizes[At]), GetValue(Whole[At]));
+  Num IsWhole = Num(B, Loc, Sizes[At]) == Num(B, Loc, Whole[At]);
 
   // Only a sum reads the same elements again.
   Value IsLarge = arith::ConstantIntOp::create(B, Loc, 0, 1);
@@ -123,12 +118,10 @@ Value Tiler::packOpen(OpOperand *X, const MicroKernel &K) {
     Value All = V;
     if (auto Part = V.getDefiningOp<tensor::ExtractSliceOp>())
       All = Part.getSource();
-    Value Count = getIndex(B, Loc, 1);
+    Num Count = 1;
     for (OpFoldResult Size : findLengths(All))
-      Count = arith::MulIOp::create(B, Loc, Count, GetValue(Size));
-    int64_t Most = int64_t(Target.L1Bytes) * 2 * 8 / getBitWidth(V);
-    IsLarge = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::sge, Count,
-                                    getIndex(B, Loc, Most));
+      Count = Count * Num(B, Loc, Size);
+    IsLarge = Count >= int64_t(Target.L1Bytes) * 2 * 8 / getBitWidth(V);
   }
 
   // Copy the lengths Size of From to new memory, and give out whole blocks.
@@ -185,7 +178,7 @@ void Tiler::cutOpen(const MicroKernel &K) {
     Inputs.push_back(packOpen(X, K));
 
   B.setInsertionPoint(Core);
-  AffineMap Out = Core.getMatchingIndexingMap(Core.getDpsInitOperand(0));
+  AffineMap Out = getOutputMap(Core);
   Value Old = Core.getDpsInits()[0];
   SmallVector<OpFoldResult> Sizes = findLengths(Old), Whole = Sizes;
   SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
@@ -196,16 +189,10 @@ void Tiler::cutOpen(const MicroKernel &K) {
   Whole[Row] = B.getIndexAttr(K.Height);
   Whole[Column] = B.getIndexAttr(K.Width);
 
-  auto GetValue = [&](OpFoldResult Size) {
-    return getValueOrCreateConstantIndexOp(B, Loc, Size);
-  };
-  Value Rows = GetValue(Lengths[size_t(K.Tall)]);
-  Value Height = getIndex(B, Loc, K.Height);
-  Value IsWide = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::eq,
-                                       GetValue(Lengths[size_t(K.Wide)]),
-                                       getIndex(B, Loc, K.Width));
-  auto Loop =
-      scf::ForOp::create(B, Loc, getIndex(B, Loc, 0), Rows, Height, Old);
+  Num Rows(B, Loc, Lengths[size_t(K.Tall)]);
+  Num IsWide = Num(B, Loc, Lengths[size_t(K.Wide)]) == K.Width;
+  auto Loop = scf::ForOp::create(B, Loc, getIndex(B, Loc, 0), Rows,
+                                 getIndex(B, Loc, K.Height), Old);
   B.setInsertionPointToStart(Loop.getBody());
   Value I = Loop.getInductionVar(), All = Loop.getRegionIterArg(0);
 
@@ -216,10 +203,8 @@ void Tiler::cutOpen(const MicroKernel &K) {
       B, Loc,
       AffineMap::get(1, 1, {B.getAffineConstantExpr(K.Height), N - At},
                      B.getContext()),
-      {I, Rows});
-  Value IsWhole = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::eq,
-                                        GetValue(Sizes[Row]), Height);
-  IsWhole = arith::AndIOp::create(B, Loc, IsWhole, IsWide);
+      {I, Value(Rows)});
+  Num IsWhole = (Num(B, Loc, Sizes[Row]) == K.Height) & IsWide;
   SmallVector<OpFoldResult> Offsets = Zeros;
   Offsets[Row] = I;
 

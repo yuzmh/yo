@@ -25,8 +25,7 @@ using linalg::LinalgOp;
 /// Return whether neighbors in the dimension \p Dim are neighbors in an operand
 /// of \p Op with \p Map, at least while the reductions stand still.
 static bool isDense(LinalgOp Op, AffineMap Map, int Dim) {
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
   AffineExpr Zero = getAffineConstantExpr(0, Map.getContext());
   llvm::DenseMap<AffineExpr, AffineExpr> Still;
   for (unsigned X : Reduced)
@@ -47,7 +46,7 @@ LogicalResult Tiler::splitPanels() {
   auto Op = dyn_cast_or_null<linalg::GenericOp>(Core.getOperation());
   if (!Op || Root != Core || !hasKnownLoops(Op))
     return success();
-  AffineMap Map = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+  AffineMap Map = getOutputMap(Op);
   unsigned Loops = Op.getNumLoops();
   if (!Map.getNumResults() || Map.isProjectedPermutation() ||
       Map.getNumResults() + 2 != Loops)
@@ -238,7 +237,7 @@ std::optional<MicroKernel> Tiler::findKernel() {
 
   LoopNest Loops(Core);
   MicroKernel K;
-  K.Wide = getLastDim(Core.getMatchingIndexingMap(Core.getDpsInitOperand(0)));
+  K.Wide = getLastDim(getOutputMap(Core));
   if (K.Wide < 0 || Loops.Reduced.empty())
     return std::nullopt;
 

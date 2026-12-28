@@ -18,6 +18,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Num.h"
 
 using namespace mlir;
 
@@ -105,10 +106,7 @@ void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
   IRMapping Map;
 
   int64_t Step = *getConstantIntValue(Loop.getStep());
-  int64_t Ahead = Inner == Loop ? Step : 6 * Step;
-  Value Next =
-      arith::AddIOp::create(B, Loc, Loop.getInductionVar(),
-                            arith::ConstantIndexOp::create(B, Loc, Ahead));
+  Num Next = Num(B, Loop.getInductionVar()) + (Inner == Loop ? Step : 6 * Step);
   Map.map(Loop.getInductionVar(), Next);
   if (Inner != Loop)
     Map.map(Inner.getInductionVar(), Inner.getLowerBound());
@@ -129,11 +127,10 @@ void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
   SmallVector<Value> At;
   for (Value V : Read.At)
     At.push_back(Map.lookupOrDefault(V));
-  Value First = At[Read.Far];
+  Num First(B, At[Read.Far]);
   for (int64_t Row = 0; Row < Read.Rows; ++Row) {
     if (Row)
-      At[Read.Far] = arith::AddIOp::create(
-          B, Loc, First, arith::ConstantIndexOp::create(B, Loc, Row));
+      At[Read.Far] = First + Row;
     memref::PrefetchOp::create(B, Loc, Read.Memory, At, false, 3, true);
   }
 }

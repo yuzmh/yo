@@ -94,8 +94,7 @@ LogicalResult joinSums(linalg::GenericOp Op, PatternRewriter &B) {
       Op.getNumDpsInits() != 1 || !Op.getNumParallelLoops() ||
       !Op.hasPureTensorSemantics() || !hasPlainBody(Op))
     return failure();
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
   for (size_t I = 0; I + 1 < Reduced.size(); ++I) {
     ReassociationIndices Pair = {int64_t(Reduced[I]), int64_t(Reduced[I + 1])};
     if (Pair[1] != Pair[0] + 1 ||

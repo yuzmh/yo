@@ -35,8 +35,8 @@ LinalgOp yo::findCore(func::FuncOp Func) {
 static int getRootDim(LinalgOp Root, LinalgOp Core, unsigned Dim) {
   if (Root == Core)
     return int(Dim);
-  auto At = Core.getMatchingIndexingMap(Core.getDpsInitOperand(0))
-                .getResultPosition(getAffineDimExpr(Dim, Core.getContext()));
+  auto At = getOutputMap(Core).getResultPosition(
+      getAffineDimExpr(Dim, Core.getContext()));
   if (!At)
     return -1;
   for (OpOperand *X : Root.getDpsInputOperands()) {
@@ -63,8 +63,7 @@ ItemTile yo::findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     return None;
 
   SmallVector<int64_t> Loops = getLoopSizes(Root);
-  Tile.Wide =
-      getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
+  Tile.Wide = getLastDim(getOutputMap(Root));
   if (Tile.Wide < 0)
     return None;
 
@@ -86,8 +85,7 @@ ItemTile yo::findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     if (llvm::any_of(Core.getDpsInputs(),
                      [](Value V) { return bool(V.getDefiningOp<LinalgOp>()); }))
       return None;
-    SmallVector<unsigned> Parallel;
-    Core.getParallelDims(Parallel);
+    SmallVector<unsigned> Parallel = getDims(Core).Parallel;
     unsigned Wide = 0;
     for (unsigned Dim : Parallel) {
       if (getRootDim(Root, Core, Dim) == Tile.Wide)

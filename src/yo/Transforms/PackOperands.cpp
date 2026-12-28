@@ -30,8 +30,7 @@ bool isLongCount(linalg::GenericOp Op) {
   constexpr int64_t LongSum = 8;
   if (Op.getBlock()->getOps<math::CtPopOp>().empty())
     return false;
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
   SmallVector<int64_t> Sizes = getLoopSizes(Op);
   return llvm::any_of(Reduced,
                       [&](unsigned Dim) { return Sizes[Dim] > LongSum; });
@@ -137,7 +136,7 @@ LogicalResult prepareOperand(linalg::GenericOp Op, PatternRewriter &B) {
       !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op))
     return failure();
 
-  AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+  AffineMap Out = getOutputMap(Op);
   if (!Out.getNumResults() || !Out.isProjectedPermutation())
     return failure();
   unsigned Wide = Out.getDimPosition(Out.getNumResults() - 1);
@@ -172,14 +171,13 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
       !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op) ||
       !hasKnownLoops(Op))
     return failure();
-  AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
+  AffineMap Out = getOutputMap(Op);
   if (!Out.isProjectedPermutation() ||
       Out.getNumResults() != Op.getNumParallelLoops())
     return failure();
 
   // The results have the rows first, and the vectors last.
-  SmallVector<unsigned> Reduced;
-  Op.getReductionDims(Reduced);
+  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
   unsigned Rank = Out.getNumResults(), Deep = Reduced[0];
   unsigned Tall = Out.getDimPosition(0), Wide = Out.getDimPosition(Rank - 1);
   SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
