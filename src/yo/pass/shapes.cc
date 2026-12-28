@@ -4,13 +4,12 @@
    SPDX-License-Identifier: MIT  */
 
 #include "pass/shapes.h"
-#include "ir/ir.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "pass/pass.h"
 
 using namespace mlir;
@@ -36,23 +35,14 @@ yo::get_dims (linalg::LinalgOp op)
 int64_t
 yo::get_num_iterations (linalg::LinalgOp op)
 {
-    int64_t runs = 1;
-
-    for (int64_t n : get_loop_sizes (op))
-        runs *= n;
-
-    return runs;
+    return computeProduct (get_loop_sizes (op));
 }
 
 int64_t
 yo::get_likely_elements (ShapedType ty)
 {
-    int64_t count = 1;
-
-    for (int64_t n : ty.getShape ())
-        count *= get_likely_size (n);
-
-    return count;
+    return computeProduct (
+        llvm::map_to_vector (ty.getShape (), get_likely_size));
 }
 
 bool
@@ -66,48 +56,48 @@ yo::set_lengths (BlockArgument arg, ArrayRef<OpFoldResult> shape)
 {
     auto func = cast<func::FuncOp> (arg.getOwner ()->getParentOp ());
     SmallVector<int64_t> lengths;
-    bool has_dynamic = false;
 
     for (OpFoldResult n : shape)
     {
-        std::optional<int64_t> number = getConstantIntValue (n);
-
-        has_dynamic |= !number;
-        lengths.push_back (
-            number
-                ? *number
-                : ~int64_t (
-                      cast<BlockArgument> (cast<Value> (n)).getArgNumber ()));
+        if (auto v = dyn_cast<Value> (n))
+            lengths.push_back (
+                ~int64_t (cast<BlockArgument> (v).getArgNumber ()));
+        else
+            lengths.push_back (*getConstantIntValue (n));
     }
 
-    if (has_dynamic)
+    if (llvm::any_of (lengths, [] (int64_t n) { return n < 0; }))
         func.setArgAttr (arg.getArgNumber (), mark::shape,
                          DenseI64ArrayAttr::get (func.getContext (), lengths));
 }
 
-/* Return the lengths that setLengths noted at ARG.  */
+/* Return the lengths that set_lengths noted at ARG.  */
 static SmallVector<OpFoldResult>
 get_noted (BlockArgument arg)
 {
     auto func = dyn_cast<func::FuncOp> (arg.getOwner ()->getParentOp ());
-    auto lengths = func ? func.getArgAttrOfType<DenseI64ArrayAttr> (
-                              arg.getArgNumber (), mark::shape)
-                        : DenseI64ArrayAttr ();
 
-    if (!lengths)
+    if (!func)
+        return {};
+
+    auto noted = func.getArgAttrOfType<DenseI64ArrayAttr> (arg.getArgNumber (),
+                                                           mark::shape);
+
+    if (!noted)
         return {};
 
     Builder b (arg.getContext ());
+    SmallVector<OpFoldResult> lengths;
 
-    return llvm::map_to_vector (lengths.asArrayRef (),
-                                [&] (int64_t n) -> OpFoldResult
-                                {
-                                    if (n >= 0)
-                                        return b.getIndexAttr (n);
+    for (int64_t n : noted.asArrayRef ())
+    {
+        if (n < 0)
+            lengths.push_back (func.getArgument (unsigned (~n)));
+        else
+            lengths.push_back (b.getIndexAttr (n));
+    }
 
-                                    return Value (
-                                        func.getArgument (unsigned (~n)));
-                                });
+    return lengths;
 }
 
 SmallVector<OpFoldResult>
@@ -126,66 +116,51 @@ yo::find_lengths (Value v)
         return get_noted (arg);
     }
 
-    unsigned number = cast<OpResult> (v).getResultNumber ();
-    using shape = SmallVector<OpFoldResult>;
+    Operation *op = v.getDefiningOp ();
+    unsigned i = cast<OpResult> (v).getResultNumber ();
 
-    return llvm::TypeSwitch<Operation *, shape> (v.getDefiningOp ())
-        .Case<tensor::EmptyOp, memref::AllocOp, tensor::ExtractSliceOp,
-              memref::SubViewOp> (
-            [] (auto op)
-            {
-                if constexpr (std::is_same_v<decltype (op),
-                                             tensor::ExtractSliceOp>
-                              || std::is_same_v<decltype (op),
-                                                memref::SubViewOp>)
-                {
-                    shape kept;
-                    llvm::SmallBitVector dropped = op.getDroppedDims ();
+    if (auto change = dyn_cast<DestinationStyleOpInterface> (op))
+        return find_lengths (change.getDpsInits ()[i]);
 
-                    for (auto [i, size] : llvm::enumerate (op.getMixedSizes ()))
-                    {
-                        if (!dropped[unsigned (i)])
-                            kept.push_back (size);
-                    }
+    if (auto loop = dyn_cast<scf::ForOp> (op))
+        return find_lengths (loop.getInitArgs ()[i]);
 
-                    return kept;
-                }
-                else
-                {
-                    return shape (op.getMixedSizes ());
-                }
-            })
-        .Case<tensor::InsertSliceOp> ([] (auto op)
-                                      { return find_lengths (op.getDest ()); })
-        .Case<memref::ReinterpretCastOp> (
-            [] (auto op) { return shape (op.getMixedSizes ()); })
-        .Case<tensor::ExpandShapeOp> (
-            [] (auto op) { return shape (op.getMixedOutputShape ()); })
-        .Case<tensor::CastOp, memref::CastOp> (
-            [] (auto op) { return find_lengths (op.getSource ()); })
-        .Case<bufferization::ToTensorOp> (
-            [] (auto op) { return find_lengths (op.getBuffer ()); })
-        .Case<bufferization::AllocTensorOp> (
-            [] (auto op)
-            {
-                if (op.getCopy ())
-                    return find_lengths (op.getCopy ());
+    if (auto branch = dyn_cast<scf::IfOp> (op))
+        return find_lengths (branch.thenYield ().getOperand (i));
 
-                return getMixedValues (op.getType ().getShape (),
-                                       op.getDynamicSizes (), op.getContext ());
-            })
-        .Case<linalg::LinalgOp> (
-            [&] (auto op) { return find_lengths (op.getDpsInits ()[number]); })
-        .Case<ScatterOp, WordsOp> ([] (auto op)
-                                   { return find_lengths (op.getDest ()); })
-        .Case<StepOp> ([&] (auto op)
-                       { return find_lengths (op.getOutputs ()[number]); })
-        .Case<scf::ForOp> ([&] (auto op)
-                           { return find_lengths (op.getInitArgs ()[number]); })
-        .Case<scf::IfOp> (
-            [&] (auto op)
-            { return find_lengths (op.thenYield ().getOperand (number)); })
-        .Default ([] (Operation *) { return shape (); });
+    if (isa<tensor::CastOp, memref::CastOp, bufferization::ToTensorOp> (op))
+        return find_lengths (op->getOperand (0));
+
+    if (auto shape = dyn_cast<tensor::ExpandShapeOp> (op))
+        return shape.getMixedOutputShape ();
+
+    if (auto alloc = dyn_cast<bufferization::AllocTensorOp> (op);
+        alloc && alloc.getCopy ())
+        return find_lengths (alloc.getCopy ());
+
+    if (isa<tensor::EmptyOp, memref::AllocOp, bufferization::AllocTensorOp> (
+            op))
+        return getMixedValues (ty.getShape (), op->getOperands (),
+                               op->getContext ());
+
+    auto part = dyn_cast<OffsetSizeAndStrideOpInterface> (op);
+
+    if (!part)
+        return {};
+
+    /* A part may lack dimensions of length 1.  */
+    auto missing
+        = computeRankReductionMask (part.getStaticSizes (), ty.getShape ());
+
+    SmallVector<OpFoldResult> lengths;
+
+    for (auto [k, size] : llvm::enumerate (part.getMixedSizes ()))
+    {
+        if (!missing->contains (unsigned (k)))
+            lengths.push_back (size);
+    }
+
+    return lengths;
 }
 
 SmallVector<OpFoldResult>
@@ -242,18 +217,19 @@ int64_t
 yo::get_length_of (Value v)
 {
     auto arg = dyn_cast<BlockArgument> (v);
-    auto func = arg ? dyn_cast<func::FuncOp> (arg.getOwner ()->getParentOp ())
-                    : func::FuncOp ();
 
-    auto sizes = func ? func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes)
-                      : DenseI64ArrayAttr ();
-
-    if (!sizes || !arg.getType ().isIndex ())
+    if (!arg || !arg.getType ().isIndex ())
         return 0;
 
-    size_t first = func.getNumArguments () - size_t (sizes.size ());
+    Operation *func = arg.getOwner ()->getParentOp ();
+    auto sizes = func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes);
 
-    return sizes[arg.getArgNumber () - first];
+    if (!sizes)
+        return 0;
+
+    /* The lengths are the last arguments.  */
+    return sizes.asArrayRef ().take_back (arg.getOwner ()->getNumArguments ()
+                                          - arg.getArgNumber ())[0];
 }
 
 Value
@@ -261,10 +237,11 @@ yo::add_derived_length (func::FuncOp func, int64_t length, int64_t divisor,
                         int64_t factor, int64_t keep)
 {
     Builder b (func.getContext ());
-    SmallVector<int64_t> sizes (
-        func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes).asArrayRef ());
+    SmallVector<int64_t> sizes, derived;
 
-    SmallVector<int64_t> derived;
+    llvm::append_range (
+        sizes,
+        func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes).asArrayRef ());
 
     if (auto old = func->getAttrOfType<DenseI64ArrayAttr> (mark::derived))
         llvm::append_range (derived, old.asArrayRef ());
@@ -281,6 +258,7 @@ yo::add_derived_length (func::FuncOp func, int64_t length, int64_t divisor,
 
     func->setAttr (mark::sizes, b.getDenseI64ArrayAttr (sizes));
     func->setAttr (mark::derived, b.getDenseI64ArrayAttr (derived));
+
     unsigned count = func.getNumArguments ();
 
     (void)func.insertArgument (count, b.getIndexType (), {}, func.getLoc ());
@@ -306,9 +284,7 @@ yo::resolve_lengths (func::FuncOp func)
                 return;
 
             auto dim = getConstantIntValue (op->getOperand (1));
-
-            SmallVector<OpFoldResult> lengths
-                = find_lengths (op->getOperand (0));
+            auto lengths = find_lengths (op->getOperand (0));
 
             if (!dim || lengths.empty ())
                 return;
