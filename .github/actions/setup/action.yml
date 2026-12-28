@@ -40,7 +40,7 @@ runs:
         echo "CXX=$bin/clang++" >> "$GITHUB_ENV"
 
     # Without NumPy, there would be no tests of the module for Python.
-    - uses: actions/setup-python@v6
+    - uses: actions/setup-python@v7
       with:
         python-version: ${{ inputs.python }}
     - shell: bash
