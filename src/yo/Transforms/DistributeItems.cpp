@@ -36,389 +36,389 @@ using linalg::LinalgOp;
 
 /// Cut the loops of \p Root into tiles of \p Sizes, together with all that it
 /// reads from. \p Order lists the dimensions from the outermost loop.
-LogicalResult cut(IRRewriter &B, LinalgOp Root, ArrayRef<int64_t> Sizes,
-                  ArrayRef<int64_t> Order) {
-  scf::SCFTilingOptions Options;
-  Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes));
-  Options.setInterchange(Order);
-  return tileTogether(B, Root, Options);
+LogicalResult cut(IRRewriter &b, LinalgOp root, ArrayRef<int64_t> sizes,
+                  ArrayRef<int64_t> order) {
+  scf::SCFTilingOptions options;
+  options.setTileSizes(getAsIndexOpFoldResult(b.getContext(), sizes));
+  options.setInterchange(order);
+  return tile_together(b, root, options);
 }
 
 /// Cut the sums of each core into single steps, whose results are in registers.
-LogicalResult cutSums(IRRewriter &B, func::FuncOp Func) {
-  for (LinalgOp Core : collect<LinalgOp>(
-           Func, [](LinalgOp Op) { return bool(Op->removeAttr(IsCore)); })) {
-    SmallVector<int64_t> Sizes;
-    for (utils::IteratorType Kind : Core.getIteratorTypesArray())
-      Sizes.push_back(Kind == utils::IteratorType::reduction);
-    scf::SCFTilingOptions Options;
-    Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes));
-    B.setInsertionPoint(Core);
-    auto Done = scf::tileUsingSCF(B, cast<TilingInterface>(Core.getOperation()),
-                                  Options);
-    if (failed(Done))
+LogicalResult cut_sums(IRRewriter &b, func::FuncOp func) {
+  for (LinalgOp core : collect<LinalgOp>(
+           func, [](LinalgOp op) { return bool(op->removeAttr(is_core)); })) {
+    SmallVector<int64_t> sizes;
+    for (utils::IteratorType kind : core.getIteratorTypesArray())
+      sizes.push_back(kind == utils::IteratorType::reduction);
+    scf::SCFTilingOptions options;
+    options.setTileSizes(getAsIndexOpFoldResult(b.getContext(), sizes));
+    b.setInsertionPoint(core);
+    auto done = scf::tileUsingSCF(b, cast<TilingInterface>(core.getOperation()),
+                                  options);
+    if (failed(done))
       return failure();
-    B.replaceOp(Core, Done->replacements);
+    b.replaceOp(core, done->replacements);
   }
   return success();
 }
 
 /// Return how many of \p Count tiles, but at most \p Most, lie next to each
 /// other in a group. It is a power of two that leaves few items without work.
-int64_t getItemsInRow(int64_t Count, int64_t Most) {
-  int64_t N = Most;
-  while (N > 1 && (int64_t(llvm::alignTo(Count, N)) - Count) * 4 > Count)
-    N /= 2;
-  return N;
+int64_t get_items_in_row(int64_t count, int64_t most) {
+  int64_t n = most;
+  while (n > 1 && (int64_t(llvm::alignTo(count, n)) - count) * 4 > count)
+    n /= 2;
+  return n;
 }
 
 /// A loop over tiles, and the number of the one that an item computes.
-struct TileLoop {
-  int64_t Size, Count;
+struct tile_loop {
+  int64_t size, count;
 
   /// The iterations of the loop that is cut.
-  OpFoldResult Length;
-  Value Start;
+  OpFoldResult length;
+  Value start;
 
   /// Whether some items have no tile, or a smaller one.
-  bool IsPartial;
+  bool is_partial;
 
   /// Whether the last tile moves back to be whole, and so computes some results
   /// of its neighbor again.
-  bool IsMoved;
+  bool is_moved;
 };
 
 /// Names of the attributes with the number of the tile loop that a loop is, and
 /// of loops for a length that is shorter than a tile.
-constexpr llvm::StringLiteral LoopNumber = "yo.loop";
-constexpr llvm::StringLiteral IsShort = "yo.short";
+constexpr llvm::StringLiteral loop_number = "yo.loop";
+constexpr llvm::StringLiteral is_short = "yo.short";
 
 /// Return whether two items may compute the same result. They may not if the
 /// step works in place, or adds to its result.
-bool canRepeat(func::FuncOp Func) {
-  bool Good = true;
-  Func.walk([&](LinalgOp Op) {
-    OpOperand *Out = Op.getDpsInitOperand(0);
-    AffineMap Map = Op.getMatchingIndexingMap(Out);
-    if (isa<BlockArgument>(Out->get()))
-      Good &= !Op.payloadUsesValueFromOperand(Out);
-    for (OpOperand *X : Op.getDpsInputOperands())
-      Good &=
-          !isa<BlockArgument>(X->get()) || Op.getMatchingIndexingMap(X) != Map;
+bool can_repeat(func::FuncOp func) {
+  bool good = true;
+  func.walk([&](LinalgOp op) {
+    OpOperand *out = op.getDpsInitOperand(0);
+    AffineMap map = op.getMatchingIndexingMap(out);
+    if (isa<BlockArgument>(out->get()))
+      good &= !op.payloadUsesValueFromOperand(out);
+    for (OpOperand *x : op.getDpsInputOperands())
+      good &=
+          !isa<BlockArgument>(x->get()) || op.getMatchingIndexingMap(x) != map;
   });
-  return Good;
+  return good;
 }
 
 /// Cuts the parallel loops of a step, so that each unit of work is one tile.
-class ItemCutter {
+class item_cutter {
 public:
   /// \p Unit is the argument with the number of the unit.
-  ItemCutter(func::FuncOp Func, LinalgOp Root, Value Unit)
-      : Func(Func), Root(Root), Unit(Unit), B(Func.getContext()),
-        Loc(Func.getLoc()) {}
+  item_cutter(func::FuncOp func, LinalgOp root, Value unit)
+      : func(func), root(root), unit(unit), b(func.getContext()),
+        loc(func.getLoc()) {}
 
   /// Cut the step for a GPU with \p Cores cores.
-  LogicalResult run(int64_t Cores);
+  LogicalResult run(int64_t cores);
 
 private:
-  func::FuncOp Func;
-  LinalgOp Root;
-  Value Unit;
-  IRRewriter B;
-  Location Loc;
+  func::FuncOp func;
+  LinalgOp root;
+  Value unit;
+  IRRewriter b;
+  Location loc;
 
-  ItemTile Tile;
-  SmallVector<TileLoop> Loops;
+  item_tile tile;
+  SmallVector<tile_loop> loops;
 
   /// The number of the tile loop over each dimension, or -1.
-  SmallVector<int> Numbers;
+  SmallVector<int> numbers;
 
-  int64_t placeTiles();
-  void splitEnds();
-  void runOwnTile(scf::ForOp Loop, const TileLoop &Tile);
+  int64_t place_tiles();
+  void split_ends();
+  void run_own_tile(scf::ForOp loop, const tile_loop &tile);
 };
 
 /// Compute from the number of the unit where its tile starts. Return how many
 /// units there are, without dynamic lengths.
-int64_t ItemCutter::placeTiles() {
+int64_t item_cutter::place_tiles() {
   // The number of a unit has these digits, the lowest first. A group gets a
   // rectangle of tiles, and each wave a part of a row, so that the items of a
   // wave read from the same cache lines.
-  SmallVector<std::pair<int, int64_t>> Digits;
-  SmallVector<int64_t> Left;
-  for (TileLoop &Loop : Loops)
-    Left.push_back(Loop.Count);
-  if (Tile.Tall >= 0) {
-    int Wide = Numbers[size_t(Tile.Wide)], Tall = Numbers[size_t(Tile.Tall)];
-    int64_t Row = getItemsInRow(Left[size_t(Wide)], Tile.Row);
-    int64_t Rows = getItemsInRow(Left[size_t(Tall)], GroupSize / Row);
-    for (auto [I, N] : {std::pair(Wide, Row), std::pair(Tall, Rows)}) {
-      TileLoop &Loop = Loops[size_t(I)];
-      Loop.IsPartial |= Loop.Count % N != 0;
-      Digits.push_back({I, N});
-      Left[size_t(I)] = int64_t(llvm::divideCeil(Loop.Count, N));
+  SmallVector<std::pair<int, int64_t>> digits;
+  SmallVector<int64_t> left;
+  for (tile_loop &loop : loops)
+    left.push_back(loop.count);
+  if (tile.tall >= 0) {
+    int wide = numbers[size_t(tile.wide)], tall = numbers[size_t(tile.tall)];
+    int64_t row = get_items_in_row(left[size_t(wide)], tile.row);
+    int64_t rows = get_items_in_row(left[size_t(tall)], GroupSize / row);
+    for (auto [i, n] : {std::pair(wide, row), std::pair(tall, rows)}) {
+      tile_loop &loop = loops[size_t(i)];
+      loop.is_partial |= loop.count % n != 0;
+      digits.push_back({i, n});
+      left[size_t(i)] = int64_t(llvm::divideCeil(loop.count, n));
     }
   }
-  size_t NumInner = Digits.size();
-  for (size_t I = Loops.size(); I--;)
-    Digits.push_back({int(I), Left[I]});
+  size_t num_inner = digits.size();
+  for (size_t i = loops.size(); i--;)
+    digits.push_back({int(i), left[i]});
 
-  B.setInsertionPointToStart(&Func.getBody().front());
-  int64_t Units = 1;
-  SmallVector<int64_t> Weights, Terms;
-  for (TileLoop &Loop : Loops)
-    Weights.push_back(Loop.Size);
+  b.setInsertionPointToStart(&func.getBody().front());
+  int64_t units = 1;
+  SmallVector<int64_t> weights, terms;
+  for (tile_loop &loop : loops)
+    weights.push_back(loop.size);
 
   // What the digits so far count, as a number and as a value for the rest.
-  std::optional<Num> Before;
-  for (auto [Position, Digit] : llvm::enumerate(Digits)) {
-    auto [I, N] = Digit;
-    Num V(B, Unit);
-    if (Units > 1)
-      V = V / Units;
-    if (Before)
-      V = V / *Before;
+  std::optional<Num> before;
+  for (auto [position, digit] : llvm::enumerate(digits)) {
+    auto [i, n] = digit;
+    Num v(b, unit);
+    if (units > 1)
+      v = v / units;
+    if (before)
+      v = v / *before;
 
     // How many tiles or groups of them a dynamic length has.
-    std::optional<Num> Count;
-    auto Length = dyn_cast<Value>(Loops[size_t(I)].Length);
-    if (Position >= NumInner && Length) {
-      int64_t Weight = Weights[size_t(I)];
-      Count = (Num(B, Length) + (Weight - 1)) / Weight;
-      Terms.append(
-          {int64_t(cast<BlockArgument>(Length).getArgNumber()), Weight});
-      N = 1;
+    std::optional<Num> count;
+    auto length = dyn_cast<Value>(loops[size_t(i)].length);
+    if (position >= num_inner && length) {
+      int64_t weight = weights[size_t(i)];
+      count = (Num(b, length) + (weight - 1)) / weight;
+      terms.append(
+          {int64_t(cast<BlockArgument>(length).getArgNumber()), weight});
+      n = 1;
     }
-    if (Position + 1 < Digits.size())
-      V = V % (Count ? *Count : Num(N));
-    V = V * Weights[size_t(I)];
-    Value &Start = Loops[size_t(I)].Start;
-    Start = Start ? Num(B, Start) + V : V;
-    Weights[size_t(I)] *= N;
-    Units *= N;
-    if (Count)
-      Before = Before ? *Before * *Count : *Count;
+    if (position + 1 < digits.size())
+      v = v % (count ? *count : Num(n));
+    v = v * weights[size_t(i)];
+    Value &start = loops[size_t(i)].start;
+    start = start ? Num(b, start) + v : v;
+    weights[size_t(i)] *= n;
+    units *= n;
+    if (count)
+      before = before ? *before * *count : *count;
   }
-  if (Func->hasAttr(mark::UnitTerms))
-    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
-  return Units;
+  if (func->hasAttr(mark::unit_terms))
+    func->setAttr(mark::unit_terms, b.getDenseI64ArrayAttr(terms));
+  return units;
 }
 
 /// Let all tiles have a known size, also those at the end.
-void ItemCutter::splitEnds() {
+void item_cutter::split_ends() {
   // Smaller tiles at the end get loops of their own, so that all have a known
   // size. Inner loops come first, as the others are copied with them.
-  for (scf::ForOp Loop : collect<scf::ForOp>(
-           Func, [](scf::ForOp Loop) { return Loop->hasAttr(LoopNumber); })) {
-    const TileLoop &Tile =
-        Loops[size_t(Loop->getAttrOfType<IntegerAttr>(LoopNumber).getInt())];
-    scf::ForOp Rest = peelLoop(B, Loop);
-    if (!Rest || !Tile.IsMoved)
+  for (scf::ForOp loop : collect<scf::ForOp>(
+           func, [](scf::ForOp loop) { return loop->hasAttr(loop_number); })) {
+    const tile_loop &tile =
+        loops[size_t(loop->getAttrOfType<IntegerAttr>(loop_number).getInt())];
+    scf::ForOp rest = peel_loop(b, loop);
+    if (!rest || !tile.is_moved)
       continue;
-    if (getConstantIntValue(Tile.Length)) {
-      B.replaceOp(Rest, Rest.getInitArgs());
+    if (getConstantIntValue(tile.length)) {
+      b.replaceOp(rest, rest.getInitArgs());
       continue;
     }
     // Only one of both runs. The one for short lengths comes first, so that it
     // needs no registers while the other one runs.
-    Rest->setAttr(IsShort, B.getUnitAttr());
-    SmallVector<Value> Before(Loop.getInitArgs());
-    B.replaceAllUsesWith(Rest.getResults(), Loop.getResults());
-    Rest.getInitArgsMutable().assign(Before);
-    Rest->moveBefore(Loop);
-    Loop.getInitArgsMutable().assign(Rest.getResults());
+    rest->setAttr(is_short, b.getUnitAttr());
+    SmallVector<Value> before(loop.getInitArgs());
+    b.replaceAllUsesWith(rest.getResults(), loop.getResults());
+    rest.getInitArgsMutable().assign(before);
+    rest->moveBefore(loop);
+    loop.getInitArgsMutable().assign(rest.getResults());
   }
 }
 
 /// Let \p Loop run its part of the tile of the unit, which is at most one
 /// iteration.
-void ItemCutter::runOwnTile(scf::ForOp Loop, const TileLoop &Tile) {
-  B.setInsertionPoint(Loop);
-  Num First(B, Tile.Start), Last = First + Tile.Size;
-  const bool Short = bool(Loop->removeAttr(IsShort));
-  if (Tile.IsMoved) {
-    Num Length(B, Loc, Tile.Length), Fits = Length >= Tile.Size;
-    if (Short) {
-      Last = select(Fits, First, Length);
+void item_cutter::run_own_tile(scf::ForOp loop, const tile_loop &tile) {
+  b.setInsertionPoint(loop);
+  Num first(b, tile.start), last = first + tile.size;
+  const bool brief = bool(loop->removeAttr(is_short));
+  if (tile.is_moved) {
+    Num length(b, loc, tile.length), fits = length >= tile.size;
+    if (brief) {
+      last = select(fits, first, length);
     } else {
-      Num Runs = Fits & (First < Length);
-      First = min(First, Length - Tile.Size);
-      Last = select(Runs, First + Tile.Size, First);
+      Num runs = fits & (first < length);
+      first = min(first, length - tile.size);
+      last = select(runs, first + tile.size, first);
     }
-  } else if (Tile.IsPartial) {
-    auto Begin = getConstantIntValue(Loop.getLowerBound());
-    auto End = getConstantIntValue(Loop.getUpperBound());
-    if (Begin && End && *End - *Begin <= Tile.Size)
-      Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
-    First = max(First, {B, Loop.getLowerBound()});
-    Last = min(Last, {B, Loop.getUpperBound()});
+  } else if (tile.is_partial) {
+    auto begin = getConstantIntValue(loop.getLowerBound());
+    auto end = getConstantIntValue(loop.getUpperBound());
+    if (begin && end && *end - *begin <= tile.size)
+      loop.getInductionVar().replaceAllUsesWith(loop.getLowerBound());
+    first = max(first, {b, loop.getLowerBound()});
+    last = min(last, {b, loop.getUpperBound()});
   }
-  Loop.setLowerBound(First);
-  Loop.setUpperBound(Last);
+  loop.setLowerBound(first);
+  loop.setUpperBound(last);
 }
 
-LogicalResult ItemCutter::run(int64_t Cores) {
-  SmallVector<int64_t> All = getLoopSizes(Root);
-  SmallVector<OpFoldResult> Lengths = findLoopLengths(Root);
-  auto [Parallel, Reduced] = getDims(Root);
-  SmallVector<int64_t> Sizes(All.size(), 0), Order;
-  unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
-  int Column = getLastDim(getOutputMap(Root));
+LogicalResult item_cutter::run(int64_t cores) {
+  SmallVector<int64_t> all = get_loop_sizes(root);
+  SmallVector<OpFoldResult> lengths = find_loop_lengths(root);
+  auto [parallel, reduced] = get_dims(root);
+  SmallVector<int64_t> sizes(all.size(), 0), order;
+  unsigned bits = get_bit_width(root.getDpsInits()[0]);
+  int column = get_last_dim(get_output_map(root));
 
-  for (unsigned Dim : Parallel) {
-    Sizes[Dim] = All[Dim] > 1;
-    Order.push_back(Dim);
+  for (unsigned dim : parallel) {
+    sizes[dim] = all[dim] > 1;
+    order.push_back(dim);
   }
-  for (unsigned Dim : Reduced)
-    Order.push_back(Dim);
-  if (llvm::none_of(Sizes, [](int64_t N) { return N; }))
-    return setUnits(Func, 1), success();
+  for (unsigned dim : reduced)
+    order.push_back(dim);
+  if (llvm::none_of(sizes, [](int64_t n) { return n; }))
+    return set_units(func, 1), success();
 
   // An item writes whole bytes, or else one item writes all.
-  bool Single = false;
-  if (Bits < 8) {
-    int64_t Together = 8 / Bits;
-    Single = Column < 0 || !hasKnownLoops(Root) ||
-             !isWholeBytes(Root, Together) || All[size_t(Column)] % Together ||
-             All[size_t(Column)] == Together;
-    if (!Single)
-      Sizes[size_t(Column)] = Together;
+  bool single = false;
+  if (bits < 8) {
+    int64_t together = 8 / bits;
+    single = column < 0 || !has_known_loops(root) ||
+             !is_whole_bytes(root, together) || all[size_t(column)] % together ||
+             all[size_t(column)] == together;
+    if (!single)
+      sizes[size_t(column)] = together;
   } else {
-    Tile = findTile(Func, Root, Cores);
+    tile = find_tile(func, root, cores);
   }
-  if (Tile.Tall >= 0) {
-    Sizes[size_t(Tile.Wide)] = Tile.Width;
-    Sizes[size_t(Tile.Tall)] = Tile.Height;
-    if (LinalgOp Core = findCore(Func))
-      Core->setAttr(IsCore, B.getUnitAttr());
+  if (tile.tall >= 0) {
+    sizes[size_t(tile.wide)] = tile.width;
+    sizes[size_t(tile.tall)] = tile.height;
+    if (LinalgOp core = find_core(func))
+      core->setAttr(is_core, b.getUnitAttr());
   }
 
   // Without its length, a loop cannot be a part of the number of a unit.
-  for (OpFoldResult Length : Lengths)
-    Single |= getConstantIntValue(Length) == ShapedType::kDynamic;
+  for (OpFoldResult length : lengths)
+    single |= getConstantIntValue(length) == ShapedType::kDynamic;
 
-  const bool CanMove = Tile.Tall >= 0 && canRepeat(Func);
-  if (failed(cut(B, Root, Sizes, Order)))
+  const bool can_move = tile.tall >= 0 && can_repeat(func);
+  if (failed(cut(b, root, sizes, order)))
     return failure();
-  resolveLengths(Func);
-  if (Single)
-    return setUnits(Func, 1), success();
+  resolve_lengths(func);
+  if (single)
+    return set_units(func, 1), success();
 
   // The loops are in the order of Order.
-  Numbers.assign(All.size(), -1);
-  for (int64_t Dim : Order) {
-    int64_t Size = Sizes[size_t(Dim)], Length = All[size_t(Dim)];
-    if (!Size)
+  numbers.assign(all.size(), -1);
+  for (int64_t dim : order) {
+    int64_t size = sizes[size_t(dim)], length = all[size_t(dim)];
+    if (!size)
       continue;
-    Numbers[size_t(Dim)] = int(Loops.size());
-    bool IsPartial =
-        Length % Size != 0 || !getConstantIntValue(Lengths[size_t(Dim)]);
-    Loops.push_back({Size, int64_t(llvm::divideCeil(Length, Size)),
-                     Lengths[size_t(Dim)], Value(), IsPartial,
-                     CanMove && IsPartial && Size > 1});
+    numbers[size_t(dim)] = int(loops.size());
+    bool is_partial =
+        length % size != 0 || !getConstantIntValue(lengths[size_t(dim)]);
+    loops.push_back({size, int64_t(llvm::divideCeil(length, size)),
+                     lengths[size_t(dim)], Value(), is_partial,
+                     can_move && is_partial && size > 1});
   }
-  size_t Next = 0;
-  Func.walk<WalkOrder::PreOrder>([&](scf::ForOp Loop) {
-    if (Next < Loops.size())
-      Loop->setAttr(LoopNumber, B.getI64IntegerAttr(int64_t(Next++)));
+  size_t next = 0;
+  func.walk<WalkOrder::PreOrder>([&](scf::ForOp loop) {
+    if (next < loops.size())
+      loop->setAttr(loop_number, b.getI64IntegerAttr(int64_t(next++)));
   });
 
-  int64_t Units = placeTiles();
-  splitEnds();
-  Func.walk([&](scf::ForOp Loop) {
-    if (auto Attr = dyn_cast_or_null<IntegerAttr>(Loop->removeAttr(LoopNumber)))
-      runOwnTile(Loop, Loops[size_t(Attr.getInt())]);
+  int64_t units = place_tiles();
+  split_ends();
+  func.walk([&](scf::ForOp loop) {
+    if (auto attr = dyn_cast_or_null<IntegerAttr>(loop->removeAttr(loop_number)))
+      run_own_tile(loop, loops[size_t(attr.getInt())]);
   });
-  setUnits(Func, Units);
+  set_units(func, units);
 
-  if (Tile.Tall < 0)
+  if (tile.tall < 0)
     return success();
-  if (failed(cleanTiles(Func)) || failed(cutSums(B, Func)))
+  if (failed(clean_tiles(func)) || failed(cut_sums(b, func)))
     return failure();
-  markSmall(Func);
+  mark_small(func);
   return success();
 }
 
 /// Return how many updates of \p Op each item should do in memory of its group,
 /// or 0 if they should go to the result at once. The items of a GPU wait for
 /// each other if they change the same element, and memory of a group is close.
-int64_t getBatch(ScatterOp Op, int64_t Cores) {
-  constexpr int64_t MostBytes = 16 << 10, LeastBatch = 16;
-  auto Ty = cast<ShapedType>(Op.getDest().getType());
-  unsigned Bits = Ty.getElementTypeBitWidth();
-  if (!Op.getKind() || *Op.getKind() == ReductionKind::Mul ||
-      !Ty.hasStaticShape() || !Op.getDynamic().empty() ||
-      (Bits != 32 && Bits != 64) ||
-      Bits != Op.getType().getIntOrFloatBitWidth() ||
-      Ty.getNumElements() * Bits / 8 > MostBytes)
+int64_t get_batch(ScatterOp op, int64_t cores) {
+  constexpr int64_t most_bytes = 16 << 10, least_batch = 16;
+  auto ty = cast<ShapedType>(op.getDest().getType());
+  unsigned bits = ty.getElementTypeBitWidth();
+  if (!op.getKind() || *op.getKind() == ReductionKind::Mul ||
+      !ty.hasStaticShape() || !op.getDynamic().empty() ||
+      (bits != 32 && bits != 64) ||
+      bits != op.getType().getIntOrFloatBitWidth() ||
+      ty.getNumElements() * bits / 8 > most_bytes)
     return 0;
 
   // Each element of the copy has to stand for a few updates.
-  int64_t Updates = 1;
-  for (int64_t N : Op.getSizes())
-    Updates *= N;
-  int64_t Batch = std::max(16 * Ty.getNumElements() / GroupSize, LeastBatch);
-  return Updates / (Batch * GroupSize) >= 2 * Cores ? Batch : 0;
+  int64_t updates = 1;
+  for (int64_t n : op.getSizes())
+    updates *= n;
+  int64_t batch = std::max(16 * ty.getNumElements() / GroupSize, least_batch);
+  return updates / (batch * GroupSize) >= 2 * cores ? batch : 0;
 }
 
 /// Choose the units of the step \p Func, and cut its loops to them.
-LogicalResult cutStep(func::FuncOp Func, const TargetInfo &Target) {
-  IRRewriter B(Func.getContext());
-  unsigned Count = Func.getNumArguments();
-  Type Idx = B.getIndexType();
-  Location Loc = Func.getLoc();
+LogicalResult cut_step(func::FuncOp func, const TargetInfo &target) {
+  IRRewriter b(func.getContext());
+  unsigned count = func.getNumArguments();
+  Type idx = b.getIndexType();
+  Location loc = func.getLoc();
 
-  if (hasDynamicLengths(Func)) {
-    if (failed(Func.insertArgument(Count++, Idx, {}, Loc)))
+  if (has_dynamic_lengths(func)) {
+    if (failed(func.insertArgument(count++, idx, {}, loc)))
       return failure();
-    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr({}));
+    func->setAttr(mark::unit_terms, b.getDenseI64ArrayAttr({}));
   }
-  if (failed(Func.insertArguments({Count, Count}, {Idx, Idx}, {{}, {}},
-                                  {Loc, Loc})))
+  if (failed(func.insertArguments({count, count}, {idx, idx}, {{}, {}},
+                                  {loc, loc})))
     return failure();
 
-  LinalgOp Root;
-  Func.walk([&](LinalgOp Op) { Root = Op; });
-  if (Root)
-    return ItemCutter(Func, Root, Func.getArgument(Count))
-        .run(std::max(Target.NumCores, 1u));
+  LinalgOp root;
+  func.walk([&](LinalgOp op) { root = op; });
+  if (root)
+    return item_cutter(func, root, func.getArgument(count))
+        .run(std::max(target.NumCores, 1u));
 
   // Each update is a unit.
-  int64_t Units = 1;
-  SmallVector<int64_t> Terms;
-  Func.walk([&](ScatterOp Op) {
-    for (OpFoldResult N : Op.getMixedSizes()) {
-      if (auto Number = getConstantIntValue(N))
-        Units *= *Number;
+  int64_t units = 1;
+  SmallVector<int64_t> terms;
+  func.walk([&](ScatterOp op) {
+    for (OpFoldResult n : op.getMixedSizes()) {
+      if (auto number = getConstantIntValue(n))
+        units *= *number;
       else
-        Terms.append(
-            {int64_t(cast<BlockArgument>(cast<Value>(N)).getArgNumber()), 1});
+        terms.append(
+            {int64_t(cast<BlockArgument>(cast<Value>(n)).getArgNumber()), 1});
     }
   });
-  if (!Terms.empty())
-    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
+  if (!terms.empty())
+    func->setAttr(mark::unit_terms, b.getDenseI64ArrayAttr(terms));
 
-  Func.walk([&](ScatterOp Op) {
-    if (int64_t Batch = getBatch(Op, Target.NumCores)) {
-      Func->setAttr(mark::Batch, B.getI64IntegerAttr(Batch));
-      Units = int64_t(llvm::divideCeil(Units, Batch * GroupSize)) * GroupSize;
+  func.walk([&](ScatterOp op) {
+    if (int64_t batch = get_batch(op, target.NumCores)) {
+      func->setAttr(mark::batch, b.getI64IntegerAttr(batch));
+      units = int64_t(llvm::divideCeil(units, batch * GroupSize)) * GroupSize;
     }
   });
-  return setUnits(Func, Units), success();
+  return set_units(func, units), success();
 }
 
 } // namespace
 
-LogicalResult distributeItems(func::FuncOp Func, const TargetInfo &Target) {
-  if (!Func->hasAttr(mark::Step))
+LogicalResult distribute_items(func::FuncOp func, const TargetInfo &target) {
+  if (!func->hasAttr(mark::step))
     return success();
-  if (failed(cutStep(Func, Target)))
+  if (failed(cut_step(func, target)))
     return failure();
 
   // An item only needs its own part of a temporary tensor.
-  RewritePatternSet Set(Func.getContext());
-  tensor::populateFoldTensorEmptyPatterns(Set);
-  return applyPatternsGreedily(Func, std::move(Set));
+  RewritePatternSet set(func.getContext());
+  tensor::populateFoldTensorEmptyPatterns(set);
+  return applyPatternsGreedily(func, std::move(set));
 }
 
 } // namespace yo

@@ -22,134 +22,134 @@ using namespace mlir;
 using namespace yo;
 using linalg::LinalgOp;
 
-int yo::getDimOf(AffineExpr Expr) {
-  auto Dim = dyn_cast<AffineDimExpr>(Expr);
+int yo::get_dim_of(AffineExpr expr) {
+  auto dim = dyn_cast<AffineDimExpr>(expr);
 
-  return Dim ? int(Dim.getPosition()) : -1;
+  return dim ? int(dim.getPosition()) : -1;
 }
 
-int yo::getLastDim(AffineMap Map) {
-  return Map.getNumResults() ? getDimOf(Map.getResults().back()) : -1;
+int yo::get_last_dim(AffineMap map) {
+  return map.getNumResults() ? get_dim_of(map.getResults().back()) : -1;
 }
 
-bool yo::isDenseAlong(AffineMap Map, int Dim) {
-  return getLastDim(Map) == Dim &&
-         llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
-           return X.isFunctionOfDim(unsigned(Dim));
+bool yo::is_dense_along(AffineMap map, int dim) {
+  return get_last_dim(map) == dim &&
+         llvm::none_of(map.getResults().drop_back(), [&](AffineExpr x) {
+           return x.isFunctionOfDim(unsigned(dim));
          });
 }
 
-bool yo::hasDim(AffineMap Map, int Dim) {
-  return Dim >= 0 && Map.isFunctionOfDim(unsigned(Dim));
+bool yo::has_dim(AffineMap map, int dim) {
+  return dim >= 0 && map.isFunctionOfDim(unsigned(dim));
 }
 
-unsigned yo::getBitWidth(Value V) {
-  return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
+unsigned yo::get_bit_width(Value v) {
+  return getElementTypeOrSelf(v.getType()).getIntOrFloatBitWidth();
 }
 
-void yo::setUnits(func::FuncOp Func, int64_t Units) {
-  Func->setAttr(mark::Units,
-                Builder(Func.getContext()).getI64IntegerAttr(Units));
+void yo::set_units(func::FuncOp func, int64_t units) {
+  func->setAttr(mark::units,
+                Builder(func.getContext()).getI64IntegerAttr(units));
 }
 
-bool yo::isWholeBytes(LinalgOp Root, int64_t Elements) {
-  Value Out = Root.getDpsInits()[0];
-  unsigned Bits = getBitWidth(Out);
-  return Bits >= 8 || (cast<ShapedType>(Out.getType()).hasStaticShape() &&
-                       !Out.getDefiningOp<tensor::ExtractSliceOp>() &&
-                       Elements * Bits % 8 == 0);
+bool yo::is_whole_bytes(LinalgOp root, int64_t elements) {
+  Value out = root.getDpsInits()[0];
+  unsigned bits = get_bit_width(out);
+  return bits >= 8 || (cast<ShapedType>(out.getType()).hasStaticShape() &&
+                       !out.getDefiningOp<tensor::ExtractSliceOp>() &&
+                       elements * bits % 8 == 0);
 }
 
 FailureOr<SmallVector<LoopLikeOpInterface>>
-yo::tileTogether(IRRewriter &B, LinalgOp Op,
-                 const scf::SCFTilingOptions &Options) {
-  scf::SCFTileAndFuseOptions Both;
-  Both.setTilingOptions(Options);
-  B.setInsertionPoint(Op);
-  auto Done = scf::tileConsumerAndFuseProducersUsingSCF(
-      B, cast<TilingInterface>(Op.getOperation()), Both);
-  if (failed(Done))
+yo::tile_together(IRRewriter &b, LinalgOp op,
+                 const scf::SCFTilingOptions &options) {
+  scf::SCFTileAndFuseOptions both;
+  both.setTilingOptions(options);
+  b.setInsertionPoint(op);
+  auto done = scf::tileConsumerAndFuseProducersUsingSCF(
+      b, cast<TilingInterface>(op.getOperation()), both);
+  if (failed(done))
     return failure();
-  for (OpResult V : Op->getResults())
-    B.replaceAllUsesWith(V, Done->replacements.lookup(V));
-  return SmallVector<LoopLikeOpInterface>(Done->loops);
+  for (OpResult v : op->getResults())
+    b.replaceAllUsesWith(v, done->replacements.lookup(v));
+  return SmallVector<LoopLikeOpInterface>(done->loops);
 }
 
-bool yo::hasPlainBody(LinalgOp Op) {
-  return llvm::none_of(*Op.getBlock(), [](Operation &X) {
-    return isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
-           (isa<math::MathDialect>(X.getDialect()) &&
-            !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X));
+bool yo::has_plain_body(LinalgOp op) {
+  return llvm::none_of(*op.getBlock(), [](Operation &x) {
+    return isa<tensor::ExtractOp, linalg::IndexOp>(x) ||
+           (isa<math::MathDialect>(x.getDialect()) &&
+            !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(x));
   });
 }
 
-bool yo::isPlain(LinalgOp Op) {
-  return hasPlainBody(Op) && llvm::all_of(Op->getOperands(), [](Value V) {
-           return getBitWidth(V) >= 8;
+bool yo::is_plain(LinalgOp op) {
+  return has_plain_body(op) && llvm::all_of(op->getOperands(), [](Value v) {
+           return get_bit_width(v) >= 8;
          });
 }
 
-LogicalResult yo::cleanTiles(func::FuncOp Func) {
-  MLIRContext *C = Func.getContext();
-  RewritePatternSet Set(C);
+LogicalResult yo::clean_tiles(func::FuncOp func) {
+  MLIRContext *c = func.getContext();
+  RewritePatternSet set(c);
 
-  linalg::populateLinalgTilingCanonicalizationPatterns(Set);
-  scf::populateSCFForLoopCanonicalizationPatterns(Set);
-  scf::ForOp::getCanonicalizationPatterns(Set, C);
-  linalg::GenericOp::getCanonicalizationPatterns(Set, C);
-  tensor::populateFoldTensorEmptyPatterns(Set);
-  C->getLoadedDialect<tensor::TensorDialect>()->getCanonicalizationPatterns(
-      Set);
+  linalg::populateLinalgTilingCanonicalizationPatterns(set);
+  scf::populateSCFForLoopCanonicalizationPatterns(set);
+  scf::ForOp::getCanonicalizationPatterns(set, c);
+  linalg::GenericOp::getCanonicalizationPatterns(set, c);
+  tensor::populateFoldTensorEmptyPatterns(set);
+  c->getLoadedDialect<tensor::TensorDialect>()->getCanonicalizationPatterns(
+      set);
 
-  return applyPatternsGreedily(Func, std::move(Set));
+  return applyPatternsGreedily(func, std::move(set));
 }
 
-void yo::markSmall(func::FuncOp Func) {
-  constexpr int64_t Most = 256;
+void yo::mark_small(func::FuncOp func) {
+  constexpr int64_t most = 256;
 
-  Func.walk([&](LinalgOp Op) {
-    int64_t Count = 1;
-    for (int64_t N : Op.getStaticLoopRanges())
-      Count = ShapedType::isDynamic(N) || Count > Most ? Most + 1 : Count * N;
-    if (Count <= Most && isPlain(Op))
-      Op->setAttr(mark::Small, UnitAttr::get(Func.getContext()));
+  func.walk([&](LinalgOp op) {
+    int64_t count = 1;
+    for (int64_t n : op.getStaticLoopRanges())
+      count = ShapedType::isDynamic(n) || count > most ? most + 1 : count * n;
+    if (count <= most && is_plain(op))
+      op->setAttr(mark::small, UnitAttr::get(func.getContext()));
   });
 }
 
-scf::ForOp yo::peelLoop(IRRewriter &B, scf::ForOp Loop) {
-  scf::ForOp Rest;
-  auto Step = getConstantIntValue(Loop.getStep());
-  B.setInsertionPoint(Loop);
-  if (failed(scf::peelForLoopAndSimplifyBounds(B, Loop, Rest)) || !Rest ||
-      !Step)
-    return Rest;
+scf::ForOp yo::peel_loop(IRRewriter &b, scf::ForOp loop) {
+  scf::ForOp rest;
+  auto step = getConstantIntValue(loop.getStep());
+  b.setInsertionPoint(loop);
+  if (failed(scf::peelForLoopAndSimplifyBounds(b, loop, rest)) || !rest ||
+      !step)
+    return rest;
 
   // What is left over is shorter than a step, which MLIR cannot see any more.
-  Rest.walk([&](affine::AffineApplyOp Size) {
-    AffineMap Map = Size.getAffineMap();
-    SmallVector<Value> Operands(Size.getMapOperands());
-    if (Operands !=
-            SmallVector<Value>{Rest.getInductionVar(), Rest.getUpperBound()} ||
-        Map.getNumDims() != 1 ||
-        Map.getResult(0) != B.getAffineSymbolExpr(0) - B.getAffineDimExpr(0))
+  rest.walk([&](affine::AffineApplyOp size) {
+    AffineMap map = size.getAffineMap();
+    SmallVector<Value> operands(size.getMapOperands());
+    if (operands !=
+            SmallVector<Value>{rest.getInductionVar(), rest.getUpperBound()} ||
+        map.getNumDims() != 1 ||
+        map.getResult(0) != b.getAffineSymbolExpr(0) - b.getAffineDimExpr(0))
       return;
-    AffineExpr Results[] = {Map.getResult(0), B.getAffineConstantExpr(*Step)};
-    B.setInsertionPoint(Size);
-    B.replaceOpWithNewOp<affine::AffineMinOp>(
-        Size, AffineMap::get(1, 1, Results, B.getContext()), Operands);
+    AffineExpr results[] = {map.getResult(0), b.getAffineConstantExpr(*step)};
+    b.setInsertionPoint(size);
+    b.replaceOpWithNewOp<affine::AffineMinOp>(
+        size, AffineMap::get(1, 1, results, b.getContext()), operands);
   });
-  return Rest;
+  return rest;
 }
 
-RankedTensorType yo::findRoom(ArrayRef<OpFoldResult> Shape, Type Element) {
-  SmallVector<int64_t> Room;
-  for (OpFoldResult Size : Shape) {
-    auto Most = ValueBoundsConstraintSet::computeConstantBound(
-        presburger::BoundType::UB, Size, /*stopCondition=*/nullptr,
+RankedTensorType yo::find_room(ArrayRef<OpFoldResult> shape, Type element) {
+  SmallVector<int64_t> room;
+  for (OpFoldResult size : shape) {
+    auto most = ValueBoundsConstraintSet::computeConstantBound(
+        presburger::BoundType::UB, size, /*stopCondition=*/nullptr,
         ValueBoundsOptions{/*closedUB=*/true});
-    if (failed(Most) || *Most < 1)
+    if (failed(most) || *most < 1)
       return {};
-    Room.push_back(*Most);
+    room.push_back(*most);
   }
-  return RankedTensorType::get(Room, Element);
+  return RankedTensorType::get(room, element);
 }

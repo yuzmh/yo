@@ -31,247 +31,247 @@ namespace yo {
 
 namespace {
 
-Num abs(Num X) { return X.apply<math::AbsFOp>(); }
+Num abs(Num x) { return x.apply<math::AbsFOp>(); }
 
 /// The size of \p X with the sign of \p Y.
-Num sign(Num X, Num Y) { return Num::join<math::CopySignOp>(X.as(Y), Y); }
+Num sign(Num x, Num y) { return Num::join<math::CopySignOp>(x.as(y), y); }
 
 /// \p X * \p Y + \p Z, always as one operation.
-Num fma(Num X, Num Y, Num Z) { return Num::join<math::FmaOp>(X, Y, Value(Z)); }
+Num fma(Num x, Num y, Num z) { return Num::join<math::FmaOp>(x, y, Value(z)); }
 
 /// The polynomial of \p X with the coefficients \p List, the highest first.
-Num polynomial(Num X, ArrayRef<double> List) {
-  Num Sum = List[0];
-  for (double C : List.drop_front())
-    Sum = Sum * X + C;
-  return Sum;
+Num polynomial(Num x, ArrayRef<double> list) {
+  Num sum = list[0];
+  for (double c : list.drop_front())
+    sum = sum * x + c;
+  return sum;
 }
 
 /// Return the integer that is nearest to \p X as a float, and \p N as its
 /// number. In this sum, the last digit counts ones. It is certain for NaN too,
 /// unlike a cast.
-Num roundToNearest(Num X, Num &N) {
-  Num Big = X.isWide() ? 0x1.8p52 : 0x1.8p23;
-  Num Sum = X + Big;
-  N = Sum.bits() - (X.isWide() ? 0x4338000000000000 : int64_t(0x4b400000));
-  return Sum - Big;
+Num round_to_nearest(Num x, Num &n) {
+  Num big = x.is_wide() ? 0x1.8p52 : 0x1.8p23;
+  Num sum = x + big;
+  n = sum.bits() - (x.is_wide() ? 0x4338000000000000 : int64_t(0x4b400000));
+  return sum - big;
 }
 
 /// Return 2 to the power \p N, for normal results.
-Num power(Num N) {
-  return (N.isWide() ? (N + 1023) << 52 : (N + 127) << 23).real();
+Num power(Num n) {
+  return (n.is_wide() ? (n + 1023) << 52 : (n + 127) << 23).real();
 }
 
 /// exp (x) = 2^n exp (r), with a remainder R of at most log (2) / 2.
-Num computeExp(Num X) {
+Num compute_exp(Num x) {
   // Beyond these, the result is 0 or infinite. NaN stays.
-  X = select(X < -105, -105, X);
-  X = select(X > 90, 90, X);
+  x = select(x < -105, -105, x);
+  x = select(x > 90, 90, x);
 
   // log (2) in two parts, so that the first product is exact.
-  Num N = 0, Count = roundToNearest(X * 0x1.715476p0, N);
-  Num R = Count * -0.693359375 + X;
-  R = Count * 2.12194440e-4 + R;
-  Num P = polynomial(R, {0x1.0e4020p-7, 0x1.573e2ep-5, 0x1.555e66p-3,
+  Num n = 0, count = round_to_nearest(x * 0x1.715476p0, n);
+  Num r = count * -0.693359375 + x;
+  r = count * 2.12194440e-4 + r;
+  Num p = polynomial(r, {0x1.0e4020p-7, 0x1.573e2ep-5, 0x1.555e66p-3,
                          0x1.fffdb6p-2, 0x1.ffffecp-1}) *
-          R;
+          r;
 
   // Two factors, so that small results lose their digits only once.
-  Num Half = N >> 1, Rest = N - Half, Scale = power(Half);
-  return (Scale * P + Scale) * power(Rest);
+  Num half = n >> 1, rest = n - half, scale = power(half);
+  return (scale * p + scale) * power(rest);
 }
 
 /// sin and cos of x = n pi / 2 + r, with a remainder R of at most pi / 4.
-template <int Shift> Num computeSinCos(Num X) {
-  Num N = 0, Count = roundToNearest(X * 0x1.45f306p-1, N), R = X;
-  for (double Part : {-0x1.921fb6p0, 0x1.777a5cp-25, 0x1.ee59dap-50})
-    R = fma(Count, Part, R);
+template <int shift> Num compute_sincos(Num x) {
+  Num n = 0, count = round_to_nearest(x * 0x1.45f306p-1, n), r = x;
+  for (double part : {-0x1.921fb6p0, 0x1.777a5cp-25, 0x1.ee59dap-50})
+    r = fma(count, part, r);
 
-  Num Square = R * R;
-  Num Sine =
-      polynomial(Square, {2.7183114939898219064e-6, -1.98393348360966317347e-4,
+  Num square = r * r;
+  Num sine =
+      polynomial(square, {2.7183114939898219064e-6, -1.98393348360966317347e-4,
                           8.3333293858894631756e-3, -0.166666666416265235595});
-  Sine = Sine * Square * R + R;
-  Num Cosine = polynomial(
-      Square, {2.44331571e-5, -1.38873162e-3, 4.16666456e-2, -0.5, 1});
+  sine = sine * square * r + r;
+  Num cosine = polynomial(
+      square, {2.44331571e-5, -1.38873162e-3, 4.16666456e-2, -0.5, 1});
 
   // A quarter of a turn exchanges them, and a half turns the sign.
-  N = N + Shift;
-  Num Out = select((N & 1) != 0, Cosine, Sine);
-  return (Out.bits() ^ ((N & 2) << 30)).real();
+  n = n + shift;
+  Num out = select((n & 1) != 0, cosine, sine);
+  return (out.bits() ^ ((n & 2) << 30)).real();
 }
 
 /// The root of the third degree: a first guess from the bits, which divides the
 /// exponent by three, and two steps of Halley.
-Num computeCbrt(Num X) {
+Num compute_cbrt(Num x) {
   // Small numbers become larger, so that a quarter of them is normal.
-  constexpr double Low = 0x1p-100;
-  Num Size = abs(X), A = select(Size < Low, Size * 0x1p24, Size);
-  Num Y = (Num::join<arith::DivUIOp>(A.bits(), 3) + 0x2a5137a0).real();
-  for (int I = 0; I < 2; ++I) {
-    Num Cube = Y * Y * Y;
+  constexpr double low = 0x1p-100;
+  Num size = abs(x), a = select(size < low, size * 0x1p24, size);
+  Num y = (Num::join<arith::DivUIOp>(a.bits(), 3) + 0x2a5137a0).real();
+  for (int i = 0; i < 2; ++i) {
+    Num cube = y * y * y;
     // The quarters keep the sum finite.
-    Y = Y - Y * ((Cube - A) * 0.25 / (Cube * 0.5 + A * 0.25));
+    y = y - y * ((cube - a) * 0.25 / (cube * 0.5 + a * 0.25));
   }
-  Y = select(Size < Low, Y * 0x1p-8, Y);
+  y = select(size < low, y * 0x1p-8, y);
 
   // 0, infinity and NaN stay.
-  Y = select(X + X == X, X, sign(Y, X));
-  return select(X != X, X, Y);
+  y = select(x + x == x, x, sign(y, x));
+  return select(x != x, x, y);
 }
 
 /// sinh from expm1, so that small numbers keep their digits.
-Num computeSinh(Num X) {
-  Num A = abs(X), E = A.apply<math::ExpM1Op>();
-  Num Low = (E + E / (E + 1)) * 0.5;
+Num compute_sinh(Num x) {
+  Num a = abs(x), e = a.apply<math::ExpM1Op>();
+  Num low = (e + e / (e + 1)) * 0.5;
 
   // The result may be finite where exp (a) is not.
-  Num Root = (A * 0.5).apply<math::ExpOp>();
-  Num Y = select(A > 40, Root * 0.5 * Root, Low);
+  Num root = (a * 0.5).apply<math::ExpOp>();
+  Num y = select(a > 40, root * 0.5 * root, low);
 
   // These have no other digits.
-  return sign(select(A < 0x1p-13, A, Y), X);
+  return sign(select(a < 0x1p-13, a, y), x);
 }
 
 /// asinh from log1p, for the same reason.
-Num computeAsinh(Num X) {
-  Num A = abs(X), Square = A * A;
-  Num Root = (Square + 1).apply<math::SqrtOp>();
-  Num Low = (A + Square / (Root + 1)).apply<math::Log1pOp>();
-  Num High = A.apply<math::LogOp>() + 0x1.62e43p-1;
-  return sign(select(A > 1e9, High, Low), X);
+Num compute_asinh(Num x) {
+  Num a = abs(x), square = a * a;
+  Num root = (square + 1).apply<math::SqrtOp>();
+  Num low = (a + square / (root + 1)).apply<math::Log1pOp>();
+  Num high = a.apply<math::LogOp>() + 0x1.62e43p-1;
+  return sign(select(a > 1e9, high, low), x);
 }
 
 /// The angle in the first eighth of the circle, and then in the right one.
-Num computeAtan2(Num Y, Num X) {
-  Num Up = abs(Y), Side = abs(X);
-  Num Most = Num::join<arith::MaximumFOp>(Up, Side);
-  Num Least = Num::join<arith::MinimumFOp>(Up, Side);
+Num compute_atan2(Num y, Num x) {
+  Num up = abs(y), side = abs(x);
+  Num most = Num::join<arith::MaximumFOp>(up, side);
+  Num least = Num::join<arith::MinimumFOp>(up, side);
 
   // Also for two zeros and for two infinite sides.
-  Num Equal = select(Up == 0, Num(0).as(X), 1);
-  Num Part = select(Up == Side, Equal, Least / Most);
+  Num equal = select(up == 0, Num(0).as(x), 1);
+  Num part = select(up == side, equal, least / most);
 
   // atan (t) = pi / 4 + atan ((t - 1) / (t + 1)), for the larger t.
-  Value IsFar = Part > 0x1.a8279ap-2;
-  Num T = select(IsFar, (Part - 1) / (Part + 1), Part);
-  Num Start = select(IsFar, Num(0x1.921fb6p-1).as(X), 0);
-  Num Square = T * T;
-  Num Sum = polynomial(Square, {8.05374449538e-2, -1.38776856032e-1,
+  Value is_far = part > 0x1.a8279ap-2;
+  Num t = select(is_far, (part - 1) / (part + 1), part);
+  Num start = select(is_far, Num(0x1.921fb6p-1).as(x), 0);
+  Num square = t * t;
+  Num sum = polynomial(square, {8.05374449538e-2, -1.38776856032e-1,
                                 1.99777106478e-1, -3.33329491539e-1});
-  Num Turn = Start + (Sum * Square * T + T);
+  Num turn = start + (sum * square * t + t);
 
-  Turn = select(Up > Side, 0x1.921fb6p0 - Turn, Turn);
-  Turn = select(sign(1, X) < 0, 0x1.921fb6p1 - Turn, Turn);
-  return sign(Turn, Y);
+  turn = select(up > side, 0x1.921fb6p0 - turn, turn);
+  turn = select(sign(1, x) < 0, 0x1.921fb6p1 - turn, turn);
+  return sign(turn, y);
 }
 
-Num computeAtan(Num X) { return computeAtan2(X, Num(1).as(X)); }
+Num compute_atan(Num x) { return compute_atan2(x, Num(1).as(x)); }
 
 /// a^y = 2^(y log2 (a)). The product needs more digits than F32 has, so all of
 /// this is computed with F64.
-Num computePow(Num X, Num Y) {
-  Type Wide = Float64Type::get(Value(X).getContext());
-  Num A = abs(X);
+Num compute_pow(Num x, Num y) {
+  Type wide = Float64Type::get(Value(x).getContext());
+  Num a = abs(x);
 
   // a = 2^e f, with f from sqrt (1/2) to sqrt (2).
-  Num I = A.convert<arith::ExtFOp>(Wide).bits();
-  Num E = (I - int64_t(0x3fe6a09e667f3bcd)) >> 52;
-  Num F = (I - (E << 52)).real();
+  Num i = a.convert<arith::ExtFOp>(wide).bits();
+  Num e = (i - int64_t(0x3fe6a09e667f3bcd)) >> 52;
+  Num f = (i - (e << 52)).real();
 
   // log (f) = 2 atanh (s), as a series.
-  Num S = (F - 1) / (F + 1);
-  Num Series = polynomial(
-      S * S, {2.0 / 13, 2.0 / 11, 2.0 / 9, 2.0 / 7, 2.0 / 5, 2.0 / 3, 2.0});
-  Num Log = Series * S * 0x1.71547652b82fep0 + E.convert<arith::SIToFPOp>(Wide);
-  Log = select(A == 0, -HUGE_VAL, Log);
-  Log = select(A == HUGE_VAL, HUGE_VAL, Log);
+  Num s = (f - 1) / (f + 1);
+  Num series = polynomial(
+      s * s, {2.0 / 13, 2.0 / 11, 2.0 / 9, 2.0 / 7, 2.0 / 5, 2.0 / 3, 2.0});
+  Num log = series * s * 0x1.71547652b82fep0 + e.convert<arith::SIToFPOp>(wide);
+  log = select(a == 0, -HUGE_VAL, log);
+  log = select(a == HUGE_VAL, HUGE_VAL, log);
 
   // 2^t = 2^n 2^r. Beyond these limits, the result is 0 or infinite.
-  Num T = Log * Y.convert<arith::ExtFOp>(Wide);
-  T = select(T < -200, -200, T);
-  T = select(T > 200, 200, T);
-  Num N = 0, R = (T - roundToNearest(T, N)) * 0x1.62e42fefa39efp-1;
-  Num P = polynomial(R, {1.0 / 40320, 1.0 / 5040, 1.0 / 720, 1.0 / 120,
+  Num t = log * y.convert<arith::ExtFOp>(wide);
+  t = select(t < -200, -200, t);
+  t = select(t > 200, 200, t);
+  Num n = 0, r = (t - round_to_nearest(t, n)) * 0x1.62e42fefa39efp-1;
+  Num p = polynomial(r, {1.0 / 40320, 1.0 / 5040, 1.0 / 720, 1.0 / 120,
                          1.0 / 24, 1.0 / 6, 0.5, 1, 1});
-  Num Out = (P * power(N))
-                .convert<arith::TruncFOp>(Float32Type::get(Wide.getContext()));
+  Num out = (p * power(n))
+                .convert<arith::TruncFOp>(Float32Type::get(wide.getContext()));
 
   // Negative numbers only have powers with whole exponents.
-  Num Half = Y * 0.5, Whole = Y.apply<math::TruncOp>();
-  Num Odd = select(Half.apply<math::FloorOp>() != Half, sign(1, X), 1);
-  Num Minus = select(Whole == Y, sign(Out, Odd), Out);
-  Num Bad = select(Whole != Y, NAN, Minus);
-  Bad = select(A == 0, Minus, Bad);
-  Bad = select(A == HUGE_VAL, Minus, Bad);
-  Out = select(sign(1, X) < 0, Bad, Out);
+  Num half = y * 0.5, whole = y.apply<math::TruncOp>();
+  Num odd = select(half.apply<math::FloorOp>() != half, sign(1, x), 1);
+  Num minus = select(whole == y, sign(out, odd), out);
+  Num bad = select(whole != y, NAN, minus);
+  bad = select(a == 0, minus, bad);
+  bad = select(a == HUGE_VAL, minus, bad);
+  out = select(sign(1, x) < 0, bad, out);
 
   // The standard of C wants 1 in these cases, even with NaN.
-  Out = select(X != X, NAN, Out);
-  Out = select(X == -1, select(abs(Y) == HUGE_VAL, 1, Out), Out);
-  Out = select(X == 1, 1, Out);
-  return select(Y == 0, 1, Out);
+  out = select(x != x, NAN, out);
+  out = select(x == -1, select(abs(y) == HUGE_VAL, 1, out), out);
+  out = select(x == 1, 1, out);
+  return select(y == 0, 1, out);
 }
 
 /// Replace \p Op on F32 by the formula Compute.
-template <typename OpT, auto Compute>
-LogicalResult lower(OpT Op, PatternRewriter &Rewriter) {
-  if (!getElementTypeOrSelf(Op.getType()).isF32())
+template <typename op_t, auto compute>
+LogicalResult lower(op_t op, PatternRewriter &rewriter) {
+  if (!getElementTypeOrSelf(op.getType()).isF32())
     return failure();
-  OpBuilder &B = Rewriter;
-  Value Out;
-  if constexpr (std::is_invocable_v<decltype(Compute), Num>)
-    Out = Compute({B, Op->getOperand(0)});
+  OpBuilder &b = rewriter;
+  Value out;
+  if constexpr (std::is_invocable_v<decltype(compute), Num>)
+    out = compute({b, op->getOperand(0)});
   else
-    Out = Compute({B, Op->getOperand(0)}, {B, Op->getOperand(1)});
-  Rewriter.replaceOp(Op, Out);
+    out = compute({b, op->getOperand(0)}, {b, op->getOperand(1)});
+  rewriter.replaceOp(op, out);
   return success();
 }
 
 } // namespace
 
-LogicalResult lowerMath(func::FuncOp Func, const TargetInfo &Target) {
+LogicalResult lower_math(func::FuncOp func, const TargetInfo &target) {
   // Those that every device has as instructions.
-  auto IsMathFunction = [](StringRef Name) {
-    static const llvm::StringSet<> Others = {
+  auto is_math_function = [](StringRef name) {
+    static const llvm::StringSet<> others = {
         "math.absf",  "math.ceil",     "math.floor",   "math.roundeven",
         "math.trunc", "math.copysign", "math.sqrt",    "math.fma",
         "math.isnan", "math.isinf",    "math.isfinite"};
 
-    return !Others.contains(Name);
+    return !others.contains(name);
   };
 
   // The logarithm of the library is as fast, and right for subnormal numbers
   // too.
-  auto IsOwnFile = [&](StringRef Name) {
-    static const llvm::StringSet<> GPU = {
+  auto is_own_file = [&](StringRef name) {
+    static const llvm::StringSet<> gpu = {
         "math.tanh", "math.asin",  "math.acos", "math.erf",
         "math.erfc", "math.expm1", "math.log1p"};
 
-    return Target.IsGPU ? GPU.contains(Name)
-                        : Name == "math.tanh" ||
-                              (!Target.HasVectorMath && Name == "math.log");
+    return target.IsGPU ? gpu.contains(name)
+                        : name == "math.tanh" ||
+                              (!target.HasVectorMath && name == "math.log");
   };
 
-  RewritePatternSet Set(Func.getContext());
-  populateMathF32ExpansionPatterns(Set, IsMathFunction);
-  populateMathPolynomialApproximationPatterns(Set, IsOwnFile);
-  Set.add(lower<math::ExpOp, computeExp>);
+  RewritePatternSet set(func.getContext());
+  populateMathF32ExpansionPatterns(set, is_math_function);
+  populateMathPolynomialApproximationPatterns(set, is_own_file);
+  set.add(lower<math::ExpOp, compute_exp>);
 
-  if (Target.IsGPU) {
-    Set.add(lower<math::SinOp, computeSinCos<0>>)
-        .add(lower<math::CosOp, computeSinCos<1>>)
-        .add(lower<math::CbrtOp, computeCbrt>)
-        .add(lower<math::SinhOp, computeSinh>)
-        .add(lower<math::AsinhOp, computeAsinh>)
-        .add(lower<math::AtanOp, computeAtan>)
-        .add(lower<math::Atan2Op, computeAtan2>)
-        .add(lower<math::PowFOp, computePow>);
-    math::populateExpansionPatterns(Set,
+  if (target.IsGPU) {
+    set.add(lower<math::SinOp, compute_sincos<0>>)
+        .add(lower<math::CosOp, compute_sincos<1>>)
+        .add(lower<math::CbrtOp, compute_cbrt>)
+        .add(lower<math::SinhOp, compute_sinh>)
+        .add(lower<math::AsinhOp, compute_asinh>)
+        .add(lower<math::AtanOp, compute_atan>)
+        .add(lower<math::Atan2Op, compute_atan2>)
+        .add(lower<math::PowFOp, compute_pow>);
+    math::populateExpansionPatterns(set,
                                     {"tan", "cosh", "acosh", "atanh", "rsqrt"});
   }
 
-  return applyPatternsGreedily(Func, std::move(Set));
+  return applyPatternsGreedily(func, std::move(set));
 }
 
 } // namespace yo

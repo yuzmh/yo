@@ -40,184 +40,184 @@ using namespace yo;
 using linalg::LinalgOp;
 
 /// The distributed loop, and one that is already limited to units.
-static constexpr llvm::StringLiteral IsSpread = "yo.spread";
-static constexpr llvm::StringLiteral IsCut = "yo.done";
+static constexpr llvm::StringLiteral is_spread = "yo.spread";
+static constexpr llvm::StringLiteral is_cut = "yo.done";
 
 /// Return whether the step reads the rows of a tensor for the columns of its
 /// result.
-bool Tiler::isTransposed(int &Row, int &Column) {
-  if (Core || !isPlain(Root) ||
-      Func.getBody().front().getOperations().size() > 6)
+bool tiler::is_transposed(int &row, int &column) {
+  if (core || !is_plain(root) ||
+      func.getBody().front().getOperations().size() > 6)
     return false;
 
-  Column = getLastDim(getOutputMap(Root));
-  Row = -1;
+  column = get_last_dim(get_output_map(root));
+  row = -1;
 
-  for (OpOperand *X : Root.getDpsInputOperands()) {
-    AffineMap Map = Root.getMatchingIndexingMap(X);
-    int Last = getLastDim(Map);
-    if (Last >= 0 && Last != Column && hasDim(Map, Column))
-      Row = Last;
+  for (OpOperand *x : root.getDpsInputOperands()) {
+    AffineMap map = root.getMatchingIndexingMap(x);
+    int last = get_last_dim(map);
+    if (last >= 0 && last != column && has_dim(map, column))
+      row = last;
   }
 
-  LoopNest Loops(Root);
+  loop_nest loops(root);
 
-  return Row >= 0 && Column >= 0 && Loops.Sizes[size_t(Row)] >= 8 &&
-         Loops.Sizes[size_t(Column)] >= 8;
+  return row >= 0 && column >= 0 && loops.sizes[size_t(row)] >= 8 &&
+         loops.sizes[size_t(column)] >= 8;
 }
 
 /// Tell that a unit has Grain of the dynamic \p Length. Return false if that is
 /// not an argument.
-bool Tiler::setOpenUnits(Value Length) {
-  auto Arg = dyn_cast<BlockArgument>(Length);
-  if (!Arg || Arg.getOwner() != &Func.getBody().front())
+bool tiler::set_open_units(Value length) {
+  auto arg = dyn_cast<BlockArgument>(length);
+  if (!arg || arg.getOwner() != &func.getBody().front())
     return false;
-  setUnits(Func, 1);
-  Func->setAttr(mark::UnitTerms,
-                B.getDenseI64ArrayAttr({int64_t(Arg.getArgNumber()), Grain}));
+  set_units(func, 1);
+  func->setAttr(mark::unit_terms,
+                b.getDenseI64ArrayAttr({int64_t(arg.getArgNumber()), grain}));
   return true;
 }
 
 /// Return the distance in elements between results that are neighbors in the
 /// dimension \p Dim.
-int64_t Tiler::getOutputGap(int Dim) {
-  Value Out = Root.getDpsInits()[0];
-  AffineMap Map = getOutputMap(Root);
-  ArrayRef<int64_t> Shape = cast<ShapedType>(Out.getType()).getShape();
-  int64_t Gap = 1;
+int64_t tiler::get_output_gap(int dim) {
+  Value out = root.getDpsInits()[0];
+  AffineMap map = get_output_map(root);
+  ArrayRef<int64_t> shape = cast<ShapedType>(out.getType()).getShape();
+  int64_t gap = 1;
 
   // A part of a tensor has the distances of the whole.
-  if (auto Part = Out.getDefiningOp<tensor::ExtractSliceOp>()) {
-    llvm::SmallBitVector Dropped = Part.getDroppedDims();
-    ArrayRef<int64_t> Whole = Part.getSourceType().getShape();
-    SmallVector<int64_t> Gaps;
+  if (auto part = out.getDefiningOp<tensor::ExtractSliceOp>()) {
+    llvm::SmallBitVector dropped = part.getDroppedDims();
+    ArrayRef<int64_t> whole = part.getSourceType().getShape();
+    SmallVector<int64_t> gaps;
 
-    for (size_t I = Whole.size(); I--;) {
-      if (!Dropped[unsigned(I)])
-        Gaps.insert(Gaps.begin(), Gap);
-      Gap *= getLikelySize(Whole[I]);
+    for (size_t i = whole.size(); i--;) {
+      if (!dropped[unsigned(i)])
+        gaps.insert(gaps.begin(), gap);
+      gap *= get_likely_size(whole[i]);
     }
-    for (auto [I, Expr] : llvm::enumerate(Map.getResults())) {
-      if (getDimOf(Expr) == Dim)
-        return Gaps[I];
+    for (auto [i, expr] : llvm::enumerate(map.getResults())) {
+      if (get_dim_of(expr) == dim)
+        return gaps[i];
     }
     return 1;
   }
 
-  for (size_t I = Shape.size(); I--;) {
-    if (getDimOf(Map.getResult(unsigned(I))) == Dim)
-      return Gap;
-    Gap *= getLikelySize(Shape[I]);
+  for (size_t i = shape.size(); i--;) {
+    if (get_dim_of(map.getResult(unsigned(i))) == dim)
+      return gap;
+    gap *= get_likely_size(shape[i]);
   }
 
   return 1;
 }
 
 /// Choose the distributed loop for tiles of \p Sizes, and the units of work.
-void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
-  LoopNest Loops(Root);
-  int64_t Work = Func->getAttrOfType<IntegerAttr>(mark::Work).getInt();
-  int64_t Most = 0;
+void tiler::choose_spread(ArrayRef<int64_t> sizes) {
+  loop_nest loops(root);
+  int64_t work = func->getAttrOfType<IntegerAttr>(mark::work).getInt();
+  int64_t most = 0;
 
   // The first loop with enough tiles, or else that with the most.
-  for (unsigned Dim : Loops.Parallel) {
-    if (!Sizes[Dim])
+  for (unsigned dim : loops.parallel) {
+    if (!sizes[dim])
       continue;
-    int64_t Tiles = llvm::divideCeil(Loops.Sizes[Dim], Sizes[Dim]);
-    if (Tiles > Most) {
-      Most = Tiles;
-      Spread = int(Dim);
+    int64_t tiles = llvm::divideCeil(loops.sizes[dim], sizes[dim]);
+    if (tiles > most) {
+      most = tiles;
+      spread = int(dim);
     }
-    if (Tiles >= 32)
+    if (tiles >= 32)
       break;
   }
 
-  if (Most < 2) {
-    Spread = -1;
-    return setUnits(Func, 1);
+  if (most < 2) {
+    spread = -1;
+    return set_units(func, 1);
   }
 
   // A hundred units are enough for a good balance, and short ones would cost
   // more than their work.
-  int64_t Size = Loops.Sizes[size_t(Spread)];
-  int64_t Want = std::clamp<int64_t>(Work / 500, 1, 96);
-  bool IsOpen = isDynamic(Root, Spread);
-  Grain = (IsOpen ? 1 : llvm::divideCeil(Most, Want)) * Sizes[size_t(Spread)];
+  int64_t size = loops.sizes[size_t(spread)];
+  int64_t want = std::clamp<int64_t>(work / 500, 1, 96);
+  bool is_open = is_dynamic(root, spread);
+  grain = (is_open ? 1 : llvm::divideCeil(most, want)) * sizes[size_t(spread)];
 
-  for (int I = 0; I < 3 && !isWholeBytes(Root, Grain * getOutputGap(Spread));
-       I++)
-    Grain *= 2;
-  if (!isWholeBytes(Root, Grain * getOutputGap(Spread))) {
-    if (IsOpen) {
-      Spread = -1;
-      return setUnits(Func, 1);
+  for (int i = 0; i < 3 && !is_whole_bytes(root, grain * get_output_gap(spread));
+       i++)
+    grain *= 2;
+  if (!is_whole_bytes(root, grain * get_output_gap(spread))) {
+    if (is_open) {
+      spread = -1;
+      return set_units(func, 1);
     }
-    Grain = llvm::alignTo(Size, Sizes[size_t(Spread)]);
+    grain = llvm::alignTo(size, sizes[size_t(spread)]);
   }
 
   // Units along a row begin at a cache line: their vectors do not cross lines,
   // and two cores do not write the same one.
-  unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
-  int64_t Line = Bits ? 512 / Bits : 1;
-  if (getOutputGap(Spread) == 1 && (Grain > Line || IsOpen))
-    Grain = llvm::alignTo(Grain, std::lcm(Line, Sizes[size_t(Spread)]));
+  unsigned bits = get_bit_width(root.getDpsInits()[0]);
+  int64_t line = bits ? 512 / bits : 1;
+  if (get_output_gap(spread) == 1 && (grain > line || is_open))
+    grain = llvm::alignTo(grain, std::lcm(line, sizes[size_t(spread)]));
 
-  if (!IsOpen)
-    return setUnits(Func, int64_t(llvm::divideCeil(Size, Grain)));
-  auto Length = dyn_cast<Value>(findLoopLengths(Root)[size_t(Spread)]);
-  if (!Length || !setOpenUnits(Length)) {
-    Spread = -1;
-    setUnits(Func, 1);
+  if (!is_open)
+    return set_units(func, int64_t(llvm::divideCeil(size, grain)));
+  auto length = dyn_cast<Value>(find_loop_lengths(root)[size_t(spread)]);
+  if (!length || !set_open_units(length)) {
+    spread = -1;
+    set_units(func, 1);
   }
 }
 
 /// Cut the loops of \p Op into tiles of \p Sizes, where 0 keeps a loop. \p
 /// Order lists the dimensions from the outermost loop. With \p Fuse, the
 /// operations that \p Op reads from move into its loops.
-LogicalResult Tiler::tile(LinalgOp Op, ArrayRef<OpFoldResult> Sizes,
-                          ArrayRef<int64_t> Order, bool Fuse) {
-  scf::SCFTilingOptions Options;
-  Options.setTileSizes(Sizes);
-  Options.setInterchange(Order);
+LogicalResult tiler::tile(LinalgOp op, ArrayRef<OpFoldResult> sizes,
+                          ArrayRef<int64_t> order, bool fuse) {
+  scf::SCFTilingOptions options;
+  options.setTileSizes(sizes);
+  options.setInterchange(order);
 
-  SmallVector<LoopLikeOpInterface> Loops;
-  if (Fuse) {
-    auto Done = tileTogether(B, Op, Options);
-    if (failed(Done))
+  SmallVector<LoopLikeOpInterface> loops;
+  if (fuse) {
+    auto done = tile_together(b, op, options);
+    if (failed(done))
       return failure();
-    Loops = std::move(*Done);
+    loops = std::move(*done);
   } else {
-    B.setInsertionPoint(Op);
-    auto Done =
-        scf::tileUsingSCF(B, cast<TilingInterface>(Op.getOperation()), Options);
-    if (failed(Done))
+    b.setInsertionPoint(op);
+    auto done =
+        scf::tileUsingSCF(b, cast<TilingInterface>(op.getOperation()), options);
+    if (failed(done))
       return failure();
-    B.replaceOp(Op, Done->replacements);
-    Loops = Done->loops;
+    b.replaceOp(op, done->replacements);
+    loops = done->loops;
   }
 
   // The loops are in the order of Order, without those that stay.
-  size_t Next = 0;
-  for (int64_t Dim : Order) {
-    if (isConstantIntValue(Sizes[size_t(Dim)], 0) || Next == Loops.size())
+  size_t next = 0;
+  for (int64_t dim : order) {
+    if (isConstantIntValue(sizes[size_t(dim)], 0) || next == loops.size())
       continue;
-    if (Dim == Spread)
-      Loops[Next]->setAttr(IsSpread, B.getUnitAttr());
-    Next++;
+    if (dim == spread)
+      loops[next]->setAttr(is_spread, b.getUnitAttr());
+    next++;
   }
 
   return success();
 }
 
 /// Do the same for all operations with the attribute \p Mark.
-LogicalResult Tiler::tileAll(StringRef Mark, ArrayRef<int64_t> Sizes,
-                             ArrayRef<int64_t> Order, bool Fuse) {
-  auto All =
-      collect<LinalgOp>(Func, [&](LinalgOp Op) { return Op->hasAttr(Mark); });
+LogicalResult tiler::tile_all(StringRef mark, ArrayRef<int64_t> sizes,
+                             ArrayRef<int64_t> order, bool fuse) {
+  auto all =
+      collect<LinalgOp>(func, [&](LinalgOp op) { return op->hasAttr(mark); });
 
-  for (LinalgOp Op : All) {
-    if (failed(tile(Op, getAsIndexOpFoldResult(B.getContext(), Sizes), Order,
-                    Fuse)))
+  for (LinalgOp op : all) {
+    if (failed(tile(op, getAsIndexOpFoldResult(b.getContext(), sizes), order,
+                    fuse)))
       return failure();
   }
 
@@ -226,85 +226,85 @@ LogicalResult Tiler::tileAll(StringRef Mark, ArrayRef<int64_t> Sizes,
 
 /// Give the last iteration of loops a copy of its own if it is smaller, so that
 /// all tiles have a known size.
-LogicalResult Tiler::peelAll() {
-  SmallVector<scf::ForOp> All;
+LogicalResult tiler::peel_all() {
+  SmallVector<scf::ForOp> all;
   // The distributed loop is already cut, and begins and ends between tiles.
-  resolveLengths(Func);
-  Func.walk([&](scf::ForOp Loop) {
-    if (Loop->hasAttr(IsCut) || !getConstantIntValue(Loop.getLowerBound()))
+  resolve_lengths(func);
+  func.walk([&](scf::ForOp loop) {
+    if (loop->hasAttr(is_cut) || !getConstantIntValue(loop.getLowerBound()))
       return;
     // Larger tiles may have any size, as they are cut again.
-    constexpr int64_t MostOpen = 64;
-    auto Step = getConstantIntValue(Loop.getStep());
-    if (getConstantIntValue(Loop.getUpperBound()) ||
-        (Step && *Step > 1 && *Step <= MostOpen))
-      All.push_back(Loop);
+    constexpr int64_t most_open = 64;
+    auto step = getConstantIntValue(loop.getStep());
+    if (getConstantIntValue(loop.getUpperBound()) ||
+        (step && *step > 1 && *step <= most_open))
+      all.push_back(loop);
   });
 
-  for (scf::ForOp Loop : All)
-    peelLoop(B, Loop);
-  cutSpread();
+  for (scf::ForOp loop : all)
+    peel_loop(b, loop);
+  cut_spread();
 
-  return cleanTiles(Func);
+  return clean_tiles(func);
 }
 
 /// Limit the distributed loops to the units of this call.
-void Tiler::cutSpread() {
-  Func.walk([&](scf::ForOp Loop) {
-    if (!Loop->removeAttr(IsSpread))
+void tiler::cut_spread() {
+  func.walk([&](scf::ForOp loop) {
+    if (!loop->removeAttr(is_spread))
       return;
 
-    B.setInsertionPoint(Loop);
+    b.setInsertionPoint(loop);
 
     // The index of a single iteration is known, but whether this call runs it
     // is not.
-    auto Start = getConstantIntValue(Loop.getLowerBound());
-    auto End = getConstantIntValue(Loop.getUpperBound());
-    if (Start && End && *End - *Start <= *getConstantIntValue(Loop.getStep()))
-      Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
+    auto start = getConstantIntValue(loop.getLowerBound());
+    auto end = getConstantIntValue(loop.getUpperBound());
+    if (start && end && *end - *start <= *getConstantIntValue(loop.getStep()))
+      loop.getInductionVar().replaceAllUsesWith(loop.getLowerBound());
 
-    Loop->setAttr(IsCut, B.getUnitAttr());
-    Num Unit = Together ? Num(B, Together) * Grain : Num(Grain);
-    Loop.setLowerBound(max({B, Loop.getLowerBound()}, Num(B, Lo) * Unit));
-    Loop.setUpperBound(min({B, Loop.getUpperBound()}, Num(B, Hi) * Unit));
+    loop->setAttr(is_cut, b.getUnitAttr());
+    Num unit = together ? Num(b, together) * grain : Num(grain);
+    loop.setLowerBound(max({b, loop.getLowerBound()}, Num(b, lo) * unit));
+    loop.setUpperBound(min({b, loop.getUpperBound()}, Num(b, hi) * unit));
   });
 }
 
-LogicalResult Tiler::runSquares(int Row, int Column) {
-  LoopNest Loops(Root);
-  SmallVector<int64_t> Sizes = Loops.getSingles(), Order;
-  for (unsigned Dim : Loops.Parallel) {
-    if (int(Dim) != Row && int(Dim) != Column)
-      Order.push_back(Dim);
+LogicalResult tiler::run_squares(int row, int column) {
+  loop_nest loops(root);
+  SmallVector<int64_t> sizes = loops.get_singles(), order;
+  for (unsigned dim : loops.parallel) {
+    if (int(dim) != row && int(dim) != column)
+      order.push_back(dim);
   }
-  Order.push_back(Row);
-  Order.push_back(Column);
+  order.push_back(row);
+  order.push_back(column);
 
   // Squares of whole cache lines come first if the lines of a column do not
   // stay in a cache: then each line is read once.
-  int64_t Line = 512 / std::max(getBitWidth(Root.getDpsInits()[0]), 8u);
-  if (Line > 8 && Loops.Sizes[size_t(Row)] >= 2 * Line &&
-      Loops.Sizes[size_t(Column)] * 64 > int64_t(Target.L1Bytes)) {
-    Sizes[size_t(Row)] = Sizes[size_t(Column)] = Line;
-    chooseSpread(Sizes);
-    if (failed(tileAll(IsRoot, Sizes, Order, false)))
+  int64_t line = 512 / std::max(get_bit_width(root.getDpsInits()[0]), 8u);
+  if (line > 8 && loops.sizes[size_t(row)] >= 2 * line &&
+      loops.sizes[size_t(column)] * 64 > int64_t(target.L1Bytes)) {
+    sizes[size_t(row)] = sizes[size_t(column)] = line;
+    choose_spread(sizes);
+    if (failed(tile_all(is_root, sizes, order, false)))
       return failure();
     // Only the smaller squares need a known size.
-    resolveLengths(Func);
-    cutSpread();
-    if (failed(cleanTiles(Func)))
+    resolve_lengths(func);
+    cut_spread();
+    if (failed(clean_tiles(func)))
       return failure();
-    Spread = -1;
-    llvm::fill(Sizes, 0);
+    spread = -1;
+    llvm::fill(sizes, 0);
   }
 
-  Sizes[size_t(Row)] = Sizes[size_t(Column)] = 8;
-  if (!Func->hasAttr(mark::Units))
-    chooseSpread(Sizes);
-  if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
+  sizes[size_t(row)] = sizes[size_t(column)] = 8;
+  if (!func->hasAttr(mark::units))
+    choose_spread(sizes);
+  if (failed(tile_all(is_root, sizes, order, false)) || failed(peel_all()))
     return failure();
 
-  markSmall(Func);
+  mark_small(func);
 
   return success();
 }
@@ -312,152 +312,152 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
 /// Return how many elements to compute at once if the step computes contiguous
 /// bits from larger elements, or the other way round. LLVM would join and split
 /// the bits one by one. Return 0 for other steps.
-int64_t Tiler::findBits() {
-  auto Op = dyn_cast<linalg::GenericOp>(Root.getOperation());
-  if (!Op || Core || Op.getNumDpsInits() != 1 || !Op.getNumLoops() ||
-      hasDynamicLengths(Func))
+int64_t tiler::find_bits() {
+  auto op = dyn_cast<linalg::GenericOp>(root.getOperation());
+  if (!op || core || op.getNumDpsInits() != 1 || !op.getNumLoops() ||
+      has_dynamic_lengths(func))
     return 0;
-  for (Operation &X : *Op.getBlock()) {
-    if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
-        isa<math::MathDialect>(X.getDialect()))
+  for (Operation &x : *op.getBlock()) {
+    if (isa<tensor::ExtractOp, linalg::IndexOp>(x) ||
+        isa<math::MathDialect>(x.getDialect()))
       return 0;
   }
 
-  int Last = int(Op.getNumLoops()) - 1;
-  unsigned Widest = 1;
-  bool Some = false;
-  for (OpOperand &X : Op->getOpOperands()) {
-    AffineMap Map = Op.getMatchingIndexingMap(&X);
-    unsigned Bits = getBitWidth(X.get());
-    if (hasDim(Map, Last) && !isDenseAlong(Map, Last))
+  int last = int(op.getNumLoops()) - 1;
+  unsigned widest = 1;
+  bool some = false;
+  for (OpOperand &x : op->getOpOperands()) {
+    AffineMap map = op.getMatchingIndexingMap(&x);
+    unsigned bits = get_bit_width(x.get());
+    if (has_dim(map, last) && !is_dense_along(map, last))
       return 0;
-    Widest = std::max(Widest, Bits);
-    if (Bits >= 8)
+    widest = std::max(widest, bits);
+    if (bits >= 8)
       continue;
     // Each row begins with a byte.
-    auto Ty = dyn_cast<RankedTensorType>(X.get().getType());
-    if (Bits != 1 || !Ty || !isa<BlockArgument>(X.get()) ||
-        !hasDim(Map, Last) ||
-        (Ty.getRank() > 1 && Ty.getShape().back() % 8 != 0))
+    auto ty = dyn_cast<RankedTensorType>(x.get().getType());
+    if (bits != 1 || !ty || !isa<BlockArgument>(x.get()) ||
+        !has_dim(map, last) ||
+        (ty.getRank() > 1 && ty.getShape().back() % 8 != 0))
       return 0;
-    Some = true;
+    some = true;
   }
-  int64_t Width = Widest <= 32 ? 64 : 32;
-  return Some && Widest >= 8 && Widest <= 64 &&
-                 Op.getStaticLoopRanges()[size_t(Last)] >= Width
-             ? Width
+  int64_t width = widest <= 32 ? 64 : 32;
+  return some && widest >= 8 && widest <= 64 &&
+                 op.getStaticLoopRanges()[size_t(last)] >= width
+             ? width
              : 0;
 }
 
-LogicalResult Tiler::runBits(int64_t Width) {
-  LoopNest Loops(Root);
-  SmallVector<int64_t> Sizes = Loops.getSingles(), Order = Loops.getOrder();
-  Sizes.back() = Width;
+LogicalResult tiler::run_bits(int64_t width) {
+  loop_nest loops(root);
+  SmallVector<int64_t> sizes = loops.get_singles(), order = loops.get_order();
+  sizes.back() = width;
 
-  chooseSpread(Sizes);
-  if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
+  choose_spread(sizes);
+  if (failed(tile_all(is_root, sizes, order, false)) || failed(peel_all()))
     return failure();
-  Func.walk([&](LinalgOp Op) { Op->setAttr(mark::Small, B.getUnitAttr()); });
+  func.walk([&](LinalgOp op) { op->setAttr(mark::small, b.getUnitAttr()); });
   return success();
 }
 
 /// Run element by element.
-LogicalResult Tiler::runElements() {
-  LoopNest Loops(Root);
-  SmallVector<int64_t> Sizes = Loops.getSingles(), Order = Loops.getOrder();
+LogicalResult tiler::run_elements() {
+  loop_nest loops(root);
+  SmallVector<int64_t> sizes = loops.get_singles(), order = loops.get_order();
 
-  chooseSpread(Sizes);
-  if (llvm::all_of(Sizes, [](int64_t N) { return N == 0; }))
+  choose_spread(sizes);
+  if (llvm::all_of(sizes, [](int64_t n) { return n == 0; }))
     return success();
-  if (failed(tileAll(IsRoot, Sizes, Order, true)))
+  if (failed(tile_all(is_root, sizes, order, true)))
     return failure();
-  cutSpread();
-  return cleanTiles(Func);
+  cut_spread();
+  return clean_tiles(func);
 }
 
 /// Run all operations for one row after another.
-LogicalResult Tiler::runRows(unsigned Rows) {
-  LoopNest Loops(Root);
-  SmallVector<int64_t> Sizes(Loops.Sizes.size(), 0);
-  for (unsigned Dim = 0; Dim < Rows; ++Dim)
-    Sizes[Dim] = Loops.Sizes[Dim] > 1;
+LogicalResult tiler::run_rows(unsigned rows) {
+  loop_nest loops(root);
+  SmallVector<int64_t> sizes(loops.sizes.size(), 0);
+  for (unsigned dim = 0; dim < rows; ++dim)
+    sizes[dim] = loops.sizes[dim] > 1;
 
-  chooseSpread(Sizes);
-  if (failed(tileAll(IsRoot, Sizes,
-                     llvm::to_vector(llvm::seq<int64_t>(0, Sizes.size())),
+  choose_spread(sizes);
+  if (failed(tile_all(is_root, sizes,
+                     llvm::to_vector(llvm::seq<int64_t>(0, sizes.size())),
                      true)))
     return failure();
-  cutSpread();
-  return cleanTiles(Func);
+  cut_spread();
+  return clean_tiles(func);
 }
 
-LogicalResult Tiler::run() {
-  Location Loc = Func.getLoc();
-  unsigned Count = Func.getNumArguments();
-  Type Idx = B.getIndexType();
+LogicalResult tiler::run() {
+  Location loc = func.getLoc();
+  unsigned count = func.getNumArguments();
+  Type idx = b.getIndexType();
 
-  if (hasDynamicLengths(Func)) {
-    if (failed(Func.insertArgument(Count, Idx, {}, Loc)))
+  if (has_dynamic_lengths(func)) {
+    if (failed(func.insertArgument(count, idx, {}, loc)))
       return failure();
-    Together = Func.getArgument(Count++);
-    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr({}));
+    together = func.getArgument(count++);
+    func->setAttr(mark::unit_terms, b.getDenseI64ArrayAttr({}));
   }
-  if (failed(Func.insertArguments({Count, Count}, {Idx, Idx}, {{}, {}},
-                                  {Loc, Loc})))
+  if (failed(func.insertArguments({count, count}, {idx, idx}, {{}, {}},
+                                  {loc, loc})))
     return failure();
-  Lo = Func.getArgument(Count);
-  Hi = Func.getArgument(Count + 1);
+  lo = func.getArgument(count);
+  hi = func.getArgument(count + 1);
 
-  Func.walk([&](LinalgOp Op) {
-    Root = Op;
-    if (Op.getNumReductionLoops())
-      Core = Op;
+  func.walk([&](LinalgOp op) {
+    root = op;
+    if (op.getNumReductionLoops())
+      core = op;
   });
 
   // Updates run one after another, unless each unit has its own part.
-  if (!Root) {
-    int64_t Units = 1;
-    Func.walk([&](ScatterOp Op) {
-      if (Op.hasOwnRows())
-        Units = Op.getSizes()[0];
-      if (ShapedType::isDynamic(Units))
-        setOpenUnits(Op.getDynamic()[0]);
+  if (!root) {
+    int64_t units = 1;
+    func.walk([&](ScatterOp op) {
+      if (op.hasOwnRows())
+        units = op.getSizes()[0];
+      if (ShapedType::isDynamic(units))
+        set_open_units(op.getDynamic()[0]);
     });
-    Func.walk([&](WordsOp Op) { Units = Op.getNumParts(); });
-    if (!ShapedType::isDynamic(Units))
-      setUnits(Func, Units);
+    func.walk([&](WordsOp op) { units = op.getNumParts(); });
+    if (!ShapedType::isDynamic(units))
+      set_units(func, units);
     return success();
   }
 
-  Root->setAttr(IsRoot, B.getUnitAttr());
-  if (Core)
-    Core->setAttr(IsCore, B.getUnitAttr());
+  root->setAttr(is_root, b.getUnitAttr());
+  if (core)
+    core->setAttr(is_core, b.getUnitAttr());
 
-  int Row, Column;
-  LogicalResult Done = Core ? splitPanels() : success();
+  int row, column;
+  LogicalResult done = core ? split_panels() : success();
 
-  if (auto Rows = Func->getAttrOfType<IntegerAttr>(mark::Rows))
-    Done = runRows(unsigned(Rows.getInt()));
-  else if (auto Micro = findKernel())
-    Done = isOpen(*Micro) ? runOpenKernel(*Micro) : runKernel(*Micro);
-  else if (int Shared = findSharedRow(); Shared >= 0)
-    Done = runSums(unsigned(Shared));
-  else if (int64_t Width = findBits())
-    Done = runBits(Width);
-  else if (isTransposed(Row, Column))
-    Done = runSquares(Row, Column);
+  if (auto rows = func->getAttrOfType<IntegerAttr>(mark::rows))
+    done = run_rows(unsigned(rows.getInt()));
+  else if (auto micro = find_kernel())
+    done = is_open(*micro) ? run_open_kernel(*micro) : run_kernel(*micro);
+  else if (int shared = find_shared_row(); shared >= 0)
+    done = run_sums(unsigned(shared));
+  else if (int64_t width = find_bits())
+    done = run_bits(width);
+  else if (is_transposed(row, column))
+    done = run_squares(row, column);
   else
-    Done = runElements();
+    done = run_elements();
 
-  Func.walk([&](LinalgOp Op) {
-    Op->removeAttr(IsRoot);
-    Op->removeAttr(IsCore);
+  func.walk([&](LinalgOp op) {
+    op->removeAttr(is_root);
+    op->removeAttr(is_core);
   });
 
-  return Done;
+  return done;
 }
 
-LogicalResult yo::tileLoops(func::FuncOp Func, const TargetInfo &Target) {
-  return success(!Func->hasAttr(mark::Step) ||
-                 succeeded(Tiler(Func, Target).run()));
+LogicalResult yo::tile_loops(func::FuncOp func, const TargetInfo &target) {
+  return success(!func->hasAttr(mark::step) ||
+                 succeeded(tiler(func, target).run()));
 }

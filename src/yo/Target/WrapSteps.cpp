@@ -21,104 +21,104 @@ using llvm::SmallVector;
 namespace yo {
 
 /// Create the function that a processor calls for \p Body.
-void wrapForCPU(llvm::Function &Body, const std::string &Name) {
-  llvm::LLVMContext &C = Body.getContext();
-  llvm::Type *Ptr = llvm::PointerType::get(C, 0);
-  llvm::Type *I64 = llvm::Type::getInt64Ty(C);
-  auto *Ty = llvm::FunctionType::get(llvm::Type::getVoidTy(C),
-                                     {Ptr, Ptr, I64, I64}, false);
-  auto *Func = llvm::Function::Create(Ty, llvm::Function::ExternalLinkage, Name,
-                                      Body.getParent());
-  llvm::IRBuilder<> B(llvm::BasicBlock::Create(C, "", Func));
+void wrap_for_cpu(llvm::Function &body, const std::string &name) {
+  llvm::LLVMContext &c = body.getContext();
+  llvm::Type *ptr = llvm::PointerType::get(c, 0);
+  llvm::Type *i64 = llvm::Type::getInt64Ty(c);
+  auto *ty = llvm::FunctionType::get(llvm::Type::getVoidTy(c),
+                                     {ptr, ptr, i64, i64}, false);
+  auto *func = llvm::Function::Create(ty, llvm::Function::ExternalLinkage, name,
+                                      body.getParent());
+  llvm::IRBuilder<> b(llvm::BasicBlock::Create(c, "", func));
 
-  SmallVector<llvm::Value *> Args;
-  unsigned Slots = 0, Numbers = 0;
-  unsigned Count = unsigned(Body.arg_size());
+  SmallVector<llvm::Value *> args;
+  unsigned slots = 0, numbers = 0;
+  unsigned count = unsigned(body.arg_size());
 
-  for (unsigned I = 0; I < Count - 2; I++) {
-    llvm::Type *T = Body.getArg(I)->getType();
-    bool IsSlot = T->isPointerTy();
-    llvm::Value *From = B.CreateConstInBoundsGEP1_64(
-        T, Func->getArg(IsSlot ? 0 : 1), IsSlot ? Slots++ : Numbers++);
-    Args.push_back(B.CreateLoad(T, From));
+  for (unsigned i = 0; i < count - 2; i++) {
+    llvm::Type *t = body.getArg(i)->getType();
+    bool is_slot = t->isPointerTy();
+    llvm::Value *from = b.CreateConstInBoundsGEP1_64(
+        t, func->getArg(is_slot ? 0 : 1), is_slot ? slots++ : numbers++);
+    args.push_back(b.CreateLoad(t, from));
   }
-  Args.push_back(Func->getArg(2));
-  Args.push_back(Func->getArg(3));
+  args.push_back(func->getArg(2));
+  args.push_back(func->getArg(3));
 
-  B.CreateCall(&Body, Args);
-  B.CreateRetVoid();
+  b.CreateCall(&body, args);
+  b.CreateRetVoid();
 
   // What is known about the pointers is only written at the body.
-  Body.addFnAttr(llvm::Attribute::NoInline);
+  body.addFnAttr(llvm::Attribute::NoInline);
 }
 
 /// Create the kernel of a GPU for \p Body, which has \p Units units of work, or
 /// as many as its argument before the units says if this is 0.
-void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units) {
-  llvm::LLVMContext &C = Body.getContext();
-  llvm::Type *I64 = llvm::Type::getInt64Ty(C);
-  unsigned Count = unsigned(Body.arg_size());
+void wrap_for_gpu(llvm::Function &body, const std::string &name, int64_t units) {
+  llvm::LLVMContext &c = body.getContext();
+  llvm::Type *i64 = llvm::Type::getInt64Ty(c);
+  unsigned count = unsigned(body.arg_size());
 
-  SmallVector<llvm::Type *> Types;
-  for (unsigned I = 0; I < Count - 2; I++) {
-    llvm::Type *T = Body.getArg(I)->getType();
-    Types.push_back(T->isPointerTy() ? llvm::PointerType::get(C, 1) : T);
+  SmallVector<llvm::Type *> types;
+  for (unsigned i = 0; i < count - 2; i++) {
+    llvm::Type *t = body.getArg(i)->getType();
+    types.push_back(t->isPointerTy() ? llvm::PointerType::get(c, 1) : t);
   }
 
-  auto *Ty = llvm::FunctionType::get(llvm::Type::getVoidTy(C), Types, false);
-  auto *Func = llvm::Function::Create(Ty, llvm::Function::ExternalLinkage, Name,
-                                      Body.getParent());
-  Func->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
-  Func->setVisibility(llvm::GlobalValue::ProtectedVisibility);
-  Func->addFnAttr("amdgpu-flat-work-group-size",
+  auto *ty = llvm::FunctionType::get(llvm::Type::getVoidTy(c), types, false);
+  auto *func = llvm::Function::Create(ty, llvm::Function::ExternalLinkage, name,
+                                      body.getParent());
+  func->setCallingConv(llvm::CallingConv::AMDGPU_KERNEL);
+  func->setVisibility(llvm::GlobalValue::ProtectedVisibility);
+  func->addFnAttr("amdgpu-flat-work-group-size",
                   "1," + std::to_string(GroupSize));
 
-  auto *Start = llvm::BasicBlock::Create(C, "", Func);
-  auto *Work = llvm::BasicBlock::Create(C, "", Func);
-  auto *End = llvm::BasicBlock::Create(C, "", Func);
-  llvm::IRBuilder<> B(Start);
+  auto *start = llvm::BasicBlock::Create(c, "", func);
+  auto *work = llvm::BasicBlock::Create(c, "", func);
+  auto *end = llvm::BasicBlock::Create(c, "", func);
+  llvm::IRBuilder<> b(start);
 
   // The items of a wave run in step and have consecutive numbers. So the unit
   // is written as a number that all of them share, and one of the lane. LLVM
   // can then do everything once for the wave that does not depend on the lane.
-  llvm::Value *Group =
-      B.CreateIntrinsic(llvm::Intrinsic::amdgcn_workgroup_id_x, {});
-  llvm::Value *Item =
-      B.CreateIntrinsic(llvm::Intrinsic::amdgcn_workitem_id_x, {});
-  llvm::Value *LaneMask =
-      B.CreateSub(B.CreateIntrinsic(llvm::Intrinsic::amdgcn_wavefrontsize, {}),
-                  B.getInt32(1));
-  llvm::Value *Lane = B.CreateAnd(Item, LaneMask);
-  llvm::Value *Wave =
-      B.CreateIntrinsic(llvm::Intrinsic::amdgcn_readfirstlane, {B.getInt32Ty()},
-                        {B.CreateAnd(Item, B.CreateNot(LaneMask))});
-  llvm::Value *First = B.CreateNUWAdd(
-      B.CreateNUWMul(B.CreateZExt(Group, I64), B.getInt64(GroupSize)),
-      B.CreateZExt(Wave, I64));
-  llvm::Value *Unit = B.CreateDisjointOr(First, B.CreateZExt(Lane, I64));
-  llvm::Value *Last =
-      Units ? static_cast<llvm::Value *>(B.getInt64(uint64_t(Units)))
-            : Func->getArg(Count - 3);
-  B.CreateCondBr(B.CreateICmpULT(Unit, Last), Work, End);
+  llvm::Value *group =
+      b.CreateIntrinsic(llvm::Intrinsic::amdgcn_workgroup_id_x, {});
+  llvm::Value *item =
+      b.CreateIntrinsic(llvm::Intrinsic::amdgcn_workitem_id_x, {});
+  llvm::Value *lane_mask =
+      b.CreateSub(b.CreateIntrinsic(llvm::Intrinsic::amdgcn_wavefrontsize, {}),
+                  b.getInt32(1));
+  llvm::Value *lane = b.CreateAnd(item, lane_mask);
+  llvm::Value *wave =
+      b.CreateIntrinsic(llvm::Intrinsic::amdgcn_readfirstlane, {b.getInt32Ty()},
+                        {b.CreateAnd(item, b.CreateNot(lane_mask))});
+  llvm::Value *first = b.CreateNUWAdd(
+      b.CreateNUWMul(b.CreateZExt(group, i64), b.getInt64(GroupSize)),
+      b.CreateZExt(wave, i64));
+  llvm::Value *unit = b.CreateDisjointOr(first, b.CreateZExt(lane, i64));
+  llvm::Value *last =
+      units ? static_cast<llvm::Value *>(b.getInt64(uint64_t(units)))
+            : func->getArg(count - 3);
+  b.CreateCondBr(b.CreateICmpULT(unit, last), work, end);
 
-  B.SetInsertPoint(Work);
-  SmallVector<llvm::Value *> Args;
-  for (unsigned I = 0; I < Count - 2; I++) {
-    llvm::Type *T = Body.getArg(I)->getType();
-    llvm::Argument *Arg = Func->getArg(I);
-    Args.push_back(T->isPointerTy() ? B.CreateAddrSpaceCast(Arg, T) : Arg);
+  b.SetInsertPoint(work);
+  SmallVector<llvm::Value *> args;
+  for (unsigned i = 0; i < count - 2; i++) {
+    llvm::Type *t = body.getArg(i)->getType();
+    llvm::Argument *arg = func->getArg(i);
+    args.push_back(t->isPointerTy() ? b.CreateAddrSpaceCast(arg, t) : arg);
 
-    for (const llvm::Attribute &X : Body.getAttributes().getParamAttrs(I))
-      Func->addParamAttr(I, X);
+    for (const llvm::Attribute &x : body.getAttributes().getParamAttrs(i))
+      func->addParamAttr(i, x);
   }
-  Args.push_back(Unit);
-  Args.push_back(B.CreateNUWAdd(Unit, B.getInt64(1)));
-  B.CreateCall(&Body, Args);
-  B.CreateBr(End);
+  args.push_back(unit);
+  args.push_back(b.CreateNUWAdd(unit, b.getInt64(1)));
+  b.CreateCall(&body, args);
+  b.CreateBr(end);
 
-  B.SetInsertPoint(End);
-  B.CreateRetVoid();
-  Body.addFnAttr(llvm::Attribute::AlwaysInline);
+  b.SetInsertPoint(end);
+  b.CreateRetVoid();
+  body.addFnAttr(llvm::Attribute::AlwaysInline);
 }
 
 } // namespace yo

@@ -28,258 +28,258 @@ namespace yo {
 namespace {
 
 /// Return the operation for Kind on numbers in memory.
-arith::AtomicRMWKind getMemoryKind(ScatterOp Op) {
-  Type T = cast<MemRefType>(Op.getDest().getType()).getElementType();
+arith::AtomicRMWKind get_memory_kind(ScatterOp op) {
+  Type t = cast<MemRefType>(op.getDest().getType()).getElementType();
 
-  if (isa<IntegerType>(T))
-    T = IntegerType::get(Op.getContext(), T.getIntOrFloatBitWidth(),
-                         Op.getType().isUnsignedInteger()
+  if (isa<IntegerType>(t))
+    t = IntegerType::get(op.getContext(), t.getIntOrFloatBitWidth(),
+                         op.getType().isUnsignedInteger()
                              ? IntegerType::Unsigned
                              : IntegerType::Signed);
 
-  return getArithKind(*Op.getKind(), T);
+  return get_arith_kind(*op.getKind(), t);
 }
 
 /// Return whether the memory \p V belongs to the caller of the step.
-bool isOutside(Value V) {
-  while (auto Part = V.getDefiningOp<ViewLikeOpInterface>())
-    V = Part.getViewSource();
+bool is_outside(Value v) {
+  while (auto part = v.getDefiningOp<ViewLikeOpInterface>())
+    v = part.getViewSource();
 
-  return isa<BlockArgument>(V);
+  return isa<BlockArgument>(v);
 }
 
 /// Return whether the place of the memory \p V is the same for each unit of
 /// work.
-bool isFixed(Value V) {
-  while (auto Part = V.getDefiningOp<ViewLikeOpInterface>()) {
-    auto Offsets = dyn_cast<OffsetSizeAndStrideOpInterface>(*Part);
-    if (Offsets && !Offsets.getOffsets().empty())
+bool is_fixed(Value v) {
+  while (auto part = v.getDefiningOp<ViewLikeOpInterface>()) {
+    auto offsets = dyn_cast<OffsetSizeAndStrideOpInterface>(*part);
+    if (offsets && !offsets.getOffsets().empty())
       return false;
-    V = Part.getViewSource();
+    v = part.getViewSource();
   }
 
   return true;
 }
 
 /// Return whether \p Func runs more than once, for a part of the work each.
-bool isShared(func::FuncOp Func) {
-  auto Terms = Func->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms);
-  return Func->getAttrOfType<IntegerAttr>(mark::Units).getInt() > 1 ||
-         (Terms && !Terms.empty());
+bool is_shared(func::FuncOp func) {
+  auto terms = func->getAttrOfType<DenseI64ArrayAttr>(mark::unit_terms);
+  return func->getAttrOfType<IntegerAttr>(mark::units).getInt() > 1 ||
+         (terms && !terms.empty());
 }
 
 /// Return whether a GPU has an instruction that combines a number of \p Op with
 /// its memory.
-bool isDirect(ScatterOp Op) {
-  Type Memory = cast<MemRefType>(Op.getDest().getType()).getElementType();
-  unsigned Bits = Memory.getIntOrFloatBitWidth();
+bool is_direct(ScatterOp op) {
+  Type memory = cast<MemRefType>(op.getDest().getType()).getElementType();
+  unsigned bits = memory.getIntOrFloatBitWidth();
 
-  return Bits >= 8 && Bits == Op.getType().getIntOrFloatBitWidth() &&
-         *Op.getKind() != ReductionKind::Mul;
+  return bits >= 8 && bits == op.getType().getIntOrFloatBitWidth() &&
+         *op.getKind() != ReductionKind::Mul;
 }
 
 /// Combine \p V with the place \p At of \p Memory as \p Op does.
-void update(OpBuilder &B, const TargetInfo &Target, ScatterOp Op, Value Memory,
-            ValueRange At, Value V) {
-  Location Loc = Op.getLoc();
-  Type Ty = Op.getType();
-  bool Packed = V.getType().getIntOrFloatBitWidth() < 8;
+void update(OpBuilder &b, const TargetInfo &target, ScatterOp op, Value memory,
+            ValueRange at, Value v) {
+  Location loc = op.getLoc();
+  Type ty = op.getType();
+  bool packed = v.getType().getIntOrFloatBitWidth() < 8;
 
   // The value may have fewer bits than its memory.
-  auto Combine = [&](OpBuilder &B, Value Old) {
-    if (!Op.getKind())
-      return V;
-    Value Now = arith::getReductionOp(getArithKind(*Op.getKind(), Ty), B, Loc,
-                                      convertFromMemory(B, Old, Ty),
-                                      convertFromMemory(B, V, Ty));
-    return convertToMemory(B, Now, Ty);
+  auto combine = [&](OpBuilder &b, Value old) {
+    if (!op.getKind())
+      return v;
+    Value now = arith::getReductionOp(get_arith_kind(*op.getKind(), ty), b, loc,
+                                      convert_from_memory(b, old, ty),
+                                      convert_from_memory(b, v, ty));
+    return convert_to_memory(b, now, ty);
   };
 
-  if (!Op.getKind() && !(Target.IsGPU && Packed)) {
-    memref::StoreOp::create(B, Loc, V, Memory, At);
-  } else if (!Target.IsGPU) {
-    Value Old = memref::LoadOp::create(B, Loc, Memory, At);
-    memref::StoreOp::create(B, Loc, Combine(B, Old), Memory, At);
-  } else if (Op.getKind() && isDirect(Op)) {
-    memref::AtomicRMWOp::create(B, Loc, getMemoryKind(Op), V, Memory, At);
+  if (!op.getKind() && !(target.IsGPU && packed)) {
+    memref::StoreOp::create(b, loc, v, memory, at);
+  } else if (!target.IsGPU) {
+    Value old = memref::LoadOp::create(b, loc, memory, at);
+    memref::StoreOp::create(b, loc, combine(b, old), memory, at);
+  } else if (op.getKind() && is_direct(op)) {
+    memref::AtomicRMWOp::create(b, loc, get_memory_kind(op), v, memory, at);
   } else {
     // Other work items may change the same byte.
-    auto All = memref::GenericAtomicRMWOp::create(B, Loc, Memory, At);
-    OpBuilder Inner = OpBuilder::atBlockEnd(All.getBody());
-    Value Now = Combine(Inner, All.getCurrentValue());
-    memref::AtomicYieldOp::create(Inner, Loc, Now);
+    auto all = memref::GenericAtomicRMWOp::create(b, loc, memory, at);
+    OpBuilder inner = OpBuilder::atBlockEnd(all.getBody());
+    Value now = combine(inner, all.getCurrentValue());
+    memref::AtomicYieldOp::create(inner, loc, now);
   }
 }
 
 /// Let all items of a group wait until each of them is here, and see what the
 /// others wrote.
-void waitForGroup(OpBuilder &B, Location Loc) {
-  constexpr llvm::StringLiteral Scope = "workgroup";
-  LLVM::FenceOp::create(B, Loc, LLVM::AtomicOrdering::release, Scope);
+void wait_for_group(OpBuilder &b, Location loc) {
+  constexpr llvm::StringLiteral scope = "workgroup";
+  LLVM::FenceOp::create(b, loc, LLVM::AtomicOrdering::release, scope);
   LLVM::CallIntrinsicOp::create(
-      B, Loc, B.getStringAttr("llvm.amdgcn.s.barrier"), ValueRange());
-  LLVM::FenceOp::create(B, Loc, LLVM::AtomicOrdering::acquire, Scope);
+      b, loc, b.getStringAttr("llvm.amdgcn.s.barrier"), ValueRange());
+  LLVM::FenceOp::create(b, loc, LLVM::AtomicOrdering::acquire, scope);
 }
 
 /// Return the indices of the element \p Number of a tensor with the lengths \p
 /// Sizes, whose last index is that of neighbors.
-SmallVector<Value> getIndices(OpBuilder &B, Location Loc, Num Number,
-                              ArrayRef<OpFoldResult> Sizes) {
-  SmallVector<Value> Indices(Sizes.size());
-  for (size_t I = Sizes.size(); I--;) {
-    Num Size(B, Loc, Sizes[I]);
-    Indices[I] = Number % Size;
-    Number = Number / Size;
+SmallVector<Value> get_indices(OpBuilder &b, Location loc, Num number,
+                              ArrayRef<OpFoldResult> sizes) {
+  SmallVector<Value> indices(sizes.size());
+  for (size_t i = sizes.size(); i--;) {
+    Num size(b, loc, sizes[i]);
+    indices[i] = number % size;
+    number = number / size;
   }
-  return Indices;
+  return indices;
 }
 
 /// Do the update of \p Op for \p Indices in \p Memory.
-void run(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
-         ValueRange Indices, Value Memory) {
-  IRMapping Map;
-  Block &Body = Op.getBody().front();
-  Map.map(Body.getArguments(), Indices);
-  for (Operation &X : Body.without_terminator())
-    B.clone(X, Map);
+void run(OpBuilder &b, const TargetInfo &target, ScatterOp op,
+         ValueRange indices, Value memory) {
+  IRMapping map;
+  Block &body = op.getBody().front();
+  map.map(body.getArguments(), indices);
+  for (Operation &x : body.without_terminator())
+    b.clone(x, map);
 
-  SmallVector<Value> Out;
-  for (Value V : Body.getTerminator()->getOperands())
-    Out.push_back(Map.lookupOrDefault(V));
+  SmallVector<Value> out;
+  for (Value v : body.getTerminator()->getOperands())
+    out.push_back(map.lookupOrDefault(v));
 
-  OpBuilder::InsertionGuard Guard(B);
-  if (Op.getMasked()) {
-    auto If = scf::IfOp::create(B, Op.getLoc(), Out.pop_back_val());
-    B.setInsertionPointToStart(If.thenBlock());
+  OpBuilder::InsertionGuard guard(b);
+  if (op.getMasked()) {
+    auto branch = scf::IfOp::create(b, op.getLoc(), out.pop_back_val());
+    b.setInsertionPointToStart(branch.thenBlock());
   }
-  Value V = Out.pop_back_val();
-  update(B, Target, Op, Memory, Out, V);
+  Value v = out.pop_back_val();
+  update(b, target, op, memory, out, v);
 }
 
 /// Let each item do \p Batch updates of \p Op in a copy that its group shares,
 /// and then add this to the memory.
-void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
-              int64_t Batch) {
-  Location Loc = Op.getLoc();
-  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
-  auto Func = Op->getParentOfType<func::FuncOp>();
-  Num Unit(B, Func.getArgument(Func.getNumArguments() - 2));
-  Num Item = Unit % GroupSize, Group = Unit / GroupSize;
+void run_batch(OpBuilder &b, const TargetInfo &target, ScatterOp op,
+              int64_t batch) {
+  Location loc = op.getLoc();
+  auto number = [&](int64_t n) { return get_index(b, loc, n); };
+  auto func = op->getParentOfType<func::FuncOp>();
+  Num unit(b, func.getArgument(func.getNumArguments() - 2));
+  Num item = unit % GroupSize, group = unit / GroupSize;
 
-  auto Ty = cast<MemRefType>(Op.getDest().getType());
-  auto OwnTy = MemRefType::get(Ty.getShape(), Ty.getElementType(), AffineMap(),
-                               B.getI64IntegerAttr(GroupSpace));
-  Value Own = memref::AllocaOp::create(B, Loc, OwnTy);
-  Value Start =
-      arith::getIdentityValue(getMemoryKind(Op), Ty.getElementType(), B, Loc);
+  auto ty = cast<MemRefType>(op.getDest().getType());
+  auto own_ty = MemRefType::get(ty.getShape(), ty.getElementType(), AffineMap(),
+                               b.getI64IntegerAttr(group_space));
+  Value own = memref::AllocaOp::create(b, loc, own_ty);
+  Value start =
+      arith::getIdentityValue(get_memory_kind(op), ty.getElementType(), b, loc);
 
   // Each item has every 256th element of the copy.
-  SmallVector<OpFoldResult> Shape =
-      getAsIndexOpFoldResult(B.getContext(), Ty.getShape());
-  auto ForOwn = [&](llvm::function_ref<void(ValueRange)> Do) {
-    auto Loop = scf::ForOp::create(B, Loc, Item, Number(Ty.getNumElements()),
-                                   Number(GroupSize));
-    OpBuilder::InsertionGuard Guard(B);
-    B.setInsertionPointToStart(Loop.getBody());
-    Do(getIndices(B, Loc, {B, Loop.getInductionVar()}, Shape));
+  SmallVector<OpFoldResult> shape =
+      getAsIndexOpFoldResult(b.getContext(), ty.getShape());
+  auto for_own = [&](llvm::function_ref<void(ValueRange)> body) {
+    auto loop = scf::ForOp::create(b, loc, item, number(ty.getNumElements()),
+                                   number(GroupSize));
+    OpBuilder::InsertionGuard guard(b);
+    b.setInsertionPointToStart(loop.getBody());
+    body(get_indices(b, loc, {b, loop.getInductionVar()}, shape));
   };
 
-  ForOwn(
-      [&](ValueRange At) { memref::StoreOp::create(B, Loc, Start, Own, At); });
-  waitForGroup(B, Loc);
+  for_own(
+      [&](ValueRange at) { memref::StoreOp::create(b, loc, start, own, at); });
+  wait_for_group(b, loc);
 
-  int64_t Updates = 1;
-  for (int64_t N : Op.getSizes())
-    Updates *= N;
+  int64_t updates = 1;
+  for (int64_t n : op.getSizes())
+    updates *= n;
   {
-    OpBuilder::InsertionGuard Guard(B);
-    auto Loop = scf::ForOp::create(B, Loc, Number(0), Number(Batch), Number(1));
-    B.setInsertionPointToStart(Loop.getBody());
-    Num I = (Group * Batch + Num(B, Loop.getInductionVar())) * GroupSize + Item;
-    if (Updates % (Batch * GroupSize)) {
-      auto If = scf::IfOp::create(B, Loc, I < Updates);
-      B.setInsertionPointToStart(If.thenBlock());
+    OpBuilder::InsertionGuard guard(b);
+    auto loop = scf::ForOp::create(b, loc, number(0), number(batch), number(1));
+    b.setInsertionPointToStart(loop.getBody());
+    Num i = (group * batch + Num(b, loop.getInductionVar())) * GroupSize + item;
+    if (updates % (batch * GroupSize)) {
+      auto branch = scf::IfOp::create(b, loc, i < updates);
+      b.setInsertionPointToStart(branch.thenBlock());
     }
-    run(B, Target, Op, getIndices(B, Loc, I, Op.getMixedSizes()), Own);
+    run(b, target, op, get_indices(b, loc, i, op.getMixedSizes()), own);
   }
-  waitForGroup(B, Loc);
+  wait_for_group(b, loc);
 
   // Many elements may have had no update.
-  ForOwn([&](ValueRange At) {
-    Num V(B, memref::LoadOp::create(B, Loc, Own, At));
-    auto If = scf::IfOp::create(B, Loc, V != Num(B, Start));
-    B.setInsertionPointToStart(If.thenBlock());
-    update(B, Target, Op, Op.getDest(), At, V);
+  for_own([&](ValueRange at) {
+    Num v(b, memref::LoadOp::create(b, loc, own, at));
+    auto branch = scf::IfOp::create(b, loc, v != Num(b, start));
+    b.setInsertionPointToStart(branch.thenBlock());
+    update(b, target, op, op.getDest(), at, v);
   });
 }
 
 /// Turn \p Op into loops, or into what a work item runs.
-void lower(IRRewriter &B, const TargetInfo &Target, ScatterOp Op) {
-  Location Loc = Op.getLoc();
-  auto Func = Op->getParentOfType<func::FuncOp>();
-  B.setInsertionPoint(Op);
+void lower(IRRewriter &b, const TargetInfo &target, ScatterOp op) {
+  Location loc = op.getLoc();
+  auto func = op->getParentOfType<func::FuncOp>();
+  b.setInsertionPoint(op);
 
-  if (auto Batch = Func->getAttrOfType<IntegerAttr>(mark::Batch)) {
-    runBatch(B, Target, Op, Batch.getInt());
-  } else if (Target.IsGPU) {
-    Num Unit(B, Func.getArgument(Func.getNumArguments() - 2));
-    run(B, Target, Op, getIndices(B, Loc, Unit, Op.getMixedSizes()),
-        Op.getDest());
+  if (auto batch = func->getAttrOfType<IntegerAttr>(mark::batch)) {
+    run_batch(b, target, op, batch.getInt());
+  } else if (target.IsGPU) {
+    Num unit(b, func.getArgument(func.getNumArguments() - 2));
+    run(b, target, op, get_indices(b, loc, unit, op.getMixedSizes()),
+        op.getDest());
   } else {
-    SmallVector<Value> Indices;
-    Value Zero = getIndex(B, Loc, 0), One = getIndex(B, Loc, 1);
-    for (auto [I, N] : llvm::enumerate(Op.getMixedSizes())) {
-      Value First = Zero, Last = getValueOrCreateConstantIndexOp(B, Loc, N);
-      if (!I && Op.hasOwnRows()) {
-        auto Args = Func.getArguments();
-        First = Args.drop_back().back();
-        Last = Args.back();
+    SmallVector<Value> indices;
+    Value zero = get_index(b, loc, 0), one = get_index(b, loc, 1);
+    for (auto [i, n] : llvm::enumerate(op.getMixedSizes())) {
+      Value first = zero, last = getValueOrCreateConstantIndexOp(b, loc, n);
+      if (!i && op.hasOwnRows()) {
+        auto args = func.getArguments();
+        first = args.drop_back().back();
+        last = args.back();
       }
-      auto Loop = scf::ForOp::create(B, Loc, First, Last, One);
-      Indices.push_back(Loop.getInductionVar());
-      B.setInsertionPointToStart(Loop.getBody());
+      auto loop = scf::ForOp::create(b, loc, first, last, one);
+      indices.push_back(loop.getInductionVar());
+      b.setInsertionPointToStart(loop.getBody());
     }
-    run(B, Target, Op, Indices, Op.getDest());
+    run(b, target, op, indices, op.getDest());
   }
-  B.eraseOp(Op);
+  b.eraseOp(op);
 }
 
 } // namespace
 
-LogicalResult flattenLoops(func::FuncOp Func, const TargetInfo &Target) {
-  IRRewriter B(Func.getContext());
+LogicalResult flatten_loops(func::FuncOp func, const TargetInfo &target) {
+  IRRewriter b(func.getContext());
 
-  for (auto Op : collect<memref::CopyOp>(Func)) {
-    if (Op.getSource() == Op.getTarget()) {
-      Op.erase();
+  for (auto op : collect<memref::CopyOp>(func)) {
+    if (op.getSource() == op.getTarget()) {
+      op.erase();
       continue;
     }
 
     // Each unit of work would do this copy again.
-    if (Op->getParentOp() == Func && isShared(Func) &&
-        isOutside(Op.getTarget()) && isFixed(Op.getTarget())) {
-      Op.emitError("a step copies its whole result");
+    if (op->getParentOp() == func && is_shared(func) &&
+        is_outside(op.getTarget()) && is_fixed(op.getTarget())) {
+      op.emitError("a step copies its whole result");
       return failure();
     }
 
-    B.setInsertionPoint(Op);
-    linalg::makeMemRefCopyOp(B, Op.getLoc(), Op.getSource(), Op.getTarget());
-    B.eraseOp(Op);
+    b.setInsertionPoint(op);
+    linalg::makeMemRefCopyOp(b, op.getLoc(), op.getSource(), op.getTarget());
+    b.eraseOp(op);
   }
 
-  for (auto Op : collect<linalg::LinalgOp>(Func)) {
-    B.setInsertionPoint(Op);
-    if (failed(linalg::linalgOpToLoops(B, Op)))
+  for (auto op : collect<linalg::LinalgOp>(func)) {
+    b.setInsertionPoint(op);
+    if (failed(linalg::linalgOpToLoops(b, op)))
       return failure();
-    B.eraseOp(Op);
+    b.eraseOp(op);
   }
 
-  for (auto Op : collect<ScatterOp>(Func))
-    lower(B, Target, Op);
+  for (auto op : collect<ScatterOp>(func))
+    lower(b, target, op);
 
-  RewritePatternSet Set(Func.getContext());
-  memref::populateFoldMemRefAliasOpPatterns(Set);
-  return applyPatternsGreedily(Func, std::move(Set));
+  RewritePatternSet set(func.getContext());
+  memref::populateFoldMemRefAliasOpPatterns(set);
+  return applyPatternsGreedily(func, std::move(set));
 }
 
 } // namespace yo

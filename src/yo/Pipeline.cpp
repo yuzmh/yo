@@ -57,355 +57,355 @@ namespace yo {
 namespace {
 
 /// Add \p Def and all definitions that it calls to \p Mod.
-void collect(Operation *Def, ModuleOp Mod, SymbolTable &Table) {
-  auto Name = SymbolTable::getSymbolName(Def);
-  if (Mod.lookupSymbol(Name))
+void collect(Operation *def, ModuleOp mod, SymbolTable &table) {
+  auto name = SymbolTable::getSymbolName(def);
+  if (mod.lookupSymbol(name))
     return;
 
-  Operation *Copy = Def->clone();
-  Mod.push_back(Copy);
+  Operation *copy = def->clone();
+  mod.push_back(copy);
 
   // Nobody needs a definition after its calls are replaced by its body.
-  if (isa<DefOp>(Copy))
-    SymbolTable::setSymbolVisibility(Copy, SymbolTable::Visibility::Private);
+  if (isa<DefOp>(copy))
+    SymbolTable::setSymbolVisibility(copy, SymbolTable::Visibility::Private);
 
-  Def->walk([&](CallOp Call) {
-    collect(Table.lookup(Call.getCallee()), Mod, Table);
+  def->walk([&](CallOp call) {
+    collect(table.lookup(call.getCallee()), mod, table);
   });
 }
 
 /// Replace names and the numbers of axes in \p Mod by new ones. Then they do
 /// not depend on what else is in the context.
-void rename(ModuleOp Mod) {
-  unsigned Next = 0;
-  for (Operation &Op : *Mod.getBody()) {
-    std::string Name =
-        (Twine(isa<KernOp>(Op) ? "k" : "d") + Twine(Next++)).str();
-    auto Attr = StringAttr::get(Mod.getContext(), Name);
-    (void)SymbolTable::replaceAllSymbolUses(&Op, Attr, Mod);
-    SymbolTable::setSymbolName(&Op, Attr);
+void rename(ModuleOp mod) {
+  unsigned next = 0;
+  for (Operation &op : *mod.getBody()) {
+    std::string name =
+        (Twine(isa<KernOp>(op) ? "k" : "d") + Twine(next++)).str();
+    auto attr = StringAttr::get(mod.getContext(), name);
+    (void)SymbolTable::replaceAllSymbolUses(&op, attr, mod);
+    SymbolTable::setSymbolName(&op, attr);
   }
 
   // The order of axes stays, as it is the order of loops.
-  std::map<uint64_t, uint64_t> Numbers;
-  Mod.walk([&](AxisOp Axis) { Numbers[Axis.getId()] = 0; });
+  std::map<uint64_t, uint64_t> numbers;
+  mod.walk([&](AxisOp axis) { numbers[axis.getId()] = 0; });
 
-  uint64_t Count = 0;
-  for (auto &Entry : Numbers)
-    Entry.second = Count++;
-  Mod.walk([&](AxisOp Axis) { Axis.setId(Numbers[Axis.getId()]); });
+  uint64_t count = 0;
+  for (auto &entry : numbers)
+    entry.second = count++;
+  mod.walk([&](AxisOp axis) { axis.setId(numbers[axis.getId()]); });
 }
 
 /// Return a module with the kernel \p K and all that it needs.
-OwningOpRef<ModuleOp> isolate(FunctionImpl &K) {
-  OwningOpRef<ModuleOp> Mod = ModuleOp::create(UnknownLoc::get(&K.Ctx.MLIRCtx));
-  SymbolTable Table(*K.Ctx.Module);
+OwningOpRef<ModuleOp> isolate(FunctionImpl &k) {
+  OwningOpRef<ModuleOp> mod = ModuleOp::create(UnknownLoc::get(&k.Ctx.MLIRCtx));
+  SymbolTable table(*k.Ctx.Module);
 
-  collect(K.Func, *Mod, Table);
-  rename(*Mod);
+  collect(k.Func, *mod, table);
+  rename(*mod);
 
-  return Mod;
+  return mod;
 }
 
 /// Return the key of \p Mod compiled for \p Target. Equal kernels have the same
 /// key in all processes.
-std::string getKey(ModuleOp Mod, const TargetInfo &Target) {
-  std::string Text;
-  llvm::raw_string_ostream Stream(Text);
+std::string get_key(ModuleOp mod, const TargetInfo &target) {
+  std::string text;
+  llvm::raw_string_ostream stream(text);
 
-  unsigned Major, Minor, Patch;
-  LLVMGetVersion(&Major, &Minor, &Patch);
+  unsigned major, minor, patch;
+  LLVMGetVersion(&major, &minor, &patch);
 
-  Stream << YO_STAMP << '|' << Major << '.' << Minor << '.' << Patch << '|'
-         << getTargetName(Target) << '|' << Target.VectorBits << '|'
-         << Target.L1Bytes << '|' << Target.L2Bytes << '|' << Target.L3Bytes
-         << '|' << Target.NumCores << '|';
-  Mod.print(Stream, OpPrintingFlags().elideLargeElementsAttrs(INT64_MAX));
+  stream << YO_STAMP << '|' << major << '.' << minor << '.' << patch << '|'
+         << get_target_name(target) << '|' << target.VectorBits << '|'
+         << target.L1Bytes << '|' << target.L2Bytes << '|' << target.L3Bytes
+         << '|' << target.NumCores << '|';
+  mod.print(stream, OpPrintingFlags().elideLargeElementsAttrs(INT64_MAX));
 
-  llvm::XXH128_hash_t Hash = llvm::xxh3_128bits(
-      ArrayRef(reinterpret_cast<const uint8_t *>(Text.data()), Text.size()));
-  char Key[33];
-  snprintf(Key, sizeof Key, "%016llx%016llx",
-           static_cast<unsigned long long>(Hash.high64),
-           static_cast<unsigned long long>(Hash.low64));
+  llvm::XXH128_hash_t hash = llvm::xxh3_128bits(
+      ArrayRef(reinterpret_cast<const uint8_t *>(text.data()), text.size()));
+  char key[33];
+  snprintf(key, sizeof key, "%016llx%016llx",
+           static_cast<unsigned long long>(hash.high64),
+           static_cast<unsigned long long>(hash.low64));
 
-  return Key;
+  return key;
 }
 
 /// Runs a stage as a pass of MLIR.
-template <typename OpT>
-class StagePass : public PassWrapper<StagePass<OpT>, OperationPass<OpT>> {
+template <typename op_t>
+class stage_pass : public PassWrapper<stage_pass<op_t>, OperationPass<op_t>> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(StagePass)
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(stage_pass)
 
-  using RunFn = LogicalResult(OpT, const TargetInfo &);
+  using run_fn = LogicalResult(op_t, const TargetInfo &);
 
-  StagePass(RunFn *Run, const TargetInfo &Target) : Run(Run), Target(Target) {}
+  stage_pass(run_fn *run, const TargetInfo &target) : run(run), target(target) {}
 
   void runOnOperation() final {
-    if (failed(Run(this->getOperation(), Target)))
+    if (failed(run(this->getOperation(), target)))
       this->signalPassFailure();
   }
 
 private:
-  RunFn *Run;
-  const TargetInfo &Target;
+  run_fn *run;
+  const TargetInfo &target;
 };
 
-template <typename OpT>
-std::unique_ptr<Pass> createStage(LogicalResult (*Run)(OpT, const TargetInfo &),
-                                  const TargetInfo &Target) {
-  return std::make_unique<StagePass<OpT>>(Run, Target);
+template <typename op_t>
+std::unique_ptr<Pass> create_stage(LogicalResult (*run)(op_t, const TargetInfo &),
+                                  const TargetInfo &target) {
+  return std::make_unique<stage_pass<op_t>>(run, target);
 }
 
 /// Run the passes that \p Add adds.
-LogicalResult runPasses(ModuleOp Mod, const char *Stage,
-                        llvm::function_ref<void(OpPassManager &)> Add) {
-  PassManager PM(Mod.getContext());
-  PM.enableVerifier(isFlagSet("YO_VERIFY"));
-  Add(PM);
+LogicalResult run_passes(ModuleOp mod, const char *stage,
+                        llvm::function_ref<void(OpPassManager &)> add) {
+  PassManager pm(mod.getContext());
+  pm.enableVerifier(isFlagSet("YO_VERIFY"));
+  add(pm);
 
-  LogicalResult Done = PM.run(Mod);
-  dump(Mod, Stage);
+  LogicalResult done = pm.run(mod);
+  dump(mod, stage);
 
-  return Done;
+  return done;
 }
 
-void addCleanup(OpPassManager &PM) {
-  PM.addPass(createCanonicalizerPass());
-  PM.addPass(createCSEPass());
+void add_cleanup(OpPassManager &pm) {
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
 }
 
 /// Threads for the passes of MLIR, which run on several steps at once. They
 /// only exist while a kernel is compiled.
-class PassThreads {
+class pass_threads {
 public:
-  PassThreads(MLIRContext &C, unsigned Count)
-      : C(C), Pool(llvm::hardware_concurrency(Count)) {
-    C.setThreadPool(Pool);
+  pass_threads(MLIRContext &c, unsigned count)
+      : c(c), pool(llvm::hardware_concurrency(count)) {
+    c.setThreadPool(pool);
   }
-  ~PassThreads() { C.disableMultithreading(); }
+  ~pass_threads() { c.disableMultithreading(); }
 
 private:
-  MLIRContext &C;
-  llvm::DefaultThreadPool Pool;
+  MLIRContext &c;
+  llvm::DefaultThreadPool pool;
 };
 
 /// Compile \p Mod to \p P.
-LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
-                      CompiledKernel &P) {
-  dump(Mod, "yo");
-  Mod.getContext()->loadAllAvailableDialects();
+LogicalResult compile(ModuleOp mod, const TargetInfo &target,
+                      CompiledKernel &p) {
+  dump(mod, "yo");
+  mod.getContext()->loadAllAvailableDialects();
 
-  auto Stage = [&](auto *Run) { return createStage(Run, Target); };
-  auto High = [&](OpPassManager &PM) {
-    PM.addPass(createInlinerPass());
-    PM.addPass(createSymbolDCEPass());
-    addCleanup(PM);
-    PM.addPass(Stage(checkTypes));
-    PM.addPass(Stage(lowerToLinalg));
-    addCleanup(PM);
-    OpPassManager &F = PM.nest<func::FuncOp>();
-    F.addPass(Stage(fuseLoops));
-    if (!Target.IsGPU)
-      F.addPass(Stage(countBits));
-    F.addPass(Stage(packOperands));
-    F.addPass(Stage(splitSums));
-    if (!Target.IsGPU)
-      F.addPass(Stage(widenSums));
-    addCleanup(PM);
+  auto stage = [&](auto *run) { return create_stage(run, target); };
+  auto high = [&](OpPassManager &pm) {
+    pm.addPass(createInlinerPass());
+    pm.addPass(createSymbolDCEPass());
+    add_cleanup(pm);
+    pm.addPass(stage(check_types));
+    pm.addPass(stage(lower_to_linalg));
+    add_cleanup(pm);
+    OpPassManager &f = pm.nest<func::FuncOp>();
+    f.addPass(stage(fuse_loops));
+    if (!target.IsGPU)
+      f.addPass(stage(count_bits));
+    f.addPass(stage(pack_operands));
+    f.addPass(stage(split_sums));
+    if (!target.IsGPU)
+      f.addPass(stage(widen_sums));
+    add_cleanup(pm);
   };
-  auto Steps = [&](OpPassManager &PM) {
-    PM.addPass(Stage(cutSteps));
-    PM.addPass(Stage(bufferizeKernels));
-    PM.addPass(createCSEPass());
-    PM.addNestedPass<func::FuncOp>(
-        Stage(Target.IsGPU ? distributeItems : tileLoops));
+  auto steps = [&](OpPassManager &pm) {
+    pm.addPass(stage(cut_steps));
+    pm.addPass(stage(bufferize_kernels));
+    pm.addPass(createCSEPass());
+    pm.addNestedPass<func::FuncOp>(
+        stage(target.IsGPU ? distribute_items : tile_loops));
   };
-  auto Low = [&](OpPassManager &PM) {
-    OpPassManager &F = PM.nest<func::FuncOp>();
-    addCleanup(F);
-    F.addPass(Stage(vectorizeLoops));
-    addCleanup(F);
-    F.addPass(Stage(bufferizeSteps));
-    addCleanup(F);
-    F.addPass(Stage(flattenLoops));
-    addCleanup(F);
-    F.addPass(Stage(lowerMath));
-    F.addPass(createLoopInvariantCodeMotionPass());
-    if (!Target.IsGPU)
-      F.addPass(Stage(prefetchRows));
-    F.addPass(Stage(packBits));
-    if (!Target.IsGPU)
-      F.addPass(Stage(pairProducts));
-    F.addPass(Stage(splitVectors));
+  auto low = [&](OpPassManager &pm) {
+    OpPassManager &f = pm.nest<func::FuncOp>();
+    add_cleanup(f);
+    f.addPass(stage(vectorize_loops));
+    add_cleanup(f);
+    f.addPass(stage(bufferize_steps));
+    add_cleanup(f);
+    f.addPass(stage(flatten_loops));
+    add_cleanup(f);
+    f.addPass(stage(lower_math));
+    f.addPass(createLoopInvariantCodeMotionPass());
+    if (!target.IsGPU)
+      f.addPass(stage(prefetch_rows));
+    f.addPass(stage(pack_bits));
+    if (!target.IsGPU)
+      f.addPass(stage(pair_products));
+    f.addPass(stage(split_vectors));
   };
 
-  if (failed(runPasses(Mod, "linalg", High)) ||
-      failed(runPasses(Mod, "step", Steps)))
+  if (failed(run_passes(mod, "linalg", high)) ||
+      failed(run_passes(mod, "step", steps)))
     return failure();
 
-  for (auto Func : llvm::to_vector(Mod.getOps<func::FuncOp>())) {
-    if (Func->hasAttr(mark::Step))
+  for (auto func : llvm::to_vector(mod.getOps<func::FuncOp>())) {
+    if (func->hasAttr(mark::step))
       continue;
-    if (failed(writeCommands(Func, Target, P)))
+    if (failed(write_commands(func, target, p)))
       return failure();
-    Func.erase();
+    func.erase();
   }
-  for (auto Data : llvm::to_vector(Mod.getOps<memref::GlobalOp>()))
-    Data.erase();
-  if (P.Names.empty())
+  for (auto data : llvm::to_vector(mod.getOps<memref::GlobalOp>()))
+    data.erase();
+  if (p.Names.empty())
     return success();
 
-  constexpr size_t LeastSteps = 2;
-  std::optional<PassThreads> Threads;
-  unsigned Count = Target.IsGPU ? getNumCores() : Target.NumCores;
-  if (P.Names.size() >= LeastSteps && Count > 1)
-    Threads.emplace(*Mod.getContext(), Count);
+  constexpr size_t least_steps = 2;
+  std::optional<pass_threads> threads;
+  unsigned count = target.IsGPU ? getNumCores() : target.NumCores;
+  if (p.Names.size() >= least_steps && count > 1)
+    threads.emplace(*mod.getContext(), count);
 
-  if (failed(runPasses(Mod, "loop", Low)))
+  if (failed(run_passes(mod, "loop", low)))
     return failure();
 
-  return emitObjects(Mod, Target, P);
+  return emit_objects(mod, target, p);
 }
 
 /// Compile \p Mod, and report problems as the last error.
-std::unique_ptr<CompiledKernel> compileNew(ModuleOp Mod,
-                                           const TargetInfo &Target) {
-  auto P = std::make_unique<CompiledKernel>();
-  std::string Text, Before = getLastError();
+std::unique_ptr<CompiledKernel> compile_new(ModuleOp mod,
+                                           const TargetInfo &target) {
+  auto p = std::make_unique<CompiledKernel>();
+  std::string text, before = getLastError();
 
-  ScopedDiagnosticHandler Handler(Mod.getContext(), [&](Diagnostic &D) {
-    if (D.getSeverity() == DiagnosticSeverity::Error && Text.empty())
-      Text = D.str();
+  ScopedDiagnosticHandler handler(mod.getContext(), [&](Diagnostic &d) {
+    if (d.getSeverity() == DiagnosticSeverity::Error && text.empty())
+      text = d.str();
     return success();
   });
 
-  if (succeeded(compile(Mod, Target, *P)))
-    return P;
-  if (!Text.empty())
-    reportError("the kernel cannot be compiled: %s", Text.c_str());
-  else if (Before == getLastError())
+  if (succeeded(compile(mod, target, *p)))
+    return p;
+  if (!text.empty())
+    reportError("the kernel cannot be compiled: %s", text.c_str());
+  else if (before == getLastError())
     reportError("internal: the compiler failed without a reason");
   return nullptr;
 }
 
 /// Get the program of \p Mod from the disk, or compile it.
-std::unique_ptr<CompiledKernel> findOrCompile(ModuleOp Mod,
-                                              const TargetInfo &Target,
-                                              const std::string &Key,
-                                              bool UseDiskCache) {
-  if (!UseDiskCache)
-    return compileNew(Mod, Target);
-  if (auto Bytes = loadFromCache(Key)) {
-    if (auto P = unpack(*Bytes))
-      return P;
+std::unique_ptr<CompiledKernel> find_or_compile(ModuleOp mod,
+                                              const TargetInfo &target,
+                                              const std::string &key,
+                                              bool use_disk_cache) {
+  if (!use_disk_cache)
+    return compile_new(mod, target);
+  if (auto bytes = loadFromCache(key)) {
+    if (auto p = unpack(*bytes))
+      return p;
   }
 
-  auto P = compileNew(Mod, Target);
-  if (P)
-    saveToCache(Key, pack(*P));
+  auto p = compile_new(mod, target);
+  if (p)
+    saveToCache(key, pack(*p));
 
-  return P;
+  return p;
 }
 
 } // namespace
 
-LogicalResult install(ContextImpl &Ctx, CompiledKernel &P) {
-  Device &Dev = *Ctx.Dev;
+LogicalResult install(ContextImpl &ctx, CompiledKernel &p) {
+  Device &dev = *ctx.Dev;
 
-  if (!P.Names.empty()) {
-    P.Code = Dev.load(P.Objects, P.Names);
-    if (!P.Code)
+  if (!p.Names.empty()) {
+    p.Code = dev.load(p.Objects, p.Names);
+    if (!p.Code)
       return failure();
   }
 
-  if (P.Constants.empty())
+  if (p.Constants.empty())
     return success();
 
-  P.Data = Dev.allocate(P.Constants.size());
-  if (!P.Data)
+  p.Data = dev.allocate(p.Constants.size());
+  if (!p.Data)
     return reportError("there is no memory for the constants of a kernel");
 
-  return Dev.write(P.Data, P.Constants.data(), P.Constants.size());
+  return dev.write(p.Data, p.Constants.data(), p.Constants.size());
 }
 
-const DialectRegistry &getDialects() {
-  static const DialectRegistry All = [] {
-    DialectRegistry R;
+const DialectRegistry &get_dialects() {
+  static const DialectRegistry all = [] {
+    DialectRegistry r;
 
-    R.insert<YoDialect, affine::AffineDialect, arith::ArithDialect,
+    r.insert<YoDialect, affine::AffineDialect, arith::ArithDialect,
              bufferization::BufferizationDialect, func::FuncDialect,
              linalg::LinalgDialect, math::MathDialect, memref::MemRefDialect,
              scf::SCFDialect, tensor::TensorDialect, ub::UBDialect,
              vector::VectorDialect, x86::X86Dialect>();
-    affine::registerValueBoundsOpInterfaceExternalModels(R);
-    arith::registerBufferizableOpInterfaceExternalModels(R);
-    arith::registerValueBoundsOpInterfaceExternalModels(R);
-    linalg::registerAllDialectInterfaceImplementations(R);
-    scf::registerBufferizableOpInterfaceExternalModels(R);
-    scf::registerValueBoundsOpInterfaceExternalModels(R);
-    tensor::registerBufferizableOpInterfaceExternalModels(R);
-    tensor::registerInferTypeOpInterfaceExternalModels(R);
-    tensor::registerSubsetOpInterfaceExternalModels(R);
-    tensor::registerTilingInterfaceExternalModels(R);
-    tensor::registerValueBoundsOpInterfaceExternalModels(R);
-    vector::registerBufferizableOpInterfaceExternalModels(R);
-    vector::registerSubsetOpInterfaceExternalModels(R);
-    arith::registerConvertArithToLLVMInterface(R);
-    cf::registerConvertControlFlowToLLVMInterface(R);
-    registerConvertMemRefToLLVMInterface(R);
-    ub::registerConvertUBToLLVMInterface(R);
-    registerBuiltinDialectTranslation(R);
-    registerLLVMDialectTranslation(R);
+    affine::registerValueBoundsOpInterfaceExternalModels(r);
+    arith::registerBufferizableOpInterfaceExternalModels(r);
+    arith::registerValueBoundsOpInterfaceExternalModels(r);
+    linalg::registerAllDialectInterfaceImplementations(r);
+    scf::registerBufferizableOpInterfaceExternalModels(r);
+    scf::registerValueBoundsOpInterfaceExternalModels(r);
+    tensor::registerBufferizableOpInterfaceExternalModels(r);
+    tensor::registerInferTypeOpInterfaceExternalModels(r);
+    tensor::registerSubsetOpInterfaceExternalModels(r);
+    tensor::registerTilingInterfaceExternalModels(r);
+    tensor::registerValueBoundsOpInterfaceExternalModels(r);
+    vector::registerBufferizableOpInterfaceExternalModels(r);
+    vector::registerSubsetOpInterfaceExternalModels(r);
+    arith::registerConvertArithToLLVMInterface(r);
+    cf::registerConvertControlFlowToLLVMInterface(r);
+    registerConvertMemRefToLLVMInterface(r);
+    ub::registerConvertUBToLLVMInterface(r);
+    registerBuiltinDialectTranslation(r);
+    registerLLVMDialectTranslation(r);
 
-    return R;
+    return r;
   }();
 
-  return All;
+  return all;
 }
 
-std::string getTargetName(const TargetInfo &Target) {
-  return Target.Triple + '|' + Target.CPU + '|' + Target.Features + '|' +
-         std::to_string(Target.HasVectorMath);
+std::string get_target_name(const TargetInfo &target) {
+  return target.Triple + '|' + target.CPU + '|' + target.Features + '|' +
+         std::to_string(target.HasVectorMath);
 }
 
-bool shouldDump(StringRef Stage) {
-  const char *Want = getenv("YO_DUMP");
+bool should_dump(StringRef stage) {
+  const char *want = getenv("YO_DUMP");
 
-  return Want && (StringRef(Want) == "all" || StringRef(Want).contains(Stage));
+  return want && (StringRef(want) == "all" || StringRef(want).contains(stage));
 }
 
-void dump(Operation *Op, StringRef Stage) {
-  if (shouldDump(Stage))
-    llvm::errs() << "// " << Stage << '\n' << *Op << '\n';
+void dump(Operation *op, StringRef stage) {
+  if (should_dump(stage))
+    llvm::errs() << "// " << stage << '\n' << *op << '\n';
 }
 
-CompiledKernel *compileKernel(FunctionImpl &K) {
-  if (K.Program)
-    return K.Program;
-  if (failed(K.close()))
+CompiledKernel *compile_kernel(FunctionImpl &k) {
+  if (k.Program)
+    return k.Program;
+  if (failed(k.close()))
     return nullptr;
 
-  ContextImpl &Ctx = K.Ctx;
-  const TargetInfo &Target = Ctx.Dev->Target;
-  OwningOpRef<ModuleOp> Mod = isolate(K);
-  std::string Key = getKey(*Mod, Target);
+  ContextImpl &ctx = k.Ctx;
+  const TargetInfo &target = ctx.Dev->Target;
+  OwningOpRef<ModuleOp> mod = isolate(k);
+  std::string key = get_key(*mod, target);
 
-  for (auto &P : Ctx.Programs) {
-    if (P->Key == Key)
-      return K.Program = P.get();
+  for (auto &p : ctx.Programs) {
+    if (p->Key == key)
+      return k.Program = p.get();
   }
 
-  auto P = findOrCompile(*Mod, Target, Key, Ctx.UseDiskCache);
-  if (!P || failed(install(Ctx, *P)))
+  auto p = find_or_compile(*mod, target, key, ctx.UseDiskCache);
+  if (!p || failed(install(ctx, *p)))
     return nullptr;
 
-  P->Key = Key;
-  K.Program = P.get();
-  Ctx.Programs.push_back(std::move(P));
+  p->Key = key;
+  k.Program = p.get();
+  ctx.Programs.push_back(std::move(p));
 
-  return K.Program;
+  return k.Program;
 }
 
 } // namespace yo

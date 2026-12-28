@@ -25,67 +25,67 @@ namespace yo {
 // Constants.
 
 /// Return the only element of the constant \p A, or null.
-static Attribute single(Attribute A) {
-  if (auto All = dyn_cast_or_null<SplatElementsAttr>(A))
-    return All.getSplatValue<Attribute>();
+static Attribute single(Attribute a) {
+  if (auto all = dyn_cast_or_null<SplatElementsAttr>(a))
+    return all.getSplatValue<Attribute>();
 
-  return A;
+  return a;
 }
 
 /// Return whether the constant A is the integer or float \p X everywhere.
-static bool isNumber(Attribute A, int64_t X) {
-  A = single(A);
+static bool is_number(Attribute a, int64_t x) {
+  a = single(a);
 
-  if (auto Integer = dyn_cast_or_null<IntegerAttr>(A)) {
-    const APInt &Bits = Integer.getValue();
-    return Bits == APInt(64, uint64_t(X), true).sextOrTrunc(Bits.getBitWidth());
+  if (auto integer = dyn_cast_or_null<IntegerAttr>(a)) {
+    const APInt &bits = integer.getValue();
+    return bits == APInt(64, uint64_t(x), true).sextOrTrunc(bits.getBitWidth());
   }
 
-  if (auto Real = dyn_cast_or_null<FloatAttr>(A))
-    return Real.getValue().isExactlyValue(double(X));
+  if (auto real = dyn_cast_or_null<FloatAttr>(a))
+    return real.getValue().isExactlyValue(double(x));
 
   return false;
 }
 
 /// Return the constant \p X with the type \p Ty, which has integers.
-static Attribute getNumberAs(Type Ty, int64_t X) {
-  Type Element = getElementTypeOrSelf(Ty);
-  unsigned Bits =
-      isa<IndexType>(Element) ? 64 : Element.getIntOrFloatBitWidth();
-  auto One =
-      IntegerAttr::get(Element, APInt(64, uint64_t(X), true).sextOrTrunc(Bits));
+static Attribute get_number_as(Type ty, int64_t x) {
+  Type element = getElementTypeOrSelf(ty);
+  unsigned bits =
+      isa<IndexType>(element) ? 64 : element.getIntOrFloatBitWidth();
+  auto one =
+      IntegerAttr::get(element, APInt(64, uint64_t(x), true).sextOrTrunc(bits));
 
-  if (auto Shaped = dyn_cast<ShapedType>(Ty))
-    return DenseElementsAttr::get(Shaped, Attribute(One));
+  if (auto shaped = dyn_cast<ShapedType>(ty))
+    return DenseElementsAttr::get(shaped, Attribute(one));
 
-  return One;
+  return one;
 }
 
 /// Return \p Fn of two integer constants, or null if they are something else.
-template <typename Fn>
-static Attribute foldIntegers(ArrayRef<Attribute> In, Fn Compute) {
-  return constFoldBinaryOp<IntegerAttr>(In, Compute);
+template <typename fn>
+static Attribute fold_integers(ArrayRef<Attribute> in, fn compute) {
+  return constFoldBinaryOp<IntegerAttr>(in, compute);
 }
 
-static bool isInteger(Type T) {
-  return !isa<FloatType>(getElementTypeOrSelf(T));
+static bool is_integer(Type t) {
+  return !isa<FloatType>(getElementTypeOrSelf(t));
 }
 
 /// Return \p V if the operation that it replaces has the same type.
-static OpFoldResult foldIfSameType(Value V, Type Want) {
-  return V.getType() == Want ? OpFoldResult(V) : OpFoldResult();
+static OpFoldResult fold_if_same_type(Value v, Type want) {
+  return v.getType() == want ? OpFoldResult(v) : OpFoldResult();
 }
 
 /// Return \p V if \p By is the number \p Neutral, which does not change it.
-static OpFoldResult foldNeutral(Value V, Attribute By, int64_t Neutral,
-                                Type Want) {
-  return isNumber(By, Neutral) ? foldIfSameType(V, Want) : OpFoldResult();
+static OpFoldResult fold_neutral(Value v, Attribute by, int64_t neutral,
+                                Type want) {
+  return is_number(by, neutral) ? fold_if_same_type(v, want) : OpFoldResult();
 }
 
 /// Return what \p V was before OpT, which undoes itself, or null.
-template <typename OpT> static Value foldTwice(Value V) {
-  auto Inner = V.getDefiningOp<OpT>();
-  return Inner ? Inner.getA() : Value();
+template <typename op_t> static Value fold_twice(Value v) {
+  auto inner = v.getDefiningOp<op_t>();
+  return inner ? inner.getA() : Value();
 }
 
 OpFoldResult ConstOp::fold(FoldAdaptor) { return getValue(); }
@@ -93,32 +93,32 @@ OpFoldResult ConstOp::fold(FoldAdaptor) { return getValue(); }
 // Arithmetic. Operands that are constants are on the right of commutative
 // operations. Adding 0.0 is not in the list, as it changes -0.0.
 
-OpFoldResult AddOp::fold(FoldAdaptor In) {
-  if (isInteger(getType()) && isNumber(In.getB(), 0))
-    return foldIfSameType(getA(), getType());
+OpFoldResult AddOp::fold(FoldAdaptor in) {
+  if (is_integer(getType()) && is_number(in.getB(), 0))
+    return fold_if_same_type(getA(), getType());
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A + B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a + b; });
 }
 
-OpFoldResult SubOp::fold(FoldAdaptor In) {
-  if (isInteger(getType()) && getA() == getB())
-    return getNumberAs(getType(), 0);
-  if (isInteger(getType()) && isNumber(In.getB(), 0))
-    return foldIfSameType(getA(), getType());
+OpFoldResult SubOp::fold(FoldAdaptor in) {
+  if (is_integer(getType()) && getA() == getB())
+    return get_number_as(getType(), 0);
+  if (is_integer(getType()) && is_number(in.getB(), 0))
+    return fold_if_same_type(getA(), getType());
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A - B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a - b; });
 }
 
-OpFoldResult MulOp::fold(FoldAdaptor In) {
-  if (isNumber(In.getB(), 1))
-    return foldIfSameType(getA(), getType());
-  if (isInteger(getType()) && isNumber(In.getB(), 0))
-    return getNumberAs(getType(), 0);
+OpFoldResult MulOp::fold(FoldAdaptor in) {
+  if (is_number(in.getB(), 1))
+    return fold_if_same_type(getA(), getType());
+  if (is_integer(getType()) && is_number(in.getB(), 0))
+    return get_number_as(getType(), 0);
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A * B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a * b; });
 }
 
 #define YO_FOLD(Op, Fold)                                                      \
@@ -126,97 +126,97 @@ OpFoldResult MulOp::fold(FoldAdaptor In) {
 
 YO_FOLD(MinOp, getA() == getB() ? getA() : Value())
 YO_FOLD(MaxOp, getA() == getB() ? getA() : Value())
-YO_FOLD(DivOp, foldNeutral(getA(), In.getB(), 1, getType()))
-YO_FOLD(ShlOp, foldNeutral(getA(), In.getB(), 0, getType()))
-YO_FOLD(ShrOp, foldNeutral(getA(), In.getB(), 0, getType()))
-YO_FOLD(NegOp, foldTwice<NegOp>(getA()))
-YO_FOLD(NotOp, foldTwice<NotOp>(getA()))
+YO_FOLD(DivOp, fold_neutral(getA(), In.getB(), 1, getType()))
+YO_FOLD(ShlOp, fold_neutral(getA(), In.getB(), 0, getType()))
+YO_FOLD(ShrOp, fold_neutral(getA(), In.getB(), 0, getType()))
+YO_FOLD(NegOp, fold_twice<NegOp>(getA()))
+YO_FOLD(NotOp, fold_twice<NotOp>(getA()))
 
 #undef YO_FOLD
 
-OpFoldResult AndOp::fold(FoldAdaptor In) {
-  if (getA() == getB() || isNumber(In.getB(), -1))
-    return foldIfSameType(getA(), getType());
-  if (isNumber(In.getB(), 0))
-    return getNumberAs(getType(), 0);
+OpFoldResult AndOp::fold(FoldAdaptor in) {
+  if (getA() == getB() || is_number(in.getB(), -1))
+    return fold_if_same_type(getA(), getType());
+  if (is_number(in.getB(), 0))
+    return get_number_as(getType(), 0);
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A & B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a & b; });
 }
 
-OpFoldResult OrOp::fold(FoldAdaptor In) {
-  if (getA() == getB() || isNumber(In.getB(), 0))
-    return foldIfSameType(getA(), getType());
-  if (isNumber(In.getB(), -1))
-    return getNumberAs(getType(), -1);
+OpFoldResult OrOp::fold(FoldAdaptor in) {
+  if (getA() == getB() || is_number(in.getB(), 0))
+    return fold_if_same_type(getA(), getType());
+  if (is_number(in.getB(), -1))
+    return get_number_as(getType(), -1);
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A | B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a | b; });
 }
 
-OpFoldResult XorOp::fold(FoldAdaptor In) {
+OpFoldResult XorOp::fold(FoldAdaptor in) {
   if (getA() == getB())
-    return getNumberAs(getType(), 0);
-  if (isNumber(In.getB(), 0))
-    return foldIfSameType(getA(), getType());
+    return get_number_as(getType(), 0);
+  if (is_number(in.getB(), 0))
+    return fold_if_same_type(getA(), getType());
 
-  return foldIntegers(In.getOperands(),
-                      [](const APInt &A, const APInt &B) { return A ^ B; });
+  return fold_integers(in.getOperands(),
+                      [](const APInt &a, const APInt &b) { return a ^ b; });
 }
 
-OpFoldResult SelectOp::fold(FoldAdaptor In) {
-  if (getA() == getB() || isNumber(In.getCond(), 1))
+OpFoldResult SelectOp::fold(FoldAdaptor in) {
+  if (getA() == getB() || is_number(in.getCond(), 1))
     return getA();
-  if (isNumber(In.getCond(), 0))
+  if (is_number(in.getCond(), 0))
     return getB();
 
   return {};
 }
 
 /// Return whether \p To has each number of the integer type \p From.
-static bool widens(Type From, Type To) {
-  auto A = dyn_cast<IntegerType>(getElementTypeOrSelf(From));
-  auto B = dyn_cast<IntegerType>(getElementTypeOrSelf(To));
+static bool widens(Type from, Type to) {
+  auto a = dyn_cast<IntegerType>(getElementTypeOrSelf(from));
+  auto b = dyn_cast<IntegerType>(getElementTypeOrSelf(to));
 
-  if (!A || !B)
+  if (!a || !b)
     return false;
-  if (A.isUnsigned() && B.isSigned())
-    return B.getWidth() > A.getWidth();
+  if (a.isUnsigned() && b.isSigned())
+    return b.getWidth() > a.getWidth();
 
-  return A.isUnsigned() == B.isUnsigned() && B.getWidth() >= A.getWidth();
+  return a.isUnsigned() == b.isUnsigned() && b.getWidth() >= a.getWidth();
 }
 
-OpFoldResult CastOp::fold(FoldAdaptor In) {
+OpFoldResult CastOp::fold(FoldAdaptor in) {
   if (getA().getType() == getType())
     return getA();
 
   // Without a loss in the middle, the first type does not matter.
-  auto Inner = getA().getDefiningOp<CastOp>();
-  if (Inner && widens(Inner.getA().getType(), getA().getType())) {
-    setOperand(Inner.getA());
+  auto inner = getA().getDefiningOp<CastOp>();
+  if (inner && widens(inner.getA().getType(), getA().getType())) {
+    setOperand(inner.getA());
     return getResult();
   }
 
   // A constant takes the new type.
-  auto Number = dyn_cast_or_null<IntegerAttr>(In.getA());
-  if (!Number || isa<FloatType>(getType()))
+  auto number = dyn_cast_or_null<IntegerAttr>(in.getA());
+  if (!number || isa<FloatType>(getType()))
     return {};
 
-  unsigned Bits =
+  unsigned bits =
       isa<IndexType>(getType()) ? 64 : getType().getIntOrFloatBitWidth();
-  bool NoSign = Number.getType().isUnsignedInteger();
-  APInt Val = NoSign ? Number.getValue().zextOrTrunc(Bits)
-                     : Number.getValue().sextOrTrunc(Bits);
+  bool no_sign = number.getType().isUnsignedInteger();
+  APInt val = no_sign ? number.getValue().zextOrTrunc(bits)
+                     : number.getValue().sextOrTrunc(bits);
 
-  return IntegerAttr::get(getType(), Val);
+  return IntegerAttr::get(getType(), val);
 }
 
 OpFoldResult BitsOp::fold(FoldAdaptor) {
   if (getA().getType() == getType())
     return getA();
 
-  if (auto Inner = getA().getDefiningOp<BitsOp>()) {
-    setOperand(Inner.getA());
+  if (auto inner = getA().getDefiningOp<BitsOp>()) {
+    setOperand(inner.getA());
     return getResult();
   }
 
@@ -227,92 +227,92 @@ namespace {
 
 /// Return \p V with the axes \p From replaced by the values \p To. \p V has no
 /// reductions, so that there are no axes that belong to a part of it.
-Value replaceAxes(RewriterBase &B, Value V, ValueRange From, ValueRange To,
-                  llvm::DenseMap<Value, Value> &Done) {
-  if (Value Old = Done.lookup(V))
-    return Old;
+Value replace_axes(RewriterBase &b, Value v, ValueRange from, ValueRange to,
+                  llvm::DenseMap<Value, Value> &done) {
+  if (Value old = done.lookup(v))
+    return old;
 
-  for (auto [Axis, By] : llvm::zip(From, To)) {
-    if (Axis == V)
-      return By;
+  for (auto [axis, by] : llvm::zip(from, to)) {
+    if (axis == v)
+      return by;
   }
 
-  Operation *Op = V.getDefiningOp();
-  if (!Op || Op->getNumOperands() == 0 || isa<ShapedType>(V.getType()))
-    return V;
+  Operation *op = v.getDefiningOp();
+  if (!op || op->getNumOperands() == 0 || isa<ShapedType>(v.getType()))
+    return v;
 
-  IRMapping Map;
-  for (Value Operand : Op->getOperands())
-    Map.map(Operand, replaceAxes(B, Operand, From, To, Done));
+  IRMapping map;
+  for (Value operand : op->getOperands())
+    map.map(operand, replace_axes(b, operand, from, to, done));
 
-  return Done[V] = B.clone(*Op, Map)->getResult(0);
+  return done[v] = b.clone(*op, map)->getResult(0);
 }
 
 /// An element of a cheap tensor is computed where it is needed.
-LogicalResult inlineBind(LoadOp Load, PatternRewriter &B) {
-  auto Bind = Load.getSource().getDefiningOp<BindOp>();
-  if (!Bind || !isCheap(Bind.getValue()))
+LogicalResult inline_bind(LoadOp load, PatternRewriter &b) {
+  auto bind = load.getSource().getDefiningOp<BindOp>();
+  if (!bind || !is_cheap(bind.getValue()))
     return failure();
 
-  llvm::DenseMap<Value, Value> Done;
-  B.replaceOp(Load, replaceAxes(B, Bind.getValue(), Bind.getAxes(),
-                                Load.getIndices(), Done));
+  llvm::DenseMap<Value, Value> done;
+  b.replaceOp(load, replace_axes(b, bind.getValue(), bind.getAxes(),
+                                load.getIndices(), done));
 
   return success();
 }
 
 /// An element of a tensor with equal elements is a number.
-LogicalResult foldSplat(LoadOp Load, PatternRewriter &B) {
-  SplatElementsAttr All;
-  if (!matchPattern(Load.getSource(), m_Constant(&All)))
+LogicalResult fold_splat(LoadOp load, PatternRewriter &b) {
+  SplatElementsAttr all;
+  if (!matchPattern(load.getSource(), m_Constant(&all)))
     return failure();
 
-  B.replaceOpWithNewOp<ConstOp>(
-      Load, cast<TypedAttr>(All.getSplatValue<Attribute>()));
+  b.replaceOpWithNewOp<ConstOp>(
+      load, cast<TypedAttr>(all.getSplatValue<Attribute>()));
 
   return success();
 }
 
 /// What was just stored does not have to be loaded.
-LogicalResult forwardStore(LoadOp Load, PatternRewriter &B) {
-  auto Store = Load.getSource().getDefiningOp<StoreOp>();
-  if (!Store || Store.getIndices() != Load.getIndices())
+LogicalResult forward_store(LoadOp load, PatternRewriter &b) {
+  auto store = load.getSource().getDefiningOp<StoreOp>();
+  if (!store || store.getIndices() != load.getIndices())
     return failure();
 
-  B.replaceOp(Load, Store.getValue());
+  b.replaceOp(load, store.getValue());
 
   return success();
 }
 
 /// An operation on whole tensors becomes the tensor of its elements.
-struct LowerWhole : OpInterfaceRewritePattern<Elementwise> {
-  uint64_t &NextId;
+struct lower_whole : OpInterfaceRewritePattern<Elementwise> {
+  uint64_t &next_id;
 
-  LowerWhole(MLIRContext *C, uint64_t &NextId)
-      : OpInterfaceRewritePattern(C), NextId(NextId) {}
+  lower_whole(MLIRContext *c, uint64_t &next_id)
+      : OpInterfaceRewritePattern(c), next_id(next_id) {}
 
-  LogicalResult matchAndRewrite(Elementwise Op,
-                                PatternRewriter &B) const final {
-    auto Ty = dyn_cast<RankedTensorType>(Op->getResultTypes()[0]);
-    if (!Ty)
+  LogicalResult matchAndRewrite(Elementwise op,
+                                PatternRewriter &b) const final {
+    auto ty = dyn_cast<RankedTensorType>(op->getResultTypes()[0]);
+    if (!ty)
       return failure();
 
-    Location Loc = Op->getLoc();
-    SmallVector<Value> Axes, Operands;
+    Location loc = op->getLoc();
+    SmallVector<Value> axes, operands;
 
-    for (int64_t N : getLengths(Ty))
-      Axes.push_back(AxisOp::create(B, Loc, NextId++, uint64_t(N)));
+    for (int64_t n : get_lengths(ty))
+      axes.push_back(AxisOp::create(b, loc, next_id++, uint64_t(n)));
 
-    for (Value V : Op->getOperands()) {
-      if (isa<ShapedType>(V.getType()))
-        V = LoadOp::create(B, Loc, V, Axes);
-      Operands.push_back(V);
+    for (Value v : op->getOperands()) {
+      if (isa<ShapedType>(v.getType()))
+        v = LoadOp::create(b, loc, v, axes);
+      operands.push_back(v);
     }
 
-    OperationState State(Loc, Op->getName(), Operands, Ty.getElementType(),
-                         Op->getAttrs());
-    Value Element = B.create(State)->getResult(0);
-    B.replaceOpWithNewOp<BindOp>(Op, Ty, Element, Axes);
+    OperationState state(loc, op->getName(), operands, ty.getElementType(),
+                         op->getAttrs());
+    Value element = b.create(state)->getResult(0);
+    b.replaceOpWithNewOp<BindOp>(op, ty, element, axes);
 
     return success();
   }
@@ -320,13 +320,13 @@ struct LowerWhole : OpInterfaceRewritePattern<Elementwise> {
 
 } // namespace
 
-void LoadOp::getCanonicalizationPatterns(RewritePatternSet &Set,
-                                         MLIRContext *Context) {
-  Set.add(inlineBind).add(foldSplat).add(forwardStore);
+void LoadOp::getCanonicalizationPatterns(RewritePatternSet &set,
+                                         MLIRContext *context) {
+  set.add(inline_bind).add(fold_splat).add(forward_store);
 }
 
-void populateWholeTensorPatterns(RewritePatternSet &Set, uint64_t &NextId) {
-  Set.add<LowerWhole>(Set.getContext(), NextId);
+void populate_whole_tensor_patterns(RewritePatternSet &set, uint64_t &next_id) {
+  set.add<lower_whole>(set.getContext(), next_id);
 }
 
 } // namespace yo

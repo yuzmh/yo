@@ -27,136 +27,136 @@ namespace yo {
 namespace {
 
 /// Rows that are closer than this are found by the processor.
-constexpr int64_t FarBytes = 1024;
+constexpr int64_t far_bytes = 1024;
 
 /// A place that a loop reads.
-struct RowRead {
-  Value Memory;
-  SmallVector<Value> At;
+struct row_read {
+  Value memory;
+  SmallVector<Value> at;
 
   /// The dimension whose neighbors are far from each other, and how many of
   /// these are read at once.
-  size_t Far = 0;
-  int64_t Rows = 1;
+  size_t far = 0;
+  int64_t rows = 1;
 };
 
 /// Return what \p Op reads if it is an argument with far rows.
-std::optional<RowRead> getFarRead(Operation *Op) {
-  RowRead Read;
-  auto Vector = dyn_cast<vector::TransferReadOp>(Op);
-  if (auto Load = dyn_cast<memref::LoadOp>(Op)) {
-    Read.Memory = Load.getMemRef();
-    Read.At = llvm::to_vector(Load.getIndices());
-  } else if (Vector) {
-    Read.Memory = Vector.getBase();
-    Read.At = llvm::to_vector(Vector.getIndices());
+std::optional<row_read> get_far_read(Operation *op) {
+  row_read read;
+  auto vector = dyn_cast<vector::TransferReadOp>(op);
+  if (auto load = dyn_cast<memref::LoadOp>(op)) {
+    read.memory = load.getMemRef();
+    read.at = llvm::to_vector(load.getIndices());
+  } else if (vector) {
+    read.memory = vector.getBase();
+    read.at = llvm::to_vector(vector.getIndices());
   } else {
     return std::nullopt;
   }
 
-  Value Whole = Read.Memory;
-  if (auto Parts = Whole.getDefiningOp<memref::ExpandShapeOp>())
-    Whole = Parts.getSrc();
-  auto Ty = dyn_cast<MemRefType>(Read.Memory.getType());
-  if (!Ty || !Ty.hasStaticShape() || Ty.getRank() < 2 ||
-      !isa<BlockArgument>(Whole) || !Ty.getLayout().isIdentity())
+  Value whole = read.memory;
+  if (auto parts = whole.getDefiningOp<memref::ExpandShapeOp>())
+    whole = parts.getSrc();
+  auto ty = dyn_cast<MemRefType>(read.memory.getType());
+  if (!ty || !ty.hasStaticShape() || ty.getRank() < 2 ||
+      !isa<BlockArgument>(whole) || !ty.getLayout().isIdentity())
     return std::nullopt;
 
-  size_t Dim = size_t(Ty.getRank()) - 1;
-  int64_t Bits = Ty.getElementTypeBitWidth();
+  size_t dim = size_t(ty.getRank()) - 1;
+  int64_t bits = ty.getElementTypeBitWidth();
   do {
-    Bits *= Ty.getDimSize(unsigned(Dim));
-    if (!Dim--)
+    bits *= ty.getDimSize(unsigned(dim));
+    if (!dim--)
       return std::nullopt;
-  } while (Bits / 8 < FarBytes);
-  Read.Far = Dim;
+  } while (bits / 8 < far_bytes);
+  read.far = dim;
 
-  if (Vector) {
-    AffineMap Map = Vector.getPermutationMap();
-    for (auto [I, Expr] : llvm::enumerate(Map.getResults())) {
-      if (Expr == getAffineDimExpr(unsigned(Dim), Op->getContext()))
-        Read.Rows = Vector.getVectorType().getDimSize(I);
+  if (vector) {
+    AffineMap map = vector.getPermutationMap();
+    for (auto [i, expr] : llvm::enumerate(map.getResults())) {
+      if (expr == getAffineDimExpr(unsigned(dim), op->getContext()))
+        read.rows = vector.getVectorType().getDimSize(i);
     }
   }
-  return Read;
+  return read;
 }
 
 /// Return whether the row of \p Read changes with \p Loop.
-bool isStep(scf::ForOp Loop, const RowRead &Read) {
-  Value Line = Read.At[Read.Far];
-  if (Line == Loop.getInductionVar())
+bool is_step(scf::ForOp loop, const row_read &read) {
+  Value line = read.at[read.far];
+  if (line == loop.getInductionVar())
     return true;
 
-  SetVector<Operation *> Slice;
-  BackwardSliceOptions Options;
-  Options.inclusive = true;
-  Options.filter = [&](Operation *Op) { return Loop->isProperAncestor(Op); };
-  (void)getBackwardSlice(Line, &Slice, Options);
+  SetVector<Operation *> slice;
+  BackwardSliceOptions options;
+  options.inclusive = true;
+  options.filter = [&](Operation *op) { return loop->isProperAncestor(op); };
+  (void)getBackwardSlice(line, &slice, options);
 
-  return llvm::any_of(Slice, [&](Operation *Op) {
-    return llvm::is_contained(Op->getOperands(), Loop.getInductionVar());
+  return llvm::any_of(slice, [&](Operation *op) {
+    return llvm::is_contained(op->getOperands(), loop.getInductionVar());
   });
 }
 
 /// Ask for what \p Op will \p Read some iterations of \p Loop later.
-void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
-  auto Inner = dyn_cast<scf::ForOp>(Op->getParentOp());
-  OpBuilder B(Loop.getBody(), Loop.getBody()->begin());
-  Location Loc = Op->getLoc();
-  IRMapping Map;
+void fetch(scf::ForOp loop, Operation *op, const row_read &read) {
+  auto inner = dyn_cast<scf::ForOp>(op->getParentOp());
+  OpBuilder b(loop.getBody(), loop.getBody()->begin());
+  Location loc = op->getLoc();
+  IRMapping map;
 
-  int64_t Step = *getConstantIntValue(Loop.getStep());
-  Num Next = Num(B, Loop.getInductionVar()) + (Inner == Loop ? Step : 6 * Step);
-  Map.map(Loop.getInductionVar(), Next);
-  if (Inner != Loop)
-    Map.map(Inner.getInductionVar(), Inner.getLowerBound());
+  int64_t step = *getConstantIntValue(loop.getStep());
+  Num next = Num(b, loop.getInductionVar()) + (inner == loop ? step : 6 * step);
+  map.map(loop.getInductionVar(), next);
+  if (inner != loop)
+    map.map(inner.getInductionVar(), inner.getLowerBound());
 
-  SetVector<Operation *> Slice;
-  BackwardSliceOptions Options;
-  Options.inclusive = true;
-  Options.filter = [&](Operation *X) { return Loop->isProperAncestor(X); };
-  for (Value V : Read.At)
-    (void)getBackwardSlice(V, &Slice, Options);
+  SetVector<Operation *> slice;
+  BackwardSliceOptions options;
+  options.inclusive = true;
+  options.filter = [&](Operation *x) { return loop->isProperAncestor(x); };
+  for (Value v : read.at)
+    (void)getBackwardSlice(v, &slice, options);
 
   if (!llvm::all_of(
-          Slice, [](Operation *X) { return isPure(X) && !X->getNumRegions(); }))
+          slice, [](Operation *x) { return isPure(x) && !x->getNumRegions(); }))
     return;
-  for (Operation *X : Slice)
-    B.clone(*X, Map);
+  for (Operation *x : slice)
+    b.clone(*x, map);
 
-  SmallVector<Value> At;
-  for (Value V : Read.At)
-    At.push_back(Map.lookupOrDefault(V));
-  Num First(B, At[Read.Far]);
-  for (int64_t Row = 0; Row < Read.Rows; ++Row) {
-    if (Row)
-      At[Read.Far] = First + Row;
-    memref::PrefetchOp::create(B, Loc, Read.Memory, At, false, 3, true);
+  SmallVector<Value> at;
+  for (Value v : read.at)
+    at.push_back(map.lookupOrDefault(v));
+  Num first(b, at[read.far]);
+  for (int64_t row = 0; row < read.rows; ++row) {
+    if (row)
+      at[read.far] = first + row;
+    memref::PrefetchOp::create(b, loc, read.memory, at, false, 3, true);
   }
 }
 
-void visit(scf::ForOp Loop) {
-  if (!getConstantIntValue(Loop.getStep()))
+void visit(scf::ForOp loop) {
+  if (!getConstantIntValue(loop.getStep()))
     return;
 
-  SmallVector<std::pair<Operation *, RowRead>> All;
-  Loop.walk([&](Operation *Op) {
-    auto Read = getFarRead(Op);
-    Operation *Up = Op->getParentOp();
+  SmallVector<std::pair<Operation *, row_read>> all;
+  loop.walk([&](Operation *op) {
+    auto read = get_far_read(op);
+    Operation *up = op->getParentOp();
 
-    if (Read && isStep(Loop, *Read) &&
-        (Up == Loop || (isa<scf::ForOp>(Up) && Up->getParentOp() == Loop)))
-      All.emplace_back(Op, *Read);
+    if (read && is_step(loop, *read) &&
+        (up == loop || (isa<scf::ForOp>(up) && up->getParentOp() == loop)))
+      all.emplace_back(op, *read);
   });
 
-  for (auto &[Op, Read] : All)
-    fetch(Loop, Op, Read);
+  for (auto &[op, read] : all)
+    fetch(loop, op, read);
 }
 
 } // namespace
 
-LogicalResult prefetchRows(func::FuncOp Func, const TargetInfo &) {
-  Func.walk([&](scf::ForOp Loop) { visit(Loop); });
+LogicalResult prefetch_rows(func::FuncOp func, const TargetInfo &) {
+  func.walk([&](scf::ForOp loop) { visit(loop); });
   return success();
 }
 

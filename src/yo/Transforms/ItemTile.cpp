@@ -17,146 +17,146 @@ using namespace yo;
 using linalg::LinalgOp;
 
 /// The items that run in step at least.
-static constexpr int64_t WaveSize = 32;
+static constexpr int64_t wave_size = 32;
 
-LinalgOp yo::findCore(func::FuncOp Func) {
-  LinalgOp Core;
-  bool Good = true;
-  Func.walk([&](LinalgOp Op) {
-    if (!Op.getNumReductionLoops())
+LinalgOp yo::find_core(func::FuncOp func) {
+  LinalgOp core;
+  bool good = true;
+  func.walk([&](LinalgOp op) {
+    if (!op.getNumReductionLoops())
       return;
-    Good &= !Core;
-    Core = Op;
+    good &= !core;
+    core = op;
   });
-  return Good ? Core : LinalgOp();
+  return good ? core : LinalgOp();
 }
 
 /// Return the dimension of \p Root that stands for \p Dim of \p Core, or -1.
-static int getRootDim(LinalgOp Root, LinalgOp Core, unsigned Dim) {
-  if (Root == Core)
-    return int(Dim);
-  auto At = getOutputMap(Core).getResultPosition(
-      getAffineDimExpr(Dim, Core.getContext()));
-  if (!At)
+static int get_root_dim(LinalgOp root, LinalgOp core, unsigned dim) {
+  if (root == core)
+    return int(dim);
+  auto at = get_output_map(core).getResultPosition(
+      getAffineDimExpr(dim, core.getContext()));
+  if (!at)
     return -1;
-  for (OpOperand *X : Root.getDpsInputOperands()) {
-    if (X->get() == Core->getResult(0))
-      return getDimOf(Root.getMatchingIndexingMap(X).getResult(*At));
+  for (OpOperand *x : root.getDpsInputOperands()) {
+    if (x->get() == core->getResult(0))
+      return get_dim_of(root.getMatchingIndexingMap(x).getResult(*at));
   }
   return -1;
 }
 
-ItemTile yo::findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
-  ItemTile None, Tile;
-  LinalgOp Core = findCore(Func);
-  bool Good = true;
-  Func.walk([&](LinalgOp Op) {
-    if (isa<linalg::FillOp>(Op))
+item_tile yo::find_tile(func::FuncOp func, LinalgOp root, int64_t cores) {
+  item_tile none, tile;
+  LinalgOp core = find_core(func);
+  bool good = true;
+  func.walk([&](LinalgOp op) {
+    if (isa<linalg::FillOp>(op))
       return;
-    Good &= isPlain(Op) && Op.getNumDpsInits() == 1 &&
-            (!Op.getNumReductionLoops() || Op == Core) &&
-            llvm::all_of(Op.getIndexingMapsArray(), [](AffineMap Map) {
-              return Map.isProjectedPermutation();
+    good &= is_plain(op) && op.getNumDpsInits() == 1 &&
+            (!op.getNumReductionLoops() || op == core) &&
+            llvm::all_of(op.getIndexingMapsArray(), [](AffineMap map) {
+              return map.isProjectedPermutation();
             });
   });
-  if (!Good)
-    return None;
+  if (!good)
+    return none;
 
-  SmallVector<int64_t> Loops = getLoopSizes(Root);
-  Tile.Wide = getLastDim(getOutputMap(Root));
-  if (Tile.Wide < 0)
-    return None;
+  SmallVector<int64_t> loops = get_loop_sizes(root);
+  tile.wide = get_last_dim(get_output_map(root));
+  if (tile.wide < 0)
+    return none;
 
-  if (!Core) {
+  if (!core) {
     // The rows of an operand become columns.
-    for (OpOperand *X : Root.getDpsInputOperands()) {
-      AffineMap Map = Root.getMatchingIndexingMap(X);
-      int Last = getLastDim(Map);
-      if (Last >= 0 && Last != Tile.Wide && hasDim(Map, Tile.Wide))
-        Tile.Tall = Last;
+    for (OpOperand *x : root.getDpsInputOperands()) {
+      AffineMap map = root.getMatchingIndexingMap(x);
+      int last = get_last_dim(map);
+      if (last >= 0 && last != tile.wide && has_dim(map, tile.wide))
+        tile.tall = last;
     }
-    Tile.Width = 4;
-    Tile.Height = 8;
+    tile.width = 4;
+    tile.height = 8;
     // Two items, or few more, write a line of the cache together.
-    constexpr int64_t RowBits = 512;
-    Tile.Row = std::max<int64_t>(
-        RowBits / (Tile.Width * getBitWidth(Root.getDpsInits()[0])), 1);
+    constexpr int64_t row_bits = 512;
+    tile.row = std::max<int64_t>(
+        row_bits / (tile.width * get_bit_width(root.getDpsInits()[0])), 1);
   } else {
-    if (llvm::any_of(Core.getDpsInputs(),
-                     [](Value V) { return bool(V.getDefiningOp<LinalgOp>()); }))
-      return None;
-    SmallVector<unsigned> Parallel = getDims(Core).Parallel;
-    unsigned Wide = 0;
-    for (unsigned Dim : Parallel) {
-      if (getRootDim(Root, Core, Dim) == Tile.Wide)
-        Wide = Dim;
+    if (llvm::any_of(core.getDpsInputs(),
+                     [](Value v) { return bool(v.getDefiningOp<LinalgOp>()); }))
+      return none;
+    SmallVector<unsigned> parallel = get_dims(core).parallel;
+    unsigned wide = 0;
+    for (unsigned dim : parallel) {
+      if (get_root_dim(root, core, dim) == tile.wide)
+        wide = dim;
     }
-    for (unsigned Dim : Parallel) {
-      int Out = getRootDim(Root, Core, Dim);
-      if (Out < 0)
-        return None;
-      bool Shares = Dim != Wide &&
-                    llvm::any_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
-                      AffineMap Map = Core.getMatchingIndexingMap(X);
-                      return hasDim(Map, int(Wide)) && !hasDim(Map, int(Dim));
+    for (unsigned dim : parallel) {
+      int out = get_root_dim(root, core, dim);
+      if (out < 0)
+        return none;
+      bool shares = dim != wide &&
+                    llvm::any_of(core.getDpsInputOperands(), [&](OpOperand *x) {
+                      AffineMap map = core.getMatchingIndexingMap(x);
+                      return has_dim(map, int(wide)) && !has_dim(map, int(dim));
                     });
-      if (Shares &&
-          (Tile.Tall < 0 || Loops[size_t(Out)] > Loops[size_t(Tile.Tall)]))
-        Tile.Tall = Out;
+      if (shares &&
+          (tile.tall < 0 || loops[size_t(out)] > loops[size_t(tile.tall)]))
+        tile.tall = out;
     }
-    if (Tile.Tall < 0)
-      return None;
+    if (tile.tall < 0)
+      return none;
 
     // Tiles save nothing if most of what they read is for one result only.
     // Then the items of a wave are better off with neighbors.
-    int64_t Shared = 0, Own = 0;
-    for (OpOperand *X : Core.getDpsInputOperands()) {
-      AffineMap Map = Core.getMatchingIndexingMap(X);
-      auto Has = [&](int Dim) {
-        return llvm::any_of(Parallel, [&](unsigned I) {
-          return getRootDim(Root, Core, I) == Dim && hasDim(Map, int(I));
+    int64_t shared = 0, own = 0;
+    for (OpOperand *x : core.getDpsInputOperands()) {
+      AffineMap map = core.getMatchingIndexingMap(x);
+      auto has = [&](int dim) {
+        return llvm::any_of(parallel, [&](unsigned i) {
+          return get_root_dim(root, core, i) == dim && has_dim(map, int(i));
         });
       };
-      (Has(Tile.Wide) && Has(Tile.Tall) ? Own : Shared) +=
-          getLikelyElements(cast<ShapedType>(X->get().getType()));
+      (has(tile.wide) && has(tile.tall) ? own : shared) +=
+          get_likely_elements(cast<ShapedType>(x->get().getType()));
     }
-    if (Own > Shared)
-      return None;
+    if (own > shared)
+      return none;
 
     // The sums stay in registers of 32 bits, of which each item has 256.
     // Larger tiles read less, as long as enough items are left to fill the
     // units. The largest ones only leave room for few items at once, and so
     // need more to follow. Tall tiles are best, since the items of a wave share
     // what they read for each row.
-    constexpr int64_t ItemsPerCore = 512, Large = 128, MostWidth = 8;
+    constexpr int64_t items_per_core = 512, large = 128, most_width = 8;
     // Lengths that are not known may turn out to be short.
-    const int64_t Most = hasKnownLoops(Core) ? Large : 32;
-    int64_t Results = 1;
-    for (unsigned Dim : Parallel)
-      Results *= getLoopSizes(Core)[Dim];
-    int64_t Size =
-        std::max(int64_t(getBitWidth(Core.getDpsInits()[0])) / 32, int64_t(1));
+    const int64_t most = has_known_loops(core) ? large : 32;
+    int64_t results = 1;
+    for (unsigned dim : parallel)
+      results *= get_loop_sizes(core)[dim];
+    int64_t size =
+        std::max(int64_t(get_bit_width(core.getDpsInits()[0])) / 32, int64_t(1));
     for (;;) {
-      int64_t Sums = 2 * Tile.Width * Tile.Height;
-      bool IsLarge = Sums * Size >= Large;
-      if (Sums * Size > Most ||
-          Results / Sums < ItemsPerCore * Cores * (IsLarge ? 2 : 1))
+      int64_t sums = 2 * tile.width * tile.height;
+      bool is_large = sums * size >= large;
+      if (sums * size > most ||
+          results / sums < items_per_core * cores * (is_large ? 2 : 1))
         break;
-      if (2 * Tile.Width <= Tile.Height && Tile.Width < MostWidth)
-        Tile.Width *= 2;
+      if (2 * tile.width <= tile.height && tile.width < most_width)
+        tile.width *= 2;
       else
-        Tile.Height *= 2;
+        tile.height *= 2;
     }
-    Tile.Row = WaveSize;
+    tile.row = wave_size;
   }
 
-  if (Tile.Tall < 0 || Loops[size_t(Tile.Tall)] < 2 ||
-      Loops[size_t(Tile.Wide)] < 2)
-    return None;
-  auto Limit = [&](int64_t Size, int Dim) {
-    return std::min(Size, int64_t(llvm::bit_floor(uint64_t(Loops[Dim]))));
+  if (tile.tall < 0 || loops[size_t(tile.tall)] < 2 ||
+      loops[size_t(tile.wide)] < 2)
+    return none;
+  auto limit = [&](int64_t size, int dim) {
+    return std::min(size, int64_t(llvm::bit_floor(uint64_t(loops[dim]))));
   };
-  Tile.Width = Limit(Tile.Width, Tile.Wide);
-  Tile.Height = Limit(Tile.Height, Tile.Tall);
-  return Tile;
+  tile.width = limit(tile.width, tile.wide);
+  tile.height = limit(tile.height, tile.tall);
+  return tile;
 }

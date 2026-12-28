@@ -18,227 +18,227 @@
 using namespace mlir;
 using namespace yo;
 
-SmallVector<int64_t> yo::getLoopSizes(linalg::LinalgOp Op) {
-  return llvm::map_to_vector(Op.getStaticLoopRanges(), getLikelySize);
+SmallVector<int64_t> yo::get_loop_sizes(linalg::LinalgOp op) {
+  return llvm::map_to_vector(op.getStaticLoopRanges(), get_likely_size);
 }
 
-LoopDims yo::getDims(linalg::LinalgOp Op) {
-  LoopDims Dims;
-  Op.getParallelDims(Dims.Parallel);
-  Op.getReductionDims(Dims.Reduced);
-  return Dims;
+loop_dims yo::get_dims(linalg::LinalgOp op) {
+  loop_dims dims;
+  op.getParallelDims(dims.parallel);
+  op.getReductionDims(dims.reduced);
+  return dims;
 }
 
-int64_t yo::getNumIterations(linalg::LinalgOp Op) {
-  int64_t Runs = 1;
-  for (int64_t N : getLoopSizes(Op))
-    Runs *= N;
-  return Runs;
+int64_t yo::get_num_iterations(linalg::LinalgOp op) {
+  int64_t runs = 1;
+  for (int64_t n : get_loop_sizes(op))
+    runs *= n;
+  return runs;
 }
 
-int64_t yo::getLikelyElements(ShapedType Ty) {
-  int64_t Count = 1;
-  for (int64_t N : Ty.getShape())
-    Count *= getLikelySize(N);
-  return Count;
+int64_t yo::get_likely_elements(ShapedType ty) {
+  int64_t count = 1;
+  for (int64_t n : ty.getShape())
+    count *= get_likely_size(n);
+  return count;
 }
 
-bool yo::hasKnownLoops(linalg::LinalgOp Op) {
-  return llvm::none_of(Op.getStaticLoopRanges(), ShapedType::isDynamic);
+bool yo::has_known_loops(linalg::LinalgOp op) {
+  return llvm::none_of(op.getStaticLoopRanges(), ShapedType::isDynamic);
 }
 
-void yo::setLengths(BlockArgument Arg, ArrayRef<OpFoldResult> Shape) {
-  auto Func = cast<func::FuncOp>(Arg.getOwner()->getParentOp());
-  SmallVector<int64_t> Lengths;
-  bool HasDynamic = false;
-  for (OpFoldResult N : Shape) {
-    std::optional<int64_t> Number = getConstantIntValue(N);
-    HasDynamic |= !Number;
-    Lengths.push_back(
-        Number ? *Number
-               : ~int64_t(cast<BlockArgument>(cast<Value>(N)).getArgNumber()));
+void yo::set_lengths(BlockArgument arg, ArrayRef<OpFoldResult> shape) {
+  auto func = cast<func::FuncOp>(arg.getOwner()->getParentOp());
+  SmallVector<int64_t> lengths;
+  bool has_dynamic = false;
+  for (OpFoldResult n : shape) {
+    std::optional<int64_t> number = getConstantIntValue(n);
+    has_dynamic |= !number;
+    lengths.push_back(
+        number ? *number
+               : ~int64_t(cast<BlockArgument>(cast<Value>(n)).getArgNumber()));
   }
-  if (HasDynamic)
-    Func.setArgAttr(Arg.getArgNumber(), mark::Shape,
-                    DenseI64ArrayAttr::get(Func.getContext(), Lengths));
+  if (has_dynamic)
+    func.setArgAttr(arg.getArgNumber(), mark::shape,
+                    DenseI64ArrayAttr::get(func.getContext(), lengths));
 }
 
 /// Return the lengths that setLengths noted at \p Arg.
-static SmallVector<OpFoldResult> getNoted(BlockArgument Arg) {
-  auto Func = dyn_cast<func::FuncOp>(Arg.getOwner()->getParentOp());
-  auto Lengths = Func ? Func.getArgAttrOfType<DenseI64ArrayAttr>(
-                            Arg.getArgNumber(), mark::Shape)
+static SmallVector<OpFoldResult> get_noted(BlockArgument arg) {
+  auto func = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+  auto lengths = func ? func.getArgAttrOfType<DenseI64ArrayAttr>(
+                            arg.getArgNumber(), mark::shape)
                       : DenseI64ArrayAttr();
-  if (!Lengths)
+  if (!lengths)
     return {};
-  Builder B(Arg.getContext());
-  return llvm::map_to_vector(Lengths.asArrayRef(),
-                             [&](int64_t N) -> OpFoldResult {
-                               if (N >= 0)
-                                 return B.getIndexAttr(N);
-                               return Value(Func.getArgument(unsigned(~N)));
+  Builder b(arg.getContext());
+  return llvm::map_to_vector(lengths.asArrayRef(),
+                             [&](int64_t n) -> OpFoldResult {
+                               if (n >= 0)
+                                 return b.getIndexAttr(n);
+                               return Value(func.getArgument(unsigned(~n)));
                              });
 }
 
-SmallVector<OpFoldResult> yo::findLengths(Value V) {
-  auto Ty = cast<ShapedType>(V.getType());
-  if (Ty.hasStaticShape())
-    return getAsIndexOpFoldResult(V.getContext(), Ty.getShape());
+SmallVector<OpFoldResult> yo::find_lengths(Value v) {
+  auto ty = cast<ShapedType>(v.getType());
+  if (ty.hasStaticShape())
+    return getAsIndexOpFoldResult(v.getContext(), ty.getShape());
 
-  if (auto Arg = dyn_cast<BlockArgument>(V)) {
-    if (auto Loop = dyn_cast<scf::ForOp>(Arg.getOwner()->getParentOp()))
-      return findLengths(Loop.getTiedLoopInit(Arg)->get());
-    return getNoted(Arg);
+  if (auto arg = dyn_cast<BlockArgument>(v)) {
+    if (auto loop = dyn_cast<scf::ForOp>(arg.getOwner()->getParentOp()))
+      return find_lengths(loop.getTiedLoopInit(arg)->get());
+    return get_noted(arg);
   }
 
-  unsigned Number = cast<OpResult>(V).getResultNumber();
-  using Shape = SmallVector<OpFoldResult>;
-  return llvm::TypeSwitch<Operation *, Shape>(V.getDefiningOp())
+  unsigned number = cast<OpResult>(v).getResultNumber();
+  using shape = SmallVector<OpFoldResult>;
+  return llvm::TypeSwitch<Operation *, shape>(v.getDefiningOp())
       .Case<tensor::EmptyOp, memref::AllocOp, tensor::ExtractSliceOp,
-            memref::SubViewOp>([](auto Op) {
-        if constexpr (std::is_same_v<decltype(Op), tensor::ExtractSliceOp> ||
-                      std::is_same_v<decltype(Op), memref::SubViewOp>) {
-          Shape Kept;
-          llvm::SmallBitVector Dropped = Op.getDroppedDims();
-          for (auto [I, Size] : llvm::enumerate(Op.getMixedSizes())) {
-            if (!Dropped[unsigned(I)])
-              Kept.push_back(Size);
+            memref::SubViewOp>([](auto op) {
+        if constexpr (std::is_same_v<decltype(op), tensor::ExtractSliceOp> ||
+                      std::is_same_v<decltype(op), memref::SubViewOp>) {
+          shape kept;
+          llvm::SmallBitVector dropped = op.getDroppedDims();
+          for (auto [i, size] : llvm::enumerate(op.getMixedSizes())) {
+            if (!dropped[unsigned(i)])
+              kept.push_back(size);
           }
-          return Kept;
+          return kept;
         } else {
-          return Shape(Op.getMixedSizes());
+          return shape(op.getMixedSizes());
         }
       })
       .Case<tensor::InsertSliceOp>(
-          [](auto Op) { return findLengths(Op.getDest()); })
+          [](auto op) { return find_lengths(op.getDest()); })
       .Case<memref::ReinterpretCastOp>(
-          [](auto Op) { return Shape(Op.getMixedSizes()); })
+          [](auto op) { return shape(op.getMixedSizes()); })
       .Case<tensor::ExpandShapeOp>(
-          [](auto Op) { return Shape(Op.getMixedOutputShape()); })
+          [](auto op) { return shape(op.getMixedOutputShape()); })
       .Case<tensor::CastOp, memref::CastOp>(
-          [](auto Op) { return findLengths(Op.getSource()); })
+          [](auto op) { return find_lengths(op.getSource()); })
       .Case<bufferization::ToTensorOp>(
-          [](auto Op) { return findLengths(Op.getBuffer()); })
-      .Case<bufferization::AllocTensorOp>([](auto Op) {
-        if (Op.getCopy())
-          return findLengths(Op.getCopy());
-        return getMixedValues(Op.getType().getShape(), Op.getDynamicSizes(),
-                              Op.getContext());
+          [](auto op) { return find_lengths(op.getBuffer()); })
+      .Case<bufferization::AllocTensorOp>([](auto op) {
+        if (op.getCopy())
+          return find_lengths(op.getCopy());
+        return getMixedValues(op.getType().getShape(), op.getDynamicSizes(),
+                              op.getContext());
       })
       .Case<linalg::LinalgOp>(
-          [&](auto Op) { return findLengths(Op.getDpsInits()[Number]); })
+          [&](auto op) { return find_lengths(op.getDpsInits()[number]); })
       .Case<ScatterOp, WordsOp>(
-          [](auto Op) { return findLengths(Op.getDest()); })
+          [](auto op) { return find_lengths(op.getDest()); })
       .Case<StepOp>(
-          [&](auto Op) { return findLengths(Op.getOutputs()[Number]); })
+          [&](auto op) { return find_lengths(op.getOutputs()[number]); })
       .Case<scf::ForOp>(
-          [&](auto Op) { return findLengths(Op.getInitArgs()[Number]); })
-      .Case<scf::IfOp>([&](auto Op) {
-        return findLengths(Op.thenYield().getOperand(Number));
+          [&](auto op) { return find_lengths(op.getInitArgs()[number]); })
+      .Case<scf::IfOp>([&](auto op) {
+        return find_lengths(op.thenYield().getOperand(number));
       })
-      .Default([](Operation *) { return Shape(); });
+      .Default([](Operation *) { return shape(); });
 }
 
-SmallVector<OpFoldResult> yo::findLoopLengths(linalg::LinalgOp Op) {
-  SmallVector<OpFoldResult> Lengths =
-      getAsIndexOpFoldResult(Op.getContext(), Op.getStaticLoopRanges());
-  for (OpOperand &X : Op->getOpOperands()) {
-    SmallVector<OpFoldResult> Shape;
-    for (auto [I, Expr] :
-         llvm::enumerate(Op.getMatchingIndexingMap(&X).getResults())) {
-      auto Dim = dyn_cast<AffineDimExpr>(Expr);
-      if (!Dim || getConstantIntValue(Lengths[Dim.getPosition()]) !=
+SmallVector<OpFoldResult> yo::find_loop_lengths(linalg::LinalgOp op) {
+  SmallVector<OpFoldResult> lengths =
+      getAsIndexOpFoldResult(op.getContext(), op.getStaticLoopRanges());
+  for (OpOperand &x : op->getOpOperands()) {
+    SmallVector<OpFoldResult> shape;
+    for (auto [i, expr] :
+         llvm::enumerate(op.getMatchingIndexingMap(&x).getResults())) {
+      auto dim = dyn_cast<AffineDimExpr>(expr);
+      if (!dim || getConstantIntValue(lengths[dim.getPosition()]) !=
                       ShapedType::kDynamic)
         continue;
-      if (Shape.empty())
-        Shape = findLengths(X.get());
-      if (!Shape.empty())
-        Lengths[Dim.getPosition()] = Shape[I];
+      if (shape.empty())
+        shape = find_lengths(x.get());
+      if (!shape.empty())
+        lengths[dim.getPosition()] = shape[i];
     }
   }
-  return Lengths;
+  return lengths;
 }
 
-Value yo::getPart(OpBuilder &B, Location Loc, Value V,
-                  ArrayRef<OpFoldResult> Offsets,
-                  ArrayRef<OpFoldResult> Sizes) {
-  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-  return tensor::ExtractSliceOp::create(B, Loc, V, Offsets, Sizes, Ones);
+Value yo::get_part(OpBuilder &b, Location loc, Value v,
+                  ArrayRef<OpFoldResult> offsets,
+                  ArrayRef<OpFoldResult> sizes) {
+  SmallVector<OpFoldResult> ones(sizes.size(), b.getIndexAttr(1));
+  return tensor::ExtractSliceOp::create(b, loc, v, offsets, sizes, ones);
 }
 
-Value yo::setPart(OpBuilder &B, Location Loc, Value Part, Value V,
-                  ArrayRef<OpFoldResult> Offsets,
-                  ArrayRef<OpFoldResult> Sizes) {
-  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-  return tensor::InsertSliceOp::create(B, Loc, Part, V, Offsets, Sizes, Ones);
+Value yo::set_part(OpBuilder &b, Location loc, Value part, Value v,
+                  ArrayRef<OpFoldResult> offsets,
+                  ArrayRef<OpFoldResult> sizes) {
+  SmallVector<OpFoldResult> ones(sizes.size(), b.getIndexAttr(1));
+  return tensor::InsertSliceOp::create(b, loc, part, v, offsets, sizes, ones);
 }
 
-int64_t yo::getLengthOf(Value V) {
-  auto Arg = dyn_cast<BlockArgument>(V);
-  auto Func = Arg ? dyn_cast<func::FuncOp>(Arg.getOwner()->getParentOp())
+int64_t yo::get_length_of(Value v) {
+  auto arg = dyn_cast<BlockArgument>(v);
+  auto func = arg ? dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp())
                   : func::FuncOp();
-  auto Sizes = Func ? Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes)
+  auto sizes = func ? func->getAttrOfType<DenseI64ArrayAttr>(mark::sizes)
                     : DenseI64ArrayAttr();
-  if (!Sizes || !Arg.getType().isIndex())
+  if (!sizes || !arg.getType().isIndex())
     return 0;
-  size_t First = Func.getNumArguments() - size_t(Sizes.size());
-  return Sizes[Arg.getArgNumber() - First];
+  size_t first = func.getNumArguments() - size_t(sizes.size());
+  return sizes[arg.getArgNumber() - first];
 }
 
-Value yo::addDerivedLength(func::FuncOp Func, int64_t Length, int64_t Divisor,
-                           int64_t Factor, int64_t Keep) {
-  Builder B(Func.getContext());
-  SmallVector<int64_t> Sizes(
-      Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes).asArrayRef());
-  SmallVector<int64_t> Derived;
-  if (auto Old = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Derived))
-    llvm::append_range(Derived, Old.asArrayRef());
+Value yo::add_derived_length(func::FuncOp func, int64_t length, int64_t divisor,
+                           int64_t factor, int64_t keep) {
+  Builder b(func.getContext());
+  SmallVector<int64_t> sizes(
+      func->getAttrOfType<DenseI64ArrayAttr>(mark::sizes).asArrayRef());
+  SmallVector<int64_t> derived;
+  if (auto old = func->getAttrOfType<DenseI64ArrayAttr>(mark::derived))
+    llvm::append_range(derived, old.asArrayRef());
 
   // The arguments have all lengths of the user, so the next number is free.
-  unsigned Next = 0;
-  for (int64_t Size : Sizes)
-    Next = std::max(Next, getDynamicNumber(Size) + 1);
-  Sizes.push_back(getDynamicSize(Next));
-  Derived.append({Length, Divisor, Factor, Keep});
-  Func->setAttr(mark::Sizes, B.getDenseI64ArrayAttr(Sizes));
-  Func->setAttr(mark::Derived, B.getDenseI64ArrayAttr(Derived));
-  unsigned Count = Func.getNumArguments();
-  (void)Func.insertArgument(Count, B.getIndexType(), {}, Func.getLoc());
-  return Func.getArgument(Count);
+  unsigned next = 0;
+  for (int64_t size : sizes)
+    next = std::max(next, getDynamicNumber(size) + 1);
+  sizes.push_back(getDynamicSize(next));
+  derived.append({length, divisor, factor, keep});
+  func->setAttr(mark::sizes, b.getDenseI64ArrayAttr(sizes));
+  func->setAttr(mark::derived, b.getDenseI64ArrayAttr(derived));
+  unsigned count = func.getNumArguments();
+  (void)func.insertArgument(count, b.getIndexType(), {}, func.getLoc());
+  return func.getArgument(count);
 }
 
-bool yo::hasDynamicLengths(func::FuncOp Func) {
-  return llvm::any_of(llvm::seq(Func.getNumArguments()), [&](unsigned I) {
-    return bool(Func.getArgAttr(I, mark::Shape));
+bool yo::has_dynamic_lengths(func::FuncOp func) {
+  return llvm::any_of(llvm::seq(func.getNumArguments()), [&](unsigned i) {
+    return bool(func.getArgAttr(i, mark::shape));
   });
 }
 
-void yo::resolveLengths(func::FuncOp Func) {
-  IRRewriter B(Func.getContext());
-  Func.walk([&](Operation *Op) {
-    if (!isa<tensor::DimOp, memref::DimOp>(Op))
+void yo::resolve_lengths(func::FuncOp func) {
+  IRRewriter b(func.getContext());
+  func.walk([&](Operation *op) {
+    if (!isa<tensor::DimOp, memref::DimOp>(op))
       return;
-    auto Dim = getConstantIntValue(Op->getOperand(1));
-    SmallVector<OpFoldResult> Lengths = findLengths(Op->getOperand(0));
-    if (!Dim || Lengths.empty())
+    auto dim = getConstantIntValue(op->getOperand(1));
+    SmallVector<OpFoldResult> lengths = find_lengths(op->getOperand(0));
+    if (!dim || lengths.empty())
       return;
-    B.setInsertionPoint(Op);
-    B.replaceOp(Op, getValueOrCreateConstantIndexOp(B, Op->getLoc(),
-                                                    Lengths[size_t(*Dim)]));
+    b.setInsertionPoint(op);
+    b.replaceOp(op, getValueOrCreateConstantIndexOp(b, op->getLoc(),
+                                                    lengths[size_t(*dim)]));
   });
 }
 
-Value yo::copyElements(OpBuilder &B, Location Loc, Value From, AffineMap Map,
-                       Value Out,
-                       llvm::function_ref<Value(OpBuilder &, Value)> Change) {
-  SmallVector<utils::IteratorType> Loops(Map.getNumDims(),
+Value yo::copy_elements(OpBuilder &b, Location loc, Value from, AffineMap map,
+                       Value out,
+                       llvm::function_ref<Value(OpBuilder &, Value)> change) {
+  SmallVector<utils::IteratorType> loops(map.getNumDims(),
                                          utils::IteratorType::parallel);
-  AffineMap Maps[] = {Map, B.getMultiDimIdentityMap(Map.getNumDims())};
+  AffineMap maps[] = {map, b.getMultiDimIdentityMap(map.getNumDims())};
   return linalg::GenericOp::create(
-             B, Loc, Out.getType(), From, Out, Maps, Loops,
-             [&](OpBuilder &B, Location Loc, ValueRange Args) {
-               Value V = Change ? Change(B, Args[0]) : Args[0];
-               linalg::YieldOp::create(B, Loc, V);
+             b, loc, out.getType(), from, out, maps, loops,
+             [&](OpBuilder &b, Location loc, ValueRange args) {
+               Value v = change ? change(b, args[0]) : args[0];
+               linalg::YieldOp::create(b, loc, v);
              })
       .getResult(0);
 }

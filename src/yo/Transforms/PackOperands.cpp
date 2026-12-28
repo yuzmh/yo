@@ -26,104 +26,104 @@ namespace {
 
 /// Return whether \p Op counts bits in long sums. These are as fast along the
 /// operands, which then need no copy.
-bool isLongCount(linalg::GenericOp Op) {
-  constexpr int64_t LongSum = 8;
-  if (Op.getBlock()->getOps<math::CtPopOp>().empty())
+bool is_long_count(linalg::GenericOp op) {
+  constexpr int64_t long_sum = 8;
+  if (op.getBlock()->getOps<math::CtPopOp>().empty())
     return false;
-  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
-  SmallVector<int64_t> Sizes = getLoopSizes(Op);
-  return llvm::any_of(Reduced,
-                      [&](unsigned Dim) { return Sizes[Dim] > LongSum; });
+  SmallVector<unsigned> reduced = get_dims(op).reduced;
+  SmallVector<int64_t> sizes = get_loop_sizes(op);
+  return llvm::any_of(reduced,
+                      [&](unsigned dim) { return sizes[dim] > long_sum; });
 }
 
 /// Return the only kind of conversion that uses \p V, or null. It has to make
 /// whole bytes at least.
-Operation *getOnlyExtension(Value V) {
-  if (V.use_empty())
+Operation *get_only_extension(Value v) {
+  if (v.use_empty())
     return nullptr;
-  Operation *First = *V.user_begin();
+  Operation *first = *v.user_begin();
 
-  return isa<arith::ExtSIOp, arith::ExtUIOp>(First) &&
-                 llvm::all_of(V.getUsers(),
-                              [&](Operation *User) {
-                                return User->getName() == First->getName() &&
-                                       User->getResult(0)
+  return isa<arith::ExtSIOp, arith::ExtUIOp>(first) &&
+                 llvm::all_of(v.getUsers(),
+                              [&](Operation *user) {
+                                return user->getName() == first->getName() &&
+                                       user->getResult(0)
                                                .getType()
                                                .getIntOrFloatBitWidth() >= 8;
                               })
-             ? First
+             ? first
              : nullptr;
 }
 
 /// Let \p Op read a copy of its operand \p X, if that is faster. The dimension
 /// \p Wide is that of the vectors.
-LogicalResult prepare(linalg::GenericOp Op, OpOperand *X, unsigned Wide,
-                      PatternRewriter &B) {
+LogicalResult prepare(linalg::GenericOp op, OpOperand *x, unsigned wide,
+                      PatternRewriter &b) {
   // Each element has to be read so many times.
-  constexpr int64_t Least = 8;
+  constexpr int64_t least = 8;
 
-  AffineMap Map = Op.getMatchingIndexingMap(X);
-  auto Ty = cast<RankedTensorType>(X->get().getType());
-  if (!Map.isProjectedPermutation() || !Map.getNumResults() ||
-      getNumIterations(Op) / getLikelyElements(Ty) < Least)
+  AffineMap map = op.getMatchingIndexingMap(x);
+  auto ty = cast<RankedTensorType>(x->get().getType());
+  if (!map.isProjectedPermutation() || !map.getNumResults() ||
+      get_num_iterations(op) / get_likely_elements(ty) < least)
     return failure();
 
-  bool Turned = Map.isFunctionOfDim(Wide) &&
-                Map.getDimPosition(Map.getNumResults() - 1) != Wide;
-  BlockArgument Arg = Op.getMatchingBlockArgument(X);
-  Operation *Extend = getOnlyExtension(Arg);
-  bool Packed = Ty.getElementTypeBitWidth() < 8 && Extend;
-  if (!Turned && !Packed)
+  bool turned = map.isFunctionOfDim(wide) &&
+                map.getDimPosition(map.getNumResults() - 1) != wide;
+  BlockArgument arg = op.getMatchingBlockArgument(x);
+  Operation *extend = get_only_extension(arg);
+  bool packed = ty.getElementTypeBitWidth() < 8 && extend;
+  if (!turned && !packed)
     return failure();
-  if (Ty.getElementTypeBitWidth() < 8 && !Packed)
+  if (ty.getElementTypeBitWidth() < 8 && !packed)
     return failure();
 
   // The dimensions of the new tensor, as numbers of the old ones.
-  SmallVector<unsigned> Order;
-  for (unsigned I = 0; I < Map.getNumResults(); I++) {
-    if (!Turned || Map.getDimPosition(I) != Wide)
-      Order.push_back(I);
+  SmallVector<unsigned> order;
+  for (unsigned i = 0; i < map.getNumResults(); i++) {
+    if (!turned || map.getDimPosition(i) != wide)
+      order.push_back(i);
   }
-  if (Turned)
-    Order.push_back(*Map.getResultPosition(B.getAffineDimExpr(Wide)));
+  if (turned)
+    order.push_back(*map.getResultPosition(b.getAffineDimExpr(wide)));
 
-  Type Element = Packed ? B.getI8Type() : Ty.getElementType();
-  SmallVector<OpFoldResult> Old = findLengths(X->get()), Shape;
-  if (Old.empty())
+  Type element = packed ? b.getI8Type() : ty.getElementType();
+  SmallVector<OpFoldResult> old = find_lengths(x->get()), shape;
+  if (old.empty())
     return failure();
-  SmallVector<AffineExpr> From(Order.size()), Exprs;
-  for (auto [I, Dim] : llvm::enumerate(Order)) {
-    Shape.push_back(Old[Dim]);
-    From[Dim] = B.getAffineDimExpr(unsigned(I));
-    Exprs.push_back(Map.getResult(Dim));
+  SmallVector<AffineExpr> from(order.size()), exprs;
+  for (auto [i, dim] : llvm::enumerate(order)) {
+    shape.push_back(old[dim]);
+    from[dim] = b.getAffineDimExpr(unsigned(i));
+    exprs.push_back(map.getResult(dim));
   }
 
-  Location Loc = Op.getLoc();
-  Value Copy = copyElements(
-      B, Loc, X->get(),
-      AffineMap::get(unsigned(Order.size()), 0, From, B.getContext()),
-      tensor::EmptyOp::create(B, Loc, Shape, Element),
-      [&](OpBuilder &B, Value V) -> Value {
-        if (!Packed)
-          return V;
-        if (isa<arith::ExtSIOp>(Extend))
-          return arith::ExtSIOp::create(B, Loc, Element, V);
-        return arith::ExtUIOp::create(B, Loc, Element, V);
+  Location loc = op.getLoc();
+  Value copy = copy_elements(
+      b, loc, x->get(),
+      AffineMap::get(unsigned(order.size()), 0, from, b.getContext()),
+      tensor::EmptyOp::create(b, loc, shape, element),
+      [&](OpBuilder &b, Value v) -> Value {
+        if (!packed)
+          return v;
+        if (isa<arith::ExtSIOp>(extend))
+          return arith::ExtSIOp::create(b, loc, element, v);
+        return arith::ExtUIOp::create(b, loc, element, v);
       });
 
-  unsigned Number = X->getOperandNumber();
-  SmallVector<AffineMap> All = Op.getIndexingMapsArray();
-  All[Number] = AffineMap::get(Map.getNumDims(), 0, Exprs, B.getContext());
-  B.modifyOpInPlace(Op, [&] {
-    X->set(Copy);
-    Arg.setType(Element);
-    Op.setIndexingMapsAttr(B.getAffineMapArrayAttr(All));
+  unsigned number = x->getOperandNumber();
+  SmallVector<AffineMap> all = op.getIndexingMapsArray();
+  all[number] = AffineMap::get(map.getNumDims(), 0, exprs, b.getContext());
+  b.modifyOpInPlace(op, [&] {
+    x->set(copy);
+    arg.setType(element);
+    op.setIndexingMapsAttr(b.getAffineMapArrayAttr(all));
   });
 
   // A number that has its size already needs no conversion.
-  for (Operation *User : llvm::to_vector(Arg.getUsers())) {
-    if (Packed && User->getResult(0).getType() == Element)
-      B.replaceOp(User, Arg);
+  for (Operation *user : llvm::to_vector(arg.getUsers())) {
+    if (packed && user->getResult(0).getType() == element)
+      b.replaceOp(user, arg);
   }
 
   return success();
@@ -131,20 +131,20 @@ LogicalResult prepare(linalg::GenericOp Op, OpOperand *X, unsigned Wide,
 
 /// A product reads its operands many times. So those that are packed get whole
 /// bytes first, and those that are not contiguous for vectors are turned.
-LogicalResult prepareOperand(linalg::GenericOp Op, PatternRewriter &B) {
-  if (!Op.getNumReductionLoops() || Op.getNumDpsInits() != 1 ||
-      !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op))
+LogicalResult prepare_operand(linalg::GenericOp op, PatternRewriter &b) {
+  if (!op.getNumReductionLoops() || op.getNumDpsInits() != 1 ||
+      !op.hasPureTensorSemantics() || !has_plain_body(op) || is_long_count(op))
     return failure();
 
-  AffineMap Out = getOutputMap(Op);
-  if (!Out.getNumResults() || !Out.isProjectedPermutation())
+  AffineMap out = get_output_map(op);
+  if (!out.getNumResults() || !out.isProjectedPermutation())
     return failure();
-  unsigned Wide = Out.getDimPosition(Out.getNumResults() - 1);
-  if (getLoopSizes(Op)[Wide] < 8)
+  unsigned wide = out.getDimPosition(out.getNumResults() - 1);
+  if (get_loop_sizes(op)[wide] < 8)
     return failure();
 
-  for (OpOperand *X : Op.getDpsInputOperands()) {
-    if (succeeded(prepare(Op, X, Wide, B)))
+  for (OpOperand *x : op.getDpsInputOperands()) {
+    if (succeeded(prepare(op, x, wide, b)))
       return success();
   }
 
@@ -154,144 +154,144 @@ LogicalResult prepareOperand(linalg::GenericOp Op, PatternRewriter &B) {
 /// Large products read one operand again for each block of rows. This one is
 /// copied once, to panels as wide as the registers: its first dimensions count
 /// them, and the last one is that of the vectors. All threads share the copy.
-struct MakePanels : OpRewritePattern<linalg::GenericOp> {
-  const TargetInfo &Target;
+struct make_panels : OpRewritePattern<linalg::GenericOp> {
+  const TargetInfo &target;
 
-  MakePanels(MLIRContext *C, const TargetInfo &Target)
-      : OpRewritePattern(C, /*benefit=*/3), Target(Target) {}
+  make_panels(MLIRContext *c, const TargetInfo &target)
+      : OpRewritePattern(c, /*benefit=*/3), target(target) {}
 
-  LogicalResult matchAndRewrite(linalg::GenericOp Op,
-                                PatternRewriter &B) const final;
+  LogicalResult matchAndRewrite(linalg::GenericOp op,
+                                PatternRewriter &b) const final;
 };
 
-LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
-                                          PatternRewriter &B) const {
-  if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
-      Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
-      !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op) ||
-      !hasKnownLoops(Op))
+LogicalResult make_panels::matchAndRewrite(linalg::GenericOp op,
+                                          PatternRewriter &b) const {
+  if (op.getNumReductionLoops() != 1 || op.getNumParallelLoops() < 2 ||
+      op.getNumDpsInits() != 1 || op.getNumDpsInputs() != 2 ||
+      !op.hasPureTensorSemantics() || !has_plain_body(op) || is_long_count(op) ||
+      !has_known_loops(op))
     return failure();
-  AffineMap Out = getOutputMap(Op);
-  if (!Out.isProjectedPermutation() ||
-      Out.getNumResults() != Op.getNumParallelLoops())
+  AffineMap out = get_output_map(op);
+  if (!out.isProjectedPermutation() ||
+      out.getNumResults() != op.getNumParallelLoops())
     return failure();
 
   // The results have the rows first, and the vectors last.
-  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
-  unsigned Rank = Out.getNumResults(), Deep = Reduced[0];
-  unsigned Tall = Out.getDimPosition(0), Wide = Out.getDimPosition(Rank - 1);
-  SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
-  int64_t Width =
-      2 * Target.VectorBits /
-      getElementTypeOrSelf(Op.getDpsInits()[0]).getIntOrFloatBitWidth();
-  if (!Width || Sizes[Wide] % Width || Sizes[Wide] < 2 * Width)
+  SmallVector<unsigned> reduced = get_dims(op).reduced;
+  unsigned rank = out.getNumResults(), deep = reduced[0];
+  unsigned tall = out.getDimPosition(0), wide = out.getDimPosition(rank - 1);
+  SmallVector<int64_t> sizes = op.getStaticLoopRanges();
+  int64_t width =
+      2 * target.VectorBits /
+      getElementTypeOrSelf(op.getDpsInits()[0]).getIntOrFloatBitWidth();
+  if (!width || sizes[wide] % width || sizes[wide] < 2 * width)
     return failure();
 
   // One operand has the rows, and the other one all the rest.
-  OpOperand *Shared = nullptr;
-  for (OpOperand *X : Op.getDpsInputOperands()) {
-    AffineMap Map = Op.getMatchingIndexingMap(X);
-    bool HasRows = Map.isFunctionOfDim(Tall);
-    if (!Map.isProjectedPermutation() || !Map.isFunctionOfDim(Deep) ||
-        Map.getNumResults() != (HasRows ? 2 : Rank))
+  OpOperand *shared = nullptr;
+  for (OpOperand *x : op.getDpsInputOperands()) {
+    AffineMap map = op.getMatchingIndexingMap(x);
+    bool has_rows = map.isFunctionOfDim(tall);
+    if (!map.isProjectedPermutation() || !map.isFunctionOfDim(deep) ||
+        map.getNumResults() != (has_rows ? 2 : rank))
       return failure();
-    if (HasRows)
+    if (has_rows)
       continue;
-    if (Shared)
+    if (shared)
       return failure();
-    Shared = X;
+    shared = x;
   }
-  if (!Shared)
+  if (!shared)
     return failure();
-  auto Ty = cast<RankedTensorType>(Shared->get().getType());
-  int64_t Bits = Ty.getElementTypeBitWidth();
-  if (Bits < 8)
+  auto ty = cast<RankedTensorType>(shared->get().getType());
+  int64_t bits = ty.getElementTypeBitWidth();
+  if (bits < 8)
     return failure();
 
   // Rows and sums have to be long enough to pay for the copy. This takes less
   // if the operand does not fit into the second cache.
-  int64_t Bytes = Ty.getNumElements() * Bits / 8, L2 = int64_t(Target.L2Bytes);
-  int64_t Least = Bytes > L2 ? 96 : 192;
-  if (Bytes < L2 / 2 || Sizes[Tall] < Least || Sizes[Deep] < Least)
+  int64_t bytes = ty.getNumElements() * bits / 8, l2 = int64_t(target.L2Bytes);
+  int64_t least = bytes > l2 ? 96 : 192;
+  if (bytes < l2 / 2 || sizes[tall] < least || sizes[deep] < least)
     return failure();
 
   // The new loops: rows, what counts panels, vectors, and the sum. The last
   // of the panels and the vectors were one dimension.
-  Location Loc = Op.getLoc();
-  MLIRContext *C = B.getContext();
-  unsigned NumLoops = Rank + 2;
-  AffineExpr Panel = B.getAffineDimExpr(Rank - 1);
-  AffineExpr Lane = B.getAffineDimExpr(Rank),
-             Sum = B.getAffineDimExpr(Rank + 1);
-  SmallVector<AffineExpr> Dims(Rank + 1);
-  for (unsigned I = 0; I + 1 < Rank; ++I)
-    Dims[Out.getDimPosition(I)] = B.getAffineDimExpr(I);
-  Dims[Wide] = Panel * Width + Lane;
-  Dims[Deep] = Sum;
+  Location loc = op.getLoc();
+  MLIRContext *c = b.getContext();
+  unsigned num_loops = rank + 2;
+  AffineExpr panel = b.getAffineDimExpr(rank - 1);
+  AffineExpr lane = b.getAffineDimExpr(rank),
+             sum = b.getAffineDimExpr(rank + 1);
+  SmallVector<AffineExpr> dims(rank + 1);
+  for (unsigned i = 0; i + 1 < rank; ++i)
+    dims[out.getDimPosition(i)] = b.getAffineDimExpr(i);
+  dims[wide] = panel * width + lane;
+  dims[deep] = sum;
 
   // The copy has the same loops without the rows, and the sum before the
   // vectors.
-  SmallVector<int64_t> Shape;
-  SmallVector<AffineExpr> To;
-  for (unsigned I = 1; I + 1 < Rank; ++I) {
-    Shape.push_back(Sizes[Out.getDimPosition(I)]);
-    To.push_back(B.getAffineDimExpr(I));
+  SmallVector<int64_t> shape;
+  SmallVector<AffineExpr> to;
+  for (unsigned i = 1; i + 1 < rank; ++i) {
+    shape.push_back(sizes[out.getDimPosition(i)]);
+    to.push_back(b.getAffineDimExpr(i));
   }
-  Shape.append({Sizes[Wide] / Width, Sizes[Deep], Width});
-  To.append({Panel, Sum, Lane});
-  auto GetPlace = [&](AffineExpr Loop) {
-    return B.getAffineDimExpr(unsigned(llvm::find(To, Loop) - To.begin()));
+  shape.append({sizes[wide] / width, sizes[deep], width});
+  to.append({panel, sum, lane});
+  auto get_place = [&](AffineExpr loop) {
+    return b.getAffineDimExpr(unsigned(llvm::find(to, loop) - to.begin()));
   };
 
-  AffineMap Old = Op.getMatchingIndexingMap(Shared);
-  SmallVector<int64_t> Cut;
-  SmallVector<ReassociationIndices> Groups;
-  SmallVector<AffineExpr> From;
-  for (unsigned I = 0; I < Rank; ++I) {
-    unsigned Dim = Old.getDimPosition(I);
-    Groups.push_back({int64_t(Cut.size())});
-    if (Dim == Wide) {
-      Groups.back().push_back(int64_t(Cut.size()) + 1);
-      Cut.append({Sizes[Wide] / Width, Width});
-      From.append({GetPlace(Panel), GetPlace(Lane)});
+  AffineMap old = op.getMatchingIndexingMap(shared);
+  SmallVector<int64_t> cut;
+  SmallVector<ReassociationIndices> groups;
+  SmallVector<AffineExpr> from;
+  for (unsigned i = 0; i < rank; ++i) {
+    unsigned dim = old.getDimPosition(i);
+    groups.push_back({int64_t(cut.size())});
+    if (dim == wide) {
+      groups.back().push_back(int64_t(cut.size()) + 1);
+      cut.append({sizes[wide] / width, width});
+      from.append({get_place(panel), get_place(lane)});
       continue;
     }
-    Cut.push_back(Sizes[Dim]);
-    From.push_back(GetPlace(Dims[Dim]));
+    cut.push_back(sizes[dim]);
+    from.push_back(get_place(dims[dim]));
   }
-  Type Element = Ty.getElementType();
-  Value Parts = tensor::ExpandShapeOp::create(
-      B, Loc, RankedTensorType::get(Cut, Element), Shared->get(), Groups);
-  Value Empty = tensor::EmptyOp::create(B, Loc, Shape, Element);
-  Value Panels =
-      copyElements(B, Loc, Parts, AffineMap::get(Rank + 1, 0, From, C), Empty);
+  Type element = ty.getElementType();
+  Value parts = tensor::ExpandShapeOp::create(
+      b, loc, RankedTensorType::get(cut, element), shared->get(), groups);
+  Value empty = tensor::EmptyOp::create(b, loc, shape, element);
+  Value panels =
+      copy_elements(b, loc, parts, AffineMap::get(rank + 1, 0, from, c), empty);
 
-  SmallVector<Value> Inputs(Op.getDpsInputs());
-  SmallVector<AffineMap> Maps;
-  for (AffineMap Map : Op.getIndexingMapsArray())
-    Maps.push_back(Map.replaceDimsAndSymbols(Dims, {}, NumLoops, 0));
-  Inputs[Shared->getOperandNumber()] = Panels;
-  Maps[Shared->getOperandNumber()] = AffineMap::get(NumLoops, 0, To, C);
-  SmallVector<utils::IteratorType> Loops(NumLoops,
+  SmallVector<Value> inputs(op.getDpsInputs());
+  SmallVector<AffineMap> maps;
+  for (AffineMap map : op.getIndexingMapsArray())
+    maps.push_back(map.replaceDimsAndSymbols(dims, {}, num_loops, 0));
+  inputs[shared->getOperandNumber()] = panels;
+  maps[shared->getOperandNumber()] = AffineMap::get(num_loops, 0, to, c);
+  SmallVector<utils::IteratorType> loops(num_loops,
                                          utils::IteratorType::parallel);
-  Loops.back() = utils::IteratorType::reduction;
-  auto New = linalg::GenericOp::create(B, Loc, Op->getResultTypes(), Inputs,
-                                       Op.getDpsInits(), Maps, Loops);
-  B.inlineRegionBefore(Op.getRegion(), New.getRegion(),
-                       New.getRegion().begin());
-  B.replaceOp(Op, New);
+  loops.back() = utils::IteratorType::reduction;
+  auto fresh = linalg::GenericOp::create(b, loc, op->getResultTypes(), inputs,
+                                       op.getDpsInits(), maps, loops);
+  b.inlineRegionBefore(op.getRegion(), fresh.getRegion(),
+                       fresh.getRegion().begin());
+  b.replaceOp(op, fresh);
   return success();
 }
 
 } // namespace
 
-LogicalResult packOperands(func::FuncOp Func, const TargetInfo &Target) {
-  RewritePatternSet Set(Func.getContext());
-  Set.add(prepareOperand);
-  if (!Target.IsGPU)
-    Set.add<MakePanels>(Func.getContext(), Target);
+LogicalResult pack_operands(func::FuncOp func, const TargetInfo &target) {
+  RewritePatternSet set(func.getContext());
+  set.add(prepare_operand);
+  if (!target.IsGPU)
+    set.add<make_panels>(func.getContext(), target);
 
-  return applyPatternsGreedily(Func, std::move(Set));
+  return applyPatternsGreedily(func, std::move(set));
 }
 
 } // namespace yo

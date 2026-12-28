@@ -158,7 +158,7 @@ static bool isValidShape(FunctionImpl &F, ElementType Ty,
 
 static RankedTensorType createTensorType(FunctionImpl &F, ElementType Ty,
                                          ListRef<int64_t> Shape) {
-  return yo::getTensorType(ArrayRef(Shape.data(), Shape.size()),
+  return yo::get_tensor_type(ArrayRef(Shape.data(), Shape.size()),
                            convertType(&F.Ctx.MLIRCtx, Ty));
 }
 
@@ -179,7 +179,7 @@ Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
   Impl->ArgTys.push_back(Ty);
   Impl->ArgShapes.push_back(ArrayRef<int64_t>());
   if (auto TensorTy = dyn_cast<RankedTensorType>(ArgTy))
-    Impl->ArgShapes.back() = getLengths(TensorTy);
+    Impl->ArgShapes.back() = get_lengths(TensorTy);
   Impl->Args.push_back(Impl->IsKernel ? Impl->createPlace(Ty, V)
                                       : Impl->createTensor(Ty, V));
   return Impl->Args.back();
@@ -284,7 +284,7 @@ void Function::setResult(Tensor V) {
     return void(Impl->setFault("the result belongs to another function"));
 
   Value Result = V.getImpl()->getValue();
-  if (!getAxes(Result).empty())
+  if (!get_axes(Result).empty())
     return void(
         Impl->setFault("the result depends on an axis; bind the axis first"));
 
@@ -394,7 +394,7 @@ static void setPlaces(FunctionImpl &F, ValueRange Now) {
 /// The same as getCondition, for a block, which is the same for all axes.
 static Value getBlockCondition(FunctionImpl &F, Tensor Cond) {
   Value V = getCondition(F, Cond);
-  if (V && !getAxes(V).empty())
+  if (V && !get_axes(V).empty())
     return F.setFault("the condition of a block needs to be a single Bool");
   return V;
 }

@@ -19,112 +19,112 @@ namespace yo {
 
 /// What became of the values of a kernel. Scalars from yo.reduce are here with
 /// the tensor of their results over the axes that are left.
-using KnownValues = llvm::DenseMap<mlir::Value, mlir::Value>;
+using known_values = llvm::DenseMap<mlir::Value, mlir::Value>;
 
 /// The lengths that a kernel uses. Each dynamic one is an argument of it.
-class LengthTable {
+class length_table {
 public:
-  LengthTable(mlir::func::FuncOp Func, mlir::OpBuilder &B) : Func(Func), B(B) {}
+  length_table(mlir::func::FuncOp func, mlir::OpBuilder &b) : func(func), b(b) {}
 
   /// Return the length \p Size as a number or as an argument.
-  mlir::OpFoldResult get(int64_t Size) {
-    if (!isDynamicSize(Size))
-      return B.getIndexAttr(Size);
-    mlir::Value &V = Values[Size];
-    if (!V) {
-      mlir::Block &Entry = Func.getBody().front();
-      V = Entry.addArgument(B.getIndexType(), Func.getLoc());
-      Order.push_back(Size);
+  mlir::OpFoldResult get(int64_t size) {
+    if (!isDynamicSize(size))
+      return b.getIndexAttr(size);
+    mlir::Value &v = values[size];
+    if (!v) {
+      mlir::Block &entry = func.getBody().front();
+      v = entry.addArgument(b.getIndexType(), func.getLoc());
+      order.push_back(size);
     }
-    return V;
+    return v;
   }
 
-  llvm::SmallVector<mlir::OpFoldResult> get(llvm::ArrayRef<int64_t> Shape) {
-    return llvm::map_to_vector(Shape, [&](int64_t N) { return get(N); });
+  llvm::SmallVector<mlir::OpFoldResult> get(llvm::ArrayRef<int64_t> shape) {
+    return llvm::map_to_vector(shape, [&](int64_t n) { return get(n); });
   }
 
   /// Return the lengths that are arguments, in their order.
-  llvm::ArrayRef<int64_t> getOrder() const { return Order; }
+  llvm::ArrayRef<int64_t> get_order() const { return order; }
 
 private:
-  mlir::func::FuncOp Func;
-  mlir::OpBuilder &B;
-  llvm::DenseMap<int64_t, mlir::Value> Values;
-  llvm::SmallVector<int64_t> Order;
+  mlir::func::FuncOp func;
+  mlir::OpBuilder &b;
+  llvm::DenseMap<int64_t, mlir::Value> values;
+  llvm::SmallVector<int64_t> order;
 };
 
 /// Return the tensor type \p T with elements as in memory.
-mlir::RankedTensorType getStoredTensor(mlir::Type T);
+mlir::RankedTensorType get_stored_tensor(mlir::Type t);
 
 /// Return the lengths of the dimensions over the axes \p Axes.
-llvm::SmallVector<int64_t> getAxisLengths(llvm::ArrayRef<AxisOp> Axes);
+llvm::SmallVector<int64_t> get_axis_lengths(llvm::ArrayRef<AxisOp> axes);
 
 /// Return the axes that are left of the reduction \p V, in the order in which
 /// its user has them, so that nobody has to transpose the results.
-llvm::SmallVector<mlir::Value> getLayout(mlir::Value V);
+llvm::SmallVector<mlir::Value> get_layout(mlir::Value v);
 
 /// Return the operations that make the axes \p Values.
-llvm::SmallVector<AxisOp> toAxes(mlir::ValueRange Values);
+llvm::SmallVector<AxisOp> to_axes(mlir::ValueRange values);
 
 /// Permit another order for the sum or product that computes \p V.
-void relax(mlir::Value V);
+void relax(mlir::Value v);
 
 /// Repeats the computation of scalars in the body of a loop.
-class Cloner {
+class cloner {
 public:
   /// The values that exist already, with plain types.
-  llvm::DenseMap<mlir::Value, mlir::Value> Done;
+  llvm::DenseMap<mlir::Value, mlir::Value> done;
 
   /// \p Idx returns the index of an axis.
-  Cloner(mlir::OpBuilder &B, const KnownValues &Known, LengthTable &Lengths,
-         llvm::function_ref<mlir::Value(AxisOp)> Idx)
-      : B(B), Known(Known), Lengths(Lengths), Idx(Idx) {}
+  cloner(mlir::OpBuilder &b, const known_values &known, length_table &lengths,
+         llvm::function_ref<mlir::Value(AxisOp)> idx)
+      : b(b), known(known), lengths(lengths), idx(idx) {}
 
-  mlir::Value clone(mlir::Value V);
+  mlir::Value clone(mlir::Value v);
 
 private:
-  mlir::OpBuilder &B;
-  const KnownValues &Known;
-  LengthTable &Lengths;
-  llvm::function_ref<mlir::Value(AxisOp)> Idx;
+  mlir::OpBuilder &b;
+  const known_values &known;
+  length_table &lengths;
+  llvm::function_ref<mlir::Value(AxisOp)> idx;
 
-  mlir::Value number(ConstOp Op);
-  mlir::Value load(mlir::Value Source, mlir::ValueRange Positions,
-                   mlir::Type Ty);
+  mlir::Value number(ConstOp op);
+  mlir::Value load(mlir::Value source, mlir::ValueRange positions,
+                   mlir::Type ty);
 };
 
 /// Builds the linalg.generic for one scalar and its loops.
-class NestBuilder {
+class nest_builder {
 public:
-  NestBuilder(mlir::OpBuilder &B, mlir::Location Loc, const KnownValues &Known,
-              LengthTable &Lengths, llvm::ArrayRef<AxisOp> Loops)
-      : B(B), Loc(Loc), Known(Known), Lengths(Lengths), Loops(Loops) {}
+  nest_builder(mlir::OpBuilder &b, mlir::Location loc, const known_values &known,
+              length_table &lengths, llvm::ArrayRef<AxisOp> loops)
+      : b(b), loc(loc), known(known), lengths(lengths), loops(loops) {}
 
   /// Return the loops of \p V over \p Out, whose dimensions are the first
   /// loops. With \p Kind, the other loops combine \p V into \p Out.
-  mlir::Value build(mlir::Value V, mlir::Value Out,
-                    std::optional<ReductionKind> Kind);
+  mlir::Value build(mlir::Value v, mlir::Value out,
+                    std::optional<ReductionKind> kind);
 
 private:
-  mlir::OpBuilder &B;
-  mlir::Location Loc;
-  const KnownValues &Known;
-  LengthTable &Lengths;
-  llvm::ArrayRef<AxisOp> Loops;
+  mlir::OpBuilder &b;
+  mlir::Location loc;
+  const known_values &known;
+  length_table &lengths;
+  llvm::ArrayRef<AxisOp> loops;
 
-  llvm::SmallVector<mlir::Value> Loads;
-  llvm::SmallVector<mlir::Value> Inputs;
-  llvm::SmallVector<mlir::AffineMap> Maps;
-  llvm::SmallPtrSet<mlir::Operation *, 16> Seen;
+  llvm::SmallVector<mlir::Value> loads;
+  llvm::SmallVector<mlir::Value> inputs;
+  llvm::SmallVector<mlir::AffineMap> maps;
+  llvm::SmallPtrSet<mlir::Operation *, 16> seen;
 
-  std::optional<unsigned> getNumberOf(AxisOp Axis) const;
-  std::optional<mlir::AffineExpr> getExpr(mlir::Value V) const;
-  void collect(mlir::Value V);
-  bool addLoad(mlir::Value V, mlir::Value Source, llvm::ArrayRef<int64_t> Shape,
-               mlir::ValueRange Positions);
-  void addShape(unsigned Rank);
-  mlir::Value body(mlir::OpBuilder &B, mlir::ValueRange Args, mlir::Value V,
-                   std::optional<ReductionKind> Kind) const;
+  std::optional<unsigned> get_number_of(AxisOp axis) const;
+  std::optional<mlir::AffineExpr> get_expr(mlir::Value v) const;
+  void collect(mlir::Value v);
+  bool add_load(mlir::Value v, mlir::Value source, llvm::ArrayRef<int64_t> shape,
+               mlir::ValueRange positions);
+  void add_shape(unsigned rank);
+  mlir::Value body(mlir::OpBuilder &b, mlir::ValueRange args, mlir::Value v,
+                   std::optional<ReductionKind> kind) const;
 };
 
 } // namespace yo

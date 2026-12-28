@@ -22,182 +22,182 @@ namespace yo {
 namespace {
 
 /// Objects of the library are numbers.
-using ComgrHandle = uint64_t;
+using comgr_handle = uint64_t;
 
 /// The version of the library that the following numbers belong to.
-constexpr size_t WantMajor = 3;
+constexpr size_t want_major = 3;
 
 /// The action that links relocatable objects to a shared one.
-constexpr int LinkAction = 7;
+constexpr int link_action = 7;
 
 /// Kinds of data.
-enum ComgrKind : int { Log = 5, Relocatable = 7, Executable = 8 };
+enum comgr_kind : int { log = 5, relocatable = 7, executable = 8 };
 
 /// The functions of amd_comgr, or the reason why there are none.
-struct Comgr {
-  void (*GetVersion)(size_t *Major, size_t *Minor);
-  int (*StatusText)(int Code, const char **Text);
+struct comgr {
+  void (*get_version)(size_t *major, size_t *minor);
+  int (*status_text)(int code, const char **text);
 
-  int (*NewData)(int Kind, ComgrHandle *Data);
-  int (*FreeData)(ComgrHandle Data);
-  int (*SetData)(ComgrHandle Data, size_t Size, const char *Bytes);
-  int (*SetName)(ComgrHandle Data, const char *Name);
-  int (*GetData)(ComgrHandle Data, size_t *Size, char *Bytes);
+  int (*new_data)(int kind, comgr_handle *data);
+  int (*free_data)(comgr_handle data);
+  int (*set_data)(comgr_handle data, size_t size, const char *bytes);
+  int (*set_name)(comgr_handle data, const char *name);
+  int (*get_data)(comgr_handle data, size_t *size, char *bytes);
 
-  int (*NewSet)(ComgrHandle *Set);
-  int (*FreeSet)(ComgrHandle Set);
-  int (*AddToSet)(ComgrHandle Set, ComgrHandle Data);
-  int (*GetFromSet)(ComgrHandle Set, int Kind, size_t Idx, ComgrHandle *Data);
+  int (*new_set)(comgr_handle *set);
+  int (*free_set)(comgr_handle set);
+  int (*add_to_set)(comgr_handle set, comgr_handle data);
+  int (*get_from_set)(comgr_handle set, int kind, size_t idx, comgr_handle *data);
 
-  int (*NewAction)(ComgrHandle *Action);
-  int (*FreeAction)(ComgrHandle Action);
-  int (*SetChip)(ComgrHandle Action, const char *Name);
-  int (*SetLogging)(ComgrHandle Action, bool On);
-  int (*Run)(int Kind, ComgrHandle Action, ComgrHandle Input,
-             ComgrHandle Output);
+  int (*new_action)(comgr_handle *action);
+  int (*free_action)(comgr_handle action);
+  int (*set_chip)(comgr_handle action, const char *name);
+  int (*set_logging)(comgr_handle action, bool on);
+  int (*run)(int kind, comgr_handle action, comgr_handle input,
+             comgr_handle output);
 
-  std::string Error;
+  std::string error;
 
-  Comgr();
+  comgr();
 
-  void find(ROCmLibrary &L);
-  LogicalResult check(int Code) const;
+  void find(ROCmLibrary &l);
+  LogicalResult check(int code) const;
 };
 
 /// Look up all functions in \p L.
-void Comgr::find(ROCmLibrary &L) {
-  L.find(GetVersion, "amd_comgr_get_version");
-  L.find(StatusText, "amd_comgr_status_string");
+void comgr::find(ROCmLibrary &l) {
+  l.find(get_version, "amd_comgr_get_version");
+  l.find(status_text, "amd_comgr_status_string");
 
-  L.find(NewData, "amd_comgr_create_data");
-  L.find(FreeData, "amd_comgr_release_data");
-  L.find(SetData, "amd_comgr_set_data");
-  L.find(SetName, "amd_comgr_set_data_name");
-  L.find(GetData, "amd_comgr_get_data");
+  l.find(new_data, "amd_comgr_create_data");
+  l.find(free_data, "amd_comgr_release_data");
+  l.find(set_data, "amd_comgr_set_data");
+  l.find(set_name, "amd_comgr_set_data_name");
+  l.find(get_data, "amd_comgr_get_data");
 
-  L.find(NewSet, "amd_comgr_create_data_set");
-  L.find(FreeSet, "amd_comgr_destroy_data_set");
-  L.find(AddToSet, "amd_comgr_data_set_add");
-  L.find(GetFromSet, "amd_comgr_action_data_get_data");
+  l.find(new_set, "amd_comgr_create_data_set");
+  l.find(free_set, "amd_comgr_destroy_data_set");
+  l.find(add_to_set, "amd_comgr_data_set_add");
+  l.find(get_from_set, "amd_comgr_action_data_get_data");
 
-  L.find(NewAction, "amd_comgr_create_action_info");
-  L.find(FreeAction, "amd_comgr_destroy_action_info");
-  L.find(SetChip, "amd_comgr_action_info_set_isa_name");
-  L.find(SetLogging, "amd_comgr_action_info_set_logging");
-  L.find(Run, "amd_comgr_do_action");
+  l.find(new_action, "amd_comgr_create_action_info");
+  l.find(free_action, "amd_comgr_destroy_action_info");
+  l.find(set_chip, "amd_comgr_action_info_set_isa_name");
+  l.find(set_logging, "amd_comgr_action_info_set_logging");
+  l.find(run, "amd_comgr_do_action");
 }
 
-Comgr::Comgr() {
-  ROCmLibrary Library({"libamd_comgr.so.3"});
+comgr::comgr() {
+  ROCmLibrary library({"libamd_comgr.so.3"});
 
-  if (Library.Error.empty())
-    find(Library);
+  if (library.Error.empty())
+    find(library);
 
-  if (!Library.Error.empty()) {
-    Error = "cannot open amd_comgr, the linker of ROCm: " + Library.Error;
+  if (!library.Error.empty()) {
+    error = "cannot open amd_comgr, the linker of ROCm: " + library.Error;
     return;
   }
 
-  size_t Major = 0, Minor = 0;
-  GetVersion(&Major, &Minor);
-  if (Major != WantMajor)
-    Error = "amd_comgr has version " + std::to_string(Major) + "." +
-            std::to_string(Minor) + ", but Yo needs version " +
-            std::to_string(WantMajor);
+  size_t major = 0, minor = 0;
+  get_version(&major, &minor);
+  if (major != want_major)
+    error = "amd_comgr has version " + std::to_string(major) + "." +
+            std::to_string(minor) + ", but Yo needs version " +
+            std::to_string(want_major);
 }
 
 /// Set the error and fail unless \p Code is 0.
-LogicalResult Comgr::check(int Code) const {
-  if (!Code)
+LogicalResult comgr::check(int code) const {
+  if (!code)
     return success();
 
-  const char *Text = nullptr;
-  StatusText(Code, &Text);
+  const char *text = nullptr;
+  status_text(code, &text);
 
   return reportError("amd_comgr cannot link a kernel: %s",
-                     Text ? Text : "unknown error");
+                     text ? text : "unknown error");
 }
 
 /// An object of the library that is freed at the end.
-struct OwnedHandle {
-  int (*Release)(ComgrHandle);
-  ComgrHandle Raw = 0;
+struct owned_handle {
+  int (*release)(comgr_handle);
+  comgr_handle raw = 0;
 
-  explicit OwnedHandle(int (*Release)(ComgrHandle)) : Release(Release) {}
-  OwnedHandle(const OwnedHandle &) = delete;
-  OwnedHandle &operator=(const OwnedHandle &) = delete;
+  explicit owned_handle(int (*release)(comgr_handle)) : release(release) {}
+  owned_handle(const owned_handle &) = delete;
+  owned_handle &operator=(const owned_handle &) = delete;
 
-  ~OwnedHandle() {
-    if (Raw)
-      Release(Raw);
+  ~owned_handle() {
+    if (raw)
+      release(raw);
   }
 };
 
 /// Set \p Bytes to the first data of \p Kind in \p Set. This can fail.
-LogicalResult getFirst(const Comgr &C, const OwnedHandle &Set, ComgrKind Kind,
-                       std::vector<char> &Bytes) {
-  OwnedHandle Data(C.FreeData);
-  size_t Size = 0;
+LogicalResult get_first(const comgr &c, const owned_handle &set, comgr_kind kind,
+                       std::vector<char> &bytes) {
+  owned_handle data(c.free_data);
+  size_t size = 0;
 
-  if (failed(C.check(C.GetFromSet(Set.Raw, Kind, 0, &Data.Raw))) ||
-      failed(C.check(C.GetData(Data.Raw, &Size, nullptr))))
+  if (failed(c.check(c.get_from_set(set.raw, kind, 0, &data.raw))) ||
+      failed(c.check(c.get_data(data.raw, &size, nullptr))))
     return failure();
 
-  Bytes.resize(Size);
+  bytes.resize(size);
 
-  return C.check(C.GetData(Data.Raw, &Size, Bytes.data()));
+  return c.check(c.get_data(data.raw, &size, bytes.data()));
 }
 
 /// Set the error for a link that ended with \p Code, and return failure.
-LogicalResult reportLinkError(const Comgr &C, const OwnedHandle &Output,
-                              int Code) {
-  std::vector<char> Log;
+LogicalResult report_link_error(const comgr &c, const owned_handle &output,
+                              int code) {
+  std::vector<char> log;
 
-  if (failed(getFirst(C, Output, ComgrKind::Log, Log)) || Log.empty())
-    return C.check(Code);
+  if (failed(get_first(c, output, comgr_kind::log, log)) || log.empty())
+    return c.check(code);
 
-  return reportError("amd_comgr cannot link a kernel: %.*s", int(Log.size()),
-                     Log.data());
+  return reportError("amd_comgr cannot link a kernel: %.*s", int(log.size()),
+                     log.data());
 }
 
 } // namespace
 
-LogicalResult linkObjects(ArrayRef<std::vector<char>> Objects,
-                          const std::string &Chip, std::vector<char> &Image) {
-  static const Comgr C;
+LogicalResult link_objects(ArrayRef<std::vector<char>> objects,
+                          const std::string &chip, std::vector<char> &image) {
+  static const comgr c;
 
-  if (!C.Error.empty())
-    return reportError("%s", C.Error.c_str());
+  if (!c.error.empty())
+    return reportError("%s", c.error.c_str());
 
-  std::string Name = "amdgcn-amd-amdhsa--" + Chip;
-  OwnedHandle Input(C.FreeSet), Output(C.FreeSet);
-  OwnedHandle Action(C.FreeAction);
+  std::string name = "amdgcn-amd-amdhsa--" + chip;
+  owned_handle input(c.free_set), output(c.free_set);
+  owned_handle action(c.free_action);
 
-  if (failed(C.check(C.NewSet(&Input.Raw))) ||
-      failed(C.check(C.NewSet(&Output.Raw))) ||
-      failed(C.check(C.NewAction(&Action.Raw))))
+  if (failed(c.check(c.new_set(&input.raw))) ||
+      failed(c.check(c.new_set(&output.raw))) ||
+      failed(c.check(c.new_action(&action.raw))))
     return failure();
 
-  for (size_t I = 0; I < Objects.size(); ++I) {
+  for (size_t i = 0; i < objects.size(); ++i) {
     // The set keeps the data.
-    OwnedHandle Data(C.FreeData);
-    std::string File = "step" + std::to_string(I) + ".o";
-    if (failed(C.check(C.NewData(Relocatable, &Data.Raw))) ||
-        failed(C.check(
-            C.SetData(Data.Raw, Objects[I].size(), Objects[I].data()))) ||
-        failed(C.check(C.SetName(Data.Raw, File.c_str()))) ||
-        failed(C.check(C.AddToSet(Input.Raw, Data.Raw))))
+    owned_handle data(c.free_data);
+    std::string file = "step" + std::to_string(i) + ".o";
+    if (failed(c.check(c.new_data(relocatable, &data.raw))) ||
+        failed(c.check(
+            c.set_data(data.raw, objects[i].size(), objects[i].data()))) ||
+        failed(c.check(c.set_name(data.raw, file.c_str()))) ||
+        failed(c.check(c.add_to_set(input.raw, data.raw))))
       return failure();
   }
 
-  if (failed(C.check(C.SetChip(Action.Raw, Name.c_str()))) ||
-      failed(C.check(C.SetLogging(Action.Raw, true))))
+  if (failed(c.check(c.set_chip(action.raw, name.c_str()))) ||
+      failed(c.check(c.set_logging(action.raw, true))))
     return failure();
 
-  if (int Code = C.Run(LinkAction, Action.Raw, Input.Raw, Output.Raw))
-    return reportLinkError(C, Output, Code);
+  if (int code = c.run(link_action, action.raw, input.raw, output.raw))
+    return report_link_error(c, output, code);
 
-  return getFirst(C, Output, Executable, Image);
+  return get_first(c, output, executable, image);
 }
 
 } // namespace yo

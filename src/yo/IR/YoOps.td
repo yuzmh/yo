@@ -121,7 +121,7 @@ class Yo_Binary<string name, Type type, int cycles = 1, list<Trait> more = [],
         ::mlir::ValueRange operands, ::mlir::DictionaryAttr,
         ::mlir::PropertyRef, ::mlir::RegionRange,
         ::llvm::SmallVectorImpl<::mlir::Type> &out) {
-      return ::yo::inferElementwiseType(loc, operands, }] # iscompare # [{, out);
+      return ::yo::infer_elementwise_type(loc, operands, }] # iscompare # [{, out);
     }
   }];
 }

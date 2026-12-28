@@ -254,7 +254,7 @@ static LogicalResult checkShared(const CompiledKernel &Program,
 bool Kernel::compile() {
   if (!Impl || !Impl->IsKernel)
     return reportError("only a kernel can be compiled");
-  if (compileKernel(*Impl))
+  if (compile_kernel(*Impl))
     return true;
   // The name comes first, if the mistake does not tell it yet.
   std::string Text = getLastError();

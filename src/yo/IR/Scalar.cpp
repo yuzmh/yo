@@ -14,184 +14,184 @@ using namespace mlir;
 
 namespace yo {
 
-bool isSmallFloat(Type T) {
-  return isa<FloatType>(T) && T.getIntOrFloatBitWidth() <= 8;
+bool is_small_float(Type t) {
+  return isa<FloatType>(t) && t.getIntOrFloatBitWidth() <= 8;
 }
 
 /// Return the integer without a sign that has the bits of the small float \p T,
 /// and other types as they are.
-static Type getPlainType(Type T) {
-  return isSmallFloat(T)
-             ? IntegerType::get(T.getContext(), T.getIntOrFloatBitWidth(),
+static Type get_plain_type(Type t) {
+  return is_small_float(t)
+             ? IntegerType::get(t.getContext(), t.getIntOrFloatBitWidth(),
                                 IntegerType::Unsigned)
-             : T;
+             : t;
 }
 
-Type getSignlessType(Type T) {
-  T = getPlainType(T);
-  if (auto Integer = dyn_cast<IntegerType>(T))
-    return IntegerType::get(T.getContext(), Integer.getWidth());
+Type get_signless_type(Type t) {
+  t = get_plain_type(t);
+  if (auto integer = dyn_cast<IntegerType>(t))
+    return IntegerType::get(t.getContext(), integer.getWidth());
 
-  return T;
+  return t;
 }
 
-unsigned getStorageWidth(Type T) {
-  return unsigned(llvm::PowerOf2Ceil(T.getIntOrFloatBitWidth()));
+unsigned get_storage_width(Type t) {
+  return unsigned(llvm::PowerOf2Ceil(t.getIntOrFloatBitWidth()));
 }
 
-Type getStoredType(Type T) {
-  T = getPlainType(T);
-  if (isa<IndexType>(T))
-    return IntegerType::get(T.getContext(), 64);
-  if (auto Integer = dyn_cast<IntegerType>(T))
-    return IntegerType::get(T.getContext(),
-                            unsigned(llvm::PowerOf2Ceil(Integer.getWidth())));
+Type get_stored_type(Type t) {
+  t = get_plain_type(t);
+  if (isa<IndexType>(t))
+    return IntegerType::get(t.getContext(), 64);
+  if (auto integer = dyn_cast<IntegerType>(t))
+    return IntegerType::get(t.getContext(),
+                            unsigned(llvm::PowerOf2Ceil(integer.getWidth())));
 
-  return T;
+  return t;
 }
 
 /// Return the element type of \p V.
-static Type getNumberType(Value V) { return getElementTypeOrSelf(V.getType()); }
+static Type getNumberType(Value v) { return getElementTypeOrSelf(v.getType()); }
 
 /// Whether numbers of type \p T have a sign.
-static bool isSigned(Type T) { return !T.isUnsignedInteger(); }
+static bool is_signed(Type t) { return !t.isUnsignedInteger(); }
 
 /// The changes of numbers that the interface permits.
-static arith::FastMathFlagsAttr getFastMath(OpBuilder &B) {
-  return arith::FastMathFlagsAttr::get(B.getContext(),
+static arith::FastMathFlagsAttr get_fast_math(OpBuilder &b) {
+  return arith::FastMathFlagsAttr::get(b.getContext(),
                                        arith::FastMathFlags::contract);
 }
 
 // Conversions.
 
 /// Convert the integer \p V to the type \p To.
-static Value resize(OpBuilder &B, Value V, Type To, bool Sign) {
-  unsigned Old = V.getType().getIntOrFloatBitWidth();
-  unsigned Bits = To.getIntOrFloatBitWidth();
+static Value resize(OpBuilder &b, Value v, Type to, bool sign) {
+  unsigned old = v.getType().getIntOrFloatBitWidth();
+  unsigned bits = to.getIntOrFloatBitWidth();
 
-  if (Bits < Old)
-    return arith::TruncIOp::create(B, V.getLoc(), To, V);
-  if (Bits > Old && Sign)
-    return arith::ExtSIOp::create(B, V.getLoc(), To, V);
-  if (Bits > Old)
-    return arith::ExtUIOp::create(B, V.getLoc(), To, V);
+  if (bits < old)
+    return arith::TruncIOp::create(b, v.getLoc(), to, v);
+  if (bits > old && sign)
+    return arith::ExtSIOp::create(b, v.getLoc(), to, v);
+  if (bits > old)
+    return arith::ExtUIOp::create(b, v.getLoc(), to, v);
 
-  return V;
+  return v;
 }
 
 /// Convert the float \p V to the type \p To.
-static Value refloat(OpBuilder &B, Value V, Type To) {
-  unsigned Old = V.getType().getIntOrFloatBitWidth();
-  unsigned Bits = To.getIntOrFloatBitWidth();
+static Value refloat(OpBuilder &b, Value v, Type to) {
+  unsigned old = v.getType().getIntOrFloatBitWidth();
+  unsigned bits = to.getIntOrFloatBitWidth();
 
-  if (V.getType() == To)
-    return V;
-  if (Bits > Old)
-    return arith::ExtFOp::create(B, V.getLoc(), To, V);
-  if (Bits < Old)
-    return arith::TruncFOp::create(B, V.getLoc(), To, V);
+  if (v.getType() == to)
+    return v;
+  if (bits > old)
+    return arith::ExtFOp::create(b, v.getLoc(), to, v);
+  if (bits < old)
+    return arith::TruncFOp::create(b, v.getLoc(), to, v);
 
   // The two types with 16 bits have no direct conversion.
-  return refloat(B, refloat(B, V, B.getF32Type()), To);
+  return refloat(b, refloat(b, v, b.getF32Type()), to);
 }
 
-Value convertNumber(OpBuilder &B, Value V, Type From, Type To) {
-  Location Loc = V.getLoc();
+Value convert_number(OpBuilder &b, Value v, Type from, Type to) {
+  Location loc = v.getLoc();
 
-  if (From == To)
-    return V;
+  if (from == to)
+    return v;
 
   // Small floats go through F32, for which devices have instructions.
-  if (isSmallFloat(From)) {
-    V = arith::BitcastOp::create(B, Loc, From, V);
-    return convertNumber(B, refloat(B, V, B.getF32Type()), B.getF32Type(), To);
+  if (is_small_float(from)) {
+    v = arith::BitcastOp::create(b, loc, from, v);
+    return convert_number(b, refloat(b, v, b.getF32Type()), b.getF32Type(), to);
   }
-  if (isSmallFloat(To)) {
-    V = refloat(B, convertNumber(B, V, From, B.getF32Type()), To);
-    return arith::BitcastOp::create(B, Loc, getSignlessType(To), V);
+  if (is_small_float(to)) {
+    v = refloat(b, convert_number(b, v, from, b.getF32Type()), to);
+    return arith::BitcastOp::create(b, loc, get_signless_type(to), v);
   }
 
   // Positions are integers with 64 bits and a sign.
-  Type Position = IntegerType::get(B.getContext(), 64, IntegerType::Signed);
+  Type position = IntegerType::get(b.getContext(), 64, IntegerType::Signed);
 
-  if (isa<IndexType>(From)) {
-    V = arith::IndexCastOp::create(B, Loc, B.getI64Type(), V);
-    return convertNumber(B, V, Position, To);
+  if (isa<IndexType>(from)) {
+    v = arith::IndexCastOp::create(b, loc, b.getI64Type(), v);
+    return convert_number(b, v, position, to);
   }
 
-  if (isa<IndexType>(To))
-    return arith::IndexCastOp::create(B, Loc, To,
-                                      convertNumber(B, V, From, Position));
+  if (isa<IndexType>(to))
+    return arith::IndexCastOp::create(b, loc, to,
+                                      convert_number(b, v, from, position));
 
-  bool IsFloat = isa<FloatType>(From), ToFloat = isa<FloatType>(To);
+  bool is_float = isa<FloatType>(from), to_float = isa<FloatType>(to);
 
-  if (IsFloat && ToFloat)
-    return refloat(B, V, To);
-  if (!IsFloat && !ToFloat)
-    return resize(B, V, getSignlessType(To), isSigned(From));
+  if (is_float && to_float)
+    return refloat(b, v, to);
+  if (!is_float && !to_float)
+    return resize(b, v, get_signless_type(to), is_signed(from));
 
   // Processors only convert to 32 bits and more. Smaller integers are the
   // lowest bits of these.
-  if (IsFloat) {
-    unsigned Bits = std::max(getSignlessType(To).getIntOrFloatBitWidth(), 32u);
-    Type Wide = B.getIntegerType(Bits);
+  if (is_float) {
+    unsigned bits = std::max(get_signless_type(to).getIntOrFloatBitWidth(), 32u);
+    Type wide = b.getIntegerType(bits);
 
-    if (isSigned(To) || Bits > getSignlessType(To).getIntOrFloatBitWidth())
-      V = arith::FPToSIOp::create(B, Loc, Wide, V);
+    if (is_signed(to) || bits > get_signless_type(to).getIntOrFloatBitWidth())
+      v = arith::FPToSIOp::create(b, loc, wide, v);
     else
-      V = arith::FPToUIOp::create(B, Loc, Wide, V);
+      v = arith::FPToUIOp::create(b, loc, wide, v);
 
-    return resize(B, V, getSignlessType(To), isSigned(To));
+    return resize(b, v, get_signless_type(to), is_signed(to));
   }
 
-  if (isSigned(From))
-    return arith::SIToFPOp::create(B, Loc, To, V);
+  if (is_signed(from))
+    return arith::SIToFPOp::create(b, loc, to, v);
 
-  return arith::UIToFPOp::create(B, Loc, To, V);
+  return arith::UIToFPOp::create(b, loc, to, v);
 }
 
 /// Return the type of the dialect whose plain type is in memory for \p T.
-static Type getMemoryType(Type T) {
-  auto Integer = dyn_cast<IntegerType>(getStoredType(T));
-  if (!Integer)
-    return T;
+static Type get_memory_type(Type t) {
+  auto integer = dyn_cast<IntegerType>(get_stored_type(t));
+  if (!integer)
+    return t;
 
-  return IntegerType::get(T.getContext(), Integer.getWidth(),
-                          isSigned(T) ? IntegerType::Signed
+  return IntegerType::get(t.getContext(), integer.getWidth(),
+                          is_signed(t) ? IntegerType::Signed
                                       : IntegerType::Unsigned);
 }
 
-Value convertToMemory(OpBuilder &B, Value V, Type T) {
-  T = getPlainType(T);
+Value convert_to_memory(OpBuilder &b, Value v, Type t) {
+  t = get_plain_type(t);
 
-  return convertNumber(B, V, T, getMemoryType(T));
+  return convert_number(b, v, t, get_memory_type(t));
 }
 
-Value convertFromMemory(OpBuilder &B, Value V, Type T) {
-  T = getPlainType(T);
+Value convert_from_memory(OpBuilder &b, Value v, Type t) {
+  t = get_plain_type(t);
 
-  return convertNumber(B, V, getMemoryType(T), T);
+  return convert_number(b, v, get_memory_type(t), t);
 }
 
 // Reductions.
 
-arith::AtomicRMWKind getArithKind(ReductionKind Kind, Type T) {
+arith::AtomicRMWKind get_arith_kind(ReductionKind kind, Type t) {
   using arith::AtomicRMWKind;
 
-  bool Real = isa<FloatType>(T), Sign = isSigned(T);
+  bool real = isa<FloatType>(t), sign = is_signed(t);
 
-  switch (Kind) {
+  switch (kind) {
   case ReductionKind::Add:
-    return Real ? AtomicRMWKind::addf : AtomicRMWKind::addi;
+    return real ? AtomicRMWKind::addf : AtomicRMWKind::addi;
   case ReductionKind::Mul:
-    return Real ? AtomicRMWKind::mulf : AtomicRMWKind::muli;
+    return real ? AtomicRMWKind::mulf : AtomicRMWKind::muli;
   case ReductionKind::Min:
-    return Real   ? AtomicRMWKind::minimumf
-           : Sign ? AtomicRMWKind::mins
+    return real   ? AtomicRMWKind::minimumf
+           : sign ? AtomicRMWKind::mins
                   : AtomicRMWKind::minu;
   case ReductionKind::Max:
-    return Real   ? AtomicRMWKind::maximumf
-           : Sign ? AtomicRMWKind::maxs
+    return real   ? AtomicRMWKind::maximumf
+           : sign ? AtomicRMWKind::maxs
                   : AtomicRMWKind::maxu;
   case ReductionKind::And:
     return AtomicRMWKind::andi;
@@ -206,46 +206,46 @@ arith::AtomicRMWKind getArithKind(ReductionKind Kind, Type T) {
 
 // Operations.
 
-template <typename Signed, typename Unsigned>
-static Value bySign(OpBuilder &B, Location Loc, ValueRange In, bool Sign) {
-  if (Sign)
-    return Signed::create(B, Loc, In[0], In[1]);
+template <typename SignedOp, typename UnsignedOp>
+static Value by_sign(OpBuilder &b, Location loc, ValueRange in, bool sign) {
+  if (sign)
+    return SignedOp::create(b, loc, in[0], in[1]);
 
-  return Unsigned::create(B, Loc, In[0], In[1]);
+  return UnsignedOp::create(b, loc, in[0], in[1]);
 }
 
-Value ShrOp::emit(OpBuilder &B, ValueRange In) {
-  return bySign<arith::ShRSIOp, arith::ShRUIOp>(
-      B, getLoc(), In, isSigned(getNumberType(getA())));
+Value ShrOp::emit(OpBuilder &b, ValueRange in) {
+  return by_sign<arith::ShRSIOp, arith::ShRUIOp>(
+      b, getLoc(), in, is_signed(getNumberType(getA())));
 }
 
-Value DivOp::emit(OpBuilder &B, ValueRange In) {
-  if (isa<FloatType>(In[0].getType()))
-    return arith::DivFOp::create(B, getLoc(), In[0], In[1]);
+Value DivOp::emit(OpBuilder &b, ValueRange in) {
+  if (isa<FloatType>(in[0].getType()))
+    return arith::DivFOp::create(b, getLoc(), in[0], in[1]);
 
-  return bySign<arith::DivSIOp, arith::DivUIOp>(
-      B, getLoc(), In, isSigned(getNumberType(getA())));
+  return by_sign<arith::DivSIOp, arith::DivUIOp>(
+      b, getLoc(), in, is_signed(getNumberType(getA())));
 }
 
-Value RemOp::emit(OpBuilder &B, ValueRange In) {
+Value RemOp::emit(OpBuilder &b, ValueRange in) {
   // The rest is exact, also if it is computed with more digits.
-  if (Type T = In[0].getType(); T.isBF16()) {
-    Value X = refloat(B, In[0], B.getF32Type());
-    Value Y = refloat(B, In[1], B.getF32Type());
-    return refloat(B, arith::RemFOp::create(B, getLoc(), X, Y), T);
+  if (Type t = in[0].getType(); t.isBF16()) {
+    Value x = refloat(b, in[0], b.getF32Type());
+    Value y = refloat(b, in[1], b.getF32Type());
+    return refloat(b, arith::RemFOp::create(b, getLoc(), x, y), t);
   }
-  if (isa<FloatType>(In[0].getType()))
-    return arith::RemFOp::create(B, getLoc(), In[0], In[1]);
+  if (isa<FloatType>(in[0].getType()))
+    return arith::RemFOp::create(b, getLoc(), in[0], in[1]);
 
-  return bySign<arith::RemSIOp, arith::RemUIOp>(
-      B, getLoc(), In, isSigned(getNumberType(getA())));
+  return by_sign<arith::RemSIOp, arith::RemUIOp>(
+      b, getLoc(), in, is_signed(getNumberType(getA())));
 }
 
 /// Each has an operation for floats, and one for integers.
 #define YO_ARITH(Op, Float, Int)                                               \
   Value Op::emit(OpBuilder &B, ValueRange In) {                                \
     if (isa<FloatType>(In[0].getType()))                                       \
-      return arith::Float::create(B, getLoc(), In[0], In[1], getFastMath(B));  \
+      return arith::Float::create(B, getLoc(), In[0], In[1], get_fast_math(B));  \
     return arith::Int::create(B, getLoc(), In[0], In[1]);                      \
   }
 
@@ -258,7 +258,7 @@ YO_ARITH(MulOp, MulFOp, MulIOp)
 #define YO_EXTREME(Op, Kind)                                                   \
   Value Op::emit(OpBuilder &B, ValueRange In) {                                \
     return arith::getReductionOp(                                              \
-        getArithKind(ReductionKind::Kind, getNumberType(getA())), B, getLoc(), \
+        get_arith_kind(ReductionKind::Kind, getNumberType(getA())), B, getLoc(), \
         In[0], In[1]);                                                         \
   }
 
@@ -275,7 +275,7 @@ YO_EXTREME(MaxOp, Max)
       return arith::CmpFOp::create(B, getLoc(), arith::CmpFPredicate::Real,    \
                                    In[0], In[1]);                              \
     return arith::CmpIOp::create(B, getLoc(),                                  \
-                                 isSigned(T) ? arith::CmpIPredicate::Sign      \
+                                 is_signed(T) ? arith::CmpIPredicate::Sign      \
                                              : arith::CmpIPredicate::NoSign,   \
                                  In[0], In[1]);                                \
   }
@@ -288,62 +288,62 @@ YO_COMPARE(LeOp, OLE, sle, ule)
 #undef YO_COMPARE
 
 /// Return the integer \p X with the type of \p V.
-static Value number(OpBuilder &B, Value V, int64_t X) {
-  TypedAttr Attr = isa<IndexType>(V.getType())
-                       ? B.getIndexAttr(X)
-                       : B.getIntegerAttr(V.getType(), X);
+static Value number(OpBuilder &b, Value v, int64_t x) {
+  TypedAttr attr = isa<IndexType>(v.getType())
+                       ? b.getIndexAttr(x)
+                       : b.getIntegerAttr(v.getType(), x);
 
-  return arith::ConstantOp::create(B, V.getLoc(), Attr);
+  return arith::ConstantOp::create(b, v.getLoc(), attr);
 }
 
-Value NegOp::emit(OpBuilder &B, ValueRange In) {
-  if (isa<FloatType>(In[0].getType()))
-    return arith::NegFOp::create(B, getLoc(), In[0]);
+Value NegOp::emit(OpBuilder &b, ValueRange in) {
+  if (isa<FloatType>(in[0].getType()))
+    return arith::NegFOp::create(b, getLoc(), in[0]);
 
-  return arith::SubIOp::create(B, getLoc(), number(B, In[0], 0), In[0]);
+  return arith::SubIOp::create(b, getLoc(), number(b, in[0], 0), in[0]);
 }
 
-Value NotOp::emit(OpBuilder &B, ValueRange In) {
-  return arith::XOrIOp::create(B, getLoc(), In[0], number(B, In[0], -1));
+Value NotOp::emit(OpBuilder &b, ValueRange in) {
+  return arith::XOrIOp::create(b, getLoc(), in[0], number(b, in[0], -1));
 }
 
-Value AbsOp::emit(OpBuilder &B, ValueRange In) {
-  if (isa<FloatType>(In[0].getType()))
-    return math::AbsFOp::create(B, getLoc(), In[0]);
-  if (isSigned(getNumberType(getA())))
-    return math::AbsIOp::create(B, getLoc(), In[0]);
+Value AbsOp::emit(OpBuilder &b, ValueRange in) {
+  if (isa<FloatType>(in[0].getType()))
+    return math::AbsFOp::create(b, getLoc(), in[0]);
+  if (is_signed(getNumberType(getA())))
+    return math::AbsIOp::create(b, getLoc(), in[0]);
 
-  return In[0];
+  return in[0];
 }
 
-Value MulhiOp::emit(OpBuilder &B, ValueRange In) {
-  if (isSigned(getNumberType(getA())))
-    return arith::MulSIExtendedOp::create(B, getLoc(), In[0], In[1]).getHigh();
+Value MulhiOp::emit(OpBuilder &b, ValueRange in) {
+  if (is_signed(getNumberType(getA())))
+    return arith::MulSIExtendedOp::create(b, getLoc(), in[0], in[1]).getHigh();
 
-  return arith::MulUIExtendedOp::create(B, getLoc(), In[0], In[1]).getHigh();
+  return arith::MulUIExtendedOp::create(b, getLoc(), in[0], in[1]).getHigh();
 }
 
-Value CastOp::emit(OpBuilder &B, ValueRange In) {
-  return convertNumber(B, In[0], getNumberType(getA()),
+Value CastOp::emit(OpBuilder &b, ValueRange in) {
+  return convert_number(b, in[0], getNumberType(getA()),
                        getNumberType(getResult()));
 }
 
-Value BitsOp::emit(OpBuilder &B, ValueRange In) {
-  Type To = getSignlessType(getNumberType(getResult()));
-  if (In[0].getType() == To)
-    return In[0];
+Value BitsOp::emit(OpBuilder &b, ValueRange in) {
+  Type to = get_signless_type(getNumberType(getResult()));
+  if (in[0].getType() == to)
+    return in[0];
 
-  return arith::BitcastOp::create(B, getLoc(), To, In[0]);
+  return arith::BitcastOp::create(b, getLoc(), to, in[0]);
 }
 
 /// MLIR has no translation of math.isinf.
-Value IsinfOp::emit(OpBuilder &B, ValueRange In) {
-  auto Ty = cast<FloatType>(In[0].getType());
-  Value Most = arith::ConstantOp::create(
-      B, getLoc(), B.getFloatAttr(Ty, APFloat::getInf(Ty.getFloatSemantics())));
+Value IsinfOp::emit(OpBuilder &b, ValueRange in) {
+  auto ty = cast<FloatType>(in[0].getType());
+  Value most = arith::ConstantOp::create(
+      b, getLoc(), b.getFloatAttr(ty, APFloat::getInf(ty.getFloatSemantics())));
 
-  return arith::CmpFOp::create(B, getLoc(), arith::CmpFPredicate::OEQ,
-                               math::AbsFOp::create(B, getLoc(), In[0]), Most);
+  return arith::CmpFOp::create(b, getLoc(), arith::CmpFPredicate::OEQ,
+                               math::AbsFOp::create(b, getLoc(), in[0]), most);
 }
 
 // These are the same in another dialect.

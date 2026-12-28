@@ -21,170 +21,170 @@ using namespace yo;
 
 namespace {
 
-bool isPrefetch(const llvm::Instruction &X) {
-  auto *Call = dyn_cast<llvm::IntrinsicInst>(&X);
-  return Call && Call->getIntrinsicID() == llvm::Intrinsic::prefetch;
+bool is_prefetch(const llvm::Instruction &x) {
+  auto *call = dyn_cast<llvm::IntrinsicInst>(&x);
+  return call && call->getIntrinsicID() == llvm::Intrinsic::prefetch;
 }
 
 /// The results of a step are its last pointer.
-llvm::Argument *getResults(llvm::Function &Body) {
-  llvm::Argument *Out = nullptr;
-  for (llvm::Argument &Arg : Body.args()) {
-    if (Arg.getType()->isPointerTy())
-      Out = &Arg;
+llvm::Argument *get_results(llvm::Function &body) {
+  llvm::Argument *out = nullptr;
+  for (llvm::Argument &arg : body.args()) {
+    if (arg.getType()->isPointerTy())
+      out = &arg;
   }
-  return Out;
+  return out;
 }
 
 /// Return whether \p Body reads its results, or may do so.
-bool readsResults(llvm::Function &Body) {
-  llvm::Argument *Out = getResults(Body);
-  return llvm::any_of(llvm::instructions(Body), [&](llvm::Instruction &X) {
-    if (!X.mayReadFromMemory() || isPrefetch(X))
+bool reads_results(llvm::Function &body) {
+  llvm::Argument *out = get_results(body);
+  return llvm::any_of(llvm::instructions(body), [&](llvm::Instruction &x) {
+    if (!x.mayReadFromMemory() || is_prefetch(x))
       return false;
-    const llvm::Value *From = llvm::getLoadStorePointerOperand(&X);
-    return !From || llvm::getUnderlyingObject(From) == Out;
+    const llvm::Value *from = llvm::getLoadStorePointerOperand(&x);
+    return !from || llvm::getUnderlyingObject(from) == out;
   });
 }
 
 /// Results of so many bytes are too large for the caches, together with all
 /// that a step reads. Without them, the processor would read the old contents
 /// of each line first.
-uint64_t getFarBytes(const TargetInfo &Target) { return Target.L3Bytes / 2; }
-uint64_t getAllFarBytes(const TargetInfo &Target) { return 2 * Target.L3Bytes; }
+uint64_t get_far_bytes(const TargetInfo &target) { return target.L3Bytes / 2; }
+uint64_t get_all_far_bytes(const TargetInfo &target) { return 2 * target.L3Bytes; }
 
 /// Return whether the known lengths of \p Body are too large for the caches.
-bool isFar(llvm::Function &Body, const TargetInfo &Target) {
-  uint64_t All = 0;
-  for (llvm::Argument &Arg : Body.args()) {
-    if (Arg.getType()->isPointerTy())
-      All += Arg.getDereferenceableBytes();
+bool is_far(llvm::Function &body, const TargetInfo &target) {
+  uint64_t all = 0;
+  for (llvm::Argument &arg : body.args()) {
+    if (arg.getType()->isPointerTy())
+      all += arg.getDereferenceableBytes();
   }
-  llvm::Argument *Out = getResults(Body);
-  return Target.L3Bytes && Out && All >= getAllFarBytes(Target) &&
-         Out->getDereferenceableBytes() >= getFarBytes(Target);
+  llvm::Argument *out = get_results(body);
+  return target.L3Bytes && out && all >= get_all_far_bytes(target) &&
+         out->getDereferenceableBytes() >= get_far_bytes(target);
 }
 
 /// Write the results of \p Body past the caches. This only pays if nothing in
 /// the step reads them.
-void changeStores(llvm::Function &Body) {
-  llvm::Argument *Out = getResults(Body);
-  if (readsResults(Body))
+void change_stores(llvm::Function &body) {
+  llvm::Argument *out = get_results(body);
+  if (reads_results(body))
     return;
 
-  SmallVector<llvm::StoreInst *> Stores;
-  for (llvm::Instruction &X : llvm::instructions(Body)) {
-    auto *Store = dyn_cast<llvm::StoreInst>(&X);
-    if (!Store || llvm::getUnderlyingObject(Store->getPointerOperand()) != Out)
+  SmallVector<llvm::StoreInst *> stores;
+  for (llvm::Instruction &x : llvm::instructions(body)) {
+    auto *store = dyn_cast<llvm::StoreInst>(&x);
+    if (!store || llvm::getUnderlyingObject(store->getPointerOperand()) != out)
       continue;
-    auto *Ty =
-        dyn_cast<llvm::FixedVectorType>(Store->getValueOperand()->getType());
-    uint64_t Size = Ty ? Ty->getPrimitiveSizeInBits() / 8 : 0;
-    if (Store->isSimple() && Size >= 16 && Store->getAlign() >= Size)
-      Stores.push_back(Store);
+    auto *ty =
+        dyn_cast<llvm::FixedVectorType>(store->getValueOperand()->getType());
+    uint64_t size = ty ? ty->getPrimitiveSizeInBits() / 8 : 0;
+    if (store->isSimple() && size >= 16 && store->getAlign() >= size)
+      stores.push_back(store);
   }
-  if (Stores.empty())
+  if (stores.empty())
     return;
 
-  llvm::LLVMContext &C = Body.getContext();
-  llvm::IRBuilder<> B(C);
-  auto *Mark =
-      llvm::MDNode::get(C, llvm::ConstantAsMetadata::get(B.getInt32(1)));
-  for (llvm::StoreInst *Store : Stores)
-    Store->setMetadata(llvm::LLVMContext::MD_nontemporal, Mark);
+  llvm::LLVMContext &c = body.getContext();
+  llvm::IRBuilder<> b(c);
+  auto *mark =
+      llvm::MDNode::get(c, llvm::ConstantAsMetadata::get(b.getInt32(1)));
+  for (llvm::StoreInst *store : stores)
+    store->setMetadata(llvm::LLVMContext::MD_nontemporal, mark);
   // Other threads must see these before the end of the step.
-  for (llvm::BasicBlock &Block : Body) {
-    if (isa<llvm::ReturnInst>(Block.getTerminator())) {
-      B.SetInsertPoint(Block.getTerminator());
-      B.CreateIntrinsic(llvm::Intrinsic::x86_sse_sfence, {});
+  for (llvm::BasicBlock &block : body) {
+    if (isa<llvm::ReturnInst>(block.getTerminator())) {
+      b.SetInsertPoint(block.getTerminator());
+      b.CreateIntrinsic(llvm::Intrinsic::x86_sse_sfence, {});
     }
   }
 }
 
 /// The lengths of a tensor that a step has as an argument: numbers, or ~I for
 /// argument I.
-using ArgumentShape = std::pair<unsigned, SmallVector<int64_t>>;
+using argument_shape = std::pair<unsigned, SmallVector<int64_t>>;
 
 /// Return the dynamic shapes among the arguments of \p Func.
-SmallVector<ArgumentShape> findShapes(LLVM::LLVMFuncOp Func) {
-  SmallVector<ArgumentShape> Shapes;
-  for (unsigned I = 0; I < Func.getNumArguments(); ++I) {
-    if (auto Shape = Func.getArgAttrOfType<DenseI64ArrayAttr>(I, mark::Shape))
-      Shapes.push_back({I, llvm::to_vector(Shape.asArrayRef())});
+SmallVector<argument_shape> find_shapes(LLVM::LLVMFuncOp func) {
+  SmallVector<argument_shape> shapes;
+  for (unsigned i = 0; i < func.getNumArguments(); ++i) {
+    if (auto shape = func.getArgAttrOfType<DenseI64ArrayAttr>(i, mark::shape))
+      shapes.push_back({i, llvm::to_vector(shape.asArrayRef())});
   }
-  return Shapes;
+  return shapes;
 }
 
 } // namespace
 
-void yo::addFarCopy(llvm::Function &Body, Operation *Func,
-                    const TargetInfo &Target) {
-  llvm::Argument *Out = getResults(Body);
-  if (!Target.L3Bytes || !Out || readsResults(Body))
+void yo::add_far_copy(llvm::Function &body, Operation *func,
+                    const TargetInfo &target) {
+  llvm::Argument *out = get_results(body);
+  if (!target.L3Bytes || !out || reads_results(body))
     return;
-  SmallVector<ArgumentShape> Shapes = findShapes(cast<LLVM::LLVMFuncOp>(Func));
-  const auto *Results = llvm::find_if(Shapes, [&](const ArgumentShape &X) {
-    return X.first == Out->getArgNo();
+  SmallVector<argument_shape> shapes = find_shapes(cast<LLVM::LLVMFuncOp>(func));
+  const auto *results = llvm::find_if(shapes, [&](const argument_shape &x) {
+    return x.first == out->getArgNo();
   });
-  if (Results == Shapes.end())
+  if (results == shapes.end())
     return;
 
   // Without known lengths, what can be accessed is one element.
-  constexpr uint64_t Line = 64;
-  uint64_t Element = Out->getDereferenceableBytes();
-  int64_t Row = Results->second.back();
-  if (!Element || Line % Element ||
-      (Row >= 0 && uint64_t(Row) * Element % Line))
+  constexpr uint64_t line = 64;
+  uint64_t element = out->getDereferenceableBytes();
+  int64_t row = results->second.back();
+  if (!element || line % element ||
+      (row >= 0 && uint64_t(row) * element % line))
     return;
 
-  auto *Call = cast<llvm::CallInst>(*Body.user_begin());
-  llvm::IRBuilder<> B(Call);
-  llvm::Value *All = B.getInt64(0), *Bytes = nullptr;
-  for (llvm::Argument &Arg : Body.args()) {
-    if (!Arg.getType()->isPointerTy())
+  auto *call = cast<llvm::CallInst>(*body.user_begin());
+  llvm::IRBuilder<> b(call);
+  llvm::Value *all = b.getInt64(0), *bytes = nullptr;
+  for (llvm::Argument &arg : body.args()) {
+    if (!arg.getType()->isPointerTy())
       continue;
-    llvm::Value *Size = B.getInt64(Arg.getDereferenceableBytes());
-    for (const ArgumentShape &X : Shapes) {
-      if (X.first != Arg.getArgNo())
+    llvm::Value *size = b.getInt64(arg.getDereferenceableBytes());
+    for (const argument_shape &x : shapes) {
+      if (x.first != arg.getArgNo())
         continue;
-      for (int64_t N : X.second)
-        Size = B.CreateMul(Size, N < 0 ? Call->getArgOperand(unsigned(~N))
-                                       : B.getInt64(uint64_t(N)));
+      for (int64_t n : x.second)
+        size = b.CreateMul(size, n < 0 ? call->getArgOperand(unsigned(~n))
+                                       : b.getInt64(uint64_t(n)));
     }
-    All = B.CreateAdd(All, Size);
-    if (&Arg == Out)
-      Bytes = Size;
+    all = b.CreateAdd(all, size);
+    if (&arg == out)
+      bytes = size;
   }
-  llvm::Value *IsLarge =
-      B.CreateAnd(B.CreateICmpUGE(All, B.getInt64(getAllFarBytes(Target))),
-                  B.CreateICmpUGE(Bytes, B.getInt64(getFarBytes(Target))));
+  llvm::Value *is_large =
+      b.CreateAnd(b.CreateICmpUGE(all, b.getInt64(get_all_far_bytes(target))),
+                  b.CreateICmpUGE(bytes, b.getInt64(get_far_bytes(target))));
 
-  llvm::ValueToValueMapTy Map;
-  llvm::Function *Far = llvm::CloneFunction(&Body, Map);
-  Far->setName(Body.getName() + ".far");
-  if (Row < 0) {
-    uint64_t Rest = Line / Element - 1;
-    llvm::Value *Length = Call->getArgOperand(unsigned(~Row));
-    IsLarge = B.CreateAnd(IsLarge, B.CreateIsNull(B.CreateAnd(Length, Rest)));
-    llvm::Argument *Arg = Far->getArg(unsigned(~Row));
-    llvm::IRBuilder<> Start(&*Far->getEntryBlock().getFirstInsertionPt());
-    llvm::Value *Whole = Start.CreateAnd(Arg, ~Rest);
-    Arg->replaceUsesWithIf(Whole,
-                           [&](llvm::Use &X) { return X.getUser() != Whole; });
+  llvm::ValueToValueMapTy map;
+  llvm::Function *far = llvm::CloneFunction(&body, map);
+  far->setName(body.getName() + ".far");
+  if (row < 0) {
+    uint64_t rest = line / element - 1;
+    llvm::Value *length = call->getArgOperand(unsigned(~row));
+    is_large = b.CreateAnd(is_large, b.CreateIsNull(b.CreateAnd(length, rest)));
+    llvm::Argument *arg = far->getArg(unsigned(~row));
+    llvm::IRBuilder<> start(&*far->getEntryBlock().getFirstInsertionPt());
+    llvm::Value *whole = start.CreateAnd(arg, ~rest);
+    arg->replaceUsesWithIf(whole,
+                           [&](llvm::Use &x) { return x.getUser() != whole; });
   }
 
-  llvm::Instruction *Then = nullptr, *Else = nullptr;
-  llvm::SplitBlockAndInsertIfThenElse(IsLarge, Call, &Then, &Else);
-  auto *Other = cast<llvm::CallInst>(Call->clone());
-  Other->setCalledFunction(Far);
-  Other->insertBefore(Then->getIterator());
-  Call->moveBefore(Else->getIterator());
+  llvm::Instruction *then = nullptr, *rest = nullptr;
+  llvm::SplitBlockAndInsertIfThenElse(is_large, call, &then, &rest);
+  auto *other = cast<llvm::CallInst>(call->clone());
+  other->setCalledFunction(far);
+  other->insertBefore(then->getIterator());
+  call->moveBefore(rest->getIterator());
 }
 
-void yo::writePastCaches(llvm::Module &Mod, const TargetInfo &Target) {
-  for (llvm::Function &F : Mod) {
-    if (F.getName().ends_with(".body.far") ||
-        (F.getName().ends_with(".body") && isFar(F, Target)))
-      changeStores(F);
+void yo::write_past_caches(llvm::Module &mod, const TargetInfo &target) {
+  for (llvm::Function &f : mod) {
+    if (f.getName().ends_with(".body.far") ||
+        (f.getName().ends_with(".body") && is_far(f, target)))
+      change_stores(f);
   }
 }

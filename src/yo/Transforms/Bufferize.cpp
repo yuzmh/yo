@@ -31,232 +31,232 @@ namespace {
 
 /// Add the arguments whose memory \p V may use to \p Out. Steps, loops and
 /// conditions may write their results into the memory that they start from.
-void addRoots(Value V, llvm::SetVector<Value> &Out) {
-  if (!Out.insert(V))
+void add_roots(Value v, llvm::SetVector<Value> &out) {
+  if (!out.insert(v))
     return;
 
-  if (auto Arg = dyn_cast<BlockArgument>(V)) {
-    if (auto Loop = dyn_cast<scf::ForOp>(Arg.getOwner()->getParentOp()))
-      addRoots(Loop.getTiedLoopInit(Arg)->get(), Out);
+  if (auto arg = dyn_cast<BlockArgument>(v)) {
+    if (auto loop = dyn_cast<scf::ForOp>(arg.getOwner()->getParentOp()))
+      add_roots(loop.getTiedLoopInit(arg)->get(), out);
     return;
   }
 
-  if (auto Step = V.getDefiningOp<StepOp>())
-    addRoots(Step.getOutputs()[0], Out);
+  if (auto step = v.getDefiningOp<StepOp>())
+    add_roots(step.getOutputs()[0], out);
 
-  if (auto Loop = V.getDefiningOp<scf::ForOp>()) {
-    unsigned Number = cast<OpResult>(V).getResultNumber();
-    addRoots(Loop.getInitArgs()[Number], Out);
-    addRoots(Loop.getYieldedValues()[Number], Out);
+  if (auto loop = v.getDefiningOp<scf::ForOp>()) {
+    unsigned number = cast<OpResult>(v).getResultNumber();
+    add_roots(loop.getInitArgs()[number], out);
+    add_roots(loop.getYieldedValues()[number], out);
   }
 
-  if (auto If = V.getDefiningOp<scf::IfOp>()) {
-    unsigned Number = cast<OpResult>(V).getResultNumber();
-    addRoots(If.thenYield().getOperand(Number), Out);
-    addRoots(If.elseYield().getOperand(Number), Out);
+  if (auto branch = v.getDefiningOp<scf::IfOp>()) {
+    unsigned number = cast<OpResult>(v).getResultNumber();
+    add_roots(branch.thenYield().getOperand(number), out);
+    add_roots(branch.elseYield().getOperand(number), out);
   }
 }
 
 /// The kernel stores its results into the arguments one after another. Copy
 /// those that may be in the memory of an argument that was already changed.
-void addCopies(Block &Entry) {
-  Operation *End = Entry.getTerminator();
-  OpBuilder B(End);
+void add_copies(Block &entry) {
+  Operation *end = entry.getTerminator();
+  OpBuilder b(end);
 
-  for (OpOperand &Result : End->getOpOperands()) {
-    llvm::SetVector<Value> Roots;
-    addRoots(Result.get(), Roots);
+  for (OpOperand &result : end->getOpOperands()) {
+    llvm::SetVector<Value> roots;
+    add_roots(result.get(), roots);
 
-    bool Shared = llvm::any_of(Roots, [&](Value V) {
-      auto Arg = dyn_cast<BlockArgument>(V);
-      return Arg && Arg.getOwner() == &Entry &&
-             Arg.getArgNumber() != Result.getOperandNumber() &&
-             End->getOperand(Arg.getArgNumber()) != Arg;
+    bool shared = llvm::any_of(roots, [&](Value v) {
+      auto arg = dyn_cast<BlockArgument>(v);
+      return arg && arg.getOwner() == &entry &&
+             arg.getArgNumber() != result.getOperandNumber() &&
+             end->getOperand(arg.getArgNumber()) != arg;
     });
-    if (!Shared || Result.get() == Entry.getArgument(Result.getOperandNumber()))
+    if (!shared || result.get() == entry.getArgument(result.getOperandNumber()))
       continue;
 
-    Result.set(bufferization::AllocTensorOp::create(
-        B, End->getLoc(), cast<RankedTensorType>(Result.get().getType()),
-        ValueRange(), Result.get()));
+    result.set(bufferization::AllocTensorOp::create(
+        b, end->getLoc(), cast<RankedTensorType>(result.get().getType()),
+        ValueRange(), result.get()));
   }
 }
 
 /// Make the arguments of the kernel \p Func memory, into which it stores its
 /// results.
-void takeMemory(func::FuncOp Func) {
-  Block &Entry = Func.getBody().front();
-  OpBuilder B = OpBuilder::atBlockBegin(&Entry);
-  Operation *End = Entry.getTerminator();
-  Location Loc = Func.getLoc();
-  SmallVector<Type> Types;
+void take_memory(func::FuncOp func) {
+  Block &entry = func.getBody().front();
+  OpBuilder b = OpBuilder::atBlockBegin(&entry);
+  Operation *end = entry.getTerminator();
+  Location loc = func.getLoc();
+  SmallVector<Type> types;
 
-  addCopies(Entry);
+  add_copies(entry);
 
-  for (auto [I, Arg] : llvm::enumerate(Entry.getArguments())) {
+  for (auto [i, arg] : llvm::enumerate(entry.getArguments())) {
     // The lengths come last.
-    auto Ty = dyn_cast<RankedTensorType>(Arg.getType());
-    if (!Ty)
+    auto ty = dyn_cast<RankedTensorType>(arg.getType());
+    if (!ty)
       break;
-    auto Memory = MemRefType::get(Ty.getShape(), Ty.getElementType());
-    Value Last = End->getOperand(unsigned(I));
-    bool Changed = Last != Arg;
+    auto memory = MemRefType::get(ty.getShape(), ty.getElementType());
+    Value last = end->getOperand(unsigned(i));
+    bool changed = last != arg;
 
-    B.setInsertionPointToStart(&Entry);
-    Arg.setType(Memory);
-    auto Before = bufferization::ToTensorOp::create(B, Loc, Ty, Arg,
+    b.setInsertionPointToStart(&entry);
+    arg.setType(memory);
+    auto before = bufferization::ToTensorOp::create(b, loc, ty, arg,
                                                     /*restrict=*/true,
-                                                    /*writable=*/Changed);
-    Arg.replaceAllUsesExcept(Before, Before);
-    Types.push_back(Memory);
+                                                    /*writable=*/changed);
+    arg.replaceAllUsesExcept(before, before);
+    types.push_back(memory);
 
-    if (!Changed)
+    if (!changed)
       continue;
 
-    B.setInsertionPoint(End);
-    auto Store = bufferization::MaterializeInDestinationOp::create(
-        B, Loc, End->getOperand(unsigned(I)), Arg);
-    Store.setRestrict(true);
-    Store.setWritable(true);
+    b.setInsertionPoint(end);
+    auto store = bufferization::MaterializeInDestinationOp::create(
+        b, loc, end->getOperand(unsigned(i)), arg);
+    store.setRestrict(true);
+    store.setWritable(true);
   }
 
-  End->setOperands({});
-  Types.append(Func.getNumArguments() - Types.size(), B.getIndexType());
-  Func.setFunctionType(B.getFunctionType(Types, {}));
+  end->setOperands({});
+  types.append(func.getNumArguments() - types.size(), b.getIndexType());
+  func.setFunctionType(b.getFunctionType(types, {}));
 }
 
 /// Replace all tensors of \p Func by memory.
-LogicalResult bufferize(func::FuncOp Func) {
-  IRRewriter Rewriter(Func.getContext());
-  if (failed(bufferization::eliminateEmptyTensors(Rewriter, Func)))
+LogicalResult bufferize(func::FuncOp func) {
+  IRRewriter rewriter(func.getContext());
+  if (failed(bufferization::eliminateEmptyTensors(rewriter, func)))
     return failure();
 
   // This may leave several tensors for one argument. The analysis only sees
   // which of them depend on each other if they are the same value.
-  for (BlockArgument Arg : Func.getArguments()) {
-    bufferization::ToTensorOp First;
-    Func.walk([&](bufferization::ToTensorOp Now) {
-      if (Now.getBuffer() != Arg)
+  for (BlockArgument arg : func.getArguments()) {
+    bufferization::ToTensorOp first;
+    func.walk([&](bufferization::ToTensorOp now) {
+      if (now.getBuffer() != arg)
         return;
-      if (First)
-        Rewriter.replaceOp(Now, First);
+      if (first)
+        rewriter.replaceOp(now, first);
       else
-        First = Now;
+        first = now;
     });
   }
 
-  bufferization::OneShotBufferizationOptions Options;
-  bufferization::BufferizationState State;
-  Options.allowReturnAllocsFromLoops = true;
-  Options.bufferAlignment = 64;
+  bufferization::OneShotBufferizationOptions options;
+  bufferization::BufferizationState state;
+  options.allowReturnAllocsFromLoops = true;
+  options.bufferAlignment = 64;
 
-  return bufferization::runOneShotBufferize(Func, Options, State);
+  return bufferization::runOneShotBufferize(func, options, state);
 }
 
 /// Return the memory of type \p Ty with the lengths \p Lengths that starts at
 /// \p Start.
-Value getWhole(OpBuilder &B, Value Start, MemRefType Ty,
-               ArrayRef<OpFoldResult> Lengths) {
-  Location Loc = Start.getLoc();
-  SmallVector<OpFoldResult> Strides(Lengths.size());
-  OpFoldResult Stride = B.getIndexAttr(1);
-  for (size_t I = Lengths.size(); I--;) {
-    Strides[I] = Stride;
-    if (!I)
+Value get_whole(OpBuilder &b, Value start, MemRefType ty,
+               ArrayRef<OpFoldResult> lengths) {
+  Location loc = start.getLoc();
+  SmallVector<OpFoldResult> strides(lengths.size());
+  OpFoldResult stride = b.getIndexAttr(1);
+  for (size_t i = lengths.size(); i--;) {
+    strides[i] = stride;
+    if (!i)
       break;
-    auto X = getConstantIntValue(Stride), Y = getConstantIntValue(Lengths[I]);
-    if (X && Y)
-      Stride = B.getIndexAttr(*X * *Y);
+    auto x = getConstantIntValue(stride), y = getConstantIntValue(lengths[i]);
+    if (x && y)
+      stride = b.getIndexAttr(*x * *y);
     else
-      Stride = arith::MulIOp::create(
-                   B, Loc, getValueOrCreateConstantIndexOp(B, Loc, Stride),
-                   getValueOrCreateConstantIndexOp(B, Loc, Lengths[I]),
+      stride = arith::MulIOp::create(
+                   b, loc, getValueOrCreateConstantIndexOp(b, loc, stride),
+                   getValueOrCreateConstantIndexOp(b, loc, lengths[i]),
                    arith::IntegerOverflowFlags::nsw)
                    .getResult();
   }
-  Value Whole = memref::ReinterpretCastOp::create(
-      B, Loc, Start, B.getIndexAttr(0), Lengths, Strides);
-  return memref::CastOp::create(B, Loc, Ty, Whole);
+  Value whole = memref::ReinterpretCastOp::create(
+      b, loc, start, b.getIndexAttr(0), lengths, strides);
+  return memref::CastOp::create(b, loc, ty, whole);
 }
 
 /// Make the tensors that \p Func takes memory. Return the output.
-BlockArgument takeStep(func::FuncOp Func) {
-  Block &Entry = Func.getBody().front();
-  Operation *End = Entry.getTerminator();
-  OpBuilder B(Func.getContext());
-  BlockArgument Out;
-  Value Target;
+BlockArgument take_step(func::FuncOp func) {
+  Block &entry = func.getBody().front();
+  Operation *end = entry.getTerminator();
+  OpBuilder b(func.getContext());
+  BlockArgument out;
+  Value target;
 
   // The output is the last tensor.
-  for (BlockArgument Arg : Entry.getArguments()) {
-    if (isa<RankedTensorType>(Arg.getType()))
-      Out = Arg;
+  for (BlockArgument arg : entry.getArguments()) {
+    if (isa<RankedTensorType>(arg.getType()))
+      out = arg;
   }
 
-  B.setInsertionPointToStart(&Entry);
-  for (BlockArgument Arg : Entry.getArguments()) {
-    auto Ty = dyn_cast<RankedTensorType>(Arg.getType());
-    if (!Ty)
+  b.setInsertionPointToStart(&entry);
+  for (BlockArgument arg : entry.getArguments()) {
+    auto ty = dyn_cast<RankedTensorType>(arg.getType());
+    if (!ty)
       continue;
 
     // Without known lengths, the argument is only the start of the memory.
-    SmallVector<OpFoldResult> Lengths = findLengths(Arg);
-    bool IsKnown = Ty.hasStaticShape();
-    auto Memory = MemRefType::get(Ty.getShape(), Ty.getElementType());
-    SmallVector<Operation *> Users(Arg.getUsers());
-    Arg.setType(IsKnown ? Memory : MemRefType::get({}, Ty.getElementType()));
-    Value Whole = IsKnown ? Value(Arg) : getWhole(B, Arg, Memory, Lengths);
-    auto Before = bufferization::ToTensorOp::create(B, Func.getLoc(), Ty, Whole,
+    SmallVector<OpFoldResult> lengths = find_lengths(arg);
+    bool is_known = ty.hasStaticShape();
+    auto memory = MemRefType::get(ty.getShape(), ty.getElementType());
+    SmallVector<Operation *> users(arg.getUsers());
+    arg.setType(is_known ? memory : MemRefType::get({}, ty.getElementType()));
+    Value whole = is_known ? Value(arg) : get_whole(b, arg, memory, lengths);
+    auto before = bufferization::ToTensorOp::create(b, func.getLoc(), ty, whole,
                                                     /*restrict=*/true,
-                                                    /*writable=*/Arg == Out);
-    Arg.replaceUsesWithIf(Before, [&](OpOperand &Use) {
-      return llvm::is_contained(Users, Use.getOwner());
+                                                    /*writable=*/arg == out);
+    arg.replaceUsesWithIf(before, [&](OpOperand &use) {
+      return llvm::is_contained(users, use.getOwner());
     });
-    if (Arg == Out)
-      Target = Whole;
+    if (arg == out)
+      target = whole;
   }
 
-  B.setInsertionPoint(End);
-  auto Store = bufferization::MaterializeInDestinationOp::create(
-      B, Func.getLoc(), End->getOperand(0), Target);
-  Store.setRestrict(true);
-  Store.setWritable(true);
+  b.setInsertionPoint(end);
+  auto store = bufferization::MaterializeInDestinationOp::create(
+      b, func.getLoc(), end->getOperand(0), target);
+  store.setRestrict(true);
+  store.setWritable(true);
 
-  End->setOperands({});
-  Func.setFunctionType(B.getFunctionType(Entry.getArgumentTypes(), {}));
+  end->setOperands({});
+  func.setFunctionType(b.getFunctionType(entry.getArgumentTypes(), {}));
 
-  return Out;
+  return out;
 }
 
 /// Move temporary memory of \p Func to the stack.
-LogicalResult moveToStack(func::FuncOp Func) {
-  resolveLengths(Func);
-  for (auto Op : collect<memref::AllocOp>(Func)) {
-    MemRefType Ty = Op.getType(), Own = Ty;
-    if (!Ty.hasStaticShape()) {
-      RankedTensorType Room = findRoom(Op.getMixedSizes(), Ty.getElementType());
-      if (Room)
-        Ty = MemRefType::get(Room.getShape(), Ty.getElementType());
+LogicalResult move_to_stack(func::FuncOp func) {
+  resolve_lengths(func);
+  for (auto op : collect<memref::AllocOp>(func)) {
+    MemRefType ty = op.getType(), own = ty;
+    if (!ty.hasStaticShape()) {
+      RankedTensorType room = find_room(op.getMixedSizes(), ty.getElementType());
+      if (room)
+        ty = MemRefType::get(room.getShape(), ty.getElementType());
     }
-    if (!Ty.hasStaticShape() ||
-        Ty.getNumElements() * Ty.getElementTypeBitWidth() > 8 * MaxStackBytes)
-      return Op.emitError("a step needs too much memory of its own");
+    if (!ty.hasStaticShape() ||
+        ty.getNumElements() * ty.getElementTypeBitWidth() > 8 * max_stack_bytes)
+      return op.emitError("a step needs too much memory of its own");
 
-    OpBuilder B = OpBuilder::atBlockBegin(&Func.getBody().front());
-    auto Stack =
-        memref::AllocaOp::create(B, Op.getLoc(), Ty, B.getI64IntegerAttr(64));
-    if (Ty == Own) {
-      Op.replaceAllUsesWith(Stack.getResult());
-      Op.erase();
+    OpBuilder b = OpBuilder::atBlockBegin(&func.getBody().front());
+    auto stack =
+        memref::AllocaOp::create(b, op.getLoc(), ty, b.getI64IntegerAttr(64));
+    if (ty == own) {
+      op.replaceAllUsesWith(stack.getResult());
+      op.erase();
       continue;
     }
     // The rows only have the length that is needed.
-    B.setInsertionPoint(Op);
-    Value Start = memref::ReinterpretCastOp::create(
-        B, Op.getLoc(), MemRefType::get({}, Ty.getElementType()), Stack,
-        B.getIndexAttr(0), ArrayRef<OpFoldResult>(), ArrayRef<OpFoldResult>());
-    Op.replaceAllUsesWith(getWhole(B, Start, Own, Op.getMixedSizes()));
-    Op.erase();
+    b.setInsertionPoint(op);
+    Value start = memref::ReinterpretCastOp::create(
+        b, op.getLoc(), MemRefType::get({}, ty.getElementType()), stack,
+        b.getIndexAttr(0), ArrayRef<OpFoldResult>(), ArrayRef<OpFoldResult>());
+    op.replaceAllUsesWith(get_whole(b, start, own, op.getMixedSizes()));
+    op.erase();
   }
 
   return success();
@@ -264,32 +264,32 @@ LogicalResult moveToStack(func::FuncOp Func) {
 
 } // namespace
 
-LogicalResult bufferizeKernels(ModuleOp Mod, const TargetInfo &) {
-  for (auto Func : Mod.getOps<func::FuncOp>()) {
-    if (Func->hasAttr(mark::Step))
+LogicalResult bufferize_kernels(ModuleOp mod, const TargetInfo &) {
+  for (auto func : mod.getOps<func::FuncOp>()) {
+    if (func->hasAttr(mark::step))
       continue;
-    takeMemory(Func);
-    if (failed(bufferize(Func)))
+    take_memory(func);
+    if (failed(bufferize(func)))
       return failure();
   }
   return success();
 }
 
-LogicalResult bufferizeSteps(func::FuncOp Func, const TargetInfo &) {
-  if (!Func->hasAttr(mark::Step))
+LogicalResult bufferize_steps(func::FuncOp func, const TargetInfo &) {
+  if (!func->hasAttr(mark::step))
     return success();
 
-  BlockArgument Out = takeStep(Func);
-  if (failed(bufferize(Func)))
+  BlockArgument out = take_step(func);
+  if (failed(bufferize(func)))
     return failure();
 
   // A step in place reads what it will replace.
-  for (BlockArgument Arg : Func.getArguments()) {
-    if (Func.removeArgAttr(Arg.getArgNumber(), mark::Same))
-      Arg.replaceAllUsesWith(Out);
+  for (BlockArgument arg : func.getArguments()) {
+    if (func.removeArgAttr(arg.getArgNumber(), mark::same))
+      arg.replaceAllUsesWith(out);
   }
 
-  return moveToStack(Func);
+  return move_to_stack(func);
 }
 
 } // namespace yo

@@ -24,77 +24,77 @@ namespace yo {
 namespace {
 
 /// Return whether \p Target converts the small float \p T from and to F32.
-bool converts(const TargetInfo &Target, Type T) {
-  StringRef Chip = Target.CPU;
+bool converts(const TargetInfo &target, Type t) {
+  StringRef chip = target.CPU;
 
   // The conversions came with these two lines of accelerators.
-  if (!Target.IsGPU)
+  if (!target.IsGPU)
     return false;
-  if (Chip.starts_with("gfx94"))
-    return isa<Float8E5M2FNUZType, Float8E4M3FNUZType>(T);
+  if (chip.starts_with("gfx94"))
+    return isa<Float8E5M2FNUZType, Float8E4M3FNUZType>(t);
 
-  return Chip.starts_with("gfx95") && isa<Float8E5M2Type, Float8E4M3FNType>(T);
+  return chip.starts_with("gfx95") && isa<Float8E5M2Type, Float8E4M3FNType>(t);
 }
 
 /// Return whether \p Target has instructions for sums and products of \p T.
-bool computes(const TargetInfo &Target, Type T) {
-  llvm::Triple Triple(Target.Triple);
+bool computes(const TargetInfo &target, Type t) {
+  llvm::Triple triple(target.Triple);
 
-  if (T.isF80())
-    return !Target.IsGPU && Triple.isX86();
-  if (T.isF128())
-    return Triple.isSystemZ() ||
-           (Triple.isPPC64() &&
-            StringRef(Target.Features).contains("+float128"));
+  if (t.isF80())
+    return !target.IsGPU && triple.isX86();
+  if (t.isF128())
+    return triple.isSystemZ() ||
+           (triple.isPPC64() &&
+            StringRef(target.Features).contains("+float128"));
 
-  return !isSmallFloat(T);
+  return !is_small_float(t);
 }
 
 /// Return whether \p Op is a function that a processor gets from the C library,
 /// and that a GPU only has for smaller floats.
-bool isMathFunction(Operation *Op) {
+bool is_math_function(Operation *op) {
   return isa<ExpOp, Exp2Op, Expm1Op, LogOp, Log2Op, Log10Op, Log1pOp, SinOp,
              CosOp, TanOp, AsinOp, AcosOp, AtanOp, SinhOp, CoshOp, TanhOp,
              AsinhOp, AcoshOp, AtanhOp, ErfOp, ErfcOp, CbrtOp, PowOp, Atan2Op>(
-      Op);
+      op);
 }
 
 } // namespace
 
-bool isSupported(const TargetInfo &Target, Type T) {
-  return computes(Target, T) || (isSmallFloat(T) && converts(Target, T));
+bool is_supported(const TargetInfo &target, Type t) {
+  return computes(target, t) || (is_small_float(t) && converts(target, t));
 }
 
 /// Check that \p Target can run \p Op with numbers of type \p T.
-static LogicalResult check(Operation *Op, Type T, const TargetInfo &Target) {
-  if (isSmallFloat(T) && !isa<CastOp>(Op))
-    return Op->emitError("only casts compute with ") << T << "; cast it";
-  if (!isSupported(Target, T))
-    return Op->emitError("this device has no instructions for ") << T;
-  if (Target.IsGPU && T.isF64() && isMathFunction(Op))
-    return Op->emitError("the GPU cannot compute this function with F64");
+static LogicalResult check(Operation *op, Type t, const TargetInfo &target) {
+  if (is_small_float(t) && !isa<CastOp>(op))
+    return op->emitError("only casts compute with ") << t << "; cast it";
+  if (!is_supported(target, t))
+    return op->emitError("this device has no instructions for ") << t;
+  if (target.IsGPU && t.isF64() && is_math_function(op))
+    return op->emitError("the GPU cannot compute this function with F64");
   return success();
 }
 
-LogicalResult checkTypes(ModuleOp Mod, const TargetInfo &Target) {
-  WalkResult Done = Mod.walk([&](Operation *Op) {
-    if (!isa<Elementwise, ReduceOp, UpdateOp>(Op) || isa<SelectOp, BitsOp>(Op))
+LogicalResult check_types(ModuleOp mod, const TargetInfo &target) {
+  WalkResult done = mod.walk([&](Operation *op) {
+    if (!isa<Elementwise, ReduceOp, UpdateOp>(op) || isa<SelectOp, BitsOp>(op))
       return WalkResult::advance();
 
     // Without an operation, an update only stores.
-    if (auto Update = dyn_cast<UpdateOp>(Op); Update && !Update.getKind())
+    if (auto update = dyn_cast<UpdateOp>(op); update && !update.getKind())
       return WalkResult::advance();
 
-    for (Type T :
-         llvm::concat<const Type>(llvm::to_vector(Op->getOperandTypes()),
-                                  llvm::to_vector(Op->getResultTypes()))) {
-      if (failed(check(Op, getElementTypeOrSelf(T), Target)))
+    for (Type t :
+         llvm::concat<const Type>(llvm::to_vector(op->getOperandTypes()),
+                                  llvm::to_vector(op->getResultTypes()))) {
+      if (failed(check(op, getElementTypeOrSelf(t), target)))
         return WalkResult::interrupt();
     }
 
     return WalkResult::advance();
   });
-  return failure(Done.wasInterrupted());
+  return failure(done.wasInterrupted());
 }
 
 } // namespace yo

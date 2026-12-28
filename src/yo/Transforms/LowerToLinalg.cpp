@@ -36,444 +36,444 @@ namespace yo {
 namespace {
 
 /// Lowers one kernel, operation by operation.
-class KernelLowering {
+class kernel_lowering {
 public:
-  KernelLowering(OpBuilder &B, const TargetInfo &Target, func::FuncOp Func)
-      : B(B), Target(Target), Func(Func), Lengths(Func, B) {}
+  kernel_lowering(OpBuilder &b, const TargetInfo &target, func::FuncOp func)
+      : b(b), target(target), func(func), lengths(func, b) {}
 
-  void run(KernOp Kern);
+  void run(KernOp kern);
 
 private:
-  OpBuilder &B;
-  const TargetInfo &Target;
-  func::FuncOp Func;
-  LengthTable Lengths;
-  KnownValues Known;
+  OpBuilder &b;
+  const TargetInfo &target;
+  func::FuncOp func;
+  length_table lengths;
+  known_values known;
 
-  Value empty(Location Loc, ArrayRef<AxisOp> Dims, Type Element);
-  void block(Block &Blk);
-  void visit(ConstOp Op);
-  void visit(BindOp Op);
-  void visit(ReduceOp Op);
-  void visit(StoreOp Op);
-  void visit(UpdateOp Op);
-  Value scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest, int64_t First,
-                int64_t Count, int64_t Parts);
-  int64_t getParts(UpdateOp Op, ArrayRef<AxisOp> Axes, ShapedType Ty);
-  void visit(ForOp Op);
-  void visit(IfOp Op);
-  void visitBranch(OpBuilder &Inner, Block &Blk);
+  Value empty(Location loc, ArrayRef<AxisOp> dims, Type element);
+  void block(Block &blk);
+  void visit(ConstOp op);
+  void visit(BindOp op);
+  void visit(ReduceOp op);
+  void visit(StoreOp op);
+  void visit(UpdateOp op);
+  Value scatter(UpdateOp op, ArrayRef<AxisOp> axes, Value dest, int64_t first,
+                int64_t count, int64_t parts);
+  int64_t get_parts(UpdateOp op, ArrayRef<AxisOp> axes, ShapedType ty);
+  void visit(ForOp op);
+  void visit(IfOp op);
+  void visit_branch(OpBuilder &inner, Block &blk);
 
-  SmallVector<Value> lookup(ValueRange All) {
-    return llvm::map_to_vector(All, [&](Value V) { return Known.lookup(V); });
+  SmallVector<Value> lookup(ValueRange all) {
+    return llvm::map_to_vector(all, [&](Value v) { return known.lookup(v); });
   }
-  void replace(ValueRange Old, ValueRange Now) {
-    for (auto [From, To] : llvm::zip(Old, Now))
-      Known[From] = To;
+  void replace(ValueRange old, ValueRange now) {
+    for (auto [from, to] : llvm::zip(old, now))
+      known[from] = to;
   }
 };
 
 /// Return a tensor without values over the axes \p Dims.
-Value KernelLowering::empty(Location Loc, ArrayRef<AxisOp> Dims, Type Element) {
-  return tensor::EmptyOp::create(B, Loc, Lengths.get(getAxisLengths(Dims)),
-                                 getStoredType(Element));
+Value kernel_lowering::empty(Location loc, ArrayRef<AxisOp> dims, Type element) {
+  return tensor::EmptyOp::create(b, loc, lengths.get(get_axis_lengths(dims)),
+                                 get_stored_type(element));
 }
 
-void KernelLowering::visit(ConstOp Op) {
-  auto All = dyn_cast<DenseElementsAttr>(Op.getValue());
+void kernel_lowering::visit(ConstOp op) {
+  auto all = dyn_cast<DenseElementsAttr>(op.getValue());
 
   // Scalars are repeated where they are used.
-  if (!All)
+  if (!all)
     return;
 
-  Type From = All.getElementType(), To = getStoredType(From);
-  if (isSmallFloat(From)) {
-    All = All.mapValues(To, [&](const APFloat &X) {
-      return X.bitcastToAPInt().zext(To.getIntOrFloatBitWidth());
+  Type from = all.getElementType(), to = get_stored_type(from);
+  if (is_small_float(from)) {
+    all = all.mapValues(to, [&](const APFloat &x) {
+      return x.bitcastToAPInt().zext(to.getIntOrFloatBitWidth());
     });
-  } else if (isa<IntegerType, IndexType>(From)) {
-    unsigned Bits = To.getIntOrFloatBitWidth();
-    bool Sign = !From.isUnsignedInteger();
+  } else if (isa<IntegerType, IndexType>(from)) {
+    unsigned bits = to.getIntOrFloatBitWidth();
+    bool sign = !from.isUnsignedInteger();
 
-    All = All.mapValues(To, [&](const APInt &X) {
-      return Sign ? X.sextOrTrunc(Bits) : X.zextOrTrunc(Bits);
+    all = all.mapValues(to, [&](const APInt &x) {
+      return sign ? x.sextOrTrunc(bits) : x.zextOrTrunc(bits);
     });
   }
 
-  Known[Op] = arith::ConstantOp::create(B, Op.getLoc(), All);
+  known[op] = arith::ConstantOp::create(b, op.getLoc(), all);
 }
 
-void KernelLowering::visit(BindOp Op) {
-  SmallVector<AxisOp> Loops = toAxes(Op.getAxes());
-  Value Out = empty(Op.getLoc(), Loops, Op.getValue().getType());
+void kernel_lowering::visit(BindOp op) {
+  SmallVector<AxisOp> loops = to_axes(op.getAxes());
+  Value out = empty(op.getLoc(), loops, op.getValue().getType());
 
-  Known[Op] = NestBuilder(B, Op.getLoc(), Known, Lengths, Loops)
-                  .build(Op.getValue(), Out, std::nullopt);
+  known[op] = nest_builder(b, op.getLoc(), known, lengths, loops)
+                  .build(op.getValue(), out, std::nullopt);
 }
 
 /// A reduction is computed once for each index of the axes that are left, even
 /// if it is used in more loops.
-void KernelLowering::visit(ReduceOp Op) {
-  Location Loc = Op.getLoc();
-  Type Ty = Op.getType();
-  SmallVector<AxisOp> Loops = toAxes(getLayout(Op.getResult()));
+void kernel_lowering::visit(ReduceOp op) {
+  Location loc = op.getLoc();
+  Type ty = op.getType();
+  SmallVector<AxisOp> loops = to_axes(get_layout(op.getResult()));
 
-  Value Start = arith::getIdentityValue(getArithKind(Op.getKind(), Ty),
-                                        getSignlessType(Ty), B, Loc);
-  Value Out = empty(Loc, Loops, Ty);
-  Out = linalg::FillOp::create(B, Loc, convertToMemory(B, Start, Ty), Out)
+  Value start = arith::getIdentityValue(get_arith_kind(op.getKind(), ty),
+                                        get_signless_type(ty), b, loc);
+  Value out = empty(loc, loops, ty);
+  out = linalg::FillOp::create(b, loc, convert_to_memory(b, start, ty), out)
             .getResult(0);
 
-  llvm::append_range(Loops, toAxes(Op.getAxes()));
-  Known[Op] = NestBuilder(B, Loc, Known, Lengths, Loops)
-                  .build(Op.getValue(), Out, Op.getKind());
+  llvm::append_range(loops, to_axes(op.getAxes()));
+  known[op] = nest_builder(b, loc, known, lengths, loops)
+                  .build(op.getValue(), out, op.getKind());
 }
 
-void KernelLowering::visit(StoreOp Op) {
-  Location Loc = Op.getLoc();
-  Value Dest = Known.lookup(Op.getDest());
-  SmallVector<AxisOp> Loops;
-  SmallVector<OpFoldResult> Offsets, Sizes;
+void kernel_lowering::visit(StoreOp op) {
+  Location loc = op.getLoc();
+  Value dest = known.lookup(op.getDest());
+  SmallVector<AxisOp> loops;
+  SmallVector<OpFoldResult> offsets, sizes;
 
-  for (Value Idx : Op.getIndices()) {
-    AxisOffset Spot = *getAxisOffset(Idx);
-    int64_t Size = Spot.Axis ? int64_t(Spot.Axis.getSize()) : 1;
+  for (Value idx : op.getIndices()) {
+    axis_offset spot = *get_axis_offset(idx);
+    int64_t size = spot.axis ? int64_t(spot.axis.getSize()) : 1;
 
-    Offsets.push_back(B.getIndexAttr(Spot.Shift));
-    Sizes.push_back(Lengths.get(Size));
-    if (Spot.Axis)
-      Loops.push_back(Spot.Axis);
+    offsets.push_back(b.getIndexAttr(spot.shift));
+    sizes.push_back(lengths.get(size));
+    if (spot.axis)
+      loops.push_back(spot.axis);
   }
 
-  Value Out = empty(Loc, Loops, Op.getValue().getType());
-  Value Part = NestBuilder(B, Loc, Known, Lengths, Loops)
-                   .build(Op.getValue(), Out, std::nullopt);
+  Value out = empty(loc, loops, op.getValue().getType());
+  Value part = nest_builder(b, loc, known, lengths, loops)
+                   .build(op.getValue(), out, std::nullopt);
 
-  if (ArrayRef<int64_t>(getAxisLengths(Loops)) !=
-      getLengths(Op.getDest().getType()))
-    Part = setPart(B, Loc, Part, Dest, Offsets, Sizes);
-  Known[Op] = Part;
+  if (ArrayRef<int64_t>(get_axis_lengths(loops)) !=
+      get_lengths(op.getDest().getType()))
+    part = set_part(b, loc, part, dest, offsets, sizes);
+  known[op] = part;
 }
 
 /// Return into how many parts to cut the outer loop of \p Op. Several threads
 /// may not change the same element, so each part gets a copy of the tensor,
 /// whose type is \p Ty. This pays if there are many more updates than elements.
-int64_t KernelLowering::getParts(UpdateOp Op, ArrayRef<AxisOp> Axes,
-                                 ShapedType Ty) {
-  constexpr int64_t LeastUpdates = 1 << 16, MostBytes = 256 << 10;
-  if (Target.IsGPU || !Op.getKind() || Axes.empty() || !Ty.hasStaticShape() ||
-      hasDynamicSize(getAxisLengths(Axes)) || Ty.getElementTypeBitWidth() < 8)
+int64_t kernel_lowering::get_parts(UpdateOp op, ArrayRef<AxisOp> axes,
+                                 ShapedType ty) {
+  constexpr int64_t least_updates = 1 << 16, most_bytes = 256 << 10;
+  if (target.IsGPU || !op.getKind() || axes.empty() || !ty.hasStaticShape() ||
+      hasDynamicSize(get_axis_lengths(axes)) || ty.getElementTypeBitWidth() < 8)
     return 1;
 
-  int64_t Updates = 1, Elements = Ty.getNumElements();
-  for (AxisOp Axis : Axes)
-    Updates *= int64_t(Axis.getSize());
-  int64_t Parts = Target.NumCores;
-  if (Updates < LeastUpdates || Updates < 8 * Parts * Elements ||
-      Elements * Ty.getElementTypeBitWidth() / 8 > MostBytes ||
-      int64_t(AxisOp(Axes[0]).getSize()) < Parts)
+  int64_t updates = 1, elements = ty.getNumElements();
+  for (AxisOp axis : axes)
+    updates *= int64_t(axis.getSize());
+  int64_t parts = target.NumCores;
+  if (updates < least_updates || updates < 8 * parts * elements ||
+      elements * ty.getElementTypeBitWidth() / 8 > most_bytes ||
+      int64_t(AxisOp(axes[0]).getSize()) < parts)
     return 1;
-  return Parts;
+  return parts;
 }
 
 /// Do the updates of \p Op for \p Count indices of the first of the \p Axes,
 /// from
 /// \p First on. With several \p Parts, \p Dest has one row for each of them.
-Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
-                              int64_t First, int64_t Count, int64_t Parts) {
-  Location Loc = Op.getLoc();
-  Type Ty = Op.getValue().getType();
-  SmallVector<int64_t> Sizes;
-  if (Parts > 1)
-    Sizes.push_back(Parts);
-  for (AxisOp Axis : Axes)
-    Sizes.push_back(int64_t(Axis.getSize()));
-  if (!Axes.empty())
-    Sizes[Parts > 1] = Count;
-  SmallVector<int64_t> Fixed;
-  SmallVector<Value> Dynamic;
-  dispatchIndexOpFoldResults(Lengths.get(Sizes), Dynamic, Fixed);
-  auto Scatter = ScatterOp::create(B, Loc, Dest.getType(), Op.getKindAttr(), Ty,
-                                   Fixed, bool(Op.getMask()), Dest, Dynamic);
+Value kernel_lowering::scatter(UpdateOp op, ArrayRef<AxisOp> axes, Value dest,
+                              int64_t first, int64_t count, int64_t parts) {
+  Location loc = op.getLoc();
+  Type ty = op.getValue().getType();
+  SmallVector<int64_t> sizes;
+  if (parts > 1)
+    sizes.push_back(parts);
+  for (AxisOp axis : axes)
+    sizes.push_back(int64_t(axis.getSize()));
+  if (!axes.empty())
+    sizes[parts > 1] = count;
+  SmallVector<int64_t> fixed;
+  SmallVector<Value> dynamic;
+  dispatchIndexOpFoldResults(lengths.get(sizes), dynamic, fixed);
+  auto scatter = ScatterOp::create(b, loc, dest.getType(), op.getKindAttr(), ty,
+                                   fixed, bool(op.getMask()), dest, dynamic);
 
-  OpBuilder::InsertionGuard Guard(B);
-  Block &Body = Scatter.getBody().emplaceBlock();
-  B.setInsertionPointToEnd(&Body);
-  SmallVector<Value> Out;
-  Value Offset;
-  if (Parts > 1) {
-    Out.push_back(Body.addArgument(B.getIndexType(), Loc));
-    Offset = arith::MulIOp::create(B, Loc, Out[0], getIndex(B, Loc, Count));
-  } else if (First) {
-    Offset = getIndex(B, Loc, First);
+  OpBuilder::InsertionGuard guard(b);
+  Block &body = scatter.getBody().emplaceBlock();
+  b.setInsertionPointToEnd(&body);
+  SmallVector<Value> out;
+  Value offset;
+  if (parts > 1) {
+    out.push_back(body.addArgument(b.getIndexType(), loc));
+    offset = arith::MulIOp::create(b, loc, out[0], get_index(b, loc, count));
+  } else if (first) {
+    offset = get_index(b, loc, first);
   }
 
-  llvm::DenseMap<Operation *, Value> Indices;
-  for (AxisOp Axis : Axes) {
-    Value Idx = Body.addArgument(B.getIndexType(), Loc);
-    if (Offset && Indices.empty())
-      Idx = arith::AddIOp::create(B, Loc, Offset, Idx);
-    Indices[Axis] = Idx;
+  llvm::DenseMap<Operation *, Value> indices;
+  for (AxisOp axis : axes) {
+    Value idx = body.addArgument(b.getIndexType(), loc);
+    if (offset && indices.empty())
+      idx = arith::AddIOp::create(b, loc, offset, idx);
+    indices[axis] = idx;
   }
 
-  auto Idx = [&](AxisOp Axis) { return Indices.lookup(Axis); };
-  Cloner Cloner(B, Known, Lengths, Idx);
-  for (Value V : Op.getIndices())
-    Out.push_back(Cloner.clone(V));
-  Out.push_back(convertToMemory(B, Cloner.clone(Op.getValue()), Ty));
-  if (Value Mask = Op.getMask())
-    Out.push_back(Cloner.clone(Mask));
-  YieldOp::create(B, Loc, Out);
-  return Scatter->getResult(0);
+  auto idx = [&](AxisOp axis) { return indices.lookup(axis); };
+  cloner cloner(b, known, lengths, idx);
+  for (Value v : op.getIndices())
+    out.push_back(cloner.clone(v));
+  out.push_back(convert_to_memory(b, cloner.clone(op.getValue()), ty));
+  if (Value mask = op.getMask())
+    out.push_back(cloner.clone(mask));
+  YieldOp::create(b, loc, out);
+  return scatter->getResult(0);
 }
 
-void KernelLowering::visit(UpdateOp Op) {
-  Location Loc = Op.getLoc();
-  Value Dest = Known.lookup(Op.getDest());
-  auto DestTy = cast<RankedTensorType>(Dest.getType());
-  llvm::SmallSetVector<Operation *, 4> All;
-  for (Value V : Op.getOperands()) {
-    if (V != Op.getDest())
-      All.insert_range(getAxes(V));
+void kernel_lowering::visit(UpdateOp op) {
+  Location loc = op.getLoc();
+  Value dest = known.lookup(op.getDest());
+  auto dest_ty = cast<RankedTensorType>(dest.getType());
+  llvm::SmallSetVector<Operation *, 4> all;
+  for (Value v : op.getOperands()) {
+    if (v != op.getDest())
+      all.insert_range(get_axes(v));
   }
-  auto Axes = llvm::map_to_vector(
-      All, [](Operation *Axis) { return cast<AxisOp>(Axis); });
-  int64_t Size = Axes.empty() ? 1 : int64_t(Axes[0].getSize());
+  auto axes = llvm::map_to_vector(
+      all, [](Operation *axis) { return cast<AxisOp>(axis); });
+  int64_t size = axes.empty() ? 1 : int64_t(axes[0].getSize());
 
-  int64_t Parts = getParts(Op, Axes, DestTy);
-  if (Parts == 1) {
-    Known[Op] = scatter(Op, Axes, Dest, 0, Size, 1);
+  int64_t parts = get_parts(op, axes, dest_ty);
+  if (parts == 1) {
+    known[op] = scatter(op, axes, dest, 0, size, 1);
     return;
   }
 
   // Each part starts from nothing.
-  Type Ty = Op.getValue().getType();
-  auto Kind = getArithKind(*Op.getKind(), Ty);
-  SmallVector<int64_t> Shape = {Parts};
-  llvm::append_range(Shape, DestTy.getShape());
-  Value Start = convertToMemory(
-      B, arith::getIdentityValue(Kind, getSignlessType(Ty), B, Loc), Ty);
-  Value Copies =
-      tensor::EmptyOp::create(B, Loc, Shape, DestTy.getElementType());
-  Copies = linalg::FillOp::create(B, Loc, Start, Copies).getResult(0);
-  int64_t Count = Size / Parts;
-  Copies = scatter(Op, Axes, Copies, 0, Count, Parts);
+  Type ty = op.getValue().getType();
+  auto kind = get_arith_kind(*op.getKind(), ty);
+  SmallVector<int64_t> shape = {parts};
+  llvm::append_range(shape, dest_ty.getShape());
+  Value start = convert_to_memory(
+      b, arith::getIdentityValue(kind, get_signless_type(ty), b, loc), ty);
+  Value copies =
+      tensor::EmptyOp::create(b, loc, shape, dest_ty.getElementType());
+  copies = linalg::FillOp::create(b, loc, start, copies).getResult(0);
+  int64_t count = size / parts;
+  copies = scatter(op, axes, copies, 0, count, parts);
 
   // The sum of all parts comes on top of the old elements.
-  unsigned Rank = unsigned(DestTy.getRank());
-  SmallVector<AffineExpr> From = {B.getAffineDimExpr(Rank)}, To;
-  for (unsigned I = 0; I < Rank; ++I) {
-    From.push_back(B.getAffineDimExpr(I));
-    To.push_back(B.getAffineDimExpr(I));
+  unsigned rank = unsigned(dest_ty.getRank());
+  SmallVector<AffineExpr> from = {b.getAffineDimExpr(rank)}, to;
+  for (unsigned i = 0; i < rank; ++i) {
+    from.push_back(b.getAffineDimExpr(i));
+    to.push_back(b.getAffineDimExpr(i));
   }
-  AffineMap Maps[] = {AffineMap::get(Rank + 1, 0, From, B.getContext()),
-                      AffineMap::get(Rank + 1, 0, To, B.getContext())};
-  SmallVector<utils::IteratorType> Loops(Rank, utils::IteratorType::parallel);
-  Loops.push_back(utils::IteratorType::reduction);
-  Value Sum = linalg::GenericOp::create(
-                  B, Loc, DestTy, Copies, Dest, Maps, Loops,
-                  [&](OpBuilder &B, Location Loc, ValueRange Args) {
-                    Value V = arith::getReductionOp(
-                        Kind, B, Loc, convertFromMemory(B, Args[1], Ty),
-                        convertFromMemory(B, Args[0], Ty));
-                    relax(V);
-                    linalg::YieldOp::create(B, Loc, convertToMemory(B, V, Ty));
+  AffineMap maps[] = {AffineMap::get(rank + 1, 0, from, b.getContext()),
+                      AffineMap::get(rank + 1, 0, to, b.getContext())};
+  SmallVector<utils::IteratorType> loops(rank, utils::IteratorType::parallel);
+  loops.push_back(utils::IteratorType::reduction);
+  Value sum = linalg::GenericOp::create(
+                  b, loc, dest_ty, copies, dest, maps, loops,
+                  [&](OpBuilder &b, Location loc, ValueRange args) {
+                    Value v = arith::getReductionOp(
+                        kind, b, loc, convert_from_memory(b, args[1], ty),
+                        convert_from_memory(b, args[0], ty));
+                    relax(v);
+                    linalg::YieldOp::create(b, loc, convert_to_memory(b, v, ty));
                   })
                   .getResult(0);
 
   // What is left over continues it.
-  int64_t Done = Count * Parts;
-  Known[Op] = Done == Size ? Sum : scatter(Op, Axes, Sum, Done, Size - Done, 1);
+  int64_t done = count * parts;
+  known[op] = done == size ? sum : scatter(op, axes, sum, done, size - done, 1);
 }
 
 /// Lower the block \p Blk of a condition to the end of that of \p Inner.
-void KernelLowering::visitBranch(OpBuilder &Inner, Block &Blk) {
-  OpBuilder::InsertionGuard Guard(B);
-  B.setInsertionPointToEnd(Inner.getInsertionBlock());
-  block(Blk);
-  SmallVector<Value> Last = lookup(Blk.getTerminator()->getOperands());
-  scf::YieldOp::create(B, Blk.getTerminator()->getLoc(), Last);
+void kernel_lowering::visit_branch(OpBuilder &inner, Block &blk) {
+  OpBuilder::InsertionGuard guard(b);
+  b.setInsertionPointToEnd(inner.getInsertionBlock());
+  block(blk);
+  SmallVector<Value> last = lookup(blk.getTerminator()->getOperands());
+  scf::YieldOp::create(b, blk.getTerminator()->getLoc(), last);
 }
 
-void KernelLowering::visit(IfOp Op) {
-  Value Cond =
-      TestOp::create(B, Op.getLoc(), B.getI1Type(), Known.lookup(Op.getCond()));
-  auto If = scf::IfOp::create(
-      B, Op.getLoc(), Cond,
-      [&](OpBuilder &Inner, Location) {
-        visitBranch(Inner, Op.getThen().front());
+void kernel_lowering::visit(IfOp op) {
+  Value cond =
+      TestOp::create(b, op.getLoc(), b.getI1Type(), known.lookup(op.getCond()));
+  auto branch = scf::IfOp::create(
+      b, op.getLoc(), cond,
+      [&](OpBuilder &inner, Location) {
+        visit_branch(inner, op.getThen().front());
       },
-      [&](OpBuilder &Inner, Location) {
-        visitBranch(Inner, Op.getElse().front());
+      [&](OpBuilder &inner, Location) {
+        visit_branch(inner, op.getElse().front());
       });
-  replace(Op.getResults(), If.getResults());
+  replace(op.getResults(), branch.getResults());
 }
 
-void KernelLowering::visit(ForOp Op) {
-  Location Loc = Op.getLoc();
-  Value First;
-  if (Op.getFirst())
-    First = TestOp::create(B, Loc, B.getI1Type(), Known.lookup(Op.getFirst()));
+void kernel_lowering::visit(ForOp op) {
+  Location loc = op.getLoc();
+  Value first;
+  if (op.getFirst())
+    first = TestOp::create(b, loc, b.getI1Type(), known.lookup(op.getFirst()));
 
-  Value Zero = getIndex(B, Loc, 0);
-  Value One = getIndex(B, Loc, 1);
-  Value Count = getIndex(B, Loc, int64_t(Op.getCount()));
+  Value zero = get_index(b, loc, 0);
+  Value one = get_index(b, loc, 1);
+  Value count = get_index(b, loc, int64_t(op.getCount()));
 
-  SmallVector<Value> Starts = lookup(Op.getStarts());
+  SmallVector<Value> starts = lookup(op.getStarts());
 
-  auto Loop = scf::ForOp::create(B, Loc, Zero, Count, One, Starts);
-  OpBuilder::InsertionGuard Guard(B);
-  Block &Body = Op.getBody().front();
+  auto loop = scf::ForOp::create(b, loc, zero, count, one, starts);
+  OpBuilder::InsertionGuard guard(b);
+  Block &body = op.getBody().front();
 
-  if (Starts.empty())
-    B.setInsertionPoint(Loop.getBody()->getTerminator());
+  if (starts.empty())
+    b.setInsertionPoint(loop.getBody()->getTerminator());
   else
-    B.setInsertionPointToEnd(Loop.getBody());
+    b.setInsertionPointToEnd(loop.getBody());
 
-  replace(Body.getArguments(), Loop.getBody()->getArguments());
+  replace(body.getArguments(), loop.getBody()->getArguments());
 
-  block(Body);
+  block(body);
 
-  SmallVector<Value> Last = lookup(Body.getTerminator()->getOperands());
-  Value Next;
-  if (Op.getTested())
-    Next = TestOp::create(B, Loc, B.getI1Type(), Last.pop_back_val());
-  if (First || Next)
-    WhileOp::create(B, Loc, First, Next);
-  if (!Starts.empty())
-    scf::YieldOp::create(B, Loc, Last);
+  SmallVector<Value> last = lookup(body.getTerminator()->getOperands());
+  Value next;
+  if (op.getTested())
+    next = TestOp::create(b, loc, b.getI1Type(), last.pop_back_val());
+  if (first || next)
+    WhileOp::create(b, loc, first, next);
+  if (!starts.empty())
+    scf::YieldOp::create(b, loc, last);
 
-  replace(Op.getResults(), Loop.getResults());
+  replace(op.getResults(), loop.getResults());
 }
 
-void KernelLowering::block(Block &Blk) {
-  for (Operation &Op : Blk.without_terminator()) {
-    llvm::TypeSwitch<Operation *>(&Op)
+void kernel_lowering::block(Block &blk) {
+  for (Operation &op : blk.without_terminator()) {
+    llvm::TypeSwitch<Operation *>(&op)
         .Case<ConstOp, BindOp, ReduceOp, StoreOp, UpdateOp, ForOp, IfOp>(
-            [&](auto X) { visit(X); })
-        .Case<EmptyOp>([&](EmptyOp X) {
-          auto Ty = getStoredTensor(X.getType());
-          Known[X] = tensor::EmptyOp::create(
-              B, X.getLoc(), Lengths.get(getLengths(X.getType())),
-              Ty.getElementType());
+            [&](auto x) { visit(x); })
+        .Case<EmptyOp>([&](EmptyOp x) {
+          auto ty = get_stored_tensor(x.getType());
+          known[x] = tensor::EmptyOp::create(
+              b, x.getLoc(), lengths.get(get_lengths(x.getType())),
+              ty.getElementType());
         });
   }
 }
 
-void KernelLowering::run(KernOp Kern) {
-  Location Loc = Kern.getLoc();
-  SmallVector<Type> Types;
-  for (Type T : Kern.getArgumentTypes())
-    Types.push_back(getStoredTensor(T));
+void kernel_lowering::run(KernOp kern) {
+  Location loc = kern.getLoc();
+  SmallVector<Type> types;
+  for (Type t : kern.getArgumentTypes())
+    types.push_back(get_stored_tensor(t));
 
-  Func.setFunctionType(B.getFunctionType(Types, Types));
-  Block *Entry = Func.addEntryBlock();
-  Block &Body = Kern.getBody().front();
-  B.setInsertionPointToStart(Entry);
+  func.setFunctionType(b.getFunctionType(types, types));
+  Block *entry = func.addEntryBlock();
+  Block &body = kern.getBody().front();
+  b.setInsertionPointToStart(entry);
 
-  replace(Body.getArguments(), Entry->getArguments());
+  replace(body.getArguments(), entry->getArguments());
 
-  block(Body);
+  block(body);
 
-  SmallVector<Value> Last = lookup(Body.getTerminator()->getOperands());
-  func::ReturnOp::create(B, Loc, Last);
+  SmallVector<Value> last = lookup(body.getTerminator()->getOperands());
+  func::ReturnOp::create(b, loc, last);
 
   // Now all lengths that the kernel needs are arguments.
-  for (BlockArgument Arg : Body.getArguments())
-    (void)Lengths.get(getLengths(Arg.getType()));
-  Types.append(Lengths.getOrder().size(), B.getIndexType());
-  Func.setFunctionType(
-      B.getFunctionType(Types, Func.getFunctionType().getResults()));
-  if (Lengths.getOrder().empty()) {
-    Kern.erase();
+  for (BlockArgument arg : body.getArguments())
+    (void)lengths.get(get_lengths(arg.getType()));
+  types.append(lengths.get_order().size(), b.getIndexType());
+  func.setFunctionType(
+      b.getFunctionType(types, func.getFunctionType().getResults()));
+  if (lengths.get_order().empty()) {
+    kern.erase();
     return;
   }
-  Func->setAttr(mark::Sizes, B.getDenseI64ArrayAttr(Lengths.getOrder()));
-  for (BlockArgument Arg : Body.getArguments())
-    setLengths(Entry->getArgument(Arg.getArgNumber()),
-               Lengths.get(getLengths(Arg.getType())));
+  func->setAttr(mark::sizes, b.getDenseI64ArrayAttr(lengths.get_order()));
+  for (BlockArgument arg : body.getArguments())
+    set_lengths(entry->getArgument(arg.getArgNumber()),
+               lengths.get(get_lengths(arg.getType())));
 
-  Kern.erase();
+  kern.erase();
 }
 
 /// Add the reductions and stores that compute \p V in their loops to \p Out.
-void addNests(Value V, llvm::SmallPtrSetImpl<Operation *> &Out) {
-  for (Operation *User : V.getUsers()) {
-    if (isa<Elementwise>(User))
-      addNests(User->getResult(0), Out);
+void add_nests(Value v, llvm::SmallPtrSetImpl<Operation *> &out) {
+  for (Operation *user : v.getUsers()) {
+    if (isa<Elementwise>(user))
+      add_nests(user->getResult(0), out);
     else
-      Out.insert(User);
+      out.insert(user);
   }
 }
 
 /// Return whether \p Op is a reduction of so many numbers that loops for them
 /// alone pay.
-bool isLongReduction(Operation *Op) {
-  constexpr uint64_t Least = 64;
-  auto Reduce = dyn_cast<ReduceOp>(Op);
-  uint64_t Length = 1;
-  if (Reduce)
-    for (AxisOp Axis : toAxes(Reduce.getAxes()))
-      Length *= uint64_t(getLikelySize(int64_t(Axis.getSize())));
-  return Length >= Least;
+bool is_long_reduction(Operation *op) {
+  constexpr uint64_t least = 64;
+  auto reduce = dyn_cast<ReduceOp>(op);
+  uint64_t length = 1;
+  if (reduce)
+    for (AxisOp axis : to_axes(reduce.getAxes()))
+      length *= uint64_t(get_likely_size(int64_t(axis.getSize())));
+  return length >= least;
 }
 
 /// Give expensive numbers that a reduction and somebody else need a tensor, as
 /// the loops would compute them twice.
-void shareExpensive(KernOp Kern) {
-  SmallVector<Value> Shared;
-  Kern.walk([&](Elementwise Op) {
-    if (!isa<ExpOp, LogOp, SinOp, CosOp, TanhOp, PowOp, ErfOp>(Op) ||
-        getAxes(Op->getResult(0)).empty())
+void share_expensive(KernOp kern) {
+  SmallVector<Value> shared;
+  kern.walk([&](Elementwise op) {
+    if (!isa<ExpOp, LogOp, SinOp, CosOp, TanhOp, PowOp, ErfOp>(op) ||
+        get_axes(op->getResult(0)).empty())
       return;
-    llvm::SmallPtrSet<Operation *, 4> Nests;
-    addNests(Op->getResult(0), Nests);
-    if (Nests.size() > 1 && llvm::any_of(Nests, isLongReduction))
-      Shared.push_back(Op->getResult(0));
+    llvm::SmallPtrSet<Operation *, 4> nests;
+    add_nests(op->getResult(0), nests);
+    if (nests.size() > 1 && llvm::any_of(nests, is_long_reduction))
+      shared.push_back(op->getResult(0));
   });
 
-  for (Value V : Shared) {
-    OpBuilder B(V.getContext());
-    B.setInsertionPointAfterValue(V);
-    SmallVector<Value> Axes;
-    SmallVector<int64_t> Shape;
-    for (AxisOp Axis : getAxes(V)) {
-      Axes.push_back(Axis);
-      Shape.push_back(int64_t(Axis.getSize()));
+  for (Value v : shared) {
+    OpBuilder b(v.getContext());
+    b.setInsertionPointAfterValue(v);
+    SmallVector<Value> axes;
+    SmallVector<int64_t> shape;
+    for (AxisOp axis : get_axes(v)) {
+      axes.push_back(axis);
+      shape.push_back(int64_t(axis.getSize()));
     }
-    auto All = BindOp::create(B, V.getLoc(), getTensorType(Shape, V.getType()),
-                              V, Axes);
-    Value Load = LoadOp::create(B, V.getLoc(), V.getType(), All, Axes);
-    V.replaceAllUsesExcept(Load, All);
+    auto all = BindOp::create(b, v.getLoc(), get_tensor_type(shape, v.getType()),
+                              v, axes);
+    Value load = LoadOp::create(b, v.getLoc(), v.getType(), all, axes);
+    v.replaceAllUsesExcept(load, all);
   }
 }
 
 } // namespace
 
-LogicalResult lowerToLinalg(ModuleOp Mod, const TargetInfo &Target) {
-  uint64_t NextId = 0;
+LogicalResult lower_to_linalg(ModuleOp mod, const TargetInfo &target) {
+  uint64_t next_id = 0;
 
-  Mod.walk([&](AxisOp Axis) {
-    NextId = std::max(NextId, uint64_t(Axis.getId()) + 1);
+  mod.walk([&](AxisOp axis) {
+    next_id = std::max(next_id, uint64_t(axis.getId()) + 1);
   });
 
   // First, only elements are left in the dialect of Yo itself.
-  RewritePatternSet Set(Mod.getContext());
-  populateWholeTensorPatterns(Set, NextId);
-  LoadOp::getCanonicalizationPatterns(Set, Mod.getContext());
+  RewritePatternSet set(mod.getContext());
+  populate_whole_tensor_patterns(set, next_id);
+  LoadOp::getCanonicalizationPatterns(set, mod.getContext());
 
-  if (failed(applyPatternsGreedily(Mod, std::move(Set))))
+  if (failed(applyPatternsGreedily(mod, std::move(set))))
     return failure();
 
-  OpBuilder B(Mod.getContext());
-  for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>())) {
+  OpBuilder b(mod.getContext());
+  for (KernOp kern : llvm::to_vector(mod.getOps<KernOp>())) {
     // The memory of a GPU is slower than its functions.
-    if (!Target.IsGPU)
-      shareExpensive(Kern);
-    B.setInsertionPoint(Kern);
-    auto Func = func::FuncOp::create(B, Kern.getLoc(), Kern.getSymName(),
-                                     B.getFunctionType({}, {}));
-    KernelLowering(B, Target, Func).run(Kern);
+    if (!target.IsGPU)
+      share_expensive(kern);
+    b.setInsertionPoint(kern);
+    auto func = func::FuncOp::create(b, kern.getLoc(), kern.getSymName(),
+                                     b.getFunctionType({}, {}));
+    kernel_lowering(b, target, func).run(kern);
   }
   return success();
 }

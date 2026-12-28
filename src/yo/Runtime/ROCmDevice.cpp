@@ -454,7 +454,7 @@ ROCmDevice::load(ArrayRef<std::vector<char>> Objects,
   CurrentDevice Current(HIP, Idx);
   auto Code = std::make_unique<ROCmCode>(*this);
 
-  if (failed(linkObjects(Objects, Chip, Code->Image)) ||
+  if (failed(link_objects(Objects, Chip, Code->Image)) ||
       failed(HIP.check(HIP.LoadModule(&Code->Mod, Code->Image.data()),
                        "load a kernel")))
     return nullptr;

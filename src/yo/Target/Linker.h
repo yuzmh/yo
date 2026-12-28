@@ -17,9 +17,9 @@ namespace yo {
 
 /// Link \p Objects for \p Chip, a name like "gfx1032" or
 /// "gfx90a:sramecc+:xnack-", and set \p Image to the result. This can fail.
-llvm::LogicalResult linkObjects(llvm::ArrayRef<std::vector<char>> Objects,
-                                const std::string &Chip,
-                                std::vector<char> &Image);
+llvm::LogicalResult link_objects(llvm::ArrayRef<std::vector<char>> objects,
+                                const std::string &chip,
+                                std::vector<char> &image);
 
 } // namespace yo
 

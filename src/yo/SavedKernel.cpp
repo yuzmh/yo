@@ -34,7 +34,7 @@ std::vector<char> Kernel::save() {
     return {};
 
   ByteWriter Rest;
-  Rest.text(getTargetName(Impl->Ctx.Dev->Target));
+  Rest.text(get_target_name(Impl->Ctx.Dev->Target));
   Rest.number(Impl->NumSizes);
   Rest.number(Impl->ArgTys.size());
   for (auto [Ty, Shape] : llvm::zip(Impl->ArgTys, Impl->ArgShapes)) {
@@ -64,7 +64,7 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
     return reportError("this is not a kernel that this version of Yo saved");
   if (R.number() != checksum(R.Bytes) || !R.Good)
     return reportError("the saved kernel is damaged");
-  if (R.text() != getTargetName(Impl->Dev->Target))
+  if (R.text() != get_target_name(Impl->Dev->Target))
     return reportError("the kernel was saved for another kind of device");
 
   Kernel K = createKernel();

@@ -51,175 +51,175 @@ namespace yo {
 namespace {
 
 /// Tell LLVM what is known about the pointers of \p Func.
-void addHints(func::FuncOp Func) {
-  Builder B(Func.getContext());
-  unsigned Out = 0;
-  for (BlockArgument Arg : Func.getArguments()) {
-    unsigned I = Arg.getArgNumber();
-    Func.setArgAttr(I, "llvm.noundef", B.getUnitAttr());
-    auto Ty = dyn_cast<MemRefType>(Arg.getType());
-    if (!Ty)
+void add_hints(func::FuncOp func) {
+  Builder b(func.getContext());
+  unsigned out = 0;
+  for (BlockArgument arg : func.getArguments()) {
+    unsigned i = arg.getArgNumber();
+    func.setArgAttr(i, "llvm.noundef", b.getUnitAttr());
+    auto ty = dyn_cast<MemRefType>(arg.getType());
+    if (!ty)
       continue;
 
-    int64_t Bytes = Ty.getNumElements() * Ty.getElementTypeBitWidth() / 8;
-    for (const char *Name : {"llvm.noalias", "llvm.nonnull", "llvm.readonly"})
-      Func.setArgAttr(I, Name, B.getUnitAttr());
-    Func.setArgAttr(I, "llvm.align", B.getI64IntegerAttr(64));
-    Func.setArgAttr(I, "llvm.dereferenceable", B.getI64IntegerAttr(Bytes));
-    Out = I;
+    int64_t bytes = ty.getNumElements() * ty.getElementTypeBitWidth() / 8;
+    for (const char *name : {"llvm.noalias", "llvm.nonnull", "llvm.readonly"})
+      func.setArgAttr(i, name, b.getUnitAttr());
+    func.setArgAttr(i, "llvm.align", b.getI64IntegerAttr(64));
+    func.setArgAttr(i, "llvm.dereferenceable", b.getI64IntegerAttr(bytes));
+    out = i;
   }
   // The last pointer has the results.
-  Func.removeArgAttr(Out, "llvm.readonly");
+  func.removeArgAttr(out, "llvm.readonly");
 }
 
 /// Replace \p Op on a long double by a call of the C library, whose name is the
 /// one of the operation with an L.
-void callLongDouble(ModuleOp Mod, Operation *Op) {
-  std::string Name = (Op->getName().stripDialect() + "l").str();
-  OpBuilder B = OpBuilder::atBlockEnd(Mod.getBody());
+void call_long_double(ModuleOp mod, Operation *op) {
+  std::string name = (op->getName().stripDialect() + "l").str();
+  OpBuilder b = OpBuilder::atBlockEnd(mod.getBody());
 
-  if (!Mod.lookupSymbol(Name))
+  if (!mod.lookupSymbol(name))
     func::FuncOp::create(
-        B, Op->getLoc(), Name,
-        B.getFunctionType(Op->getOperandTypes(), Op->getResultTypes()))
+        b, op->getLoc(), name,
+        b.getFunctionType(op->getOperandTypes(), op->getResultTypes()))
         .setPrivate();
 
-  B.setInsertionPoint(Op);
-  Op->replaceAllUsesWith(func::CallOp::create(
-      B, Op->getLoc(), Name, Op->getResultTypes(), Op->getOperands()));
-  Op->erase();
+  b.setInsertionPoint(op);
+  op->replaceAllUsesWith(func::CallOp::create(
+      b, op->getLoc(), name, op->getResultTypes(), op->getOperands()));
+  op->erase();
 }
 
 /// Let the C library compute functions that MLIR would only build from others,
 /// which loses all digits for small numbers.
-LogicalResult useLibrary(ModuleOp Mod) {
-  SmallVector<Operation *> All;
-  Mod.walk([&](Operation *Op) {
-    bool Exact = isa<math::ExpM1Op, math::Log1pOp>(Op);
+LogicalResult use_library(ModuleOp mod) {
+  SmallVector<Operation *> all;
+  mod.walk([&](Operation *op) {
+    bool exact = isa<math::ExpM1Op, math::Log1pOp>(op);
 
-    if (Op->getNumResults() == 1 && Op->getResult(0).getType().isF80() &&
-        (Exact || isa<math::CbrtOp, math::AsinhOp, math::AcoshOp, math::AtanhOp,
-                      math::ErfOp, math::ErfcOp>(Op)))
-      callLongDouble(Mod, Op);
-    else if (Exact)
-      All.push_back(Op);
+    if (op->getNumResults() == 1 && op->getResult(0).getType().isF80() &&
+        (exact || isa<math::CbrtOp, math::AsinhOp, math::AcoshOp, math::AtanhOp,
+                      math::ErfOp, math::ErfcOp>(op)))
+      call_long_double(mod, op);
+    else if (exact)
+      all.push_back(op);
   });
 
-  RewritePatternSet Set(Mod.getContext());
-  populateMathToLibmConversionPatterns(Set);
+  RewritePatternSet set(mod.getContext());
+  populateMathToLibmConversionPatterns(set);
 
-  return applyOpPatternsGreedily(All, std::move(Set));
+  return applyOpPatternsGreedily(all, std::move(set));
 }
 
 /// The stack of a work item is in an address space of its own, and memory of a
 /// group is a global.
-void moveStack(ModuleOp Mod) {
-  constexpr int Space = 5;
-  unsigned NumGlobals = 0;
-  for (auto Op : collect<memref::AllocaOp>(Mod)) {
-    OpBuilder B(Op);
-    MemRefType Ty = Op.getType();
-    if (Ty.getMemorySpaceAsInt() == GroupSpace) {
-      std::string Name = "group" + std::to_string(NumGlobals++);
-      auto Top =
-          OpBuilder::atBlockBegin(Op->getParentOfType<ModuleOp>().getBody());
-      memref::GlobalOp::create(Top, Op.getLoc(), Name,
-                               B.getStringAttr("private"), Ty, B.getUnitAttr(),
+void move_stack(ModuleOp mod) {
+  constexpr int space = 5;
+  unsigned num_globals = 0;
+  for (auto op : collect<memref::AllocaOp>(mod)) {
+    OpBuilder b(op);
+    MemRefType ty = op.getType();
+    if (ty.getMemorySpaceAsInt() == group_space) {
+      std::string name = "group" + std::to_string(num_globals++);
+      auto top =
+          OpBuilder::atBlockBegin(op->getParentOfType<ModuleOp>().getBody());
+      memref::GlobalOp::create(top, op.getLoc(), name,
+                               b.getStringAttr("private"), ty, b.getUnitAttr(),
                                /*constant=*/false, /*alignment=*/IntegerAttr());
-      Op.replaceAllUsesWith(
-          memref::GetGlobalOp::create(B, Op.getLoc(), Ty, Name).getResult());
-      Op.erase();
+      op.replaceAllUsesWith(
+          memref::GetGlobalOp::create(b, op.getLoc(), ty, name).getResult());
+      op.erase();
       continue;
     }
-    auto Own = MemRefType::get(Ty.getShape(), Ty.getElementType(),
-                               Ty.getLayout(), B.getI64IntegerAttr(Space));
-    Value Memory =
-        memref::AllocaOp::create(B, Op.getLoc(), Own, Op.getAlignmentAttr());
-    Op.replaceAllUsesWith(
-        memref::MemorySpaceCastOp::create(B, Op.getLoc(), Ty, Memory)
+    auto own = MemRefType::get(ty.getShape(), ty.getElementType(),
+                               ty.getLayout(), b.getI64IntegerAttr(space));
+    Value memory =
+        memref::AllocaOp::create(b, op.getLoc(), own, op.getAlignmentAttr());
+    op.replaceAllUsesWith(
+        memref::MemorySpaceCastOp::create(b, op.getLoc(), ty, memory)
             .getResult());
-    Op.erase();
+    op.erase();
   }
 }
 
 /// Let LLVM see the larger and the smaller of two numbers as one operation. It
 /// only makes vectors of reductions that it knows.
-void keepExtremes(ModuleOp Mod) {
-  Mod.walk([](Operation *Op) {
-    Type Ty = Op->getNumResults() ? Op->getResult(0).getType() : Type();
-    if (!isa<arith::MaximumFOp, arith::MinimumFOp>(Op) ||
-        !(getElementTypeOrSelf(Ty).isF32() || getElementTypeOrSelf(Ty).isF64()))
+void keep_extremes(ModuleOp mod) {
+  mod.walk([](Operation *op) {
+    Type ty = op->getNumResults() ? op->getResult(0).getType() : Type();
+    if (!isa<arith::MaximumFOp, arith::MinimumFOp>(op) ||
+        !(getElementTypeOrSelf(ty).isF32() || getElementTypeOrSelf(ty).isF64()))
       return;
     // Vectors with several dimensions are cut later.
-    if (auto Vector = dyn_cast<VectorType>(Ty); Vector && Vector.getRank() != 1)
+    if (auto vector = dyn_cast<VectorType>(ty); vector && vector.getRank() != 1)
       return;
-    OpBuilder B(Op);
-    LLVM::FastmathFlags Flags = arith::convertArithFastMathFlagsToLLVM(
-        cast<arith::ArithFastMathInterface>(Op)
+    OpBuilder b(op);
+    LLVM::FastmathFlags flags = arith::convertArithFastMathFlagsToLLVM(
+        cast<arith::ArithFastMathInterface>(op)
             .getFastMathFlagsAttr()
             .getValue());
-    Value X = Op->getOperand(0), Y = Op->getOperand(1), Out;
-    if (isa<arith::MaximumFOp>(Op))
-      Out = LLVM::MaximumOp::create(B, Op->getLoc(), Ty, X, Y, Flags);
+    Value x = op->getOperand(0), y = op->getOperand(1), out;
+    if (isa<arith::MaximumFOp>(op))
+      out = LLVM::MaximumOp::create(b, op->getLoc(), ty, x, y, flags);
     else
-      Out = LLVM::MinimumOp::create(B, Op->getLoc(), Ty, X, Y, Flags);
-    Op->getResult(0).replaceAllUsesWith(Out);
-    Op->erase();
+      out = LLVM::MinimumOp::create(b, op->getLoc(), ty, x, y, flags);
+    op->getResult(0).replaceAllUsesWith(out);
+    op->erase();
   });
 }
 
 /// Convert the modules in \p Mod to the dialect llvm.
-LogicalResult lowerToLLVM(ModuleOp Mod, const TargetInfo &Target) {
-  PassManager All(Mod.getContext());
-  All.enableVerifier(isFlagSet("YO_VERIFY"));
-  OpPassManager &PM = All.nest<ModuleOp>();
+LogicalResult lower_to_llvm(ModuleOp mod, const TargetInfo &target) {
+  PassManager all(mod.getContext());
+  all.enableVerifier(isFlagSet("YO_VERIFY"));
+  OpPassManager &pm = all.nest<ModuleOp>();
 
-  if (Target.IsGPU)
-    moveStack(Mod);
+  if (target.IsGPU)
+    move_stack(mod);
   else
-    keepExtremes(Mod);
+    keep_extremes(mod);
 
   // Some accelerators convert small floats.
-  if (StringRef(Target.CPU).starts_with("gfx9")) {
-    ArithToAMDGPUConversionPassOptions Small;
-    ConvertAMDGPUToROCDLPassOptions Chip;
-    Small.chipset = Chip.chipset = Target.CPU;
-    PM.addPass(createArithToAMDGPUConversionPass(Small));
-    PM.addPass(createConvertAMDGPUToROCDLPass(Chip));
+  if (StringRef(target.CPU).starts_with("gfx9")) {
+    ArithToAMDGPUConversionPassOptions small;
+    ConvertAMDGPUToROCDLPassOptions chip;
+    small.chipset = chip.chipset = target.CPU;
+    pm.addPass(createArithToAMDGPUConversionPass(small));
+    pm.addPass(createConvertAMDGPUToROCDLPass(chip));
   }
 
-  arith::ArithExpandOpsPassOptions Expand;
-  Expand.includeBf16 = true;
-  PM.addPass(arith::createArithExpandOpsPass(Expand));
+  arith::ArithExpandOpsPassOptions expand;
+  expand.includeBf16 = true;
+  pm.addPass(arith::createArithExpandOpsPass(expand));
 
-  ConvertFuncToLLVMPassOptions Options;
-  Options.useBarePtrCallConv = true;
+  ConvertFuncToLLVMPassOptions options;
+  options.useBarePtrCallConv = true;
 
-  PM.addPass(createCanonicalizerPass());
-  PM.addPass(createCSEPass());
-  PM.addPass(affine::createAffineExpandIndexOpsPass());
-  PM.addPass(createLowerAffinePass());
-  PM.addPass(createConvertVectorToLLVMPass());
-  PM.addPass(createSCFToControlFlowPass());
-  PM.addPass(memref::createExpandStridedMetadataPass());
-  PM.addPass(createLowerAffinePass());
-  PM.addPass(createConvertMathToLLVMPass());
-  if (!Target.IsGPU)
-    PM.addPass(createConvertMathToLibmPass());
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
+  pm.addPass(affine::createAffineExpandIndexOpsPass());
+  pm.addPass(createLowerAffinePass());
+  pm.addPass(createConvertVectorToLLVMPass());
+  pm.addPass(createSCFToControlFlowPass());
+  pm.addPass(memref::createExpandStridedMetadataPass());
+  pm.addPass(createLowerAffinePass());
+  pm.addPass(createConvertMathToLLVMPass());
+  if (!target.IsGPU)
+    pm.addPass(createConvertMathToLibmPass());
 
   // Conversions of atomic operations need those of the branches.
-  ConvertToLLVMPassOptions Rest;
-  Rest.filterDialects = {"arith", "cf", "memref", "ub"};
-  PM.addPass(createConvertToLLVMPass(Rest));
-  PM.addPass(createConvertFuncToLLVMPass(Options));
-  PM.addPass(createReconcileUnrealizedCastsPass());
+  ConvertToLLVMPassOptions rest;
+  rest.filterDialects = {"arith", "cf", "memref", "ub"};
+  pm.addPass(createConvertToLLVMPass(rest));
+  pm.addPass(createConvertFuncToLLVMPass(options));
+  pm.addPass(createReconcileUnrealizedCastsPass());
 
-  return All.run(Mod);
+  return all.run(mod);
 }
 
 /// Start the parts of LLVM for \p Target. Only one thread may do that.
-void startLLVM(const TargetInfo &Target) {
-  if (Target.IsGPU) {
+void start_llvm(const TargetInfo &target) {
+  if (target.IsGPU) {
     LLVMInitializeAMDGPUTargetInfo();
     LLVMInitializeAMDGPUTarget();
     LLVMInitializeAMDGPUTargetMC();
@@ -233,280 +233,280 @@ void startLLVM(const TargetInfo &Target) {
 
 /// Return a machine for \p Target, or null on errors.
 std::unique_ptr<llvm::TargetMachine>
-createTargetMachine(const TargetInfo &Target) {
-  std::string Error;
-  llvm::Triple Triple(Target.Triple);
-  const auto *Found = llvm::TargetRegistry::lookupTarget(Triple, Error);
-  if (!Found)
-    return reportError("%s", Error.c_str());
+create_target_machine(const TargetInfo &target) {
+  std::string error;
+  llvm::Triple triple(target.Triple);
+  const auto *found = llvm::TargetRegistry::lookupTarget(triple, error);
+  if (!found)
+    return reportError("%s", error.c_str());
 
-  llvm::TargetOptions Options;
-  Options.AllowFPOpFusion = llvm::FPOpFusion::Fast;
+  llvm::TargetOptions options;
+  options.AllowFPOpFusion = llvm::FPOpFusion::Fast;
 
-  std::unique_ptr<llvm::TargetMachine> Machine(Found->createTargetMachine(
-      Triple, Target.CPU, Target.Features, Options, llvm::Reloc::PIC_,
+  std::unique_ptr<llvm::TargetMachine> machine(found->createTargetMachine(
+      triple, target.CPU, target.Features, options, llvm::Reloc::PIC_,
       std::nullopt, llvm::CodeGenOptLevel::Aggressive));
-  if (!Machine)
-    reportError("LLVM has no compiler for %s", Target.CPU.c_str());
+  if (!machine)
+    reportError("LLVM has no compiler for %s", target.CPU.c_str());
 
-  return Machine;
+  return machine;
 }
 
 /// Return whether \p Loop is short, adds floats and calls nothing.
-bool isPlainSum(const llvm::Loop &Loop) {
-  constexpr unsigned MostOps = 16;
-  bool HasSum = false;
-  unsigned Ops = 0;
-  for (llvm::BasicBlock *Block : Loop.blocks()) {
-    for (llvm::Instruction &X : *Block) {
-      if (isa<llvm::CallInst>(X))
+bool is_plain_sum(const llvm::Loop &loop) {
+  constexpr unsigned most_ops = 16;
+  bool has_sum = false;
+  unsigned ops = 0;
+  for (llvm::BasicBlock *block : loop.blocks()) {
+    for (llvm::Instruction &x : *block) {
+      if (isa<llvm::CallInst>(x))
         return false;
-      if (!isa<llvm::FPMathOperator>(X))
+      if (!isa<llvm::FPMathOperator>(x))
         continue;
       // Only reductions may change their order.
-      HasSum |= X.getOpcode() == llvm::Instruction::FAdd && X.hasAllowReassoc();
-      ++Ops;
+      has_sum |= x.getOpcode() == llvm::Instruction::FAdd && x.hasAllowReassoc();
+      ++ops;
     }
   }
-  return HasSum && Ops <= MostOps;
+  return has_sum && ops <= most_ops;
 }
 
 /// Tell LLVM what it cannot know about the loops of \p Mod.
-void adviseLoops(llvm::Module &Mod) {
-  constexpr unsigned Sums = 8, LongSum = 256, Long = 32, Short = 16;
-  llvm::TargetLibraryInfoImpl Library(Mod.getTargetTriple());
+void advise_loops(llvm::Module &mod) {
+  constexpr unsigned sums = 8, long_sum = 256, large = 32, brief = 16;
+  llvm::TargetLibraryInfoImpl library(mod.getTargetTriple());
 
-  for (llvm::Function &F : Mod) {
-    if (F.isDeclaration())
+  for (llvm::Function &f : mod) {
+    if (f.isDeclaration())
       continue;
-    llvm::DominatorTree Tree(F);
-    llvm::LoopInfo Loops(Tree);
-    llvm::AssumptionCache Cache(F);
-    llvm::TargetLibraryInfo Info(Library, &F);
-    llvm::ScalarEvolution Trips(F, Info, Cache, Tree, Loops);
+    llvm::DominatorTree tree(f);
+    llvm::LoopInfo loops(tree);
+    llvm::AssumptionCache cache(f);
+    llvm::TargetLibraryInfo info(library, &f);
+    llvm::ScalarEvolution trips(f, info, cache, tree, loops);
 
-    for (llvm::Loop *Loop : Loops.getLoopsInPreorder()) {
-      unsigned Count = Trips.getSmallConstantTripCount(Loop);
+    for (llvm::Loop *loop : loops.getLoopsInPreorder()) {
+      unsigned count = trips.getSmallConstantTripCount(loop);
       // An addition takes up to four cycles, and two begin in each, but LLVM
       // only makes four sums at once.
-      if (Loop->isInnermost() && Count >= LongSum && isPlainSum(*Loop))
-        Loop->addIntLoopAttribute("llvm.loop.interleave.count", Sums);
+      if (loop->isInnermost() && count >= long_sum && is_plain_sum(*loop))
+        loop->addIntLoopAttribute("llvm.loop.interleave.count", sums);
 
       // What is left over of blocks is too short for vectors, and there are
       // many such loops if lengths are dynamic.
-      unsigned Most = Trips.getSmallConstantMaxTripCount(Loop);
-      if (!Count && Most && Most <= Short) {
-        Loop->addIntLoopAttribute("llvm.loop.vectorize.width", 1);
-        Loop->addIntLoopAttribute("llvm.loop.interleave.count", 1);
-        Loop->addStringLoopAttribute("llvm.loop.unroll.disable");
+      unsigned most = trips.getSmallConstantMaxTripCount(loop);
+      if (!count && most && most <= brief) {
+        loop->addIntLoopAttribute("llvm.loop.vectorize.width", 1);
+        loop->addIntLoopAttribute("llvm.loop.interleave.count", 1);
+        loop->addStringLoopAttribute("llvm.loop.unroll.disable");
       }
 
       // Copies of a loop around a long one only make the code longer. Those
       // with a dynamic length are distributed, and long.
-      llvm::Loop *Outer = Loop->getParentLoop();
-      if ((!Count || Count >= Long) && Outer)
-        Outer->addStringLoopAttribute("llvm.loop.unroll.disable");
+      llvm::Loop *outer = loop->getParentLoop();
+      if ((!count || count >= large) && outer)
+        outer->addStringLoopAttribute("llvm.loop.unroll.disable");
     }
   }
 }
 
 /// Optimize \p Mod for \p Target and its \p Machine.
-void optimize(llvm::Module &Mod, llvm::TargetMachine &Machine,
-              const TargetInfo &Target) {
-  llvm::PipelineTuningOptions Tuning;
-  Tuning.LoopVectorization = !Target.IsGPU;
-  Tuning.SLPVectorization = true;
-  Tuning.LoopInterleaving = true;
+void optimize(llvm::Module &mod, llvm::TargetMachine &machine,
+              const TargetInfo &target) {
+  llvm::PipelineTuningOptions tuning;
+  tuning.LoopVectorization = !target.IsGPU;
+  tuning.SLPVectorization = true;
+  tuning.LoopInterleaving = true;
 
-  llvm::PassBuilder TheBuilder(&Machine, Tuning);
-  llvm::LoopAnalysisManager Loops;
-  llvm::FunctionAnalysisManager Functions;
-  llvm::CGSCCAnalysisManager Calls;
-  llvm::ModuleAnalysisManager Modules;
+  llvm::PassBuilder the_builder(&machine, tuning);
+  llvm::LoopAnalysisManager loops;
+  llvm::FunctionAnalysisManager functions;
+  llvm::CGSCCAnalysisManager calls;
+  llvm::ModuleAnalysisManager modules;
 
   // Vectors of functions like exp are in the C library.
-  if (Target.HasVectorMath) {
-    llvm::TargetLibraryInfoImpl Library(Mod.getTargetTriple(),
+  if (target.HasVectorMath) {
+    llvm::TargetLibraryInfoImpl library(mod.getTargetTriple(),
                                         llvm::VectorLibrary::LIBMVEC);
-    Functions.registerPass(
-        [&] { return llvm::TargetLibraryAnalysis(Library); });
+    functions.registerPass(
+        [&] { return llvm::TargetLibraryAnalysis(library); });
   }
 
-  TheBuilder.registerModuleAnalyses(Modules);
-  TheBuilder.registerCGSCCAnalyses(Calls);
-  TheBuilder.registerFunctionAnalyses(Functions);
-  TheBuilder.registerLoopAnalyses(Loops);
-  TheBuilder.crossRegisterProxies(Loops, Functions, Calls, Modules);
+  the_builder.registerModuleAnalyses(modules);
+  the_builder.registerCGSCCAnalyses(calls);
+  the_builder.registerFunctionAnalyses(functions);
+  the_builder.registerLoopAnalyses(loops);
+  the_builder.crossRegisterProxies(loops, functions, calls, modules);
 
-  TheBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3)
-      .run(Mod, Modules);
+  the_builder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3)
+      .run(mod, modules);
 }
 
 /// Set the properties that all functions of \p Mod have.
-void addAttributes(llvm::Module &Mod, const TargetInfo &Target) {
-  for (llvm::Function &F : Mod) {
-    if (F.isDeclaration())
+void add_attributes(llvm::Module &mod, const TargetInfo &target) {
+  for (llvm::Function &f : mod) {
+    if (f.isDeclaration())
       continue;
-    F.addFnAttr("target-cpu", Target.CPU);
-    F.addFnAttr("target-features", Target.Features);
-    F.addFnAttr("denormal-fp-math", "ieee,ieee");
-    F.addFnAttr(llvm::Attribute::NoUnwind);
-    if (!Target.IsGPU)
-      F.addFnAttr("prefer-vector-width", std::to_string(Target.VectorBits));
+    f.addFnAttr("target-cpu", target.CPU);
+    f.addFnAttr("target-features", target.Features);
+    f.addFnAttr("denormal-fp-math", "ieee,ieee");
+    f.addFnAttr(llvm::Attribute::NoUnwind);
+    if (!target.IsGPU)
+      f.addFnAttr("prefer-vector-width", std::to_string(target.VectorBits));
 
     // MLIR exchanges lanes with a line of assembler, which has no memory.
-    for (llvm::Instruction &X : llvm::instructions(F)) {
-      auto *Call = dyn_cast<llvm::CallInst>(&X);
-      if (Call && Call->isInlineAsm())
-        Call->setDoesNotAccessMemory();
+    for (llvm::Instruction &x : llvm::instructions(f)) {
+      auto *call = dyn_cast<llvm::CallInst>(&x);
+      if (call && call->isInlineAsm())
+        call->setDoesNotAccessMemory();
     }
   }
 }
 
 /// Write \p Mod to \p Bytes as a file of the kind \p Ty.
-LogicalResult write(llvm::Module &Mod, llvm::TargetMachine &Machine,
-                    llvm::CodeGenFileType Ty,
-                    llvm::SmallVectorImpl<char> &Bytes) {
-  llvm::raw_svector_ostream Stream(Bytes);
-  llvm::legacy::PassManager Passes;
+LogicalResult write(llvm::Module &mod, llvm::TargetMachine &machine,
+                    llvm::CodeGenFileType ty,
+                    llvm::SmallVectorImpl<char> &bytes) {
+  llvm::raw_svector_ostream stream(bytes);
+  llvm::legacy::PassManager passes;
 
-  if (Machine.addPassesToEmitFile(Passes, Stream, nullptr, Ty))
+  if (machine.addPassesToEmitFile(passes, stream, nullptr, ty))
     return reportError("LLVM cannot write an object file for this device");
-  Passes.run(Mod);
+  passes.run(mod);
 
   return success();
 }
 
 /// A step on its way from MLIR to an object file. No two of them share
 /// anything of LLVM, so that threads can compile them at the same time.
-struct StepCompiler {
-  const TargetInfo &Target;
-  const std::string &Name;
-  std::vector<char> &Object;
-  std::unique_ptr<llvm::TargetMachine> Machine;
-  llvm::LLVMContext Context;
-  std::unique_ptr<llvm::Module> Code;
-  std::string Error;
+struct step_compiler {
+  const TargetInfo &target;
+  const std::string &name;
+  std::vector<char> &object;
+  std::unique_ptr<llvm::TargetMachine> machine;
+  llvm::LLVMContext context;
+  std::unique_ptr<llvm::Module> code;
+  std::string error;
 
-  StepCompiler(const TargetInfo &Target, const std::string &Name,
-               std::vector<char> &Object)
-      : Target(Target), Name(Name), Object(Object) {}
+  step_compiler(const TargetInfo &target, const std::string &name,
+               std::vector<char> &object)
+      : target(target), name(name), object(object) {}
 
-  LogicalResult translate(ModuleOp Mod, int64_t Units);
+  LogicalResult translate(ModuleOp mod, int64_t units);
   LogicalResult compile();
 };
 
 /// Translate \p Mod, which has the step in the dialect llvm.
-LogicalResult StepCompiler::translate(ModuleOp Mod, int64_t Units) {
-  Machine = createTargetMachine(Target);
-  if (!Machine)
+LogicalResult step_compiler::translate(ModuleOp mod, int64_t units) {
+  machine = create_target_machine(target);
+  if (!machine)
     return failure();
-  Code = translateModuleToLLVMIR(Mod, Context);
-  if (!Code)
+  code = translateModuleToLLVMIR(mod, context);
+  if (!code)
     return reportError("internal: MLIR cannot translate a step to LLVM");
-  Code->setTargetTriple(llvm::Triple(Target.Triple));
-  Code->setDataLayout(Machine->createDataLayout());
+  code->setTargetTriple(llvm::Triple(target.Triple));
+  code->setDataLayout(machine->createDataLayout());
 
-  llvm::Function *Body = Code->getFunction(Name);
-  Body->setName(Name + ".body");
-  Body->setLinkage(llvm::Function::InternalLinkage);
-  if (Target.IsGPU)
-    wrapForGPU(*Body, Name, Units);
+  llvm::Function *body = code->getFunction(name);
+  body->setName(name + ".body");
+  body->setLinkage(llvm::Function::InternalLinkage);
+  if (target.IsGPU)
+    wrap_for_gpu(*body, name, units);
   else
-    wrapForCPU(*Body, Name);
-  addAttributes(*Code, Target);
-  if (llvm::Triple(Target.Triple).isX86())
-    addFarCopy(*Body, Mod.lookupSymbol<LLVM::LLVMFuncOp>(Name), Target);
+    wrap_for_cpu(*body, name);
+  add_attributes(*code, target);
+  if (llvm::Triple(target.Triple).isX86())
+    add_far_copy(*body, mod.lookupSymbol<LLVM::LLVMFuncOp>(name), target);
   return success();
 }
 
 /// Optimize the step, and write its object file.
-LogicalResult StepCompiler::compile() {
-  if (!Target.IsGPU)
-    adviseLoops(*Code);
-  if (llvm::verifyModule(*Code, &llvm::errs()))
+LogicalResult step_compiler::compile() {
+  if (!target.IsGPU)
+    advise_loops(*code);
+  if (llvm::verifyModule(*code, &llvm::errs()))
     return reportError("internal: a step is not valid for LLVM");
 
-  optimize(*Code, *Machine, Target);
-  if (llvm::Triple(Target.Triple).isX86())
-    writePastCaches(*Code, Target);
-  if (shouldDump("ir"))
-    Code->print(llvm::errs(), nullptr);
-  if (shouldDump("asm")) {
-    llvm::SmallVector<char, 0> Text;
-    auto Copy = llvm::CloneModule(*Code);
+  optimize(*code, *machine, target);
+  if (llvm::Triple(target.Triple).isX86())
+    write_past_caches(*code, target);
+  if (should_dump("ir"))
+    code->print(llvm::errs(), nullptr);
+  if (should_dump("asm")) {
+    llvm::SmallVector<char, 0> text;
+    auto copy = llvm::CloneModule(*code);
     if (succeeded(
-            write(*Copy, *Machine, llvm::CodeGenFileType::AssemblyFile, Text)))
-      llvm::errs() << StringRef(Text.data(), Text.size());
+            write(*copy, *machine, llvm::CodeGenFileType::AssemblyFile, text)))
+      llvm::errs() << StringRef(text.data(), text.size());
   }
 
-  llvm::SmallVector<char, 0> Bytes;
-  if (failed(write(*Code, *Machine, llvm::CodeGenFileType::ObjectFile, Bytes)))
+  llvm::SmallVector<char, 0> bytes;
+  if (failed(write(*code, *machine, llvm::CodeGenFileType::ObjectFile, bytes)))
     return failure();
-  Object.assign(Bytes.begin(), Bytes.end());
+  object.assign(bytes.begin(), bytes.end());
   return success();
 }
 
 /// Compile the steps \p First to \p Last of the only slot.
-void compileSteps(void *const *Slots, const int64_t *, int64_t First,
-                  int64_t Last) {
-  auto *Steps = static_cast<std::unique_ptr<StepCompiler> *>(Slots[0]);
-  for (int64_t I = First; I < Last; ++I) {
+void compile_steps(void *const *slots, const int64_t *, int64_t first,
+                  int64_t last) {
+  auto *steps = static_cast<std::unique_ptr<step_compiler> *>(slots[0]);
+  for (int64_t i = first; i < last; ++i) {
     // Each thread has a last error of its own.
-    if (failed(Steps[I]->compile()))
-      Steps[I]->Error = getLastError();
+    if (failed(steps[i]->compile()))
+      steps[i]->error = getLastError();
   }
 }
 
 } // namespace
 
-LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
-                          CompiledKernel &P) {
+LogicalResult emit_objects(ModuleOp mod, const TargetInfo &target,
+                          CompiledKernel &p) {
   // Each step gets a module of its own, and the passes run on all of them at
   // the same time.
-  llvm::StringMap<std::pair<ModuleOp, int64_t>> Parts;
-  for (auto Func : llvm::to_vector(Mod.getOps<func::FuncOp>())) {
-    int64_t Units = Func->getAttrOfType<IntegerAttr>(mark::Units).getInt();
-    if (Func->hasAttr(mark::UnitTerms))
-      Units = 0;
-    addHints(Func);
-    for (StringRef Name : {mark::Step, mark::Units, mark::Work, mark::WorkTerms,
-                           mark::UnitTerms, mark::MostUnits, mark::Batch})
-      Func->removeAttr(Name);
+  llvm::StringMap<std::pair<ModuleOp, int64_t>> parts;
+  for (auto func : llvm::to_vector(mod.getOps<func::FuncOp>())) {
+    int64_t units = func->getAttrOfType<IntegerAttr>(mark::units).getInt();
+    if (func->hasAttr(mark::unit_terms))
+      units = 0;
+    add_hints(func);
+    for (StringRef name : {mark::step, mark::units, mark::work, mark::work_terms,
+                           mark::unit_terms, mark::most_units, mark::batch})
+      func->removeAttr(name);
 
-    auto Part = ModuleOp::create(Func.getLoc());
-    Mod.push_back(Part);
-    Func->remove();
-    Part.push_back(Func);
-    if (!Target.IsGPU && failed(useLibrary(Part)))
+    auto part = ModuleOp::create(func.getLoc());
+    mod.push_back(part);
+    func->remove();
+    part.push_back(func);
+    if (!target.IsGPU && failed(use_library(part)))
       return failure();
-    Parts[Func.getName()] = {Part, Units};
+    parts[func.getName()] = {part, units};
   }
-  if (failed(lowerToLLVM(Mod, Target)))
+  if (failed(lower_to_llvm(mod, target)))
     return failure();
-  dump(Mod, "llvm");
+  dump(mod, "llvm");
 
-  startLLVM(Target);
-  P.Objects.resize(P.Names.size());
-  std::vector<std::unique_ptr<StepCompiler>> Steps;
-  for (auto [Name, Object] : llvm::zip(P.Names, P.Objects)) {
-    auto [Part, Units] = Parts.at(Name);
-    Steps.push_back(std::make_unique<StepCompiler>(Target, Name, Object));
-    if (failed(Steps.back()->translate(Part, Units)))
+  start_llvm(target);
+  p.Objects.resize(p.Names.size());
+  std::vector<std::unique_ptr<step_compiler>> steps;
+  for (auto [name, object] : llvm::zip(p.Names, p.Objects)) {
+    auto [part, units] = parts.at(name);
+    steps.push_back(std::make_unique<step_compiler>(target, name, object));
+    if (failed(steps.back()->translate(part, units)))
       return failure();
   }
 
-  void *Slot = Steps.data();
-  int64_t Count = int64_t(Steps.size());
-  if (shouldDump("ir") || shouldDump("asm"))
-    compileSteps(&Slot, nullptr, 0, Count);
+  void *slot = steps.data();
+  int64_t count = int64_t(steps.size());
+  if (should_dump("ir") || should_dump("asm"))
+    compile_steps(&slot, nullptr, 0, count);
   else
-    runInParallel(compileSteps, &Slot, nullptr, Count, Count * 5'000'000,
-                  Target.IsGPU ? getNumCores() : Target.NumCores);
+    runInParallel(compile_steps, &slot, nullptr, count, count * 5'000'000,
+                  target.IsGPU ? getNumCores() : target.NumCores);
 
-  for (const auto &Step : Steps) {
-    if (!Step->Error.empty())
-      return reportError("%s", Step->Error.c_str());
+  for (const auto &step : steps) {
+    if (!step->error.empty())
+      return reportError("%s", step->error.c_str());
   }
   return success();
 }

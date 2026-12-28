@@ -24,392 +24,392 @@ using linalg::LinalgOp;
 
 /// Return whether neighbors in the dimension \p Dim are neighbors in an operand
 /// of \p Op with \p Map, at least while the reductions stand still.
-static bool isDense(LinalgOp Op, AffineMap Map, int Dim) {
-  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
-  AffineExpr Zero = getAffineConstantExpr(0, Map.getContext());
-  llvm::DenseMap<AffineExpr, AffineExpr> Still;
-  for (unsigned X : Reduced)
-    Still[getAffineDimExpr(X, Map.getContext())] = Zero;
+static bool is_dense(LinalgOp op, AffineMap map, int dim) {
+  SmallVector<unsigned> reduced = get_dims(op).reduced;
+  AffineExpr zero = getAffineConstantExpr(0, map.getContext());
+  llvm::DenseMap<AffineExpr, AffineExpr> still;
+  for (unsigned x : reduced)
+    still[getAffineDimExpr(x, map.getContext())] = zero;
 
-  if (!Map.getNumResults() ||
-      getDimOf(Map.getResults().back().replace(Still)) != Dim)
+  if (!map.getNumResults() ||
+      get_dim_of(map.getResults().back().replace(still)) != dim)
     return false;
 
-  return llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
-    return X.isFunctionOfDim(unsigned(Dim));
+  return llvm::none_of(map.getResults().drop_back(), [&](AffineExpr x) {
+    return x.isFunctionOfDim(unsigned(dim));
   });
 }
 
 /// The results of a product with panels are at positions like 16 * d1 + d2.
 /// Give them these two dimensions too, so that each loop has its own.
-LogicalResult Tiler::splitPanels() {
-  auto Op = dyn_cast_or_null<linalg::GenericOp>(Core.getOperation());
-  if (!Op || Root != Core || !hasKnownLoops(Op))
+LogicalResult tiler::split_panels() {
+  auto op = dyn_cast_or_null<linalg::GenericOp>(core.getOperation());
+  if (!op || root != core || !has_known_loops(op))
     return success();
-  AffineMap Map = getOutputMap(Op);
-  unsigned Loops = Op.getNumLoops();
-  if (!Map.getNumResults() || Map.isProjectedPermutation() ||
-      Map.getNumResults() + 2 != Loops)
+  AffineMap map = get_output_map(op);
+  unsigned loops = op.getNumLoops();
+  if (!map.getNumResults() || map.isProjectedPermutation() ||
+      map.getNumResults() + 2 != loops)
     return success();
 
-  SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
-  Location Loc = Op.getLoc();
-  Value Out = Op.getDpsInits()[0];
-  auto Fill = Out.getDefiningOp<linalg::FillOp>();
-  if (Fill)
-    Out = Fill.getOutputs()[0];
-  auto Ty = cast<RankedTensorType>(Out.getType());
-  auto Cut =
-      RankedTensorType::get(ArrayRef(Sizes).drop_back(), Ty.getElementType());
-  SmallVector<ReassociationIndices> Groups;
-  for (int64_t I = 0; I < int64_t(Loops) - 2; ++I)
-    Groups.push_back({I});
-  Groups.back().push_back(int64_t(Loops) - 2);
-  B.setInsertionPoint(Op);
-  Value Parts = tensor::ExpandShapeOp::create(B, Loc, Cut, Out, Groups);
-  if (Fill)
-    Parts =
-        linalg::FillOp::create(B, Loc, Fill.getInputs(), Parts).getResult(0);
+  SmallVector<int64_t> sizes = op.getStaticLoopRanges();
+  Location loc = op.getLoc();
+  Value out = op.getDpsInits()[0];
+  auto fill = out.getDefiningOp<linalg::FillOp>();
+  if (fill)
+    out = fill.getOutputs()[0];
+  auto ty = cast<RankedTensorType>(out.getType());
+  auto cut =
+      RankedTensorType::get(ArrayRef(sizes).drop_back(), ty.getElementType());
+  SmallVector<ReassociationIndices> groups;
+  for (int64_t i = 0; i < int64_t(loops) - 2; ++i)
+    groups.push_back({i});
+  groups.back().push_back(int64_t(loops) - 2);
+  b.setInsertionPoint(op);
+  Value parts = tensor::ExpandShapeOp::create(b, loc, cut, out, groups);
+  if (fill)
+    parts =
+        linalg::FillOp::create(b, loc, fill.getInputs(), parts).getResult(0);
 
-  SmallVector<AffineMap> Maps = Op.getIndexingMapsArray();
-  Maps.back() = B.getMultiDimIdentityMap(Loops).getMajorSubMap(Loops - 1);
-  auto New = linalg::GenericOp::create(B, Loc, Cut, Op.getDpsInputs(), Parts,
-                                       Maps, Op.getIteratorTypesArray());
-  New.getRegion().takeBody(Op.getRegion());
-  for (StringRef Name : {IsRoot, IsCore})
-    New->setAttr(Name, B.getUnitAttr());
-  B.replaceOpWithNewOp<tensor::CollapseShapeOp>(Op, Ty, New.getResult(0),
-                                                Groups);
-  if (Fill && Fill->use_empty())
-    B.eraseOp(Fill);
-  Root = Core = New;
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  maps.back() = b.getMultiDimIdentityMap(loops).getMajorSubMap(loops - 1);
+  auto fresh = linalg::GenericOp::create(b, loc, cut, op.getDpsInputs(), parts,
+                                       maps, op.getIteratorTypesArray());
+  fresh.getRegion().takeBody(op.getRegion());
+  for (StringRef name : {is_root, is_core})
+    fresh->setAttr(name, b.getUnitAttr());
+  b.replaceOpWithNewOp<tensor::CollapseShapeOp>(op, ty, fresh.getResult(0),
+                                                groups);
+  if (fill && fill->use_empty())
+    b.eraseOp(fill);
+  root = core = fresh;
   return success();
 }
 
 /// Return the dimensions that all operands with vectors have too, in front of
 /// the sum, and that no other operand has.
-SmallVector<int> Tiler::findPanels(const MicroKernel &K) {
-  LoopNest Loops(Core);
-  SmallVector<int> Out;
-  if (Core != Root || Loops.Reduced.size() != 1)
-    return Out;
-  AffineExpr Deep = getAffineDimExpr(Loops.Reduced[0], B.getContext());
-  for (unsigned Dim : Loops.Parallel) {
-    if (int(Dim) == K.Wide || int(Dim) == K.Tall)
+SmallVector<int> tiler::find_panels(const micro_kernel &k) {
+  loop_nest loops(core);
+  SmallVector<int> out;
+  if (core != root || loops.reduced.size() != 1)
+    return out;
+  AffineExpr deep = getAffineDimExpr(loops.reduced[0], b.getContext());
+  for (unsigned dim : loops.parallel) {
+    if (int(dim) == k.wide || int(dim) == k.tall)
       continue;
-    AffineExpr Expr = getAffineDimExpr(Dim, B.getContext());
-    if (!llvm::all_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
-          AffineMap Map = Core.getMatchingIndexingMap(X);
-          if (hasDim(Map, K.Wide) != hasDim(Map, int(Dim)))
+    AffineExpr expr = getAffineDimExpr(dim, b.getContext());
+    if (!llvm::all_of(core.getDpsInputOperands(), [&](OpOperand *x) {
+          AffineMap map = core.getMatchingIndexingMap(x);
+          if (has_dim(map, k.wide) != has_dim(map, int(dim)))
             return false;
-          auto At = Map.getResultPosition(Expr),
-               Sum = Map.getResultPosition(Deep);
-          return !hasDim(Map, K.Wide) || (At && Sum && *At < *Sum);
+          auto at = map.getResultPosition(expr),
+               sum = map.getResultPosition(deep);
+          return !has_dim(map, k.wide) || (at && sum && *at < *sum);
         }))
       return {};
-    Out.push_back(int(Dim));
+    out.push_back(int(dim));
   }
-  return Out;
+  return out;
 }
 
 /// Return the dimension that profits most from sharing loads, or -1.
-int Tiler::findTall(int Wide) {
-  LoopNest Loops(Core);
-  int Best = -1;
+int tiler::find_tall(int wide) {
+  loop_nest loops(core);
+  int best = -1;
 
-  for (unsigned Dim : Loops.Parallel) {
-    if (int(Dim) == Wide || Loops.Sizes[Dim] < 2)
+  for (unsigned dim : loops.parallel) {
+    if (int(dim) == wide || loops.sizes[dim] < 2)
       continue;
 
-    bool Shares = llvm::any_of(Core.getDpsInputOperands(), [&](auto *X) {
-      AffineMap Map = Core.getMatchingIndexingMap(X);
-      return hasDim(Map, Wide) && !hasDim(Map, int(Dim));
+    bool shares = llvm::any_of(core.getDpsInputOperands(), [&](auto *x) {
+      AffineMap map = core.getMatchingIndexingMap(x);
+      return has_dim(map, wide) && !has_dim(map, int(dim));
     });
-    if (Shares && (Best < 0 || Loops.Sizes[Dim] > Loops.Sizes[Best]))
-      Best = int(Dim);
+    if (shares && (best < 0 || loops.sizes[dim] > loops.sizes[best]))
+      best = int(dim);
   }
 
-  return Best;
+  return best;
 }
 
 /// Return whether the core walks down the long rows of a matrix, and reads each
 /// element once.
-bool Tiler::hasFarRows(const MicroKernel &K) {
+bool tiler::has_far_rows(const micro_kernel &k) {
   // Closer rows are in the same lines, or found by the processor.
-  constexpr int64_t FarBytes = 256;
+  constexpr int64_t far_bytes = 256;
 
-  return llvm::any_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
-    AffineMap Map = Core.getMatchingIndexingMap(X);
-    auto Shape = cast<ShapedType>(X->get().getType()).getShape();
+  return llvm::any_of(core.getDpsInputOperands(), [&](OpOperand *x) {
+    AffineMap map = core.getMatchingIndexingMap(x);
+    auto shape = cast<ShapedType>(x->get().getType()).getShape();
 
-    return hasDim(Map, K.Wide) && hasDim(Map, K.Deep) &&
-           !Map.getResults().back().isFunctionOfDim(unsigned(K.Deep)) &&
-           getLikelySize(Shape.back()) * getBitWidth(X->get()) / 8 >= FarBytes;
+    return has_dim(map, k.wide) && has_dim(map, k.deep) &&
+           !map.getResults().back().isFunctionOfDim(unsigned(k.deep)) &&
+           get_likely_size(shape.back()) * get_bit_width(x->get()) / 8 >= far_bytes;
   });
 }
 
 /// Choose how much of the reduction runs at once, so that the shared data stays
 /// in the first cache.
-void Tiler::setDepth(MicroKernel &K) {
-  LoopNest Loops(Core);
-  int64_t Lanes = Target.VectorBits / getBitWidth(Core.getDpsInits()[0]);
-  int64_t Bytes = 1;
+void tiler::set_depth(micro_kernel &k) {
+  loop_nest loops(core);
+  int64_t lanes = target.VectorBits / get_bit_width(core.getDpsInits()[0]);
+  int64_t bytes = 1;
 
-  for (OpOperand *X : Core.getDpsInputOperands()) {
-    if (hasDim(Core.getMatchingIndexingMap(X), K.Wide))
-      Bytes = std::max(Bytes, int64_t(getBitWidth(X->get()) / 8));
+  for (OpOperand *x : core.getDpsInputOperands()) {
+    if (has_dim(core.getMatchingIndexingMap(x), k.wide))
+      bytes = std::max(bytes, int64_t(get_bit_width(x->get()) / 8));
   }
 
-  K.Deep = int(*llvm::max_element(Loops.Reduced, [&](unsigned X, unsigned Y) {
-    return Loops.Sizes[X] < Loops.Sizes[Y];
+  k.deep = int(*llvm::max_element(loops.reduced, [&](unsigned x, unsigned y) {
+    return loops.sizes[x] < loops.sizes[y];
   }));
 
-  int64_t Size = Loops.Sizes[size_t(K.Deep)];
-  K.Depth = Size;
-  if (Root != Core)
+  int64_t size = loops.sizes[size_t(k.deep)];
+  k.depth = size;
+  if (root != core)
     return;
 
   // Without shared data, some rows at once keep the results in registers while
   // the memory is read in its order.
-  if (K.Tall < 0) {
-    int64_t Rows = Target.NumRegisters / 2;
-    if (!hasFarRows(K) || Size < 2 * Rows)
+  if (k.tall < 0) {
+    int64_t rows = target.NumRegisters / 2;
+    if (!has_far_rows(k) || size < 2 * rows)
       return;
-    K.Depth = Rows;
-    K.Width = std::min(K.Width, 2 * Lanes);
-    K.Many = llvm::divideCeil(Loops.Sizes[size_t(K.Wide)], Target.NumCores);
-    K.Many = llvm::alignTo(
-        std::min(K.Many, int64_t(Target.L1Bytes) / 2 / Bytes), K.Width);
-    K.Pieces = true;
+    k.depth = rows;
+    k.width = std::min(k.width, 2 * lanes);
+    k.many = llvm::divideCeil(loops.sizes[size_t(k.wide)], target.NumCores);
+    k.many = llvm::alignTo(
+        std::min(k.many, int64_t(target.L1Bytes) / 2 / bytes), k.width);
+    k.pieces = true;
     return;
   }
 
   // Panels are read in their order, so that a part may come from the second
   // cache.
-  int64_t PanelBytes = !K.Panels.empty() ? int64_t(Target.L1Bytes)
-                                         : int64_t(Target.L1Bytes) * 3 / 4;
-  int64_t Most = std::max<int64_t>(PanelBytes / Bytes / K.Width, 32);
+  int64_t panel_bytes = !k.panels.empty() ? int64_t(target.L1Bytes)
+                                         : int64_t(target.L1Bytes) * 3 / 4;
+  int64_t most = std::max<int64_t>(panel_bytes / bytes / k.width, 32);
 
-  if (isDynamic(Core, K.Deep)) {
-    K.Depth = Most;
-    K.Pieces = true;
+  if (is_dynamic(core, k.deep)) {
+    k.depth = most;
+    k.pieces = true;
     return;
   }
 
   // Pieces of about the same length.
-  K.Depth = Size <= Most ? Size
-                         : llvm::divideCeil(Size, llvm::divideCeil(Size, Most));
-  K.Pieces = K.Depth < Size;
+  k.depth = size <= most ? size
+                         : llvm::divideCeil(size, llvm::divideCeil(size, most));
+  k.pieces = k.depth < size;
 }
 
 /// Choose how many rows a unit of work has. Their data fills half of the second
 /// cache at most, and each core gets the same number of units.
-void Tiler::setMany(MicroKernel &K) {
-  if (K.Tall < 0)
+void tiler::set_many(micro_kernel &k) {
+  if (k.tall < 0)
     return;
 
-  int64_t Rows = LoopNest(Core).Sizes[size_t(K.Tall)], Row = 0;
+  int64_t rows = loop_nest(core).sizes[size_t(k.tall)], row = 0;
 
-  for (OpOperand *X : Core.getDpsInputOperands()) {
-    if (hasDim(Core.getMatchingIndexingMap(X), K.Tall))
-      Row += K.Depth * getBitWidth(X->get()) / 8;
+  for (OpOperand *x : core.getDpsInputOperands()) {
+    if (has_dim(core.getMatchingIndexingMap(x), k.tall))
+      row += k.depth * get_bit_width(x->get()) / 8;
   }
 
-  int64_t Most = int64_t(Target.L2Bytes) / 2 / std::max<int64_t>(Row, 1);
-  Most = std::max(Most - Most % K.Height, K.Height);
-  K.Most = Most;
-  int64_t Units = int64_t(llvm::divideCeil(Rows, Most));
+  int64_t most = int64_t(target.L2Bytes) / 2 / std::max<int64_t>(row, 1);
+  most = std::max(most - most % k.height, k.height);
+  k.most = most;
+  int64_t units = int64_t(llvm::divideCeil(rows, most));
   // Without copies of their own, short units cost nothing.
-  if (!K.Panels.empty())
-    Units = std::max(Units, std::min<int64_t>(Rows / 24, 3 * Target.NumCores));
-  Units = llvm::alignTo(Units, Target.NumCores);
+  if (!k.panels.empty())
+    units = std::max(units, std::min<int64_t>(rows / 24, 3 * target.NumCores));
+  units = llvm::alignTo(units, target.NumCores);
 
-  K.Many = llvm::alignTo(llvm::divideCeil(Rows, Units), K.Height);
+  k.many = llvm::alignTo(llvm::divideCeil(rows, units), k.height);
 
   // The launch joins small units.
-  if (isDynamic(Core, K.Tall))
-    K.Many = std::min(K.Many, 8 * K.Height);
+  if (is_dynamic(core, k.tall))
+    k.many = std::min(k.many, 8 * k.height);
 }
 
-std::optional<MicroKernel> Tiler::findKernel() {
-  if (!Core || !isPlain(Core) || Core.getNumDpsInits() != 1)
+std::optional<micro_kernel> tiler::find_kernel() {
+  if (!core || !is_plain(core) || core.getNumDpsInits() != 1)
     return std::nullopt;
 
-  LoopNest Loops(Core);
-  MicroKernel K;
-  K.Wide = getLastDim(getOutputMap(Core));
-  if (K.Wide < 0 || Loops.Reduced.empty())
+  loop_nest loops(core);
+  micro_kernel k;
+  k.wide = get_last_dim(get_output_map(core));
+  if (k.wide < 0 || loops.reduced.empty())
     return std::nullopt;
 
   // All operands are contiguous in the vector, or do not depend on it.
-  bool Some = false;
-  for (OpOperand *X : Core.getDpsInputOperands()) {
-    AffineMap Map = Core.getMatchingIndexingMap(X);
-    if (hasDim(Map, K.Wide) && !isDense(Core, Map, K.Wide))
+  bool some = false;
+  for (OpOperand *x : core.getDpsInputOperands()) {
+    AffineMap map = core.getMatchingIndexingMap(x);
+    if (has_dim(map, k.wide) && !is_dense(core, map, k.wide))
       return std::nullopt;
-    Some |= hasDim(Map, K.Wide);
+    some |= has_dim(map, k.wide);
   }
 
-  int64_t Lanes = Target.VectorBits / getBitWidth(Core.getDpsInits()[0]);
-  int64_t Size = Loops.Sizes[size_t(K.Wide)];
-  if (!Some || Size < Lanes)
+  int64_t lanes = target.VectorBits / get_bit_width(core.getDpsInits()[0]);
+  int64_t size = loops.sizes[size_t(k.wide)];
+  if (!some || size < lanes)
     return std::nullopt;
 
-  K.Tall = findTall(K.Wide);
+  k.tall = find_tall(k.wide);
 
   // Results, a row of shared data for each vector, and one broadcast. Without
   // shared data, eight sums keep two units busy that take four cycles. LLVM
   // only keeps vectors in registers whose length is a power of two.
-  int64_t Vectors = K.Tall < 0 ? 8 : 2;
-  Vectors = llvm::bit_floor(uint64_t(std::min(Vectors, Size / Lanes)));
-  K.Width = Vectors * Lanes;
+  int64_t vectors = k.tall < 0 ? 8 : 2;
+  vectors = llvm::bit_floor(uint64_t(std::min(vectors, size / lanes)));
+  k.width = vectors * lanes;
 
-  if (K.Tall >= 0) {
-    int64_t Rows = Loops.Sizes[size_t(K.Tall)];
-    int64_t Room = (int64_t(Target.NumRegisters) - Vectors - 1) / Vectors;
+  if (k.tall >= 0) {
+    int64_t rows = loops.sizes[size_t(k.tall)];
+    int64_t room = (int64_t(target.NumRegisters) - vectors - 1) / vectors;
 
-    K.Height = std::min(std::min<int64_t>(Room, 8), Rows);
+    k.height = std::min(std::min<int64_t>(room, 8), rows);
   }
 
-  if (K.Tall >= 0 && K.Width == Size)
-    K.Panels = findPanels(K);
-  setDepth(K);
-  setMany(K);
+  if (k.tall >= 0 && k.width == size)
+    k.panels = find_panels(k);
+  set_depth(k);
+  set_many(k);
 
-  return K;
+  return k;
 }
 
 /// Return whether a copy of the operand \p X of the core makes the tiles
 /// faster. It does if \p X is read a few times, and if its rows are far from
 /// each other.
-bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
-  AffineMap Map = Op.getMatchingIndexingMap(X);
-  auto Part = X->get().getDefiningOp<tensor::ExtractSliceOp>();
+bool tiler::is_packed(LinalgOp op, OpOperand *x, const micro_kernel &k) {
+  AffineMap map = op.getMatchingIndexingMap(x);
+  auto part = x->get().getDefiningOp<tensor::ExtractSliceOp>();
 
-  if (!Part || !hasDim(Map, K.Deep) || Map.getNumResults() < 2 ||
-      llvm::any_of(K.Panels, [&](int Dim) { return hasDim(Map, Dim); }))
+  if (!part || !has_dim(map, k.deep) || map.getNumResults() < 2 ||
+      llvm::any_of(k.panels, [&](int dim) { return has_dim(map, dim); }))
     return false;
 
-  int64_t Bytes =
-      getLikelyElements(Part.getSourceType()) * getBitWidth(Part) / 8;
-  if (Bytes < int64_t(Target.L1Bytes) * 2)
+  int64_t bytes =
+      get_likely_elements(part.getSourceType()) * get_bit_width(part) / 8;
+  if (bytes < int64_t(target.L1Bytes) * 2)
     return false;
 
   // The copy is on the stack.
-  if (!Part.getType().hasStaticShape() ||
-      Part.getType().getNumElements() * getBitWidth(Part) / 8 > MaxStackBytes)
+  if (!part.getType().hasStaticShape() ||
+      part.getType().getNumElements() * get_bit_width(part) / 8 > max_stack_bytes)
     return false;
 
   // Either all rows of the tile share it, or all vectors do.
-  bool Rows = !hasDim(Map, K.Tall) && getLastDim(Map) == K.Wide;
-  bool Vectors = hasDim(Map, K.Tall) && !hasDim(Map, K.Wide);
+  bool rows = !has_dim(map, k.tall) && get_last_dim(map) == k.wide;
+  bool vectors = has_dim(map, k.tall) && !has_dim(map, k.wide);
 
-  return Rows || Vectors;
+  return rows || vectors;
 }
 
 /// Copy the shared data of each tile to memory without gaps.
-void Tiler::pack(const MicroKernel &K) {
-  if (K.Tall < 0 || K.Many < 3 * K.Height)
+void tiler::pack(const micro_kernel &k) {
+  if (k.tall < 0 || k.many < 3 * k.height)
     return;
 
   // The parts leave the loops that they do not depend on, and their copies stay
   // next to them.
-  Func.walk([](LoopLikeOpInterface Loop) { moveLoopInvariantCode(Loop); });
+  func.walk([](LoopLikeOpInterface loop) { moveLoopInvariantCode(loop); });
 
-  Func.walk([&](LinalgOp Op) {
-    if (!Op->hasAttr(IsCore))
+  func.walk([&](LinalgOp op) {
+    if (!op->hasAttr(is_core))
       return;
 
-    for (OpOperand *X : Op.getDpsInputOperands()) {
-      if (!isPacked(Op, X, K))
+    for (OpOperand *x : op.getDpsInputOperands()) {
+      if (!is_packed(op, x, k))
         continue;
 
-      Value Part = X->get();
-      B.setInsertionPointAfterValue(Part);
-      X->set(bufferization::AllocTensorOp::create(
-          B, Op.getLoc(), cast<RankedTensorType>(Part.getType()), ValueRange(),
-          Part));
+      Value part = x->get();
+      b.setInsertionPointAfterValue(part);
+      x->set(bufferization::AllocTensorOp::create(
+          b, op.getLoc(), cast<RankedTensorType>(part.getType()), ValueRange(),
+          part));
     }
   });
 }
 
-LogicalResult Tiler::runKernel(MicroKernel K) {
-  LoopNest Outer(Root), Inner(Core);
-  size_t Rank = Outer.Sizes.size();
-  SmallVector<int64_t> Sizes(Rank, 0), Order;
+LogicalResult tiler::run_kernel(micro_kernel k) {
+  loop_nest outer(root), inner(core);
+  size_t rank = outer.sizes.size();
+  SmallVector<int64_t> sizes(rank, 0), order;
 
   // The dimensions of the core are those of the root, as the root reads it
   // element by element.
-  for (unsigned Dim : Outer.Parallel) {
-    bool Special = int(Dim) == K.Wide || int(Dim) == K.Tall ||
-                   llvm::is_contained(K.Panels, int(Dim));
-    Sizes[Dim] = !Special && Outer.Sizes[Dim] > 1;
-    if (!Special)
-      Order.push_back(Dim);
+  for (unsigned dim : outer.parallel) {
+    bool special = int(dim) == k.wide || int(dim) == k.tall ||
+                   llvm::is_contained(k.panels, int(dim));
+    sizes[dim] = !special && outer.sizes[dim] > 1;
+    if (!special)
+      order.push_back(dim);
   }
-  if (K.Tall >= 0) {
-    Sizes[size_t(K.Tall)] = K.Many;
-    Order.push_back(K.Tall);
+  if (k.tall >= 0) {
+    sizes[size_t(k.tall)] = k.many;
+    order.push_back(k.tall);
   }
-  llvm::append_range(Order, K.Panels);
-  Order.push_back(K.Wide);
-  for (unsigned Dim : Outer.Reduced)
-    Order.push_back(Dim);
+  llvm::append_range(order, k.panels);
+  order.push_back(k.wide);
+  for (unsigned dim : outer.reduced)
+    order.push_back(dim);
 
   // With pieces, the loop over them surrounds that of the vectors. Then only
   // larger parts of the vectors are distributed, or rows.
-  if (!K.Pieces)
-    Sizes[size_t(K.Wide)] = K.Width;
-  else if (K.Tall < 0)
-    Sizes[size_t(K.Wide)] = K.Many;
+  if (!k.pieces)
+    sizes[size_t(k.wide)] = k.width;
+  else if (k.tall < 0)
+    sizes[size_t(k.wide)] = k.many;
 
-  chooseSpread(Sizes);
+  choose_spread(sizes);
   // Threads share the rows, and each goes through all panels.
-  for (int Dim : K.Panels)
-    Sizes[size_t(Dim)] = !K.Pieces;
+  for (int dim : k.panels)
+    sizes[size_t(dim)] = !k.pieces;
 
-  if (failed(tileAll(IsRoot, Sizes, Order, true)) || failed(peelAll()))
+  if (failed(tile_all(is_root, sizes, order, true)) || failed(peel_all()))
     return failure();
-  Spread = -1;
+  spread = -1;
 
-  if (K.Pieces) {
-    SmallVector<int64_t> Cut(Rank, 0), First = {K.Deep};
-    for (int Dim : K.Panels) {
-      Cut[size_t(Dim)] = 1;
-      First.push_back(Dim);
+  if (k.pieces) {
+    SmallVector<int64_t> cut(rank, 0), first = {k.deep};
+    for (int dim : k.panels) {
+      cut[size_t(dim)] = 1;
+      first.push_back(dim);
     }
-    First.push_back(K.Wide);
-    Cut[size_t(K.Deep)] = K.Depth;
-    Cut[size_t(K.Wide)] = K.Width;
-    for (int64_t Dim = 0; Dim < int64_t(Rank); Dim++) {
-      if (!llvm::is_contained(First, Dim))
-        First.push_back(Dim);
+    first.push_back(k.wide);
+    cut[size_t(k.deep)] = k.depth;
+    cut[size_t(k.wide)] = k.width;
+    for (int64_t dim = 0; dim < int64_t(rank); dim++) {
+      if (!llvm::is_contained(first, dim))
+        first.push_back(dim);
     }
-    if (failed(tileAll(IsCore, Cut, First, false)) || failed(peelAll()))
+    if (failed(tile_all(is_core, cut, first, false)) || failed(peel_all()))
       return failure();
   }
 
-  pack(K);
+  pack(k);
 
-  if (K.Tall >= 0 && K.Many > K.Height) {
-    SmallVector<int64_t> Cut(Rank, 0);
-    Cut[size_t(K.Tall)] = K.Height;
-    if (failed(tileAll(K.Pieces ? IsCore : IsRoot, Cut, Order, !K.Pieces)) ||
-        failed(peelAll()))
+  if (k.tall >= 0 && k.many > k.height) {
+    SmallVector<int64_t> cut(rank, 0);
+    cut[size_t(k.tall)] = k.height;
+    if (failed(tile_all(k.pieces ? is_core : is_root, cut, order, !k.pieces)) ||
+        failed(peel_all()))
       return failure();
   }
 
-  SmallVector<int64_t> One(Inner.Sizes.size(), 0), Last;
-  for (unsigned Dim : Inner.Reduced) {
-    One[Dim] = 1;
-    Last.push_back(Dim);
+  SmallVector<int64_t> one(inner.sizes.size(), 0), last;
+  for (unsigned dim : inner.reduced) {
+    one[dim] = 1;
+    last.push_back(dim);
   }
-  for (unsigned Dim : Inner.Parallel)
-    Last.push_back(Dim);
-  if (failed(tileAll(IsCore, One, Last, false)))
+  for (unsigned dim : inner.parallel)
+    last.push_back(dim);
+  if (failed(tile_all(is_core, one, last, false)))
     return failure();
 
-  markSmall(Func);
+  mark_small(func);
 
   return success();
 }

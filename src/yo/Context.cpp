@@ -15,7 +15,7 @@ using namespace yo;
 using namespace yo::detail;
 
 ContextImpl::ContextImpl(std::unique_ptr<Device> Dev, bool UseDiskCache)
-    : MLIRCtx(getDialects(), MLIRContext::Threading::DISABLED),
+    : MLIRCtx(get_dialects(), MLIRContext::Threading::DISABLED),
       Dev(std::move(Dev)), UseDiskCache(UseDiskCache) {
   MLIRCtx.loadDialect<YoDialect>();
   Module = ModuleOp::create(UnknownLoc::get(&MLIRCtx));
@@ -103,7 +103,7 @@ DeviceInfo Context::getDevice() const { return Impl->Dev->getInfo(); }
 
 bool Context::supports(ElementType Ty) const {
   Type T = convertType(&Impl->MLIRCtx, Ty);
-  return T && isSupported(Impl->Dev->Target, T);
+  return T && is_supported(Impl->Dev->Target, T);
 }
 
 void *Context::getNativeQueue() const { return Impl->Dev->getNativeQueue(); }

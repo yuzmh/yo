@@ -34,355 +34,355 @@ namespace yo {
 
 namespace {
 
-unsigned getBitWidth(Value Memory) {
-  return cast<MemRefType>(Memory.getType()).getElementTypeBitWidth();
+unsigned get_bit_width(Value memory) {
+  return cast<MemRefType>(memory.getType()).getElementTypeBitWidth();
 }
 
 /// The place of a small element: the number of its byte, and the bits before
 /// it.
-struct BitPlace {
-  Value Unit;
-  Value Shift;
+struct bit_place {
+  Value unit;
+  Value shift;
 };
 
 /// Changes the accesses to memory of small elements.
-struct BitPacker {
-  MemRefType Ty;
+struct bit_packer {
+  MemRefType ty;
 
   /// The lengths of the memory, which may be dynamic.
-  SmallVector<OpFoldResult> Lengths;
+  SmallVector<OpFoldResult> lengths;
 
-  LogicalResult convert(Value Memory);
+  LogicalResult convert(Value memory);
 
 private:
-  BitPlace find(OpBuilder &B, Location Loc, ValueRange At);
-  Value extract(OpBuilder &B, Location Loc, Value Byte, BitPlace Part);
-  Value insert(OpBuilder &B, Location Loc, Value Byte, Value V, BitPlace Part);
-  void load(memref::LoadOp Op);
-  void store(memref::StoreOp Op);
-  void update(memref::GenericAtomicRMWOp Op);
-  LogicalResult read(vector::TransferReadOp Op);
-  LogicalResult write(vector::TransferWriteOp Op);
-  void words(WordsOp Op);
+  bit_place find(OpBuilder &b, Location loc, ValueRange at);
+  Value extract(OpBuilder &b, Location loc, Value byte, bit_place part);
+  Value insert(OpBuilder &b, Location loc, Value byte, Value v, bit_place part);
+  void load(memref::LoadOp op);
+  void store(memref::StoreOp op);
+  void update(memref::GenericAtomicRMWOp op);
+  LogicalResult read(vector::TransferReadOp op);
+  LogicalResult write(vector::TransferWriteOp op);
+  void words(WordsOp op);
 };
 
 /// Let each iteration of the innermost loops handle all parts of a byte.
-void unroll(func::FuncOp Func) {
-  SmallVector<std::pair<scf::ForOp, unsigned>> All;
+void unroll(func::FuncOp func) {
+  SmallVector<std::pair<scf::ForOp, unsigned>> all;
 
-  Func.walk([&](scf::ForOp Loop) {
-    unsigned Most = 1;
-    for (Operation &Op : *Loop.getBody()) {
-      if (Op.getNumRegions())
+  func.walk([&](scf::ForOp loop) {
+    unsigned most = 1;
+    for (Operation &op : *loop.getBody()) {
+      if (op.getNumRegions())
         return;
-      Value Memory;
-      if (auto Load = dyn_cast<memref::LoadOp>(Op))
-        Memory = Load.getMemRef();
-      if (auto Store = dyn_cast<memref::StoreOp>(Op))
-        Memory = Store.getMemRef();
-      if (Memory && getBitWidth(Memory) < 8)
-        Most = std::max(Most, 8 / getBitWidth(Memory));
+      Value memory;
+      if (auto load = dyn_cast<memref::LoadOp>(op))
+        memory = load.getMemRef();
+      if (auto store = dyn_cast<memref::StoreOp>(op))
+        memory = store.getMemRef();
+      if (memory && get_bit_width(memory) < 8)
+        most = std::max(most, 8 / get_bit_width(memory));
     }
-    if (Most > 1)
-      All.push_back({Loop, Most});
+    if (most > 1)
+      all.push_back({loop, most});
   });
 
-  for (auto [Loop, Count] : All)
-    (void)loopUnrollByFactor(Loop, Count);
+  for (auto [loop, count] : all)
+    (void)loopUnrollByFactor(loop, count);
 }
 
 /// Return where the element \p At of memory with \p Ty is, in bytes.
-BitPlace BitPacker::find(OpBuilder &B, Location Loc, ValueRange At) {
-  Num Sum(B, getIndex(B, Loc, 0));
-  for (auto [N, I] : llvm::zip(Lengths, At))
-    Sum = Sum * Num(B, Loc, N) + Num(B, I);
+bit_place bit_packer::find(OpBuilder &b, Location loc, ValueRange at) {
+  Num sum(b, get_index(b, loc, 0));
+  for (auto [n, i] : llvm::zip(lengths, at))
+    sum = sum * Num(b, loc, n) + Num(b, i);
 
   // Divisions are shifts later.
-  unsigned Bits = Ty.getElementTypeBitWidth();
-  Num Shift = Sum % (8 / Bits) * Bits;
-  return {Sum / (8 / Bits),
-          arith::IndexCastUIOp::create(B, Loc, B.getI8Type(), Shift)};
+  unsigned bits = ty.getElementTypeBitWidth();
+  Num shift = sum % (8 / bits) * bits;
+  return {sum / (8 / bits),
+          arith::IndexCastUIOp::create(b, loc, b.getI8Type(), shift)};
 }
 
 /// Return the element \p Part of \p Byte.
-Value BitPacker::extract(OpBuilder &B, Location Loc, Value Byte,
-                         BitPlace Part) {
-  return arith::TruncIOp::create(B, Loc, Ty.getElementType(),
-                                 shiftZeros(Num(B, Byte), Num(B, Part.Shift)));
+Value bit_packer::extract(OpBuilder &b, Location loc, Value byte,
+                         bit_place part) {
+  return arith::TruncIOp::create(b, loc, ty.getElementType(),
+                                 shift_zeros(Num(b, byte), Num(b, part.shift)));
 }
 
 /// Return \p Byte with \p V as its element \p Part.
-Value BitPacker::insert(OpBuilder &B, Location Loc, Value Byte, Value V,
-                        BitPlace Part) {
-  Num Shift(B, Part.Shift);
-  Num Mask = Num((1 << Ty.getElementTypeBitWidth()) - 1) << Shift;
-  Num Bits(B, arith::ExtUIOp::create(B, Loc, B.getI8Type(), V));
-  return (Num(B, Byte) & (Mask ^ -1)) | (Bits << Shift);
+Value bit_packer::insert(OpBuilder &b, Location loc, Value byte, Value v,
+                        bit_place part) {
+  Num shift(b, part.shift);
+  Num mask = Num((1 << ty.getElementTypeBitWidth()) - 1) << shift;
+  Num bits(b, arith::ExtUIOp::create(b, loc, b.getI8Type(), v));
+  return (Num(b, byte) & (mask ^ -1)) | (bits << shift);
 }
 
-void BitPacker::load(memref::LoadOp Op) {
-  OpBuilder B(Op);
-  BitPlace Part = find(B, Op.getLoc(), Op.getIndices());
-  Value Byte =
-      memref::LoadOp::create(B, Op.getLoc(), Op.getMemRef(), Part.Unit);
+void bit_packer::load(memref::LoadOp op) {
+  OpBuilder b(op);
+  bit_place part = find(b, op.getLoc(), op.getIndices());
+  Value byte =
+      memref::LoadOp::create(b, op.getLoc(), op.getMemRef(), part.unit);
 
-  Op.replaceAllUsesWith(extract(B, Op.getLoc(), Byte, Part));
-  Op.erase();
+  op.replaceAllUsesWith(extract(b, op.getLoc(), byte, part));
+  op.erase();
 }
 
-void BitPacker::store(memref::StoreOp Op) {
-  OpBuilder B(Op);
-  Location Loc = Op.getLoc();
-  BitPlace Part = find(B, Loc, Op.getIndices());
-  Value Byte = memref::LoadOp::create(B, Loc, Op.getMemRef(), Part.Unit);
+void bit_packer::store(memref::StoreOp op) {
+  OpBuilder b(op);
+  Location loc = op.getLoc();
+  bit_place part = find(b, loc, op.getIndices());
+  Value byte = memref::LoadOp::create(b, loc, op.getMemRef(), part.unit);
 
-  memref::StoreOp::create(B, Loc, insert(B, Loc, Byte, Op.getValue(), Part),
-                          Op.getMemRef(), Part.Unit);
-  Op.erase();
+  memref::StoreOp::create(b, loc, insert(b, loc, byte, op.getValue(), part),
+                          op.getMemRef(), part.unit);
+  op.erase();
 }
 
 /// The same for an operation that nothing comes between.
-void BitPacker::update(memref::GenericAtomicRMWOp Op) {
-  OpBuilder B(Op);
-  Location Loc = Op.getLoc();
-  BitPlace Part = find(B, Loc, Op.getIndices());
-  Value Memory = Op.getMemref();
+void bit_packer::update(memref::GenericAtomicRMWOp op) {
+  OpBuilder b(op);
+  Location loc = op.getLoc();
+  bit_place part = find(b, loc, op.getIndices());
+  Value memory = op.getMemref();
 
-  auto All = memref::GenericAtomicRMWOp::create(B, Loc, Memory, Part.Unit);
-  B.setInsertionPointToEnd(All.getBody());
+  auto all = memref::GenericAtomicRMWOp::create(b, loc, memory, part.unit);
+  b.setInsertionPointToEnd(all.getBody());
 
-  Value Old = All.getCurrentValue();
-  IRMapping Map;
-  Map.map(Op.getCurrentValue(), extract(B, Loc, Old, Part));
-  for (Operation &X : Op.getBody()->without_terminator())
-    B.clone(X, Map);
-  Value V = Map.lookupOrDefault(Op.getBody()->getTerminator()->getOperand(0));
-  memref::AtomicYieldOp::create(B, Loc, insert(B, Loc, Old, V, Part));
+  Value old = all.getCurrentValue();
+  IRMapping map;
+  map.map(op.getCurrentValue(), extract(b, loc, old, part));
+  for (Operation &x : op.getBody()->without_terminator())
+    b.clone(x, map);
+  Value v = map.lookupOrDefault(op.getBody()->getTerminator()->getOperand(0));
+  memref::AtomicYieldOp::create(b, loc, insert(b, loc, old, v, part));
 
-  Op.erase();
+  op.erase();
 }
 
 /// Return whether \p Op accesses whole rows of bits that begin with a byte.
-template <class TransferOp> bool isRow(TransferOp Op) {
-  VectorType Ty = Op.getVectorType();
-  return Ty.getElementTypeBitWidth() == 1 && !Op.getMask() &&
-         !Op.hasOutOfBoundsDim() && Op.getPermutationMap().isMinorIdentity() &&
-         Ty.getNumElements() == Ty.getShape().back();
+template <class transfer_op> bool is_row(transfer_op op) {
+  VectorType ty = op.getVectorType();
+  return ty.getElementTypeBitWidth() == 1 && !op.getMask() &&
+         !op.hasOutOfBoundsDim() && op.getPermutationMap().isMinorIdentity() &&
+         ty.getNumElements() == ty.getShape().back();
 }
 
 /// Read a vector of bits, which begins with a byte.
-LogicalResult BitPacker::read(vector::TransferReadOp Op) {
-  if (!isRow(Op))
-    return Op.emitError("cannot read these bits as a vector");
-  OpBuilder B(Op);
-  Location Loc = Op.getLoc();
-  int64_t Size = Op.getVectorType().getNumElements();
-  int64_t Bytes = int64_t(llvm::divideCeil(Size, 8));
-  BitPlace Part = find(B, Loc, Op.getIndices());
-  Value V = vector::LoadOp::create(
-      B, Loc, VectorType::get({Bytes}, B.getI8Type()), Op.getBase(), Part.Unit);
-  V = vector::BitCastOp::create(B, Loc,
-                                VectorType::get({8 * Bytes}, B.getI1Type()), V);
-  if (Size % 8)
-    V = vector::ShuffleOp::create(B, Loc, V, V,
-                                  llvm::to_vector(llvm::seq<int64_t>(0, Size)));
-  if (V.getType() != Op.getVectorType())
-    V = vector::ShapeCastOp::create(B, Loc, Op.getVectorType(), V);
-  Op.replaceAllUsesWith(V);
-  Op.erase();
+LogicalResult bit_packer::read(vector::TransferReadOp op) {
+  if (!is_row(op))
+    return op.emitError("cannot read these bits as a vector");
+  OpBuilder b(op);
+  Location loc = op.getLoc();
+  int64_t size = op.getVectorType().getNumElements();
+  int64_t bytes = int64_t(llvm::divideCeil(size, 8));
+  bit_place part = find(b, loc, op.getIndices());
+  Value v = vector::LoadOp::create(
+      b, loc, VectorType::get({bytes}, b.getI8Type()), op.getBase(), part.unit);
+  v = vector::BitCastOp::create(b, loc,
+                                VectorType::get({8 * bytes}, b.getI1Type()), v);
+  if (size % 8)
+    v = vector::ShuffleOp::create(b, loc, v, v,
+                                  llvm::to_vector(llvm::seq<int64_t>(0, size)));
+  if (v.getType() != op.getVectorType())
+    v = vector::ShapeCastOp::create(b, loc, op.getVectorType(), v);
+  op.replaceAllUsesWith(v);
+  op.erase();
   return success();
 }
 
 /// The same for a write. Bits after the end of a tensor become 0.
-LogicalResult BitPacker::write(vector::TransferWriteOp Op) {
-  if (!isRow(Op))
-    return Op.emitError("cannot write these bits as a vector");
-  OpBuilder B(Op);
-  Location Loc = Op.getLoc();
-  int64_t Size = Op.getVectorType().getNumElements();
-  int64_t Bytes = int64_t(llvm::divideCeil(Size, 8));
-  BitPlace Part = find(B, Loc, Op.getIndices());
-  Value V = Op.getVector();
-  auto Flat = VectorType::get({Size}, B.getI1Type());
-  if (V.getType() != Flat)
-    V = vector::ShapeCastOp::create(B, Loc, Flat, V);
-  if (Size % 8) {
-    Value Zero = arith::ConstantOp::create(B, Loc, B.getZeroAttr(Flat));
-    V = vector::ShuffleOp::create(
-        B, Loc, V, Zero,
-        llvm::map_to_vector(llvm::seq<int64_t>(0, 8 * Bytes),
-                            [&](int64_t I) { return std::min(I, Size); }));
+LogicalResult bit_packer::write(vector::TransferWriteOp op) {
+  if (!is_row(op))
+    return op.emitError("cannot write these bits as a vector");
+  OpBuilder b(op);
+  Location loc = op.getLoc();
+  int64_t size = op.getVectorType().getNumElements();
+  int64_t bytes = int64_t(llvm::divideCeil(size, 8));
+  bit_place part = find(b, loc, op.getIndices());
+  Value v = op.getVector();
+  auto flat = VectorType::get({size}, b.getI1Type());
+  if (v.getType() != flat)
+    v = vector::ShapeCastOp::create(b, loc, flat, v);
+  if (size % 8) {
+    Value zero = arith::ConstantOp::create(b, loc, b.getZeroAttr(flat));
+    v = vector::ShuffleOp::create(
+        b, loc, v, zero,
+        llvm::map_to_vector(llvm::seq<int64_t>(0, 8 * bytes),
+                            [&](int64_t i) { return std::min(i, size); }));
   }
-  V = vector::BitCastOp::create(B, Loc, VectorType::get({Bytes}, B.getI8Type()),
-                                V);
-  vector::StoreOp::create(B, Loc, V, Op.getBase(), Part.Unit);
-  Op.erase();
+  v = vector::BitCastOp::create(b, loc, VectorType::get({bytes}, b.getI8Type()),
+                                v);
+  vector::StoreOp::create(b, loc, v, op.getBase(), part.unit);
+  op.erase();
   return success();
 }
 
 /// Return the transpose of the 64 x 64 bits \p Rows, a vector of words.
-Value turn(OpBuilder &B, Location Loc, Value Rows) {
+Value turn(OpBuilder &b, Location loc, Value rows) {
   // Each round exchanges two quarters of all squares of twice the size.
-  uint64_t Mask = 0xffffffff;
-  for (int64_t Size = 32; Size; Size /= 2, Mask ^= Mask << Size) {
-    SmallVector<int64_t> Upper, Lower, Back;
-    for (int64_t I = 0; I < 64; ++I) {
-      (I & Size ? Lower : Upper).push_back(I);
+  uint64_t mask = 0xffffffff;
+  for (int64_t size = 32; size; size /= 2, mask ^= mask << size) {
+    SmallVector<int64_t> upper, lower, back;
+    for (int64_t i = 0; i < 64; ++i) {
+      (i & size ? lower : upper).push_back(i);
       // The place among those without this bit.
-      int64_t Place = (I & (Size - 1)) | (I / (2 * Size) * Size);
-      Back.push_back(I & Size ? 32 + Place : Place);
+      int64_t place = (i & (size - 1)) | (i / (2 * size) * size);
+      back.push_back(i & size ? 32 + place : place);
     }
-    Num X(B, vector::ShuffleOp::create(B, Loc, Rows, Rows, Upper));
-    Num Y(B, vector::ShuffleOp::create(B, Loc, Rows, Rows, Lower));
-    Num Changed = (shiftZeros(X, Size) ^ Y) & Mask;
-    Y = Y ^ Changed;
-    X = X ^ (Changed << Size);
-    Rows = vector::ShuffleOp::create(B, Loc, X, Y, Back);
+    Num x(b, vector::ShuffleOp::create(b, loc, rows, rows, upper));
+    Num y(b, vector::ShuffleOp::create(b, loc, rows, rows, lower));
+    Num changed = (shift_zeros(x, size) ^ y) & mask;
+    y = y ^ changed;
+    x = x ^ (changed << size);
+    rows = vector::ShuffleOp::create(b, loc, x, y, back);
   }
-  return Rows;
+  return rows;
 }
 
 /// Read the bits of \p Op as words, which are in the order of the memory or
 /// have to be turned.
-void BitPacker::words(WordsOp Op) {
-  OpBuilder B(Op);
-  Location Loc = Op.getLoc();
-  Value From = Op.getSource(), To = Op.getDest();
-  ArrayRef<int64_t> Shape = Ty.getShape();
-  int64_t Dim = int64_t(Op.getDim()), Last = Ty.getRank() - 1;
-  auto Args = Op->getParentOfType<func::FuncOp>().getArguments();
-  Value First = Args.drop_back().back(), End = Args.back();
-  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
-  auto Repeat = [&](Value Begin, Value End) -> Num {
-    auto Loop = scf::ForOp::create(B, Loc, Begin, End, Number(1));
-    B.setInsertionPointToStart(Loop.getBody());
-    return {B, Loop.getInductionVar()};
+void bit_packer::words(WordsOp op) {
+  OpBuilder b(op);
+  Location loc = op.getLoc();
+  Value from = op.getSource(), to = op.getDest();
+  ArrayRef<int64_t> shape = ty.getShape();
+  int64_t dim = int64_t(op.getDim()), last = ty.getRank() - 1;
+  auto args = op->getParentOfType<func::FuncOp>().getArguments();
+  Value first = args.drop_back().back(), end = args.back();
+  auto number = [&](int64_t n) { return get_index(b, loc, n); };
+  auto repeat = [&](Value begin, Value end) -> Num {
+    auto loop = scf::ForOp::create(b, loc, begin, end, number(1));
+    b.setInsertionPointToStart(loop.getBody());
+    return {b, loop.getInductionVar()};
   };
-  auto Load = [&](Value Byte) -> Value {
-    Value Bytes = vector::LoadOp::create(
-        B, Loc, VectorType::get({8}, B.getI8Type()), From, Byte);
-    Value Word = vector::BitCastOp::create(
-        B, Loc, VectorType::get({1}, B.getI64Type()), Bytes);
-    return vector::ExtractOp::create(B, Loc, Word, 0);
+  auto load = [&](Value byte) -> Value {
+    Value bytes = vector::LoadOp::create(
+        b, loc, VectorType::get({8}, b.getI8Type()), from, byte);
+    Value word = vector::BitCastOp::create(
+        b, loc, VectorType::get({1}, b.getI64Type()), bytes);
+    return vector::ExtractOp::create(b, loc, word, 0);
   };
 
   // The bytes between neighbors in each dimension.
-  SmallVector<int64_t> Gaps(Shape.size());
-  int64_t Gap = Shape[Last] / 8;
-  for (int64_t I = Last; I-- > 0; Gap *= Shape[I])
-    Gaps[I] = Gap;
+  SmallVector<int64_t> gaps(shape.size());
+  int64_t gap = shape[last] / 8;
+  for (int64_t i = last; i-- > 0; gap *= shape[i])
+    gaps[i] = gap;
 
-  bool Turned = Dim != Last;
-  Num Columns = Turned ? Repeat(First, End) : Num(0);
-  Num Byte = Turned ? Columns * 8 : Num(B, Number(0));
-  SmallVector<Value> Out;
-  for (int64_t I = 0; I < Last; ++I) {
-    if (I == Dim)
+  bool turned = dim != last;
+  Num columns = turned ? repeat(first, end) : Num(0);
+  Num byte = turned ? columns * 8 : Num(b, number(0));
+  SmallVector<Value> out;
+  for (int64_t i = 0; i < last; ++i) {
+    if (i == dim)
       continue;
-    Num Idx = !Turned && !I ? Repeat(First, End)
-                            : Repeat(Number(0), Number(Shape[I]));
-    Byte = Byte + Idx * Gaps[I];
-    Out.push_back(Idx);
+    Num idx = !turned && !i ? repeat(first, end)
+                            : repeat(number(0), number(shape[i]));
+    byte = byte + idx * gaps[i];
+    out.push_back(idx);
   }
-  Num Word =
-      Repeat(Number(0), Number(int64_t(llvm::divideCeil(Shape[Dim], 64))));
+  Num word =
+      repeat(number(0), number(int64_t(llvm::divideCeil(shape[dim], 64))));
 
-  if (!Turned) {
-    Out.push_back(Word);
-    memref::StoreOp::create(B, Loc, Load(Byte + Word * 8), To, Out);
-    Op.erase();
+  if (!turned) {
+    out.push_back(word);
+    memref::StoreOp::create(b, loc, load(byte + word * 8), to, out);
+    op.erase();
     return;
   }
 
-  auto Block = VectorType::get({64}, B.getI64Type());
-  Value Zero = arith::ConstantOp::create(B, Loc, B.getZeroAttr(Block));
-  Byte = Byte + Word * (64 * Gaps[Dim]);
-  auto Read = [&](int64_t Count) {
-    Value Rows = Zero;
-    for (int64_t I = 0; I < Count; ++I)
-      Rows =
-          vector::InsertOp::create(B, Loc, Load(Byte + I * Gaps[Dim]), Rows, I);
-    return Rows;
+  auto block = VectorType::get({64}, b.getI64Type());
+  Value zero = arith::ConstantOp::create(b, loc, b.getZeroAttr(block));
+  byte = byte + word * (64 * gaps[dim]);
+  auto read = [&](int64_t count) {
+    Value rows = zero;
+    for (int64_t i = 0; i < count; ++i)
+      rows =
+          vector::InsertOp::create(b, loc, load(byte + i * gaps[dim]), rows, i);
+    return rows;
   };
-  Value Rows;
-  int64_t Rest = Shape[Dim] % 64;
-  if (!Rest) {
-    Rows = Read(64);
-  } else if (Shape[Dim] < 64) {
-    Rows = Read(Rest);
+  Value rows;
+  int64_t rest = shape[dim] % 64;
+  if (!rest) {
+    rows = read(64);
+  } else if (shape[dim] < 64) {
+    rows = read(rest);
   } else {
     // The last word is not full.
-    auto If = scf::IfOp::create(B, Loc, Block, Word < Shape[Dim] / 64,
+    auto branch = scf::IfOp::create(b, loc, block, word < shape[dim] / 64,
                                 /*withElse=*/true);
-    OpBuilder::InsertionGuard Guard(B);
-    B.setInsertionPointToStart(If.thenBlock());
-    scf::YieldOp::create(B, Loc, Read(64));
-    B.setInsertionPointToStart(If.elseBlock());
-    scf::YieldOp::create(B, Loc, Read(Rest));
-    Rows = If.getResult(0);
+    OpBuilder::InsertionGuard guard(b);
+    b.setInsertionPointToStart(branch.thenBlock());
+    scf::YieldOp::create(b, loc, read(64));
+    b.setInsertionPointToStart(branch.elseBlock());
+    scf::YieldOp::create(b, loc, read(rest));
+    rows = branch.getResult(0);
   }
-  Rows = turn(B, Loc, Rows);
+  rows = turn(b, loc, rows);
 
-  Num Column = Columns * 64;
-  Out.push_back(Value());
-  Out.push_back(Word);
-  for (int64_t I = 0; I < 64; ++I) {
-    Out[Out.size() - 2] = Column + I;
-    Value Bits = vector::ExtractOp::create(B, Loc, Rows, I);
-    memref::StoreOp::create(B, Loc, Bits, To, Out);
+  Num column = columns * 64;
+  out.push_back(Value());
+  out.push_back(word);
+  for (int64_t i = 0; i < 64; ++i) {
+    out[out.size() - 2] = column + i;
+    Value bits = vector::ExtractOp::create(b, loc, rows, i);
+    memref::StoreOp::create(b, loc, bits, to, out);
   }
-  Op.erase();
+  op.erase();
 }
 
 /// Make \p Memory consist of bytes, and change all accesses.
-LogicalResult BitPacker::convert(Value Memory) {
-  MLIRContext *C = Memory.getContext();
-  Ty = cast<MemRefType>(Memory.getType());
-  Lengths = getAsIndexOpFoldResult(C, Ty.getShape());
+LogicalResult bit_packer::convert(Value memory) {
+  MLIRContext *c = memory.getContext();
+  ty = cast<MemRefType>(memory.getType());
+  lengths = getAsIndexOpFoldResult(c, ty.getShape());
 
   // With dynamic lengths, there is a cast of the start of the memory.
-  for (Operation *User : llvm::to_vector(Memory.getUsers())) {
-    auto Start = dyn_cast<memref::ReinterpretCastOp>(User);
-    if (!Start)
+  for (Operation *user : llvm::to_vector(memory.getUsers())) {
+    auto start = dyn_cast<memref::ReinterpretCastOp>(user);
+    if (!start)
       continue;
-    Lengths = Start.getMixedSizes();
-    Value Whole = Start;
-    if (Start->hasOneUse()) {
-      if (auto Cast = dyn_cast<memref::CastOp>(*Start->user_begin()))
-        Whole = Cast;
+    lengths = start.getMixedSizes();
+    Value whole = start;
+    if (start->hasOneUse()) {
+      if (auto cast = dyn_cast<memref::CastOp>(*start->user_begin()))
+        whole = cast;
     }
-    Ty = cast<MemRefType>(Whole.getType());
-    Whole.replaceAllUsesWith(Memory);
-    if (Whole != Start)
-      Whole.getDefiningOp()->erase();
-    Start.erase();
+    ty = cast<MemRefType>(whole.getType());
+    whole.replaceAllUsesWith(memory);
+    if (whole != start)
+      whole.getDefiningOp()->erase();
+    start.erase();
   }
 
-  int64_t Bytes =
-      !Ty.hasStaticShape()
+  int64_t bytes =
+      !ty.hasStaticShape()
           ? 1
-          : llvm::divideCeil(Ty.getNumElements() * Ty.getElementTypeBitWidth(),
+          : llvm::divideCeil(ty.getNumElements() * ty.getElementTypeBitWidth(),
                              8);
 
-  Memory.setType(MemRefType::get({Bytes}, IntegerType::get(C, 8)));
+  memory.setType(MemRefType::get({bytes}, IntegerType::get(c, 8)));
 
-  for (Operation *User : llvm::to_vector(Memory.getUsers())) {
-    if (auto Op = dyn_cast<memref::LoadOp>(User))
-      load(Op);
-    else if (auto Op = dyn_cast<memref::StoreOp>(User))
-      store(Op);
-    else if (auto Op = dyn_cast<memref::GenericAtomicRMWOp>(User))
-      update(Op);
-    else if (auto Op = dyn_cast<WordsOp>(User))
-      words(Op);
-    else if (auto Op = dyn_cast<vector::TransferReadOp>(User)) {
-      if (failed(read(Op)))
+  for (Operation *user : llvm::to_vector(memory.getUsers())) {
+    if (auto op = dyn_cast<memref::LoadOp>(user))
+      load(op);
+    else if (auto op = dyn_cast<memref::StoreOp>(user))
+      store(op);
+    else if (auto op = dyn_cast<memref::GenericAtomicRMWOp>(user))
+      update(op);
+    else if (auto op = dyn_cast<WordsOp>(user))
+      words(op);
+    else if (auto op = dyn_cast<vector::TransferReadOp>(user)) {
+      if (failed(read(op)))
         return failure();
-    } else if (auto Op = dyn_cast<vector::TransferWriteOp>(User)) {
-      if (failed(write(Op)))
+    } else if (auto op = dyn_cast<vector::TransferWriteOp>(user)) {
+      if (failed(write(op)))
         return failure();
     } else
-      return User->emitError("cannot access elements smaller than a byte"
+      return user->emitError("cannot access elements smaller than a byte"
                              " this way");
   }
 
@@ -391,28 +391,28 @@ LogicalResult BitPacker::convert(Value Memory) {
 
 } // namespace
 
-LogicalResult packBits(func::FuncOp Func, const TargetInfo &) {
-  SmallVector<Value> All;
+LogicalResult pack_bits(func::FuncOp func, const TargetInfo &) {
+  SmallVector<Value> all;
 
-  for (Value Arg : Func.getArguments()) {
-    if (isa<MemRefType>(Arg.getType()) && getBitWidth(Arg) < 8)
-      All.push_back(Arg);
+  for (Value arg : func.getArguments()) {
+    if (isa<MemRefType>(arg.getType()) && get_bit_width(arg) < 8)
+      all.push_back(arg);
   }
-  Func.walk([&](memref::AllocaOp Op) {
-    if (getBitWidth(Op) < 8)
-      All.push_back(Op);
+  func.walk([&](memref::AllocaOp op) {
+    if (get_bit_width(op) < 8)
+      all.push_back(op);
   });
-  if (All.empty())
+  if (all.empty())
     return success();
 
-  unroll(Func);
+  unroll(func);
 
-  for (Value V : All) {
-    if (failed(BitPacker().convert(V)))
+  for (Value v : all) {
+    if (failed(bit_packer().convert(v)))
       return failure();
   }
-  Func.setFunctionType(FunctionType::get(
-      Func.getContext(), Func.getBody().getArgumentTypes(), {}));
+  func.setFunctionType(FunctionType::get(
+      func.getContext(), func.getBody().getArgumentTypes(), {}));
   return success();
 }
 

@@ -29,7 +29,7 @@ namespace yo {
 namespace {
 
 /// Everything may be inlined, as nothing has effects.
-struct YoInliner : DialectInlinerInterface {
+struct yo_inliner : DialectInlinerInterface {
   using DialectInlinerInterface::DialectInlinerInterface;
 
   bool isLegalToInline(Operation *, Operation *, bool) const final {
@@ -44,9 +44,9 @@ struct YoInliner : DialectInlinerInterface {
     return true;
   }
 
-  void handleTerminator(Operation *Op, ValueRange Results) const final {
-    for (auto [Old, V] : llvm::zip(Results, Op->getOperands()))
-      Old.replaceAllUsesWith(V);
+  void handleTerminator(Operation *op, ValueRange results) const final {
+    for (auto [old, v] : llvm::zip(results, op->getOperands()))
+      old.replaceAllUsesWith(v);
   }
 };
 
@@ -57,49 +57,49 @@ void YoDialect::initialize() {
 #define GET_OP_LIST
 #include "yo/IR/YoOps.cpp.inc"
       >();
-  addInterfaces<YoInliner>();
+  addInterfaces<yo_inliner>();
 }
 
-Operation *YoDialect::materializeConstant(OpBuilder &B, Attribute Val, Type Ty,
-                                          Location Loc) {
-  auto Typed = dyn_cast<TypedAttr>(Val);
-  if (!Typed || Typed.getType() != Ty)
+Operation *YoDialect::materializeConstant(OpBuilder &b, Attribute val, Type ty,
+                                          Location loc) {
+  auto typed = dyn_cast<TypedAttr>(val);
+  if (!typed || typed.getType() != ty)
     return nullptr;
 
-  return ConstOp::create(B, Loc, Typed);
+  return ConstOp::create(b, loc, typed);
 }
 
 // Elements.
 
-LogicalResult inferElementwiseType(std::optional<Location> Loc,
-                                   ValueRange Operands, bool IsCompare,
-                                   SmallVectorImpl<Type> &Out) {
-  Type Element = getElementTypeOrSelf(Operands[0].getType());
-  RankedTensorType Shape;
+LogicalResult infer_elementwise_type(std::optional<Location> loc,
+                                   ValueRange operands, bool is_compare,
+                                   SmallVectorImpl<Type> &out) {
+  Type element = getElementTypeOrSelf(operands[0].getType());
+  RankedTensorType shape;
 
-  for (Value V : Operands) {
-    auto Ty = dyn_cast<RankedTensorType>(V.getType());
+  for (Value v : operands) {
+    auto ty = dyn_cast<RankedTensorType>(v.getType());
 
-    if (getElementTypeOrSelf(V.getType()) != Element)
-      return emitOptionalError(Loc, "two operands have different types");
-    if (Ty && Shape && Ty != Shape)
-      return emitOptionalError(Loc, "two tensors have different shapes");
-    if (Ty)
-      Shape = Ty;
+    if (getElementTypeOrSelf(v.getType()) != element)
+      return emitOptionalError(loc, "two operands have different types");
+    if (ty && shape && ty != shape)
+      return emitOptionalError(loc, "two tensors have different shapes");
+    if (ty)
+      shape = ty;
   }
 
-  if (IsCompare)
-    Element = IntegerType::get(Element.getContext(), 1, IntegerType::Unsigned);
+  if (is_compare)
+    element = IntegerType::get(element.getContext(), 1, IntegerType::Unsigned);
 
-  Out.push_back(Shape ? Type(Shape.clone(Element)) : Element);
+  out.push_back(shape ? Type(shape.clone(element)) : element);
 
   return success();
 }
 
 LogicalResult SelectOp::verify() {
-  auto Cond = dyn_cast<IntegerType>(getElementTypeOrSelf(getCond()));
+  auto cond = dyn_cast<IntegerType>(getElementTypeOrSelf(getCond()));
 
-  if (!Cond || Cond.getWidth() != 1)
+  if (!cond || cond.getWidth() != 1)
     return emitOpError("needs a condition of type ui1");
   if (isa<ShapedType>(getCond().getType()) &&
       failed(verifyCompatibleShape(getCond().getType(), getType())))
@@ -112,100 +112,100 @@ LogicalResult SelectOp::verify() {
 
 OpFoldResult CopyOp::fold(FoldAdaptor) { return getSource(); }
 
-static LogicalResult checkAxes(Operation *Op, ValueRange Axes) {
-  llvm::SmallPtrSet<Operation *, 8> Seen;
+static LogicalResult check_axes(Operation *op, ValueRange axes) {
+  llvm::SmallPtrSet<Operation *, 8> seen;
 
-  for (Value V : Axes) {
-    auto Axis = V.getDefiningOp<AxisOp>();
+  for (Value v : axes) {
+    auto axis = v.getDefiningOp<AxisOp>();
 
-    if (!Axis)
-      return Op->emitOpError("needs axes, not other positions");
-    if (!Seen.insert(Axis).second)
-      return Op->emitOpError("has the same axis twice");
+    if (!axis)
+      return op->emitOpError("needs axes, not other positions");
+    if (!seen.insert(axis).second)
+      return op->emitOpError("has the same axis twice");
   }
 
   return success();
 }
 
 /// Return whether the order of the lengths \p A and \p B is known.
-static bool canCompare(int64_t A, int64_t B) {
-  return isDynamicSize(A) == isDynamicSize(B) &&
-         (!isDynamicSize(A) || getDynamicNumber(A) == getDynamicNumber(B));
+static bool can_compare(int64_t a, int64_t b) {
+  return isDynamicSize(a) == isDynamicSize(b) &&
+         (!isDynamicSize(a) || getDynamicNumber(a) == getDynamicNumber(b));
 }
 
-static std::string getLengthText(int64_t Size) {
-  if (!isDynamicSize(Size))
-    return std::to_string(Size);
-  int64_t Offset = getDynamicOffset(Size);
-  std::string Text = "N" + std::to_string(getDynamicNumber(Size));
-  return Offset ? Text + (Offset > 0 ? "+" : "") + std::to_string(Offset)
-                : Text;
+static std::string get_length_text(int64_t size) {
+  if (!isDynamicSize(size))
+    return std::to_string(size);
+  int64_t offset = getDynamicOffset(size);
+  std::string text = "N" + std::to_string(getDynamicNumber(size));
+  return offset ? text + (offset > 0 ? "+" : "") + std::to_string(offset)
+                : text;
 }
 
 LogicalResult AxisOp::verify() {
-  int64_t Size = int64_t(getSize());
-  if (Size <= 0 && !isDynamicSize(Size))
+  int64_t size = int64_t(getSize());
+  if (size <= 0 && !isDynamicSize(size))
     return emitOpError("needs a positive length");
   return success();
 }
 
-static LogicalResult checkPlace(Operation *Op, Type Val, ShapedType Shape,
-                                ValueRange Indices) {
-  if (int64_t(Indices.size()) != Shape.getRank())
-    return Op->emitOpError("needs one position for each dimension");
-  if (Val != Shape.getElementType())
-    return Op->emitOpError("has a value of another type than its tensor");
+static LogicalResult check_place(Operation *op, Type val, ShapedType shape,
+                                ValueRange indices) {
+  if (int64_t(indices.size()) != shape.getRank())
+    return op->emitOpError("needs one position for each dimension");
+  if (val != shape.getElementType())
+    return op->emitOpError("has a value of another type than its tensor");
 
-  for (auto [Idx, Size] : llvm::zip(Indices, getLengths(Shape))) {
-    auto Span = getIndexRange(Idx);
+  for (auto [idx, size] : llvm::zip(indices, get_lengths(shape))) {
+    auto span = get_index_range(idx);
 
     // The launch checks what depends on two dynamic lengths.
-    if (Span && Span->Lo >= 0 && !canCompare(Span->Hi, Size))
+    if (span && span->lo >= 0 && !can_compare(span->hi, size))
       continue;
 
-    if (Span && (Span->Lo < 0 || Span->Hi >= Size))
-      return Op->emitOpError("reaches position ")
-             << getLengthText(Span->Lo < 0 ? Span->Lo : Span->Hi)
-             << " of a dimension of length " << getLengthText(Size);
+    if (span && (span->lo < 0 || span->hi >= size))
+      return op->emitOpError("reaches position ")
+             << get_length_text(span->lo < 0 ? span->lo : span->hi)
+             << " of a dimension of length " << get_length_text(size);
   }
 
   return success();
 }
 
 LogicalResult LoadOp::verify() {
-  return checkPlace(*this, getType(), getSource().getType(), getIndices());
+  return check_place(*this, getType(), getSource().getType(), getIndices());
 }
 
 LogicalResult BindOp::verify() {
-  if (failed(checkAxes(*this, getAxes())))
+  if (failed(check_axes(*this, getAxes())))
     return failure();
 
-  ShapedType Ty = getResult().getType();
-  if (Ty.getRank() != int64_t(getAxes().size()) ||
-      Ty.getElementType() != getValue().getType())
+  ShapedType ty = getResult().getType();
+  if (ty.getRank() != int64_t(getAxes().size()) ||
+      ty.getElementType() != getValue().getType())
     return emitOpError("has a result of the wrong type");
 
-  for (auto [Axis, Size] : llvm::zip(getAxes(), getLengths(Ty))) {
-    if (int64_t(Axis.getDefiningOp<AxisOp>().getSize()) != Size)
+  for (auto [axis, size] : llvm::zip(getAxes(), get_lengths(ty))) {
+    if (int64_t(axis.getDefiningOp<AxisOp>().getSize()) != size)
       return emitOpError("has a result of the wrong shape");
   }
 
   return success();
 }
 
-LogicalResult ReduceOp::verify() { return checkAxes(*this, getAxes()); }
+LogicalResult ReduceOp::verify() { return check_axes(*this, getAxes()); }
 
 LogicalResult StoreOp::verify() {
-  if (!isDistinct(getIndices()))
+  if (!is_distinct(getIndices()))
     return emitOpError("needs a place of its own for each index");
 
-  return checkPlace(*this, getValue().getType(), getDest().getType(),
+  return check_place(*this, getValue().getType(), getDest().getType(),
                     getIndices());
 }
 
 LogicalResult UpdateOp::verify() {
-  if (Value Mask = getMask()) {
-    if (!Mask.getType().isInteger(1))
+  if (Value mask = getMask()) {
+    if (!mask.getType().isInteger(1))
       return emitOpError("needs a condition of type ui1");
     // Only the program knows which positions the mask leaves out.
     if (int64_t(getIndices().size()) != getDest().getType().getRank() ||
@@ -213,29 +213,29 @@ LogicalResult UpdateOp::verify() {
       return emitOpError("does not fit to its tensor");
     return success();
   }
-  return checkPlace(*this, getValue().getType(), getDest().getType(),
+  return check_place(*this, getValue().getType(), getDest().getType(),
                     getIndices());
 }
 
 // Functions and loops.
 
-static ParseResult parseFunction(OpAsmParser &Parser, OperationState &State,
-                                 StringAttr Ty, StringAttr Args,
-                                 StringAttr Res) {
-  auto Make = [](Builder &B, ArrayRef<Type> In, ArrayRef<Type> Out,
+static ParseResult parseFunction(OpAsmParser &parser, OperationState &state,
+                                 StringAttr ty, StringAttr args,
+                                 StringAttr res) {
+  auto make = [](Builder &b, ArrayRef<Type> in, ArrayRef<Type> out,
                  function_interface_impl::VariadicFlag,
-                 std::string &) { return B.getFunctionType(In, Out); };
+                 std::string &) { return b.getFunctionType(in, out); };
 
-  return function_interface_impl::parseFunctionOp(Parser, State, false, Ty,
-                                                  Make, Args, Res);
+  return function_interface_impl::parseFunctionOp(parser, state, false, ty,
+                                                  make, args, res);
 }
 
-template <typename Func>
-static void buildFunction(OpBuilder &B, OperationState &State, StringRef Name) {
-  State.addAttribute(SymbolTable::getSymbolAttrName(), B.getStringAttr(Name));
-  State.addAttribute(Func::getFunctionTypeAttrName(State.name),
-                     TypeAttr::get(B.getFunctionType({}, {})));
-  State.addRegion()->emplaceBlock();
+template <typename func>
+static void buildFunction(OpBuilder &b, OperationState &state, StringRef name) {
+  state.addAttribute(SymbolTable::getSymbolAttrName(), b.getStringAttr(name));
+  state.addAttribute(func::getFunctionTypeAttrName(state.name),
+                     TypeAttr::get(b.getFunctionType({}, {})));
+  state.addRegion()->emplaceBlock();
 }
 
 #define YO_FUNC(Func)                                                          \
@@ -262,8 +262,8 @@ YO_FUNC(KernOp)
 
 CallInterfaceCallable CallOp::getCallableForCallee() { return getCalleeAttr(); }
 
-void CallOp::setCalleeFromCallable(CallInterfaceCallable Callee) {
-  setCalleeAttr(cast<FlatSymbolRefAttr>(cast<SymbolRefAttr>(Callee)));
+void CallOp::setCalleeFromCallable(CallInterfaceCallable callee) {
+  setCalleeAttr(cast<FlatSymbolRefAttr>(cast<SymbolRefAttr>(callee)));
 }
 
 Operation::operand_range CallOp::getArgOperands() { return getValues(); }
@@ -272,88 +272,88 @@ MutableOperandRange CallOp::getArgOperandsMutable() {
   return getValuesMutable();
 }
 
-LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &Table) {
-  auto Def = Table.lookupNearestSymbolFrom<DefOp>(*this, getCalleeAttr());
+LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &table) {
+  auto def = table.lookupNearestSymbolFrom<DefOp>(*this, getCalleeAttr());
 
-  if (!Def)
+  if (!def)
     return emitOpError("calls an unknown definition");
-  if (TypeRange(Def.getArgumentTypes()) != TypeRange(getValues()) ||
-      TypeRange(Def.getResultTypes()) != TypeRange(getResult()))
+  if (TypeRange(def.getArgumentTypes()) != TypeRange(getValues()) ||
+      TypeRange(def.getResultTypes()) != TypeRange(getResult()))
     return emitOpError("does not fit to the type of the definition");
 
   return success();
 }
 
-void ForOp::build(OpBuilder &B, OperationState &State, int64_t Count,
-                  ValueRange Starts, Value First) {
-  auto &Props = State.getOrAddProperties<Properties>();
-  Props.count = B.getI64IntegerAttr(Count);
-  Props.operandSegmentSizes = {int32_t(Starts.size()), First ? 1 : 0};
-  State.addOperands(Starts);
-  if (First)
-    State.addOperands(First);
-  State.addTypes(Starts.getTypes());
+void ForOp::build(OpBuilder &b, OperationState &state, int64_t count,
+                  ValueRange starts, Value first) {
+  auto &props = state.getOrAddProperties<Properties>();
+  props.count = b.getI64IntegerAttr(count);
+  props.operandSegmentSizes = {int32_t(starts.size()), first ? 1 : 0};
+  state.addOperands(starts);
+  if (first)
+    state.addOperands(first);
+  state.addTypes(starts.getTypes());
 
-  Block &Body = State.addRegion()->emplaceBlock();
-  Body.addArgument(B.getIndexType(), State.location);
-  for (Value V : Starts)
-    Body.addArgument(V.getType(), V.getLoc());
+  Block &body = state.addRegion()->emplaceBlock();
+  body.addArgument(b.getIndexType(), state.location);
+  for (Value v : starts)
+    body.addArgument(v.getType(), v.getLoc());
 }
 
-void IfOp::build(OpBuilder &, OperationState &State, Value Cond,
-                 TypeRange Results) {
-  State.addOperands(Cond);
-  State.addTypes(Results);
-  State.addRegion()->emplaceBlock();
-  State.addRegion()->emplaceBlock();
+void IfOp::build(OpBuilder &, OperationState &state, Value cond,
+                 TypeRange results) {
+  state.addOperands(cond);
+  state.addTypes(results);
+  state.addRegion()->emplaceBlock();
+  state.addRegion()->emplaceBlock();
 }
 
 // Interfaces of steps.
 
-LogicalResult StepOp::verifySymbolUses(SymbolTableCollection &Table) {
-  if (!Table.lookupNearestSymbolFrom(*this, getCalleeAttr()))
+LogicalResult StepOp::verifySymbolUses(SymbolTableCollection &table) {
+  if (!table.lookupNearestSymbolFrom(*this, getCalleeAttr()))
     return emitOpError("launches an unknown function");
 
   return success();
 }
 
 /// Buffers are read or written, and tensors are values without effects.
-template <typename OpT>
+template <typename op_t>
 static void addEffects(
-    OpT Op,
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
-  for (OpOperand &V : Op->getOpOperands()) {
-    if (!isa<MemRefType>(V.get().getType()))
+    op_t op,
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &out) {
+  for (OpOperand &v : op->getOpOperands()) {
+    if (!isa<MemRefType>(v.get().getType()))
       continue;
-    if (Op.reads(V))
-      Out.emplace_back(MemoryEffects::Read::get(), &V);
-    if (Op.isDpsInit(&V))
-      Out.emplace_back(MemoryEffects::Write::get(), &V);
+    if (op.reads(v))
+      out.emplace_back(MemoryEffects::Read::get(), &v);
+    if (op.isDpsInit(&v))
+      out.emplace_back(MemoryEffects::Write::get(), &v);
   }
 }
 
 /// Replace \p Op by the same operation on buffers.
 static LogicalResult
-bufferizeOperands(RewriterBase &B, DestinationStyleOpInterface Op,
-                  const bufferization::BufferizationOptions &Options,
-                  bufferization::BufferizationState &State) {
-  SmallVector<Value> Operands;
-  for (Value V : Op->getOperands()) {
-    if (isa<TensorType>(V.getType())) {
-      auto Memory = bufferization::getBuffer(B, V, Options, State);
-      if (failed(Memory))
+bufferizeOperands(RewriterBase &b, DestinationStyleOpInterface op,
+                  const bufferization::BufferizationOptions &options,
+                  bufferization::BufferizationState &state) {
+  SmallVector<Value> operands;
+  for (Value v : op->getOperands()) {
+    if (isa<TensorType>(v.getType())) {
+      auto memory = bufferization::getBuffer(b, v, options, state);
+      if (failed(memory))
         return failure();
-      V = *Memory;
+      v = *memory;
     }
-    Operands.push_back(V);
+    operands.push_back(v);
   }
 
-  auto New = cast<DestinationStyleOpInterface>(
-      cloneWithoutRegions(B, Op, TypeRange{}, Operands));
-  for (auto [To, From] : llvm::zip(New->getRegions(), Op->getRegions()))
-    To.takeBody(From);
+  auto fresh = cast<DestinationStyleOpInterface>(
+      cloneWithoutRegions(b, op, TypeRange{}, operands));
+  for (auto [to, from] : llvm::zip(fresh->getRegions(), op->getRegions()))
+    to.takeBody(from);
   bufferization::replaceOpWithBufferizedValues(
-      B, Op, SmallVector<Value>(New.getDpsInits()));
+      b, op, SmallVector<Value>(fresh.getDpsInits()));
   return success();
 }
 
@@ -377,37 +377,37 @@ YO_DESTINATION(StepOp)
 #undef YO_DESTINATION
 
 bool ScatterOp::hasOwnRows() {
-  Block &Body = getBody().front();
-  auto Ty = cast<ShapedType>(getDest().getType());
-  return Body.getNumArguments() && Ty.getRank() &&
-         Ty.getElementTypeBitWidth() >= 8 &&
-         Body.getTerminator()->getOperand(0) == Body.getArgument(0);
+  Block &body = getBody().front();
+  auto ty = cast<ShapedType>(getDest().getType());
+  return body.getNumArguments() && ty.getRank() &&
+         ty.getElementTypeBitWidth() >= 8 &&
+         body.getTerminator()->getOperand(0) == body.getArgument(0);
 }
 
 void TestOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &out) {
   if (isa<MemRefType>(getSource().getType()))
-    Out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
+    out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
 }
 
 LogicalResult
-TestOp::bufferize(RewriterBase &B,
-                  const bufferization::BufferizationOptions &Options,
-                  bufferization::BufferizationState &State) {
-  auto Memory = bufferization::getBuffer(B, getSource(), Options, State);
-  if (failed(Memory))
+TestOp::bufferize(RewriterBase &b,
+                  const bufferization::BufferizationOptions &options,
+                  bufferization::BufferizationState &state) {
+  auto memory = bufferization::getBuffer(b, getSource(), options, state);
+  if (failed(memory))
     return failure();
-  bufferization::replaceOpWithNewBufferizedOp<TestOp>(B, *this, B.getI1Type(),
-                                                      *Memory);
+  bufferization::replaceOpWithNewBufferizedOp<TestOp>(b, *this, b.getI1Type(),
+                                                      *memory);
   return success();
 }
 
 int64_t WordsOp::getNumParts() {
-  auto Ty = cast<ShapedType>(getSource().getType());
-  int64_t Last = Ty.getRank() - 1;
-  if (int64_t(getDim()) == Last)
-    return Last ? Ty.getDimSize(0) : 1;
-  return Ty.getDimSize(Last) / 64;
+  auto ty = cast<ShapedType>(getSource().getType());
+  int64_t last = ty.getRank() - 1;
+  if (int64_t(getDim()) == last)
+    return last ? ty.getDimSize(0) : 1;
+  return ty.getDimSize(last) / 64;
 }
 
 } // namespace yo

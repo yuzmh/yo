@@ -59,149 +59,149 @@ struct FunctionImpl;
 namespace mark {
 
 /// On functions: the function is a step, and not a kernel.
-constexpr llvm::StringLiteral Step = "yo.step";
+constexpr llvm::StringLiteral step = "yo.step";
 
 /// On functions: the number of units of work, and the nanoseconds of the whole
 /// step.
-constexpr llvm::StringLiteral Units = "yo.units";
-constexpr llvm::StringLiteral Work = "yo.work";
+constexpr llvm::StringLiteral units = "yo.units";
+constexpr llvm::StringLiteral work = "yo.work";
 
 /// On functions: the offsets and then the sizes of the part of the output that
 /// the step writes, without reading what was there.
-constexpr llvm::StringLiteral Box = "yo.box";
+constexpr llvm::StringLiteral box = "yo.box";
 
 /// On functions: the number of outer loops that all operations of the step
 /// share.
-constexpr llvm::StringLiteral Rows = "yo.rows";
+constexpr llvm::StringLiteral rows = "yo.rows";
 
 /// On functions with dynamic lengths: the length that each of the last
 /// arguments of a kernel is.
-constexpr llvm::StringLiteral Sizes = "yo.sizes";
+constexpr llvm::StringLiteral sizes = "yo.sizes";
 
 /// On kernels: the lengths that follow from others, with four numbers for each
 /// as in DerivedSize. They have the next numbers of dynamic lengths.
-constexpr llvm::StringLiteral Derived = "yo.derived";
+constexpr llvm::StringLiteral derived = "yo.derived";
 
 /// On arguments: the lengths of the tensor. A negative number ~I stands for
 /// argument I of the function.
-constexpr llvm::StringLiteral Shape = "yo.shape";
+constexpr llvm::StringLiteral shape = "yo.shape";
 
 /// On steps with dynamic lengths: what comes on top of Work, as terms of a
 /// factor, the number of its lengths, and these.
-constexpr llvm::StringLiteral WorkTerms = "yo.workterms";
+constexpr llvm::StringLiteral work_terms = "yo.workterms";
 
 /// On steps with dynamic lengths: what to multiply Units with, as pairs of the
 /// argument that is a length and of what a unit has of it. Such a step has one
 /// more argument, before the units: for a processor, how many units make one,
 /// and for a GPU, how many there are.
-constexpr llvm::StringLiteral UnitTerms = "yo.unitterms";
+constexpr llvm::StringLiteral unit_terms = "yo.unitterms";
 
 /// On steps with dynamic lengths: the most units that are worth it, if larger
 /// ones save work.
-constexpr llvm::StringLiteral MostUnits = "yo.mostunits";
+constexpr llvm::StringLiteral most_units = "yo.mostunits";
 
 /// On arguments of a step: the argument is the memory of the output, so that
 /// the step works in place.
-constexpr llvm::StringLiteral Same = "yo.same";
+constexpr llvm::StringLiteral same = "yo.same";
 
 /// On steps of a GPU that update memory: how many updates each item does in a
 /// copy that its group shares, before this is added to the memory.
-constexpr llvm::StringLiteral Batch = "yo.batch";
+constexpr llvm::StringLiteral batch = "yo.batch";
 
 /// On operations of linalg: they were cut to the size of registers.
-constexpr llvm::StringLiteral Small = "yo.small";
+constexpr llvm::StringLiteral small = "yo.small";
 
 } // namespace mark
 
 /// The number of the memory that the items of a group share, on a GPU.
-constexpr int GroupSpace = 3;
+constexpr int group_space = 3;
 
 /// The most bytes of a temporary copy, which is on the stack of a thread.
-constexpr int64_t MaxStackBytes = 256 << 10;
+constexpr int64_t max_stack_bytes = 256 << 10;
 
 /// Return all dialects and interfaces that the compiler uses.
-const mlir::DialectRegistry &getDialects();
+const mlir::DialectRegistry &get_dialects();
 
 /// The stages, in their order. Each changes a kernel for the device \p Target,
 /// or a function of it. They fail after an error that they emit.
-llvm::LogicalResult checkTypes(mlir::ModuleOp Mod, const TargetInfo &Target);
-llvm::LogicalResult lowerToLinalg(mlir::ModuleOp Mod, const TargetInfo &Target);
-llvm::LogicalResult fuseLoops(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult countBits(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult packOperands(mlir::func::FuncOp Func,
-                                 const TargetInfo &Target);
-llvm::LogicalResult splitSums(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult widenSums(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult cutSteps(mlir::ModuleOp Mod, const TargetInfo &Target);
-llvm::LogicalResult bufferizeKernels(mlir::ModuleOp Mod,
-                                     const TargetInfo &Target);
-llvm::LogicalResult tileLoops(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult distributeItems(mlir::func::FuncOp Func,
-                                    const TargetInfo &Target);
-llvm::LogicalResult vectorizeLoops(mlir::func::FuncOp Func,
-                                   const TargetInfo &Target);
-llvm::LogicalResult bufferizeSteps(mlir::func::FuncOp Func,
-                                   const TargetInfo &Target);
-llvm::LogicalResult flattenLoops(mlir::func::FuncOp Func,
-                                 const TargetInfo &Target);
-llvm::LogicalResult lowerMath(mlir::func::FuncOp Func,
-                              const TargetInfo &Target);
-llvm::LogicalResult prefetchRows(mlir::func::FuncOp Func,
-                                 const TargetInfo &Target);
-llvm::LogicalResult packBits(mlir::func::FuncOp Func, const TargetInfo &Target);
-llvm::LogicalResult pairProducts(mlir::func::FuncOp Func,
-                                 const TargetInfo &Target);
-llvm::LogicalResult splitVectors(mlir::func::FuncOp Func,
-                                 const TargetInfo &Target);
+llvm::LogicalResult check_types(mlir::ModuleOp mod, const TargetInfo &target);
+llvm::LogicalResult lower_to_linalg(mlir::ModuleOp mod, const TargetInfo &target);
+llvm::LogicalResult fuse_loops(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult count_bits(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult pack_operands(mlir::func::FuncOp func,
+                                 const TargetInfo &target);
+llvm::LogicalResult split_sums(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult widen_sums(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult cut_steps(mlir::ModuleOp mod, const TargetInfo &target);
+llvm::LogicalResult bufferize_kernels(mlir::ModuleOp mod,
+                                     const TargetInfo &target);
+llvm::LogicalResult tile_loops(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult distribute_items(mlir::func::FuncOp func,
+                                    const TargetInfo &target);
+llvm::LogicalResult vectorize_loops(mlir::func::FuncOp func,
+                                   const TargetInfo &target);
+llvm::LogicalResult bufferize_steps(mlir::func::FuncOp func,
+                                   const TargetInfo &target);
+llvm::LogicalResult flatten_loops(mlir::func::FuncOp func,
+                                 const TargetInfo &target);
+llvm::LogicalResult lower_math(mlir::func::FuncOp func,
+                              const TargetInfo &target);
+llvm::LogicalResult prefetch_rows(mlir::func::FuncOp func,
+                                 const TargetInfo &target);
+llvm::LogicalResult pack_bits(mlir::func::FuncOp func, const TargetInfo &target);
+llvm::LogicalResult pair_products(mlir::func::FuncOp func,
+                                 const TargetInfo &target);
+llvm::LogicalResult split_vectors(mlir::func::FuncOp func,
+                                 const TargetInfo &target);
 
 /// Return whether \p Target can compute with \p T, or at least convert it if it
 /// is a small float.
-bool isSupported(const TargetInfo &Target, mlir::Type T);
+bool is_supported(const TargetInfo &target, mlir::Type t);
 
 /// Return what code for \p Target needs to run on another device.
-std::string getTargetName(const TargetInfo &Target);
+std::string get_target_name(const TargetInfo &target);
 
 /// Bring the code and the constants of \p P to the device of \p Ctx. This can
 /// fail.
-llvm::LogicalResult install(detail::ContextImpl &Ctx, CompiledKernel &P);
+llvm::LogicalResult install(detail::ContextImpl &ctx, CompiledKernel &p);
 
 /// Write the commands of the kernel \p Func to \p P, and mark the steps that
 /// work in place. This can fail.
-llvm::LogicalResult writeCommands(mlir::func::FuncOp Func,
-                                  const TargetInfo &Target, CompiledKernel &P);
+llvm::LogicalResult write_commands(mlir::func::FuncOp func,
+                                  const TargetInfo &target, CompiledKernel &p);
 
 /// Compile the steps in \p Mod, which work on memory, to object files in \p P.
 /// This can fail.
-llvm::LogicalResult emitObjects(mlir::ModuleOp Mod, const TargetInfo &Target,
-                                CompiledKernel &P);
+llvm::LogicalResult emit_objects(mlir::ModuleOp mod, const TargetInfo &target,
+                                CompiledKernel &p);
 
 /// Add the function \p Name, which runs the step \p Body. On a GPU, the step
 /// has Units units of work. If this is 0, the argument before them tells it.
-void wrapForCPU(llvm::Function &Body, const std::string &Name);
-void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units);
+void wrap_for_cpu(llvm::Function &body, const std::string &name);
+void wrap_for_gpu(llvm::Function &body, const std::string &name, int64_t units);
 
 /// Whether results of dynamic length are too large for the caches is only known
 /// at the launch. So add a copy of \p Body, which comes from \p Func, that
 /// writes past them, and let its caller choose. The rows have to begin with a
 /// cache line, which the copy counts on.
-void addFarCopy(llvm::Function &Body, mlir::Operation *Func,
-                const TargetInfo &Target);
+void add_far_copy(llvm::Function &body, mlir::Operation *func,
+                const TargetInfo &target);
 
 /// Let the steps of \p Mod whose results are too large for the caches write
 /// past them.
-void writePastCaches(llvm::Module &Mod, const TargetInfo &Target);
+void write_past_caches(llvm::Module &mod, const TargetInfo &target);
 
 /// Return the compiled kernel \p D, or null on errors.
-CompiledKernel *compileKernel(detail::FunctionImpl &K);
+CompiledKernel *compile_kernel(detail::FunctionImpl &k);
 
 /// Print \p Op to stderr if YO_DUMP contains the word \p Stage or is "all".
-void dump(mlir::Operation *Op, llvm::StringRef Stage);
-bool shouldDump(llvm::StringRef Stage);
+void dump(mlir::Operation *op, llvm::StringRef stage);
+bool should_dump(llvm::StringRef stage);
 
 } // namespace yo
 

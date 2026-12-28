@@ -28,82 +28,82 @@ namespace yo {
 namespace {
 
 /// Return about how many cycles an element of \p Op takes to compute.
-int64_t getCost(linalg::LinalgOp Op) {
-  int64_t Cost = 0;
+int64_t get_cost(linalg::LinalgOp op) {
+  int64_t cost = 0;
 
-  for (Operation &X : Op.getBlock()->without_terminator()) {
-    if (isa<math::MathDialect>(X.getDialect()) && !isa<math::AbsFOp>(X))
-      Cost += 20;
+  for (Operation &x : op.getBlock()->without_terminator()) {
+    if (isa<math::MathDialect>(x.getDialect()) && !isa<math::AbsFOp>(x))
+      cost += 20;
     else if (isa<arith::DivFOp, arith::RemFOp, arith::DivSIOp, arith::DivUIOp,
-                 arith::RemSIOp, arith::RemUIOp>(X))
-      Cost += 10;
-    else if (isa<tensor::ExtractOp>(X))
-      Cost += 4;
+                 arith::RemSIOp, arith::RemUIOp>(x))
+      cost += 10;
+    else if (isa<tensor::ExtractOp>(x))
+      cost += 4;
     else
-      Cost += 1;
+      cost += 1;
   }
 
-  return Cost;
+  return cost;
 }
 
 /// Return about how many cycles of computation take as long as a store and a
 /// load of an element of \p Op.
-int64_t getMemoryCost(linalg::LinalgOp Op, bool IsGPU) {
+int64_t get_memory_cost(linalg::LinalgOp op, bool is_gpu) {
   // A GPU has many more units for each byte of its memory. But few of them are
   // for long numbers, and reading several operands again takes as long.
-  constexpr int64_t MostInputs = 2;
-  if (IsGPU && Op.getNumDpsInputs() <= MostInputs &&
-      getElementTypeOrSelf(Op.getDpsInits()[0]).getIntOrFloatBitWidth() <= 32)
+  constexpr int64_t most_inputs = 2;
+  if (is_gpu && op.getNumDpsInputs() <= most_inputs &&
+      getElementTypeOrSelf(op.getDpsInits()[0]).getIntOrFloatBitWidth() <= 32)
     return 64;
   return 4;
 }
 
 /// Return whether the producer of \p Operand should move into its reader.
-bool shouldFuse(OpOperand *Operand, bool IsGPU) {
-  auto Maker = Operand->get().getDefiningOp<linalg::LinalgOp>();
-  auto Reader = cast<linalg::LinalgOp>(Operand->getOwner());
+bool should_fuse(OpOperand *operand, bool is_gpu) {
+  auto maker = operand->get().getDefiningOp<linalg::LinalgOp>();
+  auto reader = cast<linalg::LinalgOp>(operand->getOwner());
 
   // More operands than this do not fit into the registers.
-  constexpr int64_t Most = 12;
+  constexpr int64_t most = 12;
 
-  if (!Maker || Maker.getNumDpsInputs() + Reader.getNumDpsInputs() > Most)
+  if (!maker || maker.getNumDpsInputs() + reader.getNumDpsInputs() > most)
     return false;
 
-  int64_t Uses = std::distance(Maker->use_begin(), Maker->use_end());
-  int64_t Again =
-      std::max(getNumIterations(Reader) / getNumIterations(Maker), int64_t(1));
+  int64_t uses = std::distance(maker->use_begin(), maker->use_end());
+  int64_t again =
+      std::max(get_num_iterations(reader) / get_num_iterations(maker), int64_t(1));
 
-  if (Uses * Again == 1)
+  if (uses * again == 1)
     return true;
 
   // A product that reads each element many times would compute it as often in
   // its innermost loop, where only conversions are free.
-  constexpr int64_t Many = 16;
-  if (Again >= Many && Reader.getNumReductionLoops() &&
-      llvm::any_of(Maker.getBlock()->without_terminator(), [](Operation &X) {
-        return !isa<CastOpInterface, arith::ConstantOp>(X);
+  constexpr int64_t many = 16;
+  if (again >= many && reader.getNumReductionLoops() &&
+      llvm::any_of(maker.getBlock()->without_terminator(), [](Operation &x) {
+        return !isa<CastOpInterface, arith::ConstantOp>(x);
       }))
     return false;
-  return getCost(Maker) <= getMemoryCost(Maker, IsGPU);
+  return get_cost(maker) <= get_memory_cost(maker, is_gpu);
 }
 
 /// Sums over several axes of a product, which all operands have next to each
 /// other, are one longer sum.
-LogicalResult joinSums(linalg::GenericOp Op, PatternRewriter &B) {
-  if (Op.getNumReductionLoops() < 2 || Op.getNumDpsInputs() < 2 ||
-      Op.getNumDpsInits() != 1 || !Op.getNumParallelLoops() ||
-      !Op.hasPureTensorSemantics() || !hasPlainBody(Op))
+LogicalResult join_sums(linalg::GenericOp op, PatternRewriter &b) {
+  if (op.getNumReductionLoops() < 2 || op.getNumDpsInputs() < 2 ||
+      op.getNumDpsInits() != 1 || !op.getNumParallelLoops() ||
+      !op.hasPureTensorSemantics() || !has_plain_body(op))
     return failure();
-  SmallVector<unsigned> Reduced = getDims(Op).Reduced;
-  for (size_t I = 0; I + 1 < Reduced.size(); ++I) {
-    ReassociationIndices Pair = {int64_t(Reduced[I]), int64_t(Reduced[I + 1])};
-    if (Pair[1] != Pair[0] + 1 ||
-        !linalg::areDimSequencesPreserved(Op.getIndexingMapsArray(), Pair))
+  SmallVector<unsigned> reduced = get_dims(op).reduced;
+  for (size_t i = 0; i + 1 < reduced.size(); ++i) {
+    ReassociationIndices pair = {int64_t(reduced[i]), int64_t(reduced[i + 1])};
+    if (pair[1] != pair[0] + 1 ||
+        !linalg::areDimSequencesPreserved(op.getIndexingMapsArray(), pair))
       continue;
-    auto Done = linalg::collapseOpIterationDims(Op, Pair, B);
-    if (failed(Done))
+    auto done = linalg::collapseOpIterationDims(op, pair, b);
+    if (failed(done))
       return failure();
-    B.replaceOp(Op, Done->results);
+    b.replaceOp(op, done->results);
     return success();
   }
   return failure();
@@ -112,64 +112,64 @@ LogicalResult joinSums(linalg::GenericOp Op, PatternRewriter &B) {
 /// A producer that moves into a loop leaves its result there, even if nobody
 /// uses it. Its tensor becomes an operand, which another rule removes unless
 /// only it tells the length of a loop.
-LogicalResult dropResult(linalg::GenericOp Op, PatternRewriter &B) {
-  auto Dead = llvm::find_if(Op.getDpsInitsMutable(), [&](OpOperand &X) {
-    return Op.getTiedOpResult(&X).use_empty() &&
-           Op.getMatchingBlockArgument(&X).use_empty();
+LogicalResult drop_result(linalg::GenericOp op, PatternRewriter &b) {
+  auto dead = llvm::find_if(op.getDpsInitsMutable(), [&](OpOperand &x) {
+    return op.getTiedOpResult(&x).use_empty() &&
+           op.getMatchingBlockArgument(&x).use_empty();
   });
-  if (Op.getNumResults() < 2 || Dead == Op.getDpsInitsMutable().end() ||
-      !Op.hasPureTensorSemantics())
+  if (op.getNumResults() < 2 || dead == op.getDpsInitsMutable().end() ||
+      !op.hasPureTensorSemantics())
     return failure();
 
-  const unsigned Inputs = unsigned(Op.getNumDpsInputs());
-  const unsigned Old = Dead->getOperandNumber(), Number = Old - Inputs;
-  SmallVector<Value> In(Op.getDpsInputs()), Out(Op.getDpsInits());
-  SmallVector<AffineMap> Maps = Op.getIndexingMapsArray();
-  In.push_back(Dead->get());
-  Out.erase(Out.begin() + Number);
-  std::rotate(Maps.begin() + Inputs, Maps.begin() + Old,
-              Maps.begin() + Old + 1);
-  auto New =
-      linalg::GenericOp::create(B, Op.getLoc(), ValueRange(Out).getTypes(), In,
-                                Out, Maps, Op.getIteratorTypesArray());
-  New.getRegion().takeBody(Op.getRegion());
-  Block *Body = New.getBlock();
-  Body->insertArgument(Inputs, Body->getArgument(Old).getType(), Op.getLoc());
-  Body->eraseArgument(Old + 1);
-  Body->getTerminator()->eraseOperand(Number);
+  const unsigned inputs = unsigned(op.getNumDpsInputs());
+  const unsigned old = dead->getOperandNumber(), number = old - inputs;
+  SmallVector<Value> in(op.getDpsInputs()), out(op.getDpsInits());
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  in.push_back(dead->get());
+  out.erase(out.begin() + number);
+  std::rotate(maps.begin() + inputs, maps.begin() + old,
+              maps.begin() + old + 1);
+  auto fresh =
+      linalg::GenericOp::create(b, op.getLoc(), ValueRange(out).getTypes(), in,
+                                out, maps, op.getIteratorTypesArray());
+  fresh.getRegion().takeBody(op.getRegion());
+  Block *body = fresh.getBlock();
+  body->insertArgument(inputs, body->getArgument(old).getType(), op.getLoc());
+  body->eraseArgument(old + 1);
+  body->getTerminator()->eraseOperand(number);
 
   // The dead result has no uses, so any value can stand for it.
-  SmallVector<Value> Results(New.getResults());
-  Results.insert(Results.begin() + Number, Dead->get());
-  B.replaceOp(Op, Results);
+  SmallVector<Value> results(fresh.getResults());
+  results.insert(results.begin() + number, dead->get());
+  b.replaceOp(op, results);
   return success();
 }
 
 } // namespace
 
-LogicalResult fuseLoops(func::FuncOp Func, const TargetInfo &Target) {
-  MLIRContext *C = Func.getContext();
+LogicalResult fuse_loops(func::FuncOp func, const TargetInfo &target) {
+  MLIRContext *c = func.getContext();
 
-  RewritePatternSet Join(C);
-  auto ShouldFuse = [IsGPU = Target.IsGPU](OpOperand *X) {
-    return shouldFuse(X, IsGPU);
+  RewritePatternSet join(c);
+  auto may_fuse = [is_gpu = target.IsGPU](OpOperand *x) {
+    return should_fuse(x, is_gpu);
   };
-  linalg::populateElementwiseOpsFusionPatterns(Join, ShouldFuse);
-  linalg::populateConstantFoldLinalgOperations(Join, ShouldFuse);
-  linalg::populateInlineConstantOperandsPatterns(Join);
-  linalg::GenericOp::getCanonicalizationPatterns(Join, C);
-  tensor::ExtractSliceOp::getCanonicalizationPatterns(Join, C);
-  tensor::ExtractOp::getCanonicalizationPatterns(Join, C);
+  linalg::populateElementwiseOpsFusionPatterns(join, may_fuse);
+  linalg::populateConstantFoldLinalgOperations(join, may_fuse);
+  linalg::populateInlineConstantOperandsPatterns(join);
+  linalg::GenericOp::getCanonicalizationPatterns(join, c);
+  tensor::ExtractSliceOp::getCanonicalizationPatterns(join, c);
+  tensor::ExtractOp::getCanonicalizationPatterns(join, c);
 
-  if (failed(applyPatternsGreedily(Func, std::move(Join))))
+  if (failed(applyPatternsGreedily(func, std::move(join))))
     return failure();
 
-  RewritePatternSet Rest(C);
-  Rest.add(dropResult);
-  linalg::populateEraseUnusedOperandsAndResultsPatterns(Rest);
-  if (!Target.IsGPU)
-    Rest.add(joinSums);
-  return applyPatternsGreedily(Func, std::move(Rest));
+  RewritePatternSet rest(c);
+  rest.add(drop_result);
+  linalg::populateEraseUnusedOperandsAndResultsPatterns(rest);
+  if (!target.IsGPU)
+    rest.add(join_sums);
+  return applyPatternsGreedily(func, std::move(rest));
 }
 
 } // namespace yo

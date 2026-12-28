@@ -22,311 +22,311 @@
 using namespace mlir;
 using namespace yo;
 
-RankedTensorType yo::getStoredTensor(Type T) {
-  auto Shaped = cast<RankedTensorType>(T);
+RankedTensorType yo::get_stored_tensor(Type t) {
+  auto shaped = cast<RankedTensorType>(t);
 
-  return RankedTensorType::get(Shaped.getShape(),
-                               getStoredType(Shaped.getElementType()));
+  return RankedTensorType::get(shaped.getShape(),
+                               get_stored_type(shaped.getElementType()));
 }
 
-SmallVector<int64_t> yo::getAxisLengths(ArrayRef<AxisOp> Axes) {
+SmallVector<int64_t> yo::get_axis_lengths(ArrayRef<AxisOp> axes) {
   return llvm::map_to_vector(
-      Axes, [](AxisOp Axis) { return int64_t(Axis.getSize()); });
+      axes, [](AxisOp axis) { return int64_t(axis.getSize()); });
 }
 
 /// Return the positions of the first tensor that \p V becomes a part of.
-static ValueRange getPlace(Value V) {
-  for (Operation *User : V.getUsers()) {
-    if (auto Store = dyn_cast<StoreOp>(User))
-      return Store.getIndices();
-    if (auto Bind = dyn_cast<BindOp>(User))
-      return Bind.getAxes();
-    if (isa<Elementwise>(User)) {
-      ValueRange Found = getPlace(User->getResult(0));
-      if (!Found.empty())
-        return Found;
+static ValueRange get_place(Value v) {
+  for (Operation *user : v.getUsers()) {
+    if (auto store = dyn_cast<StoreOp>(user))
+      return store.getIndices();
+    if (auto bind = dyn_cast<BindOp>(user))
+      return bind.getAxes();
+    if (isa<Elementwise>(user)) {
+      ValueRange found = get_place(user->getResult(0));
+      if (!found.empty())
+        return found;
     }
   }
 
   return {};
 }
 
-SmallVector<Value> yo::getLayout(Value V) {
-  AxisList Axes = getAxes(V);
-  SmallVector<Value> Out;
+SmallVector<Value> yo::get_layout(Value v) {
+  axis_list axes = get_axes(v);
+  SmallVector<Value> out;
 
-  for (Value Idx : getPlace(V)) {
-    auto Spot = getAxisOffset(Idx);
-    if (Spot && Spot->Axis && llvm::is_contained(Axes, Spot->Axis) &&
-        !llvm::is_contained(Out, Spot->Axis.getResult()))
-      Out.push_back(Spot->Axis);
+  for (Value idx : get_place(v)) {
+    auto spot = get_axis_offset(idx);
+    if (spot && spot->axis && llvm::is_contained(axes, spot->axis) &&
+        !llvm::is_contained(out, spot->axis.getResult()))
+      out.push_back(spot->axis);
   }
-  for (AxisOp Axis : Axes) {
-    if (!llvm::is_contained(Out, Axis.getResult()))
-      Out.push_back(Axis);
+  for (AxisOp axis : axes) {
+    if (!llvm::is_contained(out, axis.getResult()))
+      out.push_back(axis);
   }
 
-  return Out;
+  return out;
 }
 
-SmallVector<AxisOp> yo::toAxes(ValueRange Values) {
-  return llvm::map_to_vector(Values,
-                             [](Value V) { return V.getDefiningOp<AxisOp>(); });
+SmallVector<AxisOp> yo::to_axes(ValueRange values) {
+  return llvm::map_to_vector(values,
+                             [](Value v) { return v.getDefiningOp<AxisOp>(); });
 }
 
-Value Cloner::number(ConstOp Op) {
-  TypedAttr Val = Op.getValue();
+Value cloner::number(ConstOp op) {
+  TypedAttr val = op.getValue();
 
-  if (auto Integer = dyn_cast<IntegerAttr>(Val))
-    Val = IntegerAttr::get(getSignlessType(Op.getType()), Integer.getValue());
-  else if (isSmallFloat(Op.getType()))
-    Val = IntegerAttr::get(getSignlessType(Op.getType()),
-                           cast<FloatAttr>(Val).getValue().bitcastToAPInt());
+  if (auto integer = dyn_cast<IntegerAttr>(val))
+    val = IntegerAttr::get(get_signless_type(op.getType()), integer.getValue());
+  else if (is_small_float(op.getType()))
+    val = IntegerAttr::get(get_signless_type(op.getType()),
+                           cast<FloatAttr>(val).getValue().bitcastToAPInt());
 
-  return arith::ConstantOp::create(B, Op.getLoc(), Val);
+  return arith::ConstantOp::create(b, op.getLoc(), val);
 }
 
 /// Return the element of \p Source at \p Positions, which has type \p Ty.
-Value Cloner::load(Value Source, ValueRange Positions, Type Ty) {
-  SmallVector<Value> At;
-  for (Value V : Positions)
-    At.push_back(clone(V));
+Value cloner::load(Value source, ValueRange positions, Type ty) {
+  SmallVector<Value> at;
+  for (Value v : positions)
+    at.push_back(clone(v));
 
-  Value V = tensor::ExtractOp::create(B, Source.getLoc(), Source, At);
+  Value v = tensor::ExtractOp::create(b, source.getLoc(), source, at);
 
-  return convertFromMemory(B, V, Ty);
+  return convert_from_memory(b, v, ty);
 }
 
-Value Cloner::clone(Value V) {
-  if (Value Old = Done.lookup(V))
-    return Old;
+Value cloner::clone(Value v) {
+  if (Value old = done.lookup(v))
+    return old;
 
-  Operation *Op = V.getDefiningOp();
-  Value Out;
+  Operation *op = v.getDefiningOp();
+  Value out;
 
-  if (!Op) {
+  if (!op) {
     // The number of an iteration.
-    Out = Known.lookup(V);
-  } else if (auto Axis = dyn_cast<AxisOp>(Op)) {
-    Out = Idx(Axis);
-  } else if (auto Size = dyn_cast<SizeOp>(Op)) {
-    Out = cast<Value>(Lengths.get(int64_t(Size.getSize())));
-  } else if (auto Constant = dyn_cast<ConstOp>(Op)) {
-    Out = number(Constant);
-  } else if (auto Element = dyn_cast<LoadOp>(Op)) {
-    Out = load(Known.lookup(Element.getSource()), Element.getIndices(),
-               V.getType());
-  } else if (isa<ReduceOp>(Op)) {
-    Out = load(Known.lookup(V), getLayout(V), V.getType());
+    out = known.lookup(v);
+  } else if (auto axis = dyn_cast<AxisOp>(op)) {
+    out = idx(axis);
+  } else if (auto size = dyn_cast<SizeOp>(op)) {
+    out = cast<Value>(lengths.get(int64_t(size.getSize())));
+  } else if (auto constant = dyn_cast<ConstOp>(op)) {
+    out = number(constant);
+  } else if (auto element = dyn_cast<LoadOp>(op)) {
+    out = load(known.lookup(element.getSource()), element.getIndices(),
+               v.getType());
+  } else if (isa<ReduceOp>(op)) {
+    out = load(known.lookup(v), get_layout(v), v.getType());
   } else {
-    SmallVector<Value> In;
-    for (Value Operand : Op->getOperands())
-      In.push_back(clone(Operand));
-    Out = cast<Elementwise>(Op).emit(B, In);
+    SmallVector<Value> in;
+    for (Value operand : op->getOperands())
+      in.push_back(clone(operand));
+    out = cast<Elementwise>(op).emit(b, in);
   }
 
-  return Done[V] = Out;
+  return done[v] = out;
 }
 
-std::optional<unsigned> NestBuilder::getNumberOf(AxisOp Axis) const {
-  const auto *It = llvm::find(Loops, Axis);
-  if (It == Loops.end())
+std::optional<unsigned> nest_builder::get_number_of(AxisOp axis) const {
+  const auto *it = llvm::find(loops, axis);
+  if (it == loops.end())
     return std::nullopt;
 
-  return unsigned(It - Loops.begin());
+  return unsigned(it - loops.begin());
 }
 
 /// Return the position \p V as a sum of loops that starts at 0, without its
 /// constant part. There is none if \p V falls while a loop grows, or has
 /// another form.
-std::optional<AffineExpr> NestBuilder::getExpr(Value V) const {
-  if (auto Spot = getAxisOffset(V)) {
-    if (!Spot->Axis)
-      return B.getAffineConstantExpr(0);
-    if (auto Number = getNumberOf(Spot->Axis))
-      return B.getAffineDimExpr(*Number);
+std::optional<AffineExpr> nest_builder::get_expr(Value v) const {
+  if (auto spot = get_axis_offset(v)) {
+    if (!spot->axis)
+      return b.getAffineConstantExpr(0);
+    if (auto number = get_number_of(spot->axis))
+      return b.getAffineDimExpr(*number);
     return std::nullopt;
   }
 
-  Operation *Op = V.getDefiningOp();
-  if (!isa_and_nonnull<AddOp, SubOp, MulOp>(Op))
+  Operation *op = v.getDefiningOp();
+  if (!isa_and_nonnull<AddOp, SubOp, MulOp>(op))
     return std::nullopt;
 
-  Value Left = Op->getOperand(0), Right = Op->getOperand(1);
-  auto X = getExpr(Left), Y = getExpr(Right);
-  if (!X || !Y)
+  Value left = op->getOperand(0), right = op->getOperand(1);
+  auto x = get_expr(left), y = get_expr(right);
+  if (!x || !y)
     return std::nullopt;
-  if (isa<AddOp>(Op))
-    return *X + *Y;
+  if (isa<AddOp>(op))
+    return *x + *y;
 
-  auto Fixed = [](Value V) -> std::optional<int64_t> {
-    auto Span = getIndexRange(V);
-    return Span && Span->Lo == Span->Hi ? std::optional(Span->Lo)
+  auto fixed = [](Value v) -> std::optional<int64_t> {
+    auto span = get_index_range(v);
+    return span && span->lo == span->hi ? std::optional(span->lo)
                                         : std::nullopt;
   };
-  if (isa<SubOp>(Op))
-    return Fixed(Right) ? X : std::nullopt;
+  if (isa<SubOp>(op))
+    return fixed(right) ? x : std::nullopt;
 
   // The constant part of the other factor is left out, too.
-  if (auto Times = Fixed(Right); Times && *Times > 0)
-    return *X * *Times;
-  if (auto Times = Fixed(Left); Times && *Times > 0)
-    return *Y * *Times;
+  if (auto times = fixed(right); times && *times > 0)
+    return *x * *times;
+  if (auto times = fixed(left); times && *times > 0)
+    return *y * *times;
 
   return std::nullopt;
 }
 
 /// Find the elements that \p V is computed from.
-void NestBuilder::collect(Value V) {
-  Operation *Op = V.getDefiningOp();
+void nest_builder::collect(Value v) {
+  Operation *op = v.getDefiningOp();
 
-  if (!Op || isa<ShapedType>(V.getType()) || !Seen.insert(Op).second)
+  if (!op || isa<ShapedType>(v.getType()) || !seen.insert(op).second)
     return;
 
-  if (isa<ReduceOp>(Op)) {
-    SmallVector<Value> Layout = getLayout(V);
-    addLoad(V, Known.lookup(V), getAxisLengths(toAxes(Layout)), Layout);
+  if (isa<ReduceOp>(op)) {
+    SmallVector<Value> layout = get_layout(v);
+    add_load(v, known.lookup(v), get_axis_lengths(to_axes(layout)), layout);
     return;
   }
 
-  if (auto Load = dyn_cast<LoadOp>(Op)) {
-    if (addLoad(V, Known.lookup(Load.getSource()),
-                getLengths(Load.getSource().getType()), Load.getIndices()))
+  if (auto load = dyn_cast<LoadOp>(op)) {
+    if (add_load(v, known.lookup(load.getSource()),
+                get_lengths(load.getSource().getType()), load.getIndices()))
       return;
   }
 
-  for (Value Operand : Op->getOperands())
-    collect(Operand);
+  for (Value operand : op->getOperands())
+    collect(operand);
 }
 
 /// Make the element \p V of \p Source, which has the lengths \p Shape, an
 /// operand, if its positions permit it.
-bool NestBuilder::addLoad(Value V, Value Source, ArrayRef<int64_t> Shape,
-                          ValueRange Positions) {
-  auto Ty = cast<RankedTensorType>(Source.getType());
-  SmallVector<OpFoldResult> Offsets, Sizes;
-  SmallVector<OpFoldResult> Strides(Positions.size(), B.getIndexAttr(1));
-  SmallVector<int64_t> Kept;
-  SmallVector<AffineExpr> Exprs;
+bool nest_builder::add_load(Value v, Value source, ArrayRef<int64_t> shape,
+                          ValueRange positions) {
+  auto ty = cast<RankedTensorType>(source.getType());
+  SmallVector<OpFoldResult> offsets, sizes;
+  SmallVector<OpFoldResult> strides(positions.size(), b.getIndexAttr(1));
+  SmallVector<int64_t> kept;
+  SmallVector<AffineExpr> exprs;
 
-  for (Value Position : Positions) {
-    auto Expr = getExpr(Position);
-    auto Span = getIndexRange(Position);
-    if (!Expr || !Span)
+  for (Value position : positions) {
+    auto expr = get_expr(position);
+    auto span = get_index_range(position);
+    if (!expr || !span)
       return false;
 
-    int64_t Size = Span->Hi - Span->Lo + 1;
-    Offsets.push_back(B.getIndexAttr(Span->Lo));
-    Sizes.push_back(Lengths.get(Size));
+    int64_t size = span->hi - span->lo + 1;
+    offsets.push_back(b.getIndexAttr(span->lo));
+    sizes.push_back(lengths.get(size));
 
-    if (!isa<AffineConstantExpr>(*Expr)) {
-      Kept.push_back(Size);
-      Exprs.push_back(*Expr);
+    if (!isa<AffineConstantExpr>(*expr)) {
+      kept.push_back(size);
+      exprs.push_back(*expr);
     }
   }
 
-  if (ArrayRef<int64_t>(Kept) != Shape) {
-    auto Part = getStoredTensor(getTensorType(Kept, Ty.getElementType()));
-    Source = tensor::ExtractSliceOp::create(B, Loc, Part, Source, Offsets,
-                                            Sizes, Strides);
+  if (ArrayRef<int64_t>(kept) != shape) {
+    auto part = get_stored_tensor(get_tensor_type(kept, ty.getElementType()));
+    source = tensor::ExtractSliceOp::create(b, loc, part, source, offsets,
+                                            sizes, strides);
   }
 
-  Loads.push_back(V);
-  Inputs.push_back(Source);
-  Maps.push_back(
-      AffineMap::get(unsigned(Loops.size()), 0, Exprs, B.getContext()));
+  loads.push_back(v);
+  inputs.push_back(source);
+  maps.push_back(
+      AffineMap::get(unsigned(loops.size()), 0, exprs, b.getContext()));
 
   return true;
 }
 
 /// Linalg takes the length of each loop from an operand. Add one without use
 /// for the loops that no operand has.
-void NestBuilder::addShape(unsigned Rank) {
-  llvm::SmallBitVector Have(unsigned(Loops.size()));
-  Have.set(0, Rank);
+void nest_builder::add_shape(unsigned rank) {
+  llvm::SmallBitVector have(unsigned(loops.size()));
+  have.set(0, rank);
 
-  for (AffineMap Map : Maps) {
-    for (AffineExpr Expr : Map.getResults()) {
-      if (auto Dim = dyn_cast<AffineDimExpr>(Expr))
-        Have.set(Dim.getPosition());
+  for (AffineMap map : maps) {
+    for (AffineExpr expr : map.getResults()) {
+      if (auto dim = dyn_cast<AffineDimExpr>(expr))
+        have.set(dim.getPosition());
     }
   }
 
-  SmallVector<int64_t> Shape;
-  SmallVector<AffineExpr> Exprs;
+  SmallVector<int64_t> shape;
+  SmallVector<AffineExpr> exprs;
 
-  for (auto [I, Axis] : llvm::enumerate(Loops)) {
-    if (Have[unsigned(I)])
+  for (auto [i, axis] : llvm::enumerate(loops)) {
+    if (have[unsigned(i)])
       continue;
-    Shape.push_back(int64_t(AxisOp(Axis).getSize()));
-    Exprs.push_back(B.getAffineDimExpr(unsigned(I)));
+    shape.push_back(int64_t(AxisOp(axis).getSize()));
+    exprs.push_back(b.getAffineDimExpr(unsigned(i)));
   }
 
-  if (Shape.empty())
+  if (shape.empty())
     return;
 
-  Inputs.push_back(
-      tensor::EmptyOp::create(B, Loc, Lengths.get(Shape), B.getI8Type()));
-  Maps.push_back(
-      AffineMap::get(unsigned(Loops.size()), 0, Exprs, B.getContext()));
+  inputs.push_back(
+      tensor::EmptyOp::create(b, loc, lengths.get(shape), b.getI8Type()));
+  maps.push_back(
+      AffineMap::get(unsigned(loops.size()), 0, exprs, b.getContext()));
 }
 
-void yo::relax(Value V) {
-  auto Op = V.getDefiningOp<arith::ArithFastMathInterface>();
-  if (!Op)
+void yo::relax(Value v) {
+  auto op = v.getDefiningOp<arith::ArithFastMathInterface>();
+  if (!op)
     return;
 
-  auto Flags = arith::FastMathFlags::contract | arith::FastMathFlags::reassoc;
+  auto flags = arith::FastMathFlags::contract | arith::FastMathFlags::reassoc;
   // The two zeros are equal for Yo.
-  if (isa<arith::MaximumFOp, arith::MinimumFOp>(Op))
-    Flags = Flags | arith::FastMathFlags::nsz;
-  Op->setAttr(Op.getFastMathAttrName(),
-              arith::FastMathFlagsAttr::get(V.getContext(), Flags));
+  if (isa<arith::MaximumFOp, arith::MinimumFOp>(op))
+    flags = flags | arith::FastMathFlags::nsz;
+  op->setAttr(op.getFastMathAttrName(),
+              arith::FastMathFlagsAttr::get(v.getContext(), flags));
 }
 
-Value NestBuilder::body(OpBuilder &B, ValueRange Args, Value V,
-                        std::optional<ReductionKind> Kind) const {
-  auto Idx = [&](AxisOp Axis) -> Value {
-    return linalg::IndexOp::create(B, Loc, *getNumberOf(Axis));
+Value nest_builder::body(OpBuilder &b, ValueRange args, Value v,
+                        std::optional<ReductionKind> kind) const {
+  auto idx = [&](AxisOp axis) -> Value {
+    return linalg::IndexOp::create(b, loc, *get_number_of(axis));
   };
-  Cloner Cloner(B, Known, Lengths, Idx);
+  cloner cloner(b, known, lengths, idx);
 
-  for (auto [Load, Arg] : llvm::zip(Loads, Args))
-    Cloner.Done[Load] = convertFromMemory(B, Arg, Load.getType());
+  for (auto [load, arg] : llvm::zip(loads, args))
+    cloner.done[load] = convert_from_memory(b, arg, load.getType());
 
-  Value X = Cloner.clone(V);
-  if (!Kind)
-    return convertToMemory(B, X, V.getType());
+  Value x = cloner.clone(v);
+  if (!kind)
+    return convert_to_memory(b, x, v.getType());
 
-  Value Old = convertFromMemory(B, Args.back(), V.getType());
-  X = arith::getReductionOp(getArithKind(*Kind, V.getType()), B, Loc, Old, X);
-  relax(X);
+  Value old = convert_from_memory(b, args.back(), v.getType());
+  x = arith::getReductionOp(get_arith_kind(*kind, v.getType()), b, loc, old, x);
+  relax(x);
 
-  return convertToMemory(B, X, V.getType());
+  return convert_to_memory(b, x, v.getType());
 }
 
-Value NestBuilder::build(Value V, Value Out,
-                         std::optional<ReductionKind> Kind) {
-  unsigned Rank = unsigned(cast<ShapedType>(Out.getType()).getRank());
+Value nest_builder::build(Value v, Value out,
+                         std::optional<ReductionKind> kind) {
+  unsigned rank = unsigned(cast<ShapedType>(out.getType()).getRank());
 
-  collect(V);
-  addShape(Rank);
+  collect(v);
+  add_shape(rank);
 
-  SmallVector<AffineExpr> First;
-  for (unsigned I = 0; I < Rank; I++)
-    First.push_back(B.getAffineDimExpr(I));
-  Maps.push_back(
-      AffineMap::get(unsigned(Loops.size()), 0, First, B.getContext()));
+  SmallVector<AffineExpr> first;
+  for (unsigned i = 0; i < rank; i++)
+    first.push_back(b.getAffineDimExpr(i));
+  maps.push_back(
+      AffineMap::get(unsigned(loops.size()), 0, first, b.getContext()));
 
-  SmallVector<utils::IteratorType> Iterators(Loops.size(),
+  SmallVector<utils::IteratorType> iterators(loops.size(),
                                              utils::IteratorType::reduction);
-  std::fill_n(Iterators.begin(), Rank, utils::IteratorType::parallel);
+  std::fill_n(iterators.begin(), rank, utils::IteratorType::parallel);
 
-  auto Make = [&](OpBuilder &Inner, Location, ValueRange Args) {
-    linalg::YieldOp::create(Inner, Loc, body(Inner, Args, V, Kind));
+  auto make = [&](OpBuilder &inner, Location, ValueRange args) {
+    linalg::YieldOp::create(inner, loc, body(inner, args, v, kind));
   };
 
-  return linalg::GenericOp::create(B, Loc, Out.getType(), Inputs, Out, Maps,
-                                   Iterators, Make)
+  return linalg::GenericOp::create(b, loc, out.getType(), inputs, out, maps,
+                                   iterators, make)
       .getResult(0);
 }

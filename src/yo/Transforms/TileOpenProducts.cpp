@@ -29,291 +29,291 @@ using linalg::LinalgOp;
 
 /// Copy \p V, which has the lengths \p Sizes, to the start of new memory of the
 /// type \p Room, and return this.
-static Value copyTo(OpBuilder &B, Location Loc, Value V,
-                    ArrayRef<OpFoldResult> Sizes, RankedTensorType Room) {
-  SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
-  Value All =
-      bufferization::AllocTensorOp::create(B, Loc, Room, ValueRange(), Value());
-  Value To = getPart(B, Loc, All, Zeros, Sizes);
-  Value Copy = linalg::CopyOp::create(B, Loc, V, To).getResult(0);
-  return setPart(B, Loc, Copy, All, Zeros, Sizes);
+static Value copy_to(OpBuilder &b, Location loc, Value v,
+                    ArrayRef<OpFoldResult> sizes, RankedTensorType room) {
+  SmallVector<OpFoldResult> zeros(sizes.size(), b.getIndexAttr(0));
+  Value all =
+      bufferization::AllocTensorOp::create(b, loc, room, ValueRange(), Value());
+  Value to = get_part(b, loc, all, zeros, sizes);
+  Value copy = linalg::CopyOp::create(b, loc, v, to).getResult(0);
+  return set_part(b, loc, copy, all, zeros, sizes);
 }
 
 /// Return whether nobody knows if the blocks of \p K are whole, or if the last
 /// ones are not and the operands are large enough for copies. Each operand must
 /// have either the rows, the columns, or none of both.
-bool Tiler::isOpen(const MicroKernel &K) {
-  if (K.Tall < 0 || Core != Root || !K.Panels.empty() ||
-      !isa<linalg::GenericOp>(Core.getOperation()) ||
-      !getOutputMap(Core).isProjectedPermutation())
+bool tiler::is_open(const micro_kernel &k) {
+  if (k.tall < 0 || core != root || !k.panels.empty() ||
+      !isa<linalg::GenericOp>(core.getOperation()) ||
+      !get_output_map(core).isProjectedPermutation())
     return false;
 
-  int64_t Bytes = 1;
-  bool IsLarge = false;
-  for (OpOperand *X : Core.getDpsInputOperands()) {
-    AffineMap Map = Core.getMatchingIndexingMap(X);
-    if (!Map.isProjectedPermutation() || X->get() == Core.getDpsInits()[0] ||
-        (hasDim(Map, K.Tall) && hasDim(Map, K.Wide)))
+  int64_t bytes = 1;
+  bool is_large = false;
+  for (OpOperand *x : core.getDpsInputOperands()) {
+    AffineMap map = core.getMatchingIndexingMap(x);
+    if (!map.isProjectedPermutation() || x->get() == core.getDpsInits()[0] ||
+        (has_dim(map, k.tall) && has_dim(map, k.wide)))
       return false;
-    int64_t Size = getBitWidth(X->get()) / 8;
-    Bytes = std::max(Bytes, Size);
-    IsLarge |= hasDim(Map, K.Wide) && hasDim(Map, K.Deep) &&
-               getLikelyElements(cast<ShapedType>(X->get().getType())) * Size >=
-                   int64_t(Target.L1Bytes) * 2;
+    int64_t size = get_bit_width(x->get()) / 8;
+    bytes = std::max(bytes, size);
+    is_large |= has_dim(map, k.wide) && has_dim(map, k.deep) &&
+               get_likely_elements(cast<ShapedType>(x->get().getType())) * size >=
+                   int64_t(target.L1Bytes) * 2;
   }
-  if (std::max(K.Most, K.Width) * K.Depth * Bytes > MaxStackBytes)
+  if (std::max(k.most, k.width) * k.depth * bytes > max_stack_bytes)
     return false;
-  if (isDynamic(Core, K.Tall) || isDynamic(Core, K.Wide) ||
-      isDynamic(Core, K.Deep))
+  if (is_dynamic(core, k.tall) || is_dynamic(core, k.wide) ||
+      is_dynamic(core, k.deep))
     return true;
-  return IsLarge && LoopNest(Core).Sizes[size_t(K.Wide)] % K.Width;
+  return is_large && loop_nest(core).sizes[size_t(k.wide)] % k.width;
 }
 
 /// Return the operand \p X of the core with whole blocks of rows and columns.
 /// It is a copy if a block is not whole, or if \p X is too large for the first
 /// cache, where its rows are far from each other.
-Value Tiler::packOpen(OpOperand *X, const MicroKernel &K) {
-  AffineMap Map = Core.getMatchingIndexingMap(X);
-  const bool IsWide = hasDim(Map, K.Wide);
-  Value V = X->get();
-  if (!IsWide && !hasDim(Map, K.Tall))
-    return V;
+Value tiler::pack_open(OpOperand *x, const micro_kernel &k) {
+  AffineMap map = core.getMatchingIndexingMap(x);
+  const bool is_wide = has_dim(map, k.wide);
+  Value v = x->get();
+  if (!is_wide && !has_dim(map, k.tall))
+    return v;
 
-  Location Loc = Core.getLoc();
-  const unsigned Dim = unsigned(IsWide ? K.Wide : K.Tall);
-  const unsigned At = *Map.getResultPosition(B.getAffineDimExpr(Dim));
-  const int64_t Block = IsWide ? K.Width : K.Height;
-  B.setInsertionPointAfterValue(V);
-  SmallVector<OpFoldResult> Sizes = findLengths(V), Whole = Sizes;
-  Type Element = getElementTypeOrSelf(V.getType());
-  RankedTensorType Room = findRoom(Sizes, Element);
-  SmallVector<int64_t> Shape(Room.getShape());
-  Shape[At] = int64_t(llvm::alignTo(Shape[At], Block));
-  Room = RankedTensorType::get(Shape, Element);
+  Location loc = core.getLoc();
+  const unsigned dim = unsigned(is_wide ? k.wide : k.tall);
+  const unsigned at = *map.getResultPosition(b.getAffineDimExpr(dim));
+  const int64_t block = is_wide ? k.width : k.height;
+  b.setInsertionPointAfterValue(v);
+  SmallVector<OpFoldResult> sizes = find_lengths(v), whole = sizes;
+  Type element = getElementTypeOrSelf(v.getType());
+  RankedTensorType room = find_room(sizes, element);
+  SmallVector<int64_t> shape(room.getShape());
+  shape[at] = int64_t(llvm::alignTo(shape[at], block));
+  room = RankedTensorType::get(shape, element);
 
-  AffineExpr N = B.getAffineDimExpr(0);
-  Whole[At] = IsWide ? OpFoldResult(B.getIndexAttr(Block))
+  AffineExpr n = b.getAffineDimExpr(0);
+  whole[at] = is_wide ? OpFoldResult(b.getIndexAttr(block))
                      : affine::makeComposedFoldedAffineApply(
-                           B, Loc, N.ceilDiv(Block) * Block, Sizes[At]);
-  Num IsWhole = Num(B, Loc, Sizes[At]) == Num(B, Loc, Whole[At]);
+                           b, loc, n.ceilDiv(block) * block, sizes[at]);
+  Num is_whole = Num(b, loc, sizes[at]) == Num(b, loc, whole[at]);
 
   // Only a sum reads the same elements again.
-  Value IsLarge = arith::ConstantIntOp::create(B, Loc, 0, 1);
-  if (hasDim(Map, K.Deep)) {
-    Value All = V;
-    if (auto Part = V.getDefiningOp<tensor::ExtractSliceOp>())
-      All = Part.getSource();
-    Num Count = 1;
-    for (OpFoldResult Size : findLengths(All))
-      Count = Count * Num(B, Loc, Size);
-    IsLarge = Count >= int64_t(Target.L1Bytes) * 2 * 8 / getBitWidth(V);
+  Value is_large = arith::ConstantIntOp::create(b, loc, 0, 1);
+  if (has_dim(map, k.deep)) {
+    Value all = v;
+    if (auto part = v.getDefiningOp<tensor::ExtractSliceOp>())
+      all = part.getSource();
+    Num count = 1;
+    for (OpFoldResult size : find_lengths(all))
+      count = count * Num(b, loc, size);
+    is_large = count >= int64_t(target.L1Bytes) * 2 * 8 / get_bit_width(v);
   }
 
   // Copy the lengths Size of From to new memory, and give out whole blocks.
   // This is no operation on tensors, for which MLIR would have to prove that
   // nothing writes to the operand, and would forget that rows have no gaps.
-  auto Blocks = cast<RankedTensorType>(
-      tensor::ExtractSliceOp::inferResultType(Room, Whole));
-  SmallVector<int64_t> Strides(Sizes.size(), ShapedType::kDynamic);
-  Strides.back() = 1;
-  auto Ty = MemRefType::get(
-      Blocks.getShape(), Element,
-      StridedLayoutAttr::get(B.getContext(), ShapedType::kDynamic, Strides));
-  SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
-  SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-  auto Copy = [&](OpBuilder &B, Value From, ArrayRef<OpFoldResult> Size) {
-    Value All = memref::AllocOp::create(
-        B, Loc, MemRefType::get(Room.getShape(), Element));
-    Value To = memref::SubViewOp::create(B, Loc, All, Zeros, Size, Ones);
-    bufferization::MaterializeInDestinationOp::create(B, Loc, From, To)
+  auto blocks = cast<RankedTensorType>(
+      tensor::ExtractSliceOp::inferResultType(room, whole));
+  SmallVector<int64_t> strides(sizes.size(), ShapedType::kDynamic);
+  strides.back() = 1;
+  auto ty = MemRefType::get(
+      blocks.getShape(), element,
+      StridedLayoutAttr::get(b.getContext(), ShapedType::kDynamic, strides));
+  SmallVector<OpFoldResult> zeros(sizes.size(), b.getIndexAttr(0));
+  SmallVector<OpFoldResult> ones(sizes.size(), b.getIndexAttr(1));
+  auto copy = [&](OpBuilder &b, Value from, ArrayRef<OpFoldResult> size) {
+    Value all = memref::AllocOp::create(
+        b, loc, MemRefType::get(room.getShape(), element));
+    Value to = memref::SubViewOp::create(b, loc, all, zeros, size, ones);
+    bufferization::MaterializeInDestinationOp::create(b, loc, from, to)
         .setWritable(true);
-    Value Part = memref::SubViewOp::create(B, Loc, All, Zeros, Whole, Ones);
-    scf::YieldOp::create(B, Loc,
-                         memref::CastOp::create(B, Loc, Ty, Part).getResult());
+    Value part = memref::SubViewOp::create(b, loc, all, zeros, whole, ones);
+    scf::YieldOp::create(b, loc,
+                         memref::CastOp::create(b, loc, ty, part).getResult());
   };
-  auto If = scf::IfOp::create(B, Loc, Ty, IsWhole, /*withElseRegion=*/true);
+  auto branch = scf::IfOp::create(b, loc, ty, is_whole, /*withElseRegion=*/true);
 
   // The lengths of whole blocks are known.
-  OpBuilder Then = If.getThenBodyBuilder();
-  Value Known = V;
-  if (V.getType() != Blocks)
-    Known = tensor::CastOp::create(Then, Loc, Blocks, V);
-  auto Inner = scf::IfOp::create(Then, Loc, Ty, IsLarge, true);
-  scf::YieldOp::create(Then, Loc, Inner.getResults());
-  OpBuilder Large = Inner.getThenBodyBuilder();
-  Copy(Large, Known, Whole);
-  OpBuilder Small = Inner.getElseBodyBuilder();
-  scf::YieldOp::create(Small, Loc,
-                       bufferization::ToBufferOp::create(Small, Loc, Ty, Known,
+  OpBuilder then = branch.getThenBodyBuilder();
+  Value known = v;
+  if (v.getType() != blocks)
+    known = tensor::CastOp::create(then, loc, blocks, v);
+  auto inner = scf::IfOp::create(then, loc, ty, is_large, true);
+  scf::YieldOp::create(then, loc, inner.getResults());
+  OpBuilder large = inner.getThenBodyBuilder();
+  copy(large, known, whole);
+  OpBuilder small = inner.getElseBodyBuilder();
+  scf::YieldOp::create(small, loc,
+                       bufferization::ToBufferOp::create(small, loc, ty, known,
                                                          /*read_only=*/true)
                            .getResult());
 
-  OpBuilder Else = If.getElseBodyBuilder();
-  Copy(Else, V, Sizes);
-  return bufferization::ToTensorOp::create(B, Loc, Blocks, If.getResult(0),
+  OpBuilder other = branch.getElseBodyBuilder();
+  copy(other, v, sizes);
+  return bufferization::ToTensorOp::create(b, loc, blocks, branch.getResult(0),
                                            /*restrict=*/true);
 }
 
 /// Cut the core into blocks of rows, and let all of them have the same size.
-void Tiler::cutOpen(const MicroKernel &K) {
-  Location Loc = Core.getLoc();
-  SmallVector<OpFoldResult> Lengths = findLoopLengths(Core);
-  SmallVector<Value> Inputs;
-  for (OpOperand *X : Core.getDpsInputOperands())
-    Inputs.push_back(packOpen(X, K));
+void tiler::cut_open(const micro_kernel &k) {
+  Location loc = core.getLoc();
+  SmallVector<OpFoldResult> lengths = find_loop_lengths(core);
+  SmallVector<Value> inputs;
+  for (OpOperand *x : core.getDpsInputOperands())
+    inputs.push_back(pack_open(x, k));
 
-  B.setInsertionPoint(Core);
-  AffineMap Out = getOutputMap(Core);
-  Value Old = Core.getDpsInits()[0];
-  SmallVector<OpFoldResult> Sizes = findLengths(Old), Whole = Sizes;
-  SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
-  const unsigned Row =
-      *Out.getResultPosition(B.getAffineDimExpr(unsigned(K.Tall)));
-  const unsigned Column =
-      *Out.getResultPosition(B.getAffineDimExpr(unsigned(K.Wide)));
-  Whole[Row] = B.getIndexAttr(K.Height);
-  Whole[Column] = B.getIndexAttr(K.Width);
+  b.setInsertionPoint(core);
+  AffineMap out = get_output_map(core);
+  Value old = core.getDpsInits()[0];
+  SmallVector<OpFoldResult> sizes = find_lengths(old), whole = sizes;
+  SmallVector<OpFoldResult> zeros(sizes.size(), b.getIndexAttr(0));
+  const unsigned row =
+      *out.getResultPosition(b.getAffineDimExpr(unsigned(k.tall)));
+  const unsigned column =
+      *out.getResultPosition(b.getAffineDimExpr(unsigned(k.wide)));
+  whole[row] = b.getIndexAttr(k.height);
+  whole[column] = b.getIndexAttr(k.width);
 
-  Num Rows(B, Loc, Lengths[size_t(K.Tall)]);
-  Num IsWide = Num(B, Loc, Lengths[size_t(K.Wide)]) == K.Width;
-  auto Loop = scf::ForOp::create(B, Loc, getIndex(B, Loc, 0), Rows,
-                                 getIndex(B, Loc, K.Height), Old);
-  B.setInsertionPointToStart(Loop.getBody());
-  Value I = Loop.getInductionVar(), All = Loop.getRegionIterArg(0);
+  Num rows(b, loc, lengths[size_t(k.tall)]);
+  Num is_wide = Num(b, loc, lengths[size_t(k.wide)]) == k.width;
+  auto loop = scf::ForOp::create(b, loc, get_index(b, loc, 0), rows,
+                                 get_index(b, loc, k.height), old);
+  b.setInsertionPointToStart(loop.getBody());
+  Value i = loop.getInductionVar(), all = loop.getRegionIterArg(0);
 
-  AffineExpr N, At;
-  bindDims(B.getContext(), At);
-  bindSymbols(B.getContext(), N);
-  Sizes[Row] = affine::makeComposedFoldedAffineMin(
-      B, Loc,
-      AffineMap::get(1, 1, {B.getAffineConstantExpr(K.Height), N - At},
-                     B.getContext()),
-      {I, Value(Rows)});
-  Num IsWhole = (Num(B, Loc, Sizes[Row]) == K.Height) & IsWide;
-  SmallVector<OpFoldResult> Offsets = Zeros;
-  Offsets[Row] = I;
+  AffineExpr n, at;
+  bindDims(b.getContext(), at);
+  bindSymbols(b.getContext(), n);
+  sizes[row] = affine::makeComposedFoldedAffineMin(
+      b, loc,
+      AffineMap::get(1, 1, {b.getAffineConstantExpr(k.height), n - at},
+                     b.getContext()),
+      {i, Value(rows)});
+  Num is_whole = (Num(b, loc, sizes[row]) == k.height) & is_wide;
+  SmallVector<OpFoldResult> offsets = zeros;
+  offsets[row] = i;
 
   // Compute a whole block of results on top of Start.
-  auto Compute = [&](OpBuilder &B, Value Start) {
-    SmallVector<Value> Parts;
-    for (auto [X, V] : llvm::zip(Core.getDpsInputOperands(), Inputs)) {
-      AffineMap Map = Core.getMatchingIndexingMap(X);
-      auto Place = Map.getResultPosition(B.getAffineDimExpr(unsigned(K.Tall)));
-      if (!Place) {
-        Parts.push_back(V);
+  auto compute = [&](OpBuilder &b, Value start) {
+    SmallVector<Value> parts;
+    for (auto [x, v] : llvm::zip(core.getDpsInputOperands(), inputs)) {
+      AffineMap map = core.getMatchingIndexingMap(x);
+      auto place = map.getResultPosition(b.getAffineDimExpr(unsigned(k.tall)));
+      if (!place) {
+        parts.push_back(v);
         continue;
       }
-      SmallVector<OpFoldResult> From(Map.getNumResults(), B.getIndexAttr(0));
-      SmallVector<OpFoldResult> Size = findLengths(X->get());
-      From[*Place] = I;
-      Size[*Place] = B.getIndexAttr(K.Height);
-      Parts.push_back(getPart(B, Loc, V, From, Size));
+      SmallVector<OpFoldResult> from(map.getNumResults(), b.getIndexAttr(0));
+      SmallVector<OpFoldResult> size = find_lengths(x->get());
+      from[*place] = i;
+      size[*place] = b.getIndexAttr(k.height);
+      parts.push_back(get_part(b, loc, v, from, size));
     }
-    Parts.push_back(Start);
-    return clone(B, Core, Start.getType(), Parts)->getResult(0);
+    parts.push_back(start);
+    return clone(b, core, start.getType(), parts)->getResult(0);
   };
 
-  auto If = scf::IfOp::create(B, Loc, All.getType(), IsWhole, true);
-  scf::YieldOp::create(B, Loc, If.getResults());
-  OpBuilder Then = If.getThenBodyBuilder();
-  Value Block = Compute(Then, getPart(Then, Loc, All, Offsets, Whole));
-  scf::YieldOp::create(Then, Loc,
-                       setPart(Then, Loc, Block, All, Offsets, Whole));
+  auto branch = scf::IfOp::create(b, loc, all.getType(), is_whole, true);
+  scf::YieldOp::create(b, loc, branch.getResults());
+  OpBuilder then = branch.getThenBodyBuilder();
+  Value block = compute(then, get_part(then, loc, all, offsets, whole));
+  scf::YieldOp::create(then, loc,
+                       set_part(then, loc, block, all, offsets, whole));
 
-  OpBuilder Else = If.getElseBodyBuilder();
-  Value Place = getPart(Else, Loc, All, Offsets, Sizes);
-  SmallVector<int64_t> Shape;
-  for (OpFoldResult Size : Whole)
-    Shape.push_back(*getConstantIntValue(Size));
-  auto Room = RankedTensorType::get(Shape, getElementTypeOrSelf(Old.getType()));
-  Block = Compute(Else, copyTo(Else, Loc, Place, Sizes, Room));
-  Value Used = getPart(Else, Loc, Block, Zeros, Sizes);
-  Used = linalg::CopyOp::create(Else, Loc, Used, Place).getResult(0);
-  scf::YieldOp::create(Else, Loc,
-                       setPart(Else, Loc, Used, All, Offsets, Sizes));
+  OpBuilder other = branch.getElseBodyBuilder();
+  Value place = get_part(other, loc, all, offsets, sizes);
+  SmallVector<int64_t> shape;
+  for (OpFoldResult size : whole)
+    shape.push_back(*getConstantIntValue(size));
+  auto room = RankedTensorType::get(shape, getElementTypeOrSelf(old.getType()));
+  block = compute(other, copy_to(other, loc, place, sizes, room));
+  Value used = get_part(other, loc, block, zeros, sizes);
+  used = linalg::CopyOp::create(other, loc, used, place).getResult(0);
+  scf::YieldOp::create(other, loc,
+                       set_part(other, loc, used, all, offsets, sizes));
 
-  B.replaceOp(Core, Loop.getResults());
+  b.replaceOp(core, loop.getResults());
 }
 
-LogicalResult Tiler::runOpenKernel(const MicroKernel &K) {
-  LoopNest Loops(Root);
-  const size_t Rank = Loops.Sizes.size();
-  const size_t Tall = size_t(K.Tall), Wide = size_t(K.Wide),
-               Deep = size_t(K.Deep);
+LogicalResult tiler::run_open_kernel(const micro_kernel &k) {
+  loop_nest loops(root);
+  const size_t rank = loops.sizes.size();
+  const size_t tall = size_t(k.tall), wide = size_t(k.wide),
+               deep = size_t(k.deep);
 
-  const int64_t Depth =
-      isDynamic(Root, K.Deep) || K.Depth < Loops.Sizes[Deep] ? K.Depth : 0;
+  const int64_t depth =
+      is_dynamic(root, k.deep) || k.depth < loops.sizes[deep] ? k.depth : 0;
 
   // Each unit makes copies of its own. So a core only gets a few of them, which
   // are as large as the caches allow.
-  constexpr int64_t UnitsPerCore = 3;
-  SmallVector<int64_t> Cut(Rank, 0), Order;
-  for (unsigned Dim : Loops.Parallel) {
-    if (Dim == Tall || Dim == Wide)
+  constexpr int64_t units_per_core = 3;
+  SmallVector<int64_t> cut(rank, 0), order;
+  for (unsigned dim : loops.parallel) {
+    if (dim == tall || dim == wide)
       continue;
-    Cut[Dim] = Loops.Sizes[Dim] > 1;
-    Order.push_back(Dim);
+    cut[dim] = loops.sizes[dim] > 1;
+    order.push_back(dim);
   }
-  Order.append({K.Tall, K.Wide});
-  for (unsigned Dim : Loops.Reduced)
-    Order.push_back(Dim);
+  order.append({k.tall, k.wide});
+  for (unsigned dim : loops.reduced)
+    order.push_back(dim);
   // The launch joins small units.
-  Cut[Tall] = isDynamic(Root, K.Tall) ? 2 * K.Height : K.Many;
-  chooseSpread(Cut);
-  Func->setAttr(mark::MostUnits,
-                B.getI64IntegerAttr(UnitsPerCore * Target.NumCores));
+  cut[tall] = is_dynamic(root, k.tall) ? 2 * k.height : k.many;
+  choose_spread(cut);
+  func->setAttr(mark::most_units,
+                b.getI64IntegerAttr(units_per_core * target.NumCores));
 
-  B.setInsertionPointToStart(&Func.getBody().front());
-  Location Loc = Func.getLoc();
-  SmallVector<OpFoldResult> Sizes = getAsIndexOpFoldResult(B.getContext(), Cut);
-  if (Together && Spread == K.Tall) {
-    AffineExpr Unit = B.getAffineDimExpr(0) * Grain;
-    Sizes[Tall] = affine::makeComposedFoldedAffineMin(
-        B, Loc,
-        AffineMap::get(1, 0, {Unit, B.getAffineConstantExpr(K.Most)},
-                       B.getContext()),
-        {Together});
+  b.setInsertionPointToStart(&func.getBody().front());
+  Location loc = func.getLoc();
+  SmallVector<OpFoldResult> sizes = getAsIndexOpFoldResult(b.getContext(), cut);
+  if (together && spread == k.tall) {
+    AffineExpr unit = b.getAffineDimExpr(0) * grain;
+    sizes[tall] = affine::makeComposedFoldedAffineMin(
+        b, loc,
+        AffineMap::get(1, 0, {unit, b.getAffineConstantExpr(k.most)},
+                       b.getContext()),
+        {together});
   }
-  if (failed(tile(Root, Sizes, Order, true)))
+  if (failed(tile(root, sizes, order, true)))
     return failure();
-  resolveLengths(Func);
-  cutSpread();
-  Spread = -1;
-  if (failed(cleanTiles(Func)))
+  resolve_lengths(func);
+  cut_spread();
+  spread = -1;
+  if (failed(clean_tiles(func)))
     return failure();
 
-  llvm::fill(Cut, 0);
-  Cut[Deep] = Depth;
-  Cut[Wide] = K.Width;
-  Order = {K.Deep, K.Wide};
-  for (int64_t Dim = 0; Dim < int64_t(Rank); ++Dim) {
-    if (Dim != K.Deep && Dim != K.Wide)
-      Order.push_back(Dim);
+  llvm::fill(cut, 0);
+  cut[deep] = depth;
+  cut[wide] = k.width;
+  order = {k.deep, k.wide};
+  for (int64_t dim = 0; dim < int64_t(rank); ++dim) {
+    if (dim != k.deep && dim != k.wide)
+      order.push_back(dim);
   }
-  if (failed(tileAll(IsCore, Cut, Order, false)))
+  if (failed(tile_all(is_core, cut, order, false)))
     return failure();
-  resolveLengths(Func);
-  Func.walk([](LoopLikeOpInterface Loop) { moveLoopInvariantCode(Loop); });
+  resolve_lengths(func);
+  func.walk([](LoopLikeOpInterface loop) { moveLoopInvariantCode(loop); });
 
-  Func.walk([&](LinalgOp Op) {
-    if (Op->hasAttr(IsCore))
-      Core = Op;
+  func.walk([&](LinalgOp op) {
+    if (op->hasAttr(is_core))
+      core = op;
   });
-  cutOpen(K);
-  if (failed(cleanTiles(Func)))
+  cut_open(k);
+  if (failed(clean_tiles(func)))
     return failure();
 
-  SmallVector<int64_t> One(Rank, 0);
-  Order.clear();
-  for (unsigned Dim : Loops.Reduced) {
-    One[Dim] = 1;
-    Order.push_back(Dim);
+  SmallVector<int64_t> one(rank, 0);
+  order.clear();
+  for (unsigned dim : loops.reduced) {
+    one[dim] = 1;
+    order.push_back(dim);
   }
-  for (unsigned Dim : Loops.Parallel)
-    Order.push_back(Dim);
-  if (failed(tileAll(IsCore, One, Order, false)))
+  for (unsigned dim : loops.parallel)
+    order.push_back(dim);
+  if (failed(tile_all(is_core, one, order, false)))
     return failure();
-  resolveLengths(Func);
-  markSmall(Func);
+  resolve_lengths(func);
+  mark_small(func);
   return success();
 }

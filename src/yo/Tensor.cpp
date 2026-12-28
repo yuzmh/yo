@@ -35,7 +35,7 @@ Value TensorImpl::getValue() const {
 
 ArrayRef<int64_t> TensorImpl::getShape() const {
   Type Ty = getWhole().getType();
-  return isa<ShapedType>(Ty) ? getLengths(Ty) : ArrayRef<int64_t>();
+  return isa<ShapedType>(Ty) ? get_lengths(Ty) : ArrayRef<int64_t>();
 }
 
 ElementType Tensor::getType() const { return Impl ? Impl->Ty : ElementType(); }
@@ -104,10 +104,10 @@ Tensor Tensor::at(ListRef<Tensor> Positions) const {
                        Positions.size());
 
   for (auto [V, Size] : llvm::zip(At, Impl->getShape())) {
-    auto Range = getIndexRange(V);
-    if (Range && (isDynamicSize(Range->Hi) || isDynamicSize(Size)) &&
-        !llvm::is_contained(F->Limits, std::pair(Range->Hi, Size)))
-      F->Limits.push_back({Range->Hi, Size});
+    auto Range = get_index_range(V);
+    if (Range && (isDynamicSize(Range->hi) || isDynamicSize(Size)) &&
+        !llvm::is_contained(F->Limits, std::pair(Range->hi, Size)))
+      F->Limits.push_back({Range->hi, Size});
   }
 
   Value V = LoadOp::create(F->Builder, F->getLoc(), Impl->getValue(), At);
@@ -132,7 +132,7 @@ static Tensor createInt(FunctionImpl &F, ElementType Ty, int64_t V) {
   else if (isa<IndexType>(T))
     Attr = IntegerAttr::get(T, V);
   else
-    Attr = IntegerAttr::get(T, APInt(64, uint64_t(V), /*isSigned=*/true)
+    Attr = IntegerAttr::get(T, APInt(64, uint64_t(V), /*is_signed=*/true)
                                    .sextOrTrunc(T.getIntOrFloatBitWidth()));
   OpBuilder B = F.getStart();
   return F.createTensor(Ty, ConstOp::create(B, F.getLoc(), Attr));
@@ -175,14 +175,14 @@ static bool areCompatible(FunctionImpl &F, ArrayRef<Value> In) {
   RankedTensorType Shaped;
   for (Value V : In) {
     auto Ty = dyn_cast<RankedTensorType>(V.getType());
-    if (Ty && Shaped && getLengths(Ty) != getLengths(Shaped))
+    if (Ty && Shaped && get_lengths(Ty) != get_lengths(Shaped))
       return F.setFault("two tensors have different shapes");
     if (Ty)
       Shaped = Ty;
   }
 
   for (Value V : In) {
-    if (Shaped && !isa<ShapedType>(V.getType()) && !getAxes(V).empty())
+    if (Shaped && !isa<ShapedType>(V.getType()) && !get_axes(V).empty())
       return F.setFault(
           "a scalar that depends on axes is used with a tensor; use an "
           "element of the tensor");
@@ -195,7 +195,7 @@ static bool areCompatible(FunctionImpl &F, ArrayRef<Value> In) {
 static Value spread(FunctionImpl &F, Value V, RankedTensorType Like) {
   OpBuilder B = F.getStart();
   SmallVector<Value> Axes;
-  for (int64_t N : getLengths(Like))
+  for (int64_t N : get_lengths(Like))
     Axes.push_back(AxisOp::create(B, V.getLoc(), F.Ctx.NumAxes++, uint64_t(N)));
   return BindOp::create(F.Builder, V.getLoc(), Like.clone(V.getType()), V,
                         Axes);
@@ -342,12 +342,12 @@ Tensor yo::bind(Tensor V, ListRef<Tensor> Axes) {
   }
 
   Value Scalar = V.getImpl()->getValue();
-  for (AxisOp Axis : getAxes(Scalar)) {
+  for (AxisOp Axis : get_axes(Scalar)) {
     if (!llvm::is_contained(At, Axis.getResult()))
       return F->setFault("the value depends on an axis that is not bound");
   }
 
-  auto Ty = getTensorType(Shape, Scalar.getType());
+  auto Ty = get_tensor_type(Shape, Scalar.getType());
   return F->createChecked(
       V.getType(), BindOp::create(F->Builder, Scalar.getLoc(), Ty, Scalar, At));
 }
@@ -394,10 +394,10 @@ Tensor yo::reduce(BinaryOp Op, Tensor V, ListRef<Tensor> Axes) {
 static bool isCovered(Value V, ArrayRef<Value> At) {
   llvm::SmallPtrSet<Operation *, 8> Have;
   for (Value I : At) {
-    for (AxisOp Axis : getAxes(I))
+    for (AxisOp Axis : get_axes(I))
       Have.insert(Axis);
   }
-  return llvm::all_of(getAxes(V),
+  return llvm::all_of(get_axes(V),
                       [&](AxisOp Axis) { return Have.contains(Axis); });
 }
 
@@ -425,9 +425,9 @@ static void storeWhole(FunctionImpl &F, MemoryPlace &Place, Value V) {
   auto Want = cast<RankedTensorType>(Place.Now.getType());
   auto Have = dyn_cast<RankedTensorType>(V.getType());
 
-  if (Have && getLengths(Have) != getLengths(Want))
+  if (Have && get_lengths(Have) != get_lengths(Want))
     F.setFault("the value and its memory have different shapes");
-  else if (!Have && !getAxes(V).empty())
+  else if (!Have && !get_axes(V).empty())
     F.setFault("the value depends on an axis that the place does not have");
   else if (!Have)
     Place.Now = spread(F, V, Want);
@@ -490,7 +490,7 @@ static void change(std::optional<BinaryOp> Op, const Tensor *Condition,
 
   OpBuilder &B = F->Builder;
   Value Next;
-  if (IsCovered && isDistinct(To.Positions)) {
+  if (IsCovered && is_distinct(To.Positions)) {
     // Each index has a place of its own, so this is a load and a store.
     if (Op || Mask) {
       Tensor Old = F->createTensor(

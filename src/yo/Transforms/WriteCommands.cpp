@@ -26,324 +26,324 @@ namespace yo {
 namespace {
 
 /// The bytes of memory, or the bits without its dynamic lengths, and these.
-struct MemorySize {
-  uint64_t Size;
-  std::vector<int64_t> Lengths;
+struct memory_size {
+  uint64_t size;
+  std::vector<int64_t> lengths;
 };
 
 /// Writes the commands of a kernel.
-class Planner {
+class planner {
 public:
-  Planner(func::FuncOp Func, const TargetInfo &Target, CompiledKernel &P)
-      : Func(Func), Target(Target), P(P) {}
+  planner(func::FuncOp func, const TargetInfo &target, CompiledKernel &p)
+      : func(func), target(target), p(p) {}
 
   LogicalResult run();
 
 private:
-  func::FuncOp Func;
-  const TargetInfo &Target;
-  CompiledKernel &P;
+  func::FuncOp func;
+  const TargetInfo &target;
+  CompiledKernel &p;
 
-  llvm::DenseMap<Value, uint32_t> Slots;
-  llvm::DenseMap<Value, uint32_t> Depths;
-  llvm::DenseMap<Value, uint32_t> Flags;
-  std::vector<LiveRange> Spans;
+  llvm::DenseMap<Value, uint32_t> slots;
+  llvm::DenseMap<Value, uint32_t> depths;
+  llvm::DenseMap<Value, uint32_t> flags;
+  std::vector<LiveRange> spans;
 
   /// For each slot in the arena, its block, and -1 for others.
-  std::vector<int> RangeOf;
+  std::vector<int> range_of;
 
   /// Slots that exchange their memory, as pairs.
-  std::vector<std::pair<uint32_t, uint32_t>> Pairs;
+  std::vector<std::pair<uint32_t, uint32_t>> pairs;
 
-  MemorySize getSize(Value V);
-  uint32_t createSlot(SlotOrigin Origin, uint64_t Val, int Blk);
-  int createLiveRange(MemorySize Size);
-  uint32_t createBlock(MemorySize Size);
-  Command &add(CommandKind Kind, uint32_t A = 0, uint32_t B = 0);
-  void copy(uint32_t From, uint32_t To, MemorySize Size);
+  memory_size get_size(Value v);
+  uint32_t create_slot(SlotOrigin origin, uint64_t val, int blk);
+  int create_live_range(memory_size size);
+  uint32_t create_block(memory_size size);
+  Command &add(CommandKind kind, uint32_t a = 0, uint32_t b = 0);
+  void copy(uint32_t from, uint32_t to, memory_size size);
 
-  LogicalResult visit(Block &Blk, uint32_t Depth);
-  void visitCopy(memref::CopyOp Op);
-  void visitSelect(arith::SelectOp Op);
-  LogicalResult visitStep(StepOp Op);
-  LogicalResult visitConstant(memref::GetGlobalOp Op);
-  LogicalResult visitLoop(scf::ForOp Op, uint32_t Depth);
-  LogicalResult visitIf(scf::IfOp Op, uint32_t Depth);
-  uint32_t getFlag(Value V) { return V ? Flags.at(V) : NoFlag; }
-  bool isFree(Value V, scf::ForOp Loop);
-  void turn(scf::ForOp Op, ArrayRef<uint32_t> Now);
+  LogicalResult visit(Block &blk, uint32_t depth);
+  void visit_copy(memref::CopyOp op);
+  void visit_select(arith::SelectOp op);
+  LogicalResult visit_step(StepOp op);
+  LogicalResult visit_constant(memref::GetGlobalOp op);
+  LogicalResult visit_loop(scf::ForOp op, uint32_t depth);
+  LogicalResult visit_if(scf::IfOp op, uint32_t depth);
+  uint32_t get_flag(Value v) { return v ? flags.at(v) : NoFlag; }
+  bool is_free(Value v, scf::ForOp loop);
+  void turn(scf::ForOp op, ArrayRef<uint32_t> now);
 
-  void use(uint32_t Slot, size_t At);
-  void findLiveRanges();
+  void use(uint32_t slot, size_t at);
+  void find_live_ranges();
   void assign();
 };
 
-MemorySize Planner::getSize(Value V) {
-  auto Ty = cast<MemRefType>(V.getType());
-  MemorySize Out = {getStorageWidth(Ty.getElementType()), {}};
-  for (OpFoldResult N : findLengths(V)) {
-    if (auto Number = getConstantIntValue(N))
-      Out.Size *= uint64_t(*Number);
+memory_size planner::get_size(Value v) {
+  auto ty = cast<MemRefType>(v.getType());
+  memory_size out = {get_storage_width(ty.getElementType()), {}};
+  for (OpFoldResult n : find_lengths(v)) {
+    if (auto number = getConstantIntValue(n))
+      out.size *= uint64_t(*number);
     else
-      Out.Lengths.push_back(getLengthOf(cast<Value>(N)));
+      out.lengths.push_back(get_length_of(cast<Value>(n)));
   }
-  if (Out.Lengths.empty())
-    Out.Size = llvm::divideCeil(Out.Size, 8);
-  return Out;
+  if (out.lengths.empty())
+    out.size = llvm::divideCeil(out.size, 8);
+  return out;
 }
 
-uint32_t Planner::createSlot(SlotOrigin Origin, uint64_t Val, int Blk) {
-  P.Slots.push_back({Origin, 0, Val});
-  RangeOf.push_back(Blk);
+uint32_t planner::create_slot(SlotOrigin origin, uint64_t val, int blk) {
+  p.Slots.push_back({origin, 0, val});
+  range_of.push_back(blk);
 
-  return uint32_t(P.Slots.size() - 1);
+  return uint32_t(p.Slots.size() - 1);
 }
 
 /// Return the number of a new span for \p Size bytes. Memory that is exchanged
 /// with an argument has to live as long as the argument is in use, so that this
 /// gets a span without bytes.
-int Planner::createLiveRange(MemorySize Size) {
-  if (Size.Lengths.empty())
-    Size.Size = llvm::alignTo(Size.Size, 64);
-  Spans.push_back({Size.Size, SIZE_MAX, 0, 0, std::move(Size.Lengths)});
+int planner::create_live_range(memory_size size) {
+  if (size.lengths.empty())
+    size.size = llvm::alignTo(size.size, 64);
+  spans.push_back({size.size, SIZE_MAX, 0, 0, std::move(size.lengths)});
 
-  return int(Spans.size()) - 1;
+  return int(spans.size()) - 1;
 }
 
-uint32_t Planner::createBlock(MemorySize Size) {
-  return createSlot(SlotOrigin::Arena, 0, createLiveRange(std::move(Size)));
+uint32_t planner::create_block(memory_size size) {
+  return create_slot(SlotOrigin::Arena, 0, create_live_range(std::move(size)));
 }
 
-Command &Planner::add(CommandKind Kind, uint32_t A, uint32_t B) {
-  Command &C = P.Commands.emplace_back();
+Command &planner::add(CommandKind kind, uint32_t a, uint32_t b) {
+  Command &c = p.Commands.emplace_back();
 
-  C.Kind = Kind;
-  C.A = A;
-  C.B = B;
+  c.Kind = kind;
+  c.A = a;
+  c.B = b;
 
-  return C;
+  return c;
 }
 
-void Planner::copy(uint32_t From, uint32_t To, MemorySize Size) {
-  Command &C = add(CommandKind::Copy, From, To);
+void planner::copy(uint32_t from, uint32_t to, memory_size size) {
+  Command &c = add(CommandKind::Copy, from, to);
 
-  C.Size = Size.Size;
-  C.Lengths = std::move(Size.Lengths);
-  if (P.Slots[To].Origin == SlotOrigin::Argument)
-    P.Slots[To].Written = 1;
+  c.Size = size.size;
+  c.Lengths = std::move(size.lengths);
+  if (p.Slots[to].Origin == SlotOrigin::Argument)
+    p.Slots[to].Written = 1;
 }
 
-LogicalResult Planner::visitStep(StepOp Op) {
-  auto Step = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-      Op, Op.getCalleeAttr());
-  Command &C = add(CommandKind::Step, uint32_t(P.Names.size()));
+LogicalResult planner::visit_step(StepOp op) {
+  auto step = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+      op, op.getCalleeAttr());
+  Command &c = add(CommandKind::Step, uint32_t(p.Names.size()));
 
-  P.Names.push_back(Op.getCallee().str());
-  C.Extent.Work = Step->getAttrOfType<IntegerAttr>(mark::Work).getInt();
-  C.Extent.Units = Step->getAttrOfType<IntegerAttr>(mark::Units).getInt();
+  p.Names.push_back(op.getCallee().str());
+  c.Extent.Work = step->getAttrOfType<IntegerAttr>(mark::work).getInt();
+  c.Extent.Units = step->getAttrOfType<IntegerAttr>(mark::units).getInt();
 
-  uint32_t Output = Slots.at(Op.getOutputs()[0]);
-  for (auto [I, V] : llvm::enumerate(Op.getInputs())) {
-    uint32_t Slot = Slots.at(V);
-    if (Slot == Output)
-      Step.setArgAttr(unsigned(I), mark::Same, UnitAttr::get(Op.getContext()));
-    C.Slots.push_back(Slot);
+  uint32_t output = slots.at(op.getOutputs()[0]);
+  for (auto [i, v] : llvm::enumerate(op.getInputs())) {
+    uint32_t slot = slots.at(v);
+    if (slot == output)
+      step.setArgAttr(unsigned(i), mark::same, UnitAttr::get(op.getContext()));
+    c.Slots.push_back(slot);
   }
-  for (Value V : Op.getOutputs()) {
-    uint32_t Slot = Slots.at(V);
-    C.Slots.push_back(Slot);
-    P.Slots[Slot].Written = 1;
+  for (Value v : op.getOutputs()) {
+    uint32_t slot = slots.at(v);
+    c.Slots.push_back(slot);
+    p.Slots[slot].Written = 1;
   }
-  for (Value V : Op.getScalars()) {
-    auto Depth = Depths.find(V);
-    if (Depth != Depths.end())
-      C.Numbers.push_back({StepNumber::Iteration, Depth->second});
+  for (Value v : op.getScalars()) {
+    auto depth = depths.find(v);
+    if (depth != depths.end())
+      c.Numbers.push_back({StepNumber::Iteration, depth->second});
     else
-      C.Numbers.push_back({StepNumber::Length, getLengthOf(V)});
+      c.Numbers.push_back({StepNumber::Length, get_length_of(v)});
   }
-  if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::WorkTerms))
-    C.WorkTerms = Terms.asArrayRef().vec();
-  if (auto Most = Step->getAttrOfType<IntegerAttr>(mark::MostUnits))
-    C.MostUnits = Most.getInt();
-  if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms)) {
-    C.UnitTerms = Terms.asArrayRef().vec();
-    for (size_t I = 0; I < C.UnitTerms.size(); I += 2)
-      C.UnitTerms[I] = getLengthOf(Op->getOperand(unsigned(C.UnitTerms[I])));
-    C.Numbers.push_back({StepNumber::Units, 0});
+  if (auto terms = step->getAttrOfType<DenseI64ArrayAttr>(mark::work_terms))
+    c.WorkTerms = terms.asArrayRef().vec();
+  if (auto most = step->getAttrOfType<IntegerAttr>(mark::most_units))
+    c.MostUnits = most.getInt();
+  if (auto terms = step->getAttrOfType<DenseI64ArrayAttr>(mark::unit_terms)) {
+    c.UnitTerms = terms.asArrayRef().vec();
+    for (size_t i = 0; i < c.UnitTerms.size(); i += 2)
+      c.UnitTerms[i] = get_length_of(op->getOperand(unsigned(c.UnitTerms[i])));
+    c.Numbers.push_back({StepNumber::Units, 0});
   }
 
   return success();
 }
 
-LogicalResult Planner::visitConstant(memref::GetGlobalOp Op) {
-  auto Global = SymbolTable::lookupNearestSymbolFrom<memref::GlobalOp>(
-      Op, Op.getNameAttr());
-  auto All = cast<DenseElementsAttr>(*Global.getInitialValue());
-  unsigned Bits = All.getElementType().getIntOrFloatBitWidth();
-  unsigned Room = getStorageWidth(All.getElementType());
+LogicalResult planner::visit_constant(memref::GetGlobalOp op) {
+  auto global = SymbolTable::lookupNearestSymbolFrom<memref::GlobalOp>(
+      op, op.getNameAttr());
+  auto all = cast<DenseElementsAttr>(*global.getInitialValue());
+  unsigned bits = all.getElementType().getIntOrFloatBitWidth();
+  unsigned room = get_storage_width(all.getElementType());
 
-  P.Constants.resize(llvm::alignTo(P.Constants.size(), 64));
-  uint64_t Start = P.Constants.size();
-  P.Constants.resize(Start + getSize(Op).Size);
+  p.Constants.resize(llvm::alignTo(p.Constants.size(), 64));
+  uint64_t start = p.Constants.size();
+  p.Constants.resize(start + get_size(op).size);
 
-  size_t I = 0;
-  for (Attribute X : All.getValues<Attribute>()) {
-    auto Real = dyn_cast<FloatAttr>(X);
-    APInt Val = Real ? Real.getValue().bitcastToAPInt()
-                     : cast<IntegerAttr>(X).getValue();
-    size_t At = I++ * Room;
+  size_t i = 0;
+  for (Attribute x : all.getValues<Attribute>()) {
+    auto real = dyn_cast<FloatAttr>(x);
+    APInt val = real ? real.getValue().bitcastToAPInt()
+                     : cast<IntegerAttr>(x).getValue();
+    size_t at = i++ * room;
 
-    for (unsigned Done = 0; Done < Bits; Done += 8) {
-      unsigned Count = std::min(Bits, 8u);
-      uint64_t Byte = Val.extractBitsAsZExtValue(Count, Done);
-      P.Constants[Start + (At + Done) / 8] |= char(Byte << At % 8);
+    for (unsigned done = 0; done < bits; done += 8) {
+      unsigned count = std::min(bits, 8u);
+      uint64_t byte = val.extractBitsAsZExtValue(count, done);
+      p.Constants[start + (at + done) / 8] |= char(byte << at % 8);
     }
   }
 
-  Slots[Op] = createSlot(SlotOrigin::Constant, Start, -1);
+  slots[op] = create_slot(SlotOrigin::Constant, start, -1);
 
   return success();
 }
 
 /// Return the memory that \p V is, without the casts of its type.
-Value strip(Value V) {
-  while (auto Cast = V.getDefiningOp<memref::CastOp>())
-    V = Cast.getSource();
+Value strip(Value v) {
+  while (auto cast = v.getDefiningOp<memref::CastOp>())
+    v = cast.getSource();
 
-  return V;
+  return v;
 }
 
 /// Add the operations that use the memory \p V to \p Out.
-void addUses(Value V, SmallVectorImpl<Operation *> &Out) {
-  for (Operation *User : V.getUsers()) {
-    if (auto Cast = dyn_cast<memref::CastOp>(User))
-      addUses(Cast, Out);
+void add_uses(Value v, SmallVectorImpl<Operation *> &out) {
+  for (Operation *user : v.getUsers()) {
+    if (auto cast = dyn_cast<memref::CastOp>(user))
+      add_uses(cast, out);
     else
-      Out.push_back(User);
+      out.push_back(user);
   }
 }
 
 /// Return whether nobody needs the elements of \p V after \p Loop has begun
 /// with them, and the memory may be written.
-bool Planner::isFree(Value V, scf::ForOp Loop) {
-  Block *Blk = Loop->getBlock();
-  SmallVector<Operation *> Users;
+bool planner::is_free(Value v, scf::ForOp loop) {
+  Block *blk = loop->getBlock();
+  SmallVector<Operation *> users;
 
-  V = strip(V);
-  addUses(V, Users);
+  v = strip(v);
+  add_uses(v, users);
 
   // A loop around this one would need the elements again.
-  if (V.getParentBlock() != Blk)
+  if (v.getParentBlock() != blk)
     return false;
 
-  Operation *Next = nullptr;
-  for (Operation *User : Users) {
-    Operation *Here = Blk->findAncestorOpInBlock(*User);
+  Operation *next = nullptr;
+  for (Operation *user : users) {
+    Operation *here = blk->findAncestorOpInBlock(*user);
 
-    if (User == Loop || (Here != Loop && Here->isBeforeInBlock(Loop)))
+    if (user == loop || (here != loop && here->isBeforeInBlock(loop)))
       continue;
-    if (User != Here)
+    if (user != here)
       return false;
-    if (!Next || User->isBeforeInBlock(Next))
-      Next = User;
+    if (!next || user->isBeforeInBlock(next))
+      next = user;
   }
 
   // The first use after the loop has to overwrite all elements.
-  if (Next) {
-    auto Copy = dyn_cast<memref::CopyOp>(Next);
-    return Copy && strip(Copy.getTarget()) == V && strip(Copy.getSource()) != V;
+  if (next) {
+    auto copy = dyn_cast<memref::CopyOp>(next);
+    return copy && strip(copy.getTarget()) == v && strip(copy.getSource()) != v;
   }
 
   // An argument may only be written if the kernel stores into it.
-  return !isa<BlockArgument>(V) || Blk != &Func.front();
+  return !isa<BlockArgument>(v) || blk != &func.front();
 }
 
 /// At the end of an iteration of \p Op, let the slots \p Now of its values
 /// point to what the iteration yielded.
-void Planner::turn(scf::ForOp Op, ArrayRef<uint32_t> Now) {
+void planner::turn(scf::ForOp op, ArrayRef<uint32_t> now) {
   // The slot that has the memory which slot I had before.
-  llvm::DenseMap<uint32_t, uint32_t> Where;
-  auto PlaceOf = [&](uint32_t Slot) {
-    auto It = Where.find(Slot);
-    return It == Where.end() ? Slot : It->second;
+  llvm::DenseMap<uint32_t, uint32_t> where;
+  auto place_of = [&](uint32_t slot) {
+    auto it = where.find(slot);
+    return it == where.end() ? slot : it->second;
   };
 
-  llvm::SmallDenseSet<uint32_t> Taken;
-  SmallVector<std::pair<unsigned, uint32_t>> Copies;
+  llvm::SmallDenseSet<uint32_t> taken;
+  SmallVector<std::pair<unsigned, uint32_t>> copies;
 
-  for (auto [I, V] : llvm::enumerate(Op.getYieldedValues())) {
-    uint32_t Next = Slots.at(V);
-    Operation *Maker = V.getDefiningOp();
-    bool Inside =
-        Maker ? Op->isProperAncestor(Maker) : llvm::is_contained(Now, Next);
+  for (auto [i, v] : llvm::enumerate(op.getYieldedValues())) {
+    uint32_t next = slots.at(v);
+    Operation *maker = v.getDefiningOp();
+    bool inside =
+        maker ? op->isProperAncestor(maker) : llvm::is_contained(now, next);
 
-    if (!Inside || !Taken.insert(Next).second) {
-      Copies.push_back({unsigned(I), Next});
+    if (!inside || !taken.insert(next).second) {
+      copies.push_back({unsigned(i), next});
       continue;
     }
 
-    uint32_t From = PlaceOf(Next), To = Now[I];
-    if (From == To)
+    uint32_t from = place_of(next), to = now[i];
+    if (from == to)
       continue;
 
-    add(CommandKind::Swap, From, To);
-    Pairs.push_back({From, To});
+    add(CommandKind::Swap, from, to);
+    pairs.push_back({from, to});
 
     // The memory that was in To is in From now.
-    uint32_t Other = To;
-    for (auto &Entry : Where) {
-      if (Entry.second == To)
-        Other = Entry.first;
+    uint32_t other = to;
+    for (auto &entry : where) {
+      if (entry.second == to)
+        other = entry.first;
     }
-    Where[Next] = To;
-    Where[Other] = From;
+    where[next] = to;
+    where[other] = from;
   }
 
-  for (auto [I, Next] : Copies)
-    copy(PlaceOf(Next), Now[I], getSize(Op.getInitArgs()[I]));
+  for (auto [i, next] : copies)
+    copy(place_of(next), now[i], get_size(op.getInitArgs()[i]));
 }
 
-LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
-  IntegerAttr Lower, Upper;
-  matchPattern(Op.getLowerBound(), m_Constant(&Lower));
-  matchPattern(Op.getUpperBound(), m_Constant(&Upper));
+LogicalResult planner::visit_loop(scf::ForOp op, uint32_t depth) {
+  IntegerAttr lower, upper;
+  matchPattern(op.getLowerBound(), m_Constant(&lower));
+  matchPattern(op.getUpperBound(), m_Constant(&upper));
 
-  SmallVector<uint32_t> Now;
-  for (auto [Init, Arg] : llvm::zip(Op.getInitArgs(), Op.getRegionIterArgs())) {
-    uint32_t Old = Slots.at(Init);
-    uint32_t Slot;
+  SmallVector<uint32_t> now;
+  for (auto [init, arg] : llvm::zip(op.getInitArgs(), op.getRegionIterArgs())) {
+    uint32_t old = slots.at(init);
+    uint32_t slot;
 
-    if (!isFree(Init, Op)) {
-      Slot = createBlock(getSize(Init));
-      copy(Old, Slot, getSize(Init));
-    } else if (llvm::is_contained(Func.getArguments(), strip(Init))) {
+    if (!is_free(init, op)) {
+      slot = create_block(get_size(init));
+      copy(old, slot, get_size(init));
+    } else if (llvm::is_contained(func.getArguments(), strip(init))) {
       // The slot of the argument itself never changes.
-      Slot = createSlot(SlotOrigin::Argument, P.Slots[Old].Value,
-                        createLiveRange({0, {}}));
-      P.Slots[Old].Written = P.Slots[Slot].Written = 1;
+      slot = create_slot(SlotOrigin::Argument, p.Slots[old].Value,
+                        create_live_range({0, {}}));
+      p.Slots[old].Written = p.Slots[slot].Written = 1;
     } else {
-      Slot = Old;
+      slot = old;
     }
 
-    Now.push_back(Slot);
-    Slots[Arg] = Slot;
+    now.push_back(slot);
+    slots[arg] = slot;
   }
 
-  Depths[Op.getInductionVar()] = Depth;
-  WhileOp While;
-  for (auto X : Op.getBody()->getOps<WhileOp>())
-    While = X;
-  add(CommandKind::Loop, While ? getFlag(While.getFirst()) : NoFlag).Size =
-      uint64_t(Upper.getInt() - Lower.getInt());
+  depths[op.getInductionVar()] = depth;
+  WhileOp repeat;
+  for (auto x : op.getBody()->getOps<WhileOp>())
+    repeat = x;
+  add(CommandKind::Loop, repeat ? get_flag(repeat.getFirst()) : NoFlag).Size =
+      uint64_t(upper.getInt() - lower.getInt());
 
-  if (failed(visit(*Op.getBody(), Depth + 1)))
+  if (failed(visit(*op.getBody(), depth + 1)))
     return failure();
 
-  turn(Op, Now);
-  add(CommandKind::End, While ? getFlag(While.getNext()) : NoFlag);
+  turn(op, now);
+  add(CommandKind::End, repeat ? get_flag(repeat.getNext()) : NoFlag);
 
-  for (auto [Result, Slot] : llvm::zip(Op.getResults(), Now))
-    Slots[Result] = Slot;
+  for (auto [result, slot] : llvm::zip(op.getResults(), now))
+    slots[result] = slot;
 
   return success();
 }
@@ -351,180 +351,180 @@ LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
 /// Run one of two blocks. Its values either have the same memory in both, or go
 /// to a new block of memory: by an exchange if the block of commands made them,
 /// and else by a copy.
-LogicalResult Planner::visitIf(scf::IfOp Op, uint32_t Depth) {
-  size_t Begin = P.Commands.size();
-  add(CommandKind::If, getFlag(Op.getCondition()));
-  if (failed(visit(*Op.thenBlock(), Depth)))
+LogicalResult planner::visit_if(scf::IfOp op, uint32_t depth) {
+  size_t begin = p.Commands.size();
+  add(CommandKind::If, get_flag(op.getCondition()));
+  if (failed(visit(*op.thenBlock(), depth)))
     return failure();
-  size_t Middle = P.Commands.size();
-  bool HasElse = !Op.getElseRegion().empty();
-  if (HasElse && failed(visit(*Op.elseBlock(), Depth)))
+  size_t middle = p.Commands.size();
+  bool has_else = !op.getElseRegion().empty();
+  if (has_else && failed(visit(*op.elseBlock(), depth)))
     return failure();
 
   // The commands that make the results, for each of the blocks.
-  std::vector<Command> Moves[2];
-  llvm::SmallDenseSet<uint32_t> Taken;
-  auto Settle = [&](unsigned Block, Value V, uint32_t To) {
-    uint32_t From = Slots.at(V);
-    Operation *Maker = strip(V).getDefiningOp();
-    bool Swaps = Maker && Op->isProperAncestor(Maker) &&
-                 P.Slots[From].Origin != SlotOrigin::Constant &&
-                 Taken.insert(From).second;
-    Command C;
-    C.Kind = Swaps ? CommandKind::Swap : CommandKind::Copy;
-    C.A = From;
-    C.B = To;
-    if (!Swaps) {
-      MemorySize Size = getSize(V);
-      C.Size = Size.Size;
-      C.Lengths = std::move(Size.Lengths);
+  std::vector<Command> moves[2];
+  llvm::SmallDenseSet<uint32_t> taken;
+  auto settle = [&](unsigned block, Value v, uint32_t to) {
+    uint32_t from = slots.at(v);
+    Operation *maker = strip(v).getDefiningOp();
+    bool swaps = maker && op->isProperAncestor(maker) &&
+                 p.Slots[from].Origin != SlotOrigin::Constant &&
+                 taken.insert(from).second;
+    Command c;
+    c.Kind = swaps ? CommandKind::Swap : CommandKind::Copy;
+    c.A = from;
+    c.B = to;
+    if (!swaps) {
+      memory_size size = get_size(v);
+      c.Size = size.size;
+      c.Lengths = std::move(size.lengths);
     }
-    if (Swaps)
-      Pairs.push_back({From, To});
+    if (swaps)
+      pairs.push_back({from, to});
     // Copies come first, while all values are still in their own slots.
-    Moves[Block].insert(Swaps ? Moves[Block].end() : Moves[Block].begin(),
-                        std::move(C));
+    moves[block].insert(swaps ? moves[block].end() : moves[block].begin(),
+                        std::move(c));
   };
 
-  for (OpResult Result : Op.getResults()) {
-    Value Then = Op.thenYield().getOperand(Result.getResultNumber());
-    Value Else = Op.elseYield().getOperand(Result.getResultNumber());
-    if (Slots.at(Then) == Slots.at(Else)) {
-      Slots[Result] = Slots.at(Then);
+  for (OpResult result : op.getResults()) {
+    Value then = op.thenYield().getOperand(result.getResultNumber());
+    Value other = op.elseYield().getOperand(result.getResultNumber());
+    if (slots.at(then) == slots.at(other)) {
+      slots[result] = slots.at(then);
       continue;
     }
-    uint32_t To = createBlock(getSize(Result));
-    Settle(0, Then, To);
-    Settle(1, Else, To);
-    Slots[Result] = To;
+    uint32_t to = create_block(get_size(result));
+    settle(0, then, to);
+    settle(1, other, to);
+    slots[result] = to;
   }
 
   // The number of commands to pass over does not count from the start, so that
   // those of the second block may still move.
-  llvm::append_range(P.Commands, Moves[1]);
-  size_t Rest = P.Commands.size() - Middle;
-  if (Rest) {
-    Command Else;
-    Else.Kind = CommandKind::Else;
-    Else.Size = Rest;
-    Moves[0].push_back(std::move(Else));
+  llvm::append_range(p.Commands, moves[1]);
+  size_t rest = p.Commands.size() - middle;
+  if (rest) {
+    Command other;
+    other.Kind = CommandKind::Else;
+    other.Size = rest;
+    moves[0].push_back(std::move(other));
   }
-  P.Commands.insert(P.Commands.begin() + ptrdiff_t(Middle), Moves[0].begin(),
-                    Moves[0].end());
-  P.Commands[Begin].Size = Middle + Moves[0].size() - Begin - 1;
+  p.Commands.insert(p.Commands.begin() + ptrdiff_t(middle), moves[0].begin(),
+                    moves[0].end());
+  p.Commands[begin].Size = middle + moves[0].size() - begin - 1;
   return success();
 }
 
 /// Return the parts of memory of type \p Ty outside of \p Box, which has
 /// offsets and then sizes. Return nothing if there are too many.
-std::vector<CopyPiece> getPiecesOutside(MemRefType Ty, ArrayRef<int64_t> Box) {
-  constexpr size_t Most = 4096;
-  unsigned Bits = getStorageWidth(Ty.getElementType());
-  ArrayRef<int64_t> Shape = Ty.getShape();
-  if (Bits < 8 || !Ty.hasStaticShape() || Box.size() != 2 * Shape.size())
+std::vector<CopyPiece> get_pieces_outside(MemRefType ty, ArrayRef<int64_t> box) {
+  constexpr size_t most = 4096;
+  unsigned bits = get_storage_width(ty.getElementType());
+  ArrayRef<int64_t> shape = ty.getShape();
+  if (bits < 8 || !ty.hasStaticShape() || box.size() != 2 * shape.size())
     return {};
 
   // Of the elements that are inside in all dimensions before Dim, take those
   // that are outside in this one, with everything behind.
-  std::vector<CopyPiece> Pieces;
-  SmallVector<uint64_t> Starts = {0};
-  uint64_t Bytes = uint64_t(Ty.getNumElements()) * Bits / 8;
-  for (auto [Dim, Size] : llvm::enumerate(Shape)) {
-    uint64_t First = uint64_t(Box[Dim]),
-             Inside = uint64_t(Box[Dim + Shape.size()]);
-    uint64_t Row = Bytes, Gap = Bytes / uint64_t(Size);
-    uint64_t After = (uint64_t(Size) - First - Inside) * Gap;
-    Bytes = Gap;
+  std::vector<CopyPiece> pieces;
+  SmallVector<uint64_t> starts = {0};
+  uint64_t bytes = uint64_t(ty.getNumElements()) * bits / 8;
+  for (auto [dim, size] : llvm::enumerate(shape)) {
+    uint64_t first = uint64_t(box[dim]),
+             inside = uint64_t(box[dim + shape.size()]);
+    uint64_t row = bytes, gap = bytes / uint64_t(size);
+    uint64_t after = (uint64_t(size) - first - inside) * gap;
+    bytes = gap;
 
     // Rows at the same distance are one piece.
-    SmallVector<uint64_t> Heads;
-    uint64_t Count = 1;
-    if (Dim) {
-      Count = uint64_t(Box[Dim - 1 + Shape.size()]);
-      for (size_t I = 0; I < Starts.size(); I += Count)
-        Heads.push_back(Starts[I]);
+    SmallVector<uint64_t> heads;
+    uint64_t count = 1;
+    if (dim) {
+      count = uint64_t(box[dim - 1 + shape.size()]);
+      for (size_t i = 0; i < starts.size(); i += count)
+        heads.push_back(starts[i]);
     } else {
-      Heads = Starts;
+      heads = starts;
     }
-    for (uint64_t Head : Heads) {
-      if (First)
-        Pieces.push_back({Head, First * Gap, Row, Count});
-      if (After)
-        Pieces.push_back({Head + (First + Inside) * Gap, After, Row, Count});
+    for (uint64_t head : heads) {
+      if (first)
+        pieces.push_back({head, first * gap, row, count});
+      if (after)
+        pieces.push_back({head + (first + inside) * gap, after, row, count});
     }
 
-    SmallVector<uint64_t> Next;
-    if (Dim + 1 < Shape.size()) {
-      if (Starts.size() * Inside > (1 << 16) || Pieces.size() > Most)
+    SmallVector<uint64_t> next;
+    if (dim + 1 < shape.size()) {
+      if (starts.size() * inside > (1 << 16) || pieces.size() > most)
         return {};
-      for (uint64_t Start : Starts) {
-        for (uint64_t I = 0; I < Inside; ++I)
-          Next.push_back(Start + (First + I) * Gap);
+      for (uint64_t start : starts) {
+        for (uint64_t i = 0; i < inside; ++i)
+          next.push_back(start + (first + i) * gap);
       }
     }
-    Starts = std::move(Next);
+    starts = std::move(next);
   }
-  return Pieces;
+  return pieces;
 }
 
-void Planner::visitCopy(memref::CopyOp Op) {
-  uint32_t From = Slots.at(Op.getSource()), To = Slots.at(Op.getTarget());
-  if (From == To)
+void planner::visit_copy(memref::CopyOp op) {
+  uint32_t from = slots.at(op.getSource()), to = slots.at(op.getTarget());
+  if (from == to)
     return;
-  copy(From, To, getSize(Op.getSource()));
+  copy(from, to, get_size(op.getSource()));
 
   // What the next step replaces does not have to be copied. A GPU copies all of
   // it faster than many parts.
-  auto Step = dyn_cast_or_null<StepOp>(Op->getNextNode());
-  if (Target.IsGPU || !Step || Step.getOutputs()[0] != Op.getTarget() ||
-      llvm::is_contained(Step.getInputs(), Op.getTarget()))
+  auto step = dyn_cast_or_null<StepOp>(op->getNextNode());
+  if (target.IsGPU || !step || step.getOutputs()[0] != op.getTarget() ||
+      llvm::is_contained(step.getInputs(), op.getTarget()))
     return;
-  auto Func = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-      Step, Step.getCalleeAttr());
-  if (auto Box = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Box))
-    P.Commands.back().Pieces = getPiecesOutside(
-        cast<MemRefType>(Op.getTarget().getType()), Box.asArrayRef());
+  auto func = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+      step, step.getCalleeAttr());
+  if (auto box = func->getAttrOfType<DenseI64ArrayAttr>(mark::box))
+    p.Commands.back().Pieces = get_pieces_outside(
+        cast<MemRefType>(op.getTarget().getType()), box.asArrayRef());
 }
 
 /// MLIR makes this of conditions with empty blocks.
-void Planner::visitSelect(arith::SelectOp Op) {
-  MemorySize Size = getSize(Op);
-  uint32_t To = createBlock(Size);
-  add(CommandKind::If, getFlag(Op.getCondition())).Size = 2;
-  copy(Slots.at(Op.getTrueValue()), To, Size);
+void planner::visit_select(arith::SelectOp op) {
+  memory_size size = get_size(op);
+  uint32_t to = create_block(size);
+  add(CommandKind::If, get_flag(op.getCondition())).Size = 2;
+  copy(slots.at(op.getTrueValue()), to, size);
   add(CommandKind::Else).Size = 1;
-  copy(Slots.at(Op.getFalseValue()), To, Size);
-  Slots[Op] = To;
+  copy(slots.at(op.getFalseValue()), to, size);
+  slots[op] = to;
 }
 
-LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
-  for (Operation &Op : Blk.without_terminator()) {
-    LogicalResult Result = success();
+LogicalResult planner::visit(Block &blk, uint32_t depth) {
+  for (Operation &op : blk.without_terminator()) {
+    LogicalResult result = success();
 
-    if (auto Step = dyn_cast<StepOp>(Op))
-      Result = visitStep(Step);
-    else if (auto Loop = dyn_cast<scf::ForOp>(Op))
-      Result = visitLoop(Loop, Depth);
-    else if (auto If = dyn_cast<scf::IfOp>(Op))
-      Result = visitIf(If, Depth);
-    else if (auto Test = dyn_cast<TestOp>(Op))
-      add(CommandKind::Test, Slots.at(Test.getSource()),
-          Flags[Test] = P.NumFlags++);
-    else if (auto Constant = dyn_cast<memref::GetGlobalOp>(Op))
-      Result = visitConstant(Constant);
-    else if (auto Memory = dyn_cast<memref::AllocOp>(Op))
-      Slots[Memory] = createBlock(getSize(Memory));
-    else if (auto Move = dyn_cast<memref::CopyOp>(Op))
-      visitCopy(Move);
-    else if (auto Cast = dyn_cast<memref::CastOp>(Op))
-      Slots[Cast] = Slots.at(Cast.getSource());
-    else if (auto Pick = dyn_cast<arith::SelectOp>(Op))
-      visitSelect(Pick);
-    else if (!isa<arith::ConstantOp, WhileOp>(Op))
-      Result = reportError("internal: %s is left in a kernel",
-                           Op.getName().getStringRef().str().c_str());
+    if (auto step = dyn_cast<StepOp>(op))
+      result = visit_step(step);
+    else if (auto loop = dyn_cast<scf::ForOp>(op))
+      result = visit_loop(loop, depth);
+    else if (auto branch = dyn_cast<scf::IfOp>(op))
+      result = visit_if(branch, depth);
+    else if (auto test = dyn_cast<TestOp>(op))
+      add(CommandKind::Test, slots.at(test.getSource()),
+          flags[test] = p.NumFlags++);
+    else if (auto constant = dyn_cast<memref::GetGlobalOp>(op))
+      result = visit_constant(constant);
+    else if (auto memory = dyn_cast<memref::AllocOp>(op))
+      slots[memory] = create_block(get_size(memory));
+    else if (auto move = dyn_cast<memref::CopyOp>(op))
+      visit_copy(move);
+    else if (auto cast = dyn_cast<memref::CastOp>(op))
+      slots[cast] = slots.at(cast.getSource());
+    else if (auto pick = dyn_cast<arith::SelectOp>(op))
+      visit_select(pick);
+    else if (!isa<arith::ConstantOp, WhileOp>(op))
+      result = reportError("internal: %s is left in a kernel",
+                           op.getName().getStringRef().str().c_str());
 
-    if (failed(Result))
+    if (failed(result))
       return failure();
   }
 
@@ -532,113 +532,113 @@ LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
 }
 
 /// Note that command \p At uses \p Slot.
-void Planner::use(uint32_t Slot, size_t At) {
-  if (RangeOf[Slot] < 0)
+void planner::use(uint32_t slot, size_t at) {
+  if (range_of[slot] < 0)
     return;
 
-  LiveRange &Blk = Spans[size_t(RangeOf[Slot])];
-  Blk.First = std::min(Blk.First, At);
-  Blk.Last = std::max(Blk.Last, At);
+  LiveRange &blk = spans[size_t(range_of[slot])];
+  blk.First = std::min(blk.First, at);
+  blk.Last = std::max(blk.Last, at);
 }
 
 /// Find out when each block is in use.
-void Planner::findLiveRanges() {
-  std::vector<size_t> Begins;
-  std::vector<std::pair<size_t, size_t>> Loops;
+void planner::find_live_ranges() {
+  std::vector<size_t> begins;
+  std::vector<std::pair<size_t, size_t>> loops;
 
-  for (size_t I = 0; I < P.Commands.size(); I++) {
-    const Command &C = P.Commands[I];
+  for (size_t i = 0; i < p.Commands.size(); i++) {
+    const Command &c = p.Commands[i];
 
-    if (C.Kind == CommandKind::Loop)
-      Begins.push_back(I);
-    if (C.Kind == CommandKind::End) {
-      Loops.push_back({Begins.back(), I});
-      Begins.pop_back();
+    if (c.Kind == CommandKind::Loop)
+      begins.push_back(i);
+    if (c.Kind == CommandKind::End) {
+      loops.push_back({begins.back(), i});
+      begins.pop_back();
     }
-    if (C.Kind == CommandKind::Copy || C.Kind == CommandKind::Swap) {
-      use(C.A, I);
-      use(C.B, I);
+    if (c.Kind == CommandKind::Copy || c.Kind == CommandKind::Swap) {
+      use(c.A, i);
+      use(c.B, i);
     }
-    if (C.Kind == CommandKind::Test)
-      use(C.A, I);
-    for (uint32_t Slot : C.Slots)
-      use(Slot, I);
+    if (c.Kind == CommandKind::Test)
+      use(c.A, i);
+    for (uint32_t slot : c.Slots)
+      use(slot, i);
   }
 
   // Blocks that are exchanged live as long as each other, and in all iterations
   // of the loop. What enters or leaves a loop also stays for all of it. Repeat
   // this until nothing changes.
-  for (bool Again = true; Again;) {
-    Again = false;
+  for (bool again = true; again;) {
+    again = false;
 
-    auto Widen = [&](LiveRange &Blk, size_t First, size_t Last) {
-      if (Blk.First <= First && Blk.Last >= Last)
+    auto widen = [&](LiveRange &blk, size_t first, size_t last) {
+      if (blk.First <= first && blk.Last >= last)
         return;
-      Blk.First = std::min(Blk.First, First);
-      Blk.Last = std::max(Blk.Last, Last);
-      Again = true;
+      blk.First = std::min(blk.First, first);
+      blk.Last = std::max(blk.Last, last);
+      again = true;
     };
 
-    for (auto [Begin, End] : Loops) {
-      for (LiveRange &Blk : Spans) {
-        bool Before = Blk.First < Begin && Blk.Last >= Begin;
-        bool After = Blk.First <= End && Blk.Last > End;
-        if ((Before || After) && Blk.First <= End)
-          Widen(Blk, Begin, End);
+    for (auto [begin, end] : loops) {
+      for (LiveRange &blk : spans) {
+        bool before = blk.First < begin && blk.Last >= begin;
+        bool after = blk.First <= end && blk.Last > end;
+        if ((before || after) && blk.First <= end)
+          widen(blk, begin, end);
       }
 
-      for (size_t I = Begin; I < End; I++) {
-        const Command &C = P.Commands[I];
-        if (C.Kind != CommandKind::Swap)
+      for (size_t i = begin; i < end; i++) {
+        const Command &c = p.Commands[i];
+        if (c.Kind != CommandKind::Swap)
           continue;
-        for (uint32_t Slot : {C.A, C.B}) {
-          if (RangeOf[Slot] >= 0)
-            Widen(Spans[size_t(RangeOf[Slot])], Begin, End);
+        for (uint32_t slot : {c.A, c.B}) {
+          if (range_of[slot] >= 0)
+            widen(spans[size_t(range_of[slot])], begin, end);
         }
       }
     }
 
-    for (auto [A, B] : Pairs) {
-      if (RangeOf[A] < 0 || RangeOf[B] < 0)
+    for (auto [a, b] : pairs) {
+      if (range_of[a] < 0 || range_of[b] < 0)
         continue;
-      LiveRange &X = Spans[size_t(RangeOf[A])];
-      LiveRange &Y = Spans[size_t(RangeOf[B])];
-      Widen(X, Y.First, Y.Last);
-      Widen(Y, X.First, X.Last);
+      LiveRange &x = spans[size_t(range_of[a])];
+      LiveRange &y = spans[size_t(range_of[b])];
+      widen(x, y.First, y.Last);
+      widen(y, x.First, x.Last);
     }
   }
 }
 
 /// Place the blocks, or leave that to the launch if it has to find lengths.
-void Planner::assign() {
-  P.HasDynamic = Func->hasAttr(mark::Sizes);
-  if (auto Derived = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Derived)) {
-    for (ArrayRef<int64_t> X = Derived; !X.empty(); X = X.drop_front(4))
-      P.Derived.push_back({X[0], X[1], X[2], X[3]});
+void planner::assign() {
+  p.HasDynamic = func->hasAttr(mark::sizes);
+  if (auto derived = func->getAttrOfType<DenseI64ArrayAttr>(mark::derived)) {
+    for (ArrayRef<int64_t> x = derived; !x.empty(); x = x.drop_front(4))
+      p.Derived.push_back({x[0], x[1], x[2], x[3]});
   }
-  if (!P.HasDynamic)
-    P.ArenaSize = placeRanges(Spans);
+  if (!p.HasDynamic)
+    p.ArenaSize = placeRanges(spans);
 
-  for (size_t I = 0; I < P.Slots.size(); I++) {
-    if (P.Slots[I].Origin == SlotOrigin::Arena)
-      P.Slots[I].Value = P.HasDynamic ? uint64_t(RangeOf[I])
-                                      : Spans[size_t(RangeOf[I])].Offset;
+  for (size_t i = 0; i < p.Slots.size(); i++) {
+    if (p.Slots[i].Origin == SlotOrigin::Arena)
+      p.Slots[i].Value = p.HasDynamic ? uint64_t(range_of[i])
+                                      : spans[size_t(range_of[i])].Offset;
   }
-  if (P.HasDynamic)
-    P.Ranges = std::move(Spans);
+  if (p.HasDynamic)
+    p.Ranges = std::move(spans);
 }
 
-LogicalResult Planner::run() {
-  resolveLengths(Func);
-  for (auto [I, Arg] : llvm::enumerate(Func.getArguments())) {
-    if (isa<MemRefType>(Arg.getType()))
-      Slots[Arg] = createSlot(SlotOrigin::Argument, I, -1);
+LogicalResult planner::run() {
+  resolve_lengths(func);
+  for (auto [i, arg] : llvm::enumerate(func.getArguments())) {
+    if (isa<MemRefType>(arg.getType()))
+      slots[arg] = create_slot(SlotOrigin::Argument, i, -1);
   }
 
-  if (failed(visit(Func.getBody().front(), 0)))
+  if (failed(visit(func.getBody().front(), 0)))
     return failure();
 
-  findLiveRanges();
+  find_live_ranges();
   assign();
 
   return success();
@@ -646,9 +646,9 @@ LogicalResult Planner::run() {
 
 } // namespace
 
-LogicalResult writeCommands(func::FuncOp Func, const TargetInfo &Target,
-                            CompiledKernel &P) {
-  return Planner(Func, Target, P).run();
+LogicalResult write_commands(func::FuncOp func, const TargetInfo &target,
+                            CompiledKernel &p) {
+  return planner(func, target, p).run();
 }
 
 } // namespace yo
