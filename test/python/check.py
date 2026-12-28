@@ -498,6 +498,18 @@ def numbers():
 
 
 @test
+def halves():
+    """Numbers of 64 bits that become F16 or BF16, which needs functions of libgcc."""
+
+    @yo.func
+    def times[T: yo.Float](x: yo.Array[T, "n"], by: T):
+        return x * by
+
+    for dtype in ("f16", "bf16"):
+        same(times(dev.ones(3, dtype), 0.25).astype("f32"), [0.25] * 3)
+
+
+@test
 def generics():
     """Parameters of types and lengths."""
     @yo.kernel

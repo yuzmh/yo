@@ -3,6 +3,8 @@
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT.  */
 
+#include <dlfcn.h>
+
 #include "core.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -40,14 +42,12 @@ load (orc::LLJIT &jit, const char *name, const yo_image_t *image,
 
     code->library = &*library;
 
-    /* Kernels may call the C library.  */
-    auto process = orc::DynamicLibrarySearchGenerator::GetForCurrentProcess (
-        jit.getDataLayout ().getGlobalPrefix ());
-
-    if (!process)
-        return process.takeError ();
-
-    library->addGenerator (std::move (*process));
+    /* Kernels may call libm and libgcc.  RTLD_DEFAULT also finds them if Yo was
+       loaded for one module only, as Python does it.  */
+    library->addGenerator (
+        std::make_unique<orc::DynamicLibrarySearchGenerator> (
+            sys::DynamicLibrary (RTLD_DEFAULT),
+            jit.getDataLayout ().getGlobalPrefix ()));
 
     /* The image lives longer than this.  */
     StringRef bytes (static_cast<const char *> (yo_get (image, yo_partcode)),
