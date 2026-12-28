@@ -24,6 +24,16 @@ namespace yo
 namespace
 {
 
+/* A range of a dimension and how it is cut: into PIECES, each with ROWS of
+   LANES elements.  Without pieces or lanes, these are null or 0.  */
+struct cut
+{
+    OpFoldResult offset, size, pieces, rows;
+    int64_t lanes;
+};
+
+typedef struct cut cut_t;
+
 /* Return the loop of SUM that adds the neighbors of a row, if no operand
    is read along the rows of the result.  */
 std::optional<unsigned>
@@ -32,225 +42,70 @@ find_row_sum (linalg::GenericOp sum)
     AffineMap out = get_output_map (sum);
     std::optional<unsigned> along;
 
-    if (!out.isProjectedPermutation ())
-        return {};
+    for (AffineMap map : sum.getIndexingMapsArray ())
+    {
+        if (!map.isProjectedPermutation ())
+            return {};
+    }
 
     for (OpOperand *x : sum.getDpsInputOperands ())
     {
         AffineMap map = sum.getMatchingIndexingMap (x);
 
-        if (!map.isProjectedPermutation () || !map.getNumResults ())
+        if (!map.getNumResults ())
             return {};
 
-        unsigned last = map.getDimPosition (map.getNumResults () - 1);
+        AffineExpr last = map.getResults ().back ();
 
-        if (sum.getIteratorTypesArray ()[last]
-            == utils::IteratorType::reduction)
-            along = last;
-        else if (out.getNumResults ()
-                 && last == out.getDimPosition (out.getNumResults () - 1))
+        if (!out.isFunctionOfDim (cast<AffineDimExpr> (last).getPosition ()))
+            along = cast<AffineDimExpr> (last).getPosition ();
+        else if (last == out.getResults ().back ())
             return {};
     }
 
     return along;
 }
 
-/* Splits sums into pieces for the threads if they have few results, and
-   into lanes for the items of a GPU.  The number of the pieces may be
-   dynamic.  */
-struct sum_splitter
+/* Return whether each operand of SUM has a dimension for the loop DIM, or
+   none that uses it.  */
+bool
+has_plain_dim (linalg::GenericOp sum, unsigned dim)
 {
-    /* How a dimension is cut: into Pieces, each with Rows of Lanes elements.
-       Without pieces or lanes, these are null or 0.  */
-    struct cut
-    {
-        OpFoldResult pieces, rows;
-        int64_t lanes = 0;
-    };
+    AffineExpr loop = getAffineDimExpr (dim, sum.getContext ());
 
-    func::FuncOp func;
-    bool is_gpu;
-    SmallVector<linalg::GenericOp> open;
-
-    void run ();
-    void split (linalg::GenericOp sum);
-    OpFoldResult derive (OpBuilder &b, OpFoldResult length, int64_t divisor,
-                         int64_t factor, int64_t keep);
-
-    Value combine (OpBuilder &b, Location loc, Operation *combiner, Value parts,
-                   unsigned dim, Value init);
-
-    Value add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
-                    OpFoldResult offset, OpFoldResult size, const cut &how,
-                    Value init);
-
-    Value add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
-                     OpFoldResult offset, OpFoldResult size, const cut &how,
-                     Operation *combiner, Value init);
-};
+    return llvm::all_of (sum.getIndexingMapsArray (),
+                         [&] (AffineMap map)
+                         {
+                             return llvm::count_if (
+                                        map.getResults (), [&] (AffineExpr x)
+                                        { return x.isFunctionOfDim (dim); })
+                                    == (map.getResultPosition (loop) ? 1 : 0);
+                         });
+}
 
 /* Return LENGTH / DIVISOR * FACTOR + LENGTH * KEEP.  If it is dynamic, the
    launch computes it.  */
 OpFoldResult
-sum_splitter::derive (OpBuilder &b, OpFoldResult length, int64_t divisor,
-                      int64_t factor, int64_t keep)
+derive (linalg::GenericOp sum, OpFoldResult length, int64_t divisor,
+        int64_t factor, int64_t keep)
 {
     if (auto n = getConstantIntValue (length))
-        return b.getIndexAttr (*n / divisor * factor + *n * keep);
+        return OpBuilder (sum).getIndexAttr (*n / divisor * factor + *n * keep);
 
-    return add_derived_length (func, get_length_of (cast<Value> (length)),
-                               divisor, factor, keep);
+    return add_derived_length (sum->getParentOfType<func::FuncOp> (),
+                               get_length_of (cast<Value> (length)), divisor,
+                               factor, keep);
 }
 
-/* Return the results of COMBINER along the dimension DIM of PARTS, on top
-   of INIT.  */
-Value
-sum_splitter::combine (OpBuilder &b, Location loc, Operation *combiner,
-                       Value parts, unsigned dim, Value init)
+/* The loops LOOPS of FRESH, which have the lengths SHAPE, came in place of the
+   loop DIM, which began at OFFSET.  The others moved by FIRST.  Let the body
+   compute with their old numbers.  */
+void
+replace_index (linalg::GenericOp fresh, unsigned dim, unsigned first,
+               OpFoldResult offset, ArrayRef<unsigned> loops,
+               ArrayRef<OpFoldResult> shape)
 {
-    unsigned rank = unsigned (cast<ShapedType> (parts.getType ()).getRank ());
-    AffineMap all = b.getMultiDimIdentityMap (rank);
-
-    SmallVector<utils::IteratorType> kinds (rank,
-                                            utils::IteratorType::parallel);
-
-    kinds[dim] = utils::IteratorType::reduction;
-    auto sum = linalg::GenericOp::create (
-        b, loc, init.getType (), parts, init,
-        ArrayRef<AffineMap>{ all, all.dropResult (dim) }, kinds,
-        [&] (OpBuilder &b, Location loc, ValueRange args)
-        {
-            Operation *add = b.clone (*combiner);
-
-            add->setOperands ({ args[1], args[0] });
-
-            linalg::YieldOp::create (b, loc, add->getResults ());
-        });
-
-    /* There may still be many pieces.  */
-    if (has_known_loops (sum))
-        open.push_back (sum);
-
-    return sum.getResult (0);
-}
-
-/* Add the sum of SUM over the SIZE elements after OFFSET of the dimension
-   DIM, on top of INIT.  The result has one element for each piece, which
-   is its first dimension, and each lane, which is its last one.  */
-Value
-sum_splitter::add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
-                        OpFoldResult offset, OpFoldResult size, const cut &how,
-                        Value init)
-{
-    Location loc = sum.getLoc ();
-    const unsigned first = how.pieces ? 1 : 0;
-    const unsigned lane = sum.getNumLoops () + first;
-    const unsigned loops = lane + (how.lanes ? 1 : 0);
-    auto move = [&] (AffineMap map)
-    {
-        return AffineMap::get (loops, 0, map.shiftDims (first).getResults (),
-                               b.getContext ());
-    };
-
-    SmallVector<OpFoldResult> shape;
-
-    if (how.pieces)
-        shape.push_back (how.pieces);
-
-    shape.push_back (how.rows);
-
-    if (how.lanes)
-        shape.push_back (b.getIndexAttr (how.lanes));
-
-    SmallVector<Value> inputs;
-    SmallVector<AffineMap> maps;
-
-    for (OpOperand *x : sum.getDpsInputOperands ())
-    {
-        AffineMap old = sum.getMatchingIndexingMap (x);
-        auto at = old.getResultPosition (b.getAffineDimExpr (dim));
-        AffineMap map = move (old);
-
-        if (!at)
-        {
-            inputs.push_back (x->get ());
-            maps.push_back (map);
-            continue;
-        }
-
-        SmallVector<OpFoldResult> sizes = find_lengths (x->get ());
-
-        SmallVector<OpFoldResult> offsets (sizes.size (), b.getIndexAttr (0));
-        offsets[*at] = offset;
-        sizes[*at] = size;
-        Value part = get_part (b, loc, x->get (), offsets, sizes);
-
-        if (shape.size () > 1)
-        {
-            SmallVector<ReassociationIndices> groups;
-            int64_t next = 0;
-
-            for (unsigned i = 0; i < sizes.size (); ++i)
-            {
-                int64_t count = i == *at ? int64_t (shape.size ()) : 1;
-
-                groups.push_back (
-                    llvm::to_vector (llvm::seq (next, next + count)));
-
-                next += count;
-            }
-
-            sizes.erase (sizes.begin () + *at);
-            sizes.insert (sizes.begin () + *at, shape.begin (), shape.end ());
-
-            if (how.lanes)
-                map = map.insertResult (b.getAffineDimExpr (lane), *at + 1);
-
-            if (how.pieces)
-                map = map.insertResult (b.getAffineDimExpr (0), *at);
-
-            SmallVector<int64_t> known;
-            SmallVector<Value> dynamic;
-
-            dispatchIndexOpFoldResults (sizes, dynamic, known);
-            part = tensor::ExpandShapeOp::create (
-                b, loc,
-                RankedTensorType::get (known,
-                                       getElementTypeOrSelf (part.getType ())),
-                part, groups, sizes);
-        }
-
-        inputs.push_back (part);
-        maps.push_back (map);
-    }
-
-    AffineMap out = move (get_output_map (sum));
-    SmallVector<utils::IteratorType> kinds = sum.getIteratorTypesArray ();
-
-    if (how.lanes)
-    {
-        out = out.insertResult (b.getAffineDimExpr (lane),
-                                out.getNumResults ());
-
-        kinds.push_back (utils::IteratorType::parallel);
-    }
-
-    if (how.pieces)
-    {
-        out = out.insertResult (b.getAffineDimExpr (0), 0);
-        kinds.insert (kinds.begin (), utils::IteratorType::parallel);
-    }
-
-    maps.push_back (out);
-    auto fresh = linalg::GenericOp::create (b, loc, init.getType (), inputs,
-                                            init, maps, kinds);
-
-    IRMapping map;
-
-    sum.getRegion ().cloneInto (&fresh.getRegion (), map);
-
-    /* The body may compute with the number of the element.  */
-    OpBuilder inner (b.getContext ());
+    OpBuilder b (fresh.getContext ());
 
     for (auto index :
          llvm::to_vector (fresh.getBlock ()->getOps<linalg::IndexOp> ()))
@@ -262,60 +117,196 @@ sum_splitter::add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
         if (old != dim)
             continue;
 
-        inner.setInsertionPointAfter (index);
-        AffineExpr place
-            = b.getAffineDimExpr (0) * std::max<int64_t> (how.lanes, 1)
-              + b.getAffineSymbolExpr (0);
+        b.setInsertionPointAfter (index);
 
-        SmallVector<OpFoldResult> values = { index.getResult () };
+        AffineExpr place = b.getAffineDimExpr (0);
+        SmallVector<OpFoldResult> values = { offset };
+        int64_t stride = 1;
 
-        if (how.lanes)
+        for (unsigned i = unsigned (loops.size ()); i-- > 0;)
         {
-            values.push_back (
-                linalg::IndexOp::create (inner, loc, lane).getResult ());
+            Value number
+                = linalg::IndexOp::create (b, index.getLoc (), loops[i]);
 
-            place = place + b.getAffineDimExpr (1);
-        }
-
-        if (how.pieces)
-        {
             place = place
-                    + b.getAffineDimExpr (unsigned (values.size ()))
-                          * (*getConstantIntValue (how.rows)
-                             * std::max<int64_t> (how.lanes, 1));
+                    + b.getAffineDimExpr (unsigned (values.size ())) * stride;
 
-            values.push_back (
-                linalg::IndexOp::create (inner, loc, 0).getResult ());
+            values.push_back (number);
+
+            /* Only the outermost length may be dynamic.  */
+            stride *= getConstantIntValue (shape[i]).value_or (1);
         }
 
-        AffineMap whole = AffineMap::get (unsigned (values.size ()), 1, place);
+        Value v = affine::makeComposedAffineApply (b, index.getLoc (), place,
+                                                   values);
 
-        values.push_back (offset);
-        SmallVector<Value> operands
-            = getValueOrCreateConstantIndexOp (inner, loc, values);
-
-        Value v = affine::AffineApplyOp::create (inner, loc, whole, operands);
-
-        index.getResult ().replaceAllUsesExcept (v, v.getDefiningOp ());
+        index.replaceAllUsesWith (v);
+        index.erase ();
     }
+}
+
+/* Add the sum of SUM over the part HOW of the dimension DIM, on top of INIT.
+   The result has one element for each piece, which is its first dimension, and
+   each lane, which is its last one.  */
+Value
+add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
+          Value init)
+{
+    Location loc = sum.getLoc ();
+    const unsigned first = how.pieces ? 1 : 0;
+    const unsigned lane = sum.getNumLoops () + first;
+    const unsigned count = lane + (how.lanes ? 1 : 0);
+
+    /* The loops that take the place of DIM, and their lengths.  */
+    SmallVector<unsigned> loops;
+    SmallVector<OpFoldResult> shape;
+
+    if (how.pieces)
+    {
+        loops.push_back (0);
+        shape.push_back (how.pieces);
+    }
+
+    loops.push_back (dim + first);
+    shape.push_back (how.rows);
+
+    if (how.lanes)
+    {
+        loops.push_back (lane);
+        shape.push_back (b.getIndexAttr (how.lanes));
+    }
+
+    SmallVector<Value> inputs;
+    SmallVector<AffineMap> maps;
+    auto exprs = llvm::map_to_vector (loops, [&] (unsigned loop)
+                                      { return b.getAffineDimExpr (loop); });
+
+    for (OpOperand *x : sum.getDpsInputOperands ())
+    {
+        AffineMap map = sum.getMatchingIndexingMap (x);
+        auto at = map.getResultPosition (b.getAffineDimExpr (dim));
+
+        SmallVector<AffineExpr> dims (map.shiftDims (first).getResults ());
+        Value in = x->get ();
+
+        if (at)
+        {
+            SmallVector<OpFoldResult> sizes = find_lengths (in);
+
+            SmallVector<OpFoldResult> offsets (sizes.size (),
+                                               b.getIndexAttr (0));
+
+            offsets[*at] = how.offset;
+            sizes[*at] = how.size;
+            in = get_part (b, loc, in, offsets, sizes);
+
+            sizes.erase (sizes.begin () + *at);
+            sizes.insert (sizes.begin () + *at, shape.begin (), shape.end ());
+            dims.erase (dims.begin () + *at);
+            dims.insert (dims.begin () + *at, exprs.begin (), exprs.end ());
+
+            auto ty
+                = RankedTensorType::get (decomposeMixedValues (sizes).first,
+                                         getElementTypeOrSelf (in.getType ()));
+
+            SmallVector<ReassociationIndices> groups (offsets.size ());
+
+            for (unsigned i = 0; i < sizes.size (); i++)
+            {
+                unsigned from = i <= *at ? i
+                                : i < *at + shape.size ()
+                                    ? *at
+                                    : i + 1 - unsigned (shape.size ());
+
+                groups[from].push_back (i);
+            }
+
+            if (shape.size () > 1)
+                in = tensor::ExpandShapeOp::create (b, loc, ty, in, groups,
+                                                    sizes);
+        }
+
+        inputs.push_back (in);
+        maps.push_back (AffineMap::get (count, 0, dims, b.getContext ()));
+    }
+
+    SmallVector<AffineExpr> out (
+        get_output_map (sum).shiftDims (first).getResults ());
+
+    SmallVector<utils::IteratorType> kinds = sum.getIteratorTypesArray ();
+
+    if (how.pieces)
+    {
+        out.insert (out.begin (), exprs.front ());
+        kinds.insert (kinds.begin (), utils::IteratorType::parallel);
+    }
+
+    if (how.lanes)
+    {
+        out.push_back (exprs.back ());
+        kinds.push_back (utils::IteratorType::parallel);
+    }
+
+    maps.push_back (AffineMap::get (count, 0, out, b.getContext ()));
+
+    auto fresh = linalg::GenericOp::create (b, loc, init.getType (), inputs,
+                                            init, maps, kinds);
+
+    IRMapping map;
+
+    sum.getRegion ().cloneInto (&fresh.getRegion (), map);
+    replace_index (fresh, dim, first, how.offset, loops, shape);
 
     return fresh.getResult (0);
 }
 
-/* Like addPart(), but combine the lanes and pieces again with COMBINER.  */
+/* Return the results of COMBINER along the dimension DIM of PARTS, on top
+   of INIT.  This may still be a long sum, which goes to OPEN.  */
 Value
-sum_splitter::add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
-                         OpFoldResult offset, OpFoldResult size, const cut &how,
-                         Operation *combiner, Value init)
+combine (OpBuilder &b, Operation *combiner, Value parts, unsigned dim,
+         Value init, SmallVectorImpl<linalg::GenericOp> &open)
+{
+    unsigned rank = unsigned (cast<ShapedType> (parts.getType ()).getRank ());
+    AffineMap all = b.getMultiDimIdentityMap (rank);
+    AffineMap maps[] = { all, all.dropResult (dim) };
+
+    SmallVector<utils::IteratorType> kinds (rank,
+                                            utils::IteratorType::parallel);
+
+    kinds[dim] = utils::IteratorType::reduction;
+
+    auto add = [&] (OpBuilder &b, Location loc, ValueRange args)
+    {
+        Operation *sum = b.clone (*combiner);
+
+        sum->setOperands ({ args[1], args[0] });
+
+        linalg::YieldOp::create (b, loc, sum->getResults ());
+    };
+
+    auto all_parts = linalg::GenericOp::create (
+        b, combiner->getLoc (), init.getType (), parts, init, maps, kinds, add);
+
+    if (has_known_loops (all_parts))
+        open.push_back (all_parts);
+
+    return all_parts.getResult (0);
+}
+
+/* Like add_part, but combine the lanes and pieces again with COMBINER.  */
+Value
+add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
+           Operation *combiner, Value init,
+           SmallVectorImpl<linalg::GenericOp> &open)
 {
     Location loc = sum.getLoc ();
     Value neutral = arith::ConstantOp::create (
         b, loc, *arith::getNeutralElement (combiner));
 
-    auto get_start = [&] (ArrayRef<OpFoldResult> shape) -> Value
+    auto get_start = [&] (ArrayRef<OpFoldResult> shape)
     {
-        Value empty = tensor::EmptyOp::create (
-            b, loc, shape, getElementTypeOrSelf (init.getType ()));
+        Value empty
+            = tensor::EmptyOp::create (b, loc, shape, neutral.getType ());
 
         return linalg::FillOp::create (b, loc, neutral, empty).getResult (0);
     };
@@ -330,20 +321,24 @@ sum_splitter::add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim,
     if (how.lanes)
         wide.push_back (b.getIndexAttr (how.lanes));
 
-    Value parts = add_part (b, sum, dim, offset, size, how, get_start (wide));
+    Value parts = add_part (b, sum, dim, how, get_start (wide));
 
     if (how.lanes)
-        parts = combine (b, loc, combiner, parts, unsigned (shape.size ()),
-                         how.pieces ? get_start (shape) : init);
+        parts = combine (b, combiner, parts, unsigned (shape.size ()),
+                         how.pieces ? get_start (shape) : init, open);
 
     if (how.pieces)
-        parts = combine (b, loc, combiner, parts, 0, init);
+        parts = combine (b, combiner, parts, 0, init, open);
 
     return parts;
 }
 
+/* Splits sums into pieces for the threads if they have few results, and
+   into lanes for the items of a GPU.  The number of the pieces may be
+   dynamic.  */
 void
-sum_splitter::split (linalg::GenericOp sum)
+split_sum (linalg::GenericOp sum, bool is_gpu,
+           SmallVectorImpl<linalg::GenericOp> &open)
 {
     if (sum.getNumDpsInits () != 1 || !sum.getNumReductionLoops ()
         || !sum.hasPureTensorSemantics ())
@@ -351,13 +346,13 @@ sum_splitter::split (linalg::GenericOp sum)
 
     auto [parallel, reduced] = get_dims (sum);
     SmallVector<int64_t> loops = get_loop_sizes (sum);
+    SmallVector<OpFoldResult> lengths = find_loop_lengths (sum);
+    const bool is_known = has_known_loops (sum);
     int64_t results = 1;
 
     for (unsigned dim : parallel)
         results *= loops[dim];
 
-    const bool is_known = has_known_loops (sum);
-    SmallVector<OpFoldResult> lengths = find_loop_lengths (sum);
     auto is_dynamic = [&] (unsigned dim)
     {
         auto v = dyn_cast<Value> (lengths[dim]);
@@ -394,8 +389,7 @@ sum_splitter::split (linalg::GenericOp sum)
 
         if (is_gpu)
             length = n >= least ? 256 : 0;
-        else if (get_num_iterations (sum) >= 1 << 17
-                 && n >= 32) /* Else it is short.  */
+        else if (get_num_iterations (sum) >= 1 << 17 && n >= 32)
             length = n >= 64 * 4096 ? n / 64 / 256 * 256 : (n + 31) / 32;
     }
     else if (is_few)
@@ -410,22 +404,9 @@ sum_splitter::split (linalg::GenericOp sum)
         length = is_gpu ? 256 * width : 16384;
     }
 
-    /* Each operand has to have a dimension for the loop, or none that uses
-       it.  */
     SmallVector<Operation *, 4> combiners;
 
-    if ((!length && !lanes)
-        || llvm::any_of (
-            sum.getIndexingMapsArray (),
-            [&] (AffineMap map)
-            {
-                return llvm::count_if (map.getResults (), [&] (AffineExpr x)
-                                       { return x.isFunctionOfDim (*dim); })
-                       != (map.getResultPosition (
-                               getAffineDimExpr (*dim, sum.getContext ()))
-                               ? 1
-                               : 0);
-            })
+    if ((!length && !lanes) || !has_plain_dim (sum, *dim)
         || !matchReduction (sum.getRegionOutputArgs (), 0, combiners)
         || combiners.size () != 1 || !arith::getNeutralElement (combiners[0]))
         return;
@@ -436,43 +417,37 @@ sum_splitter::split (linalg::GenericOp sum)
 
     if (length)
     {
-        cut how{ derive (b, rest, length, 1, 0),
-                 b.getIndexAttr (length / std::max<int64_t> (lanes, 1)),
-                 lanes };
+        OpFoldResult pieces = derive (sum, rest, length, 1, 0);
+        OpFoldResult whole = derive (sum, rest, length, length, 0);
+        int64_t rows = lanes ? length / lanes : length;
 
-        OpFoldResult whole = derive (b, rest, length, length, 0);
+        all = add_parts (
+            b, sum, *dim,
+            { offset, whole, pieces, b.getIndexAttr (rows), lanes },
+            combiners[0], all, open);
 
-        all = add_parts (b, sum, *dim, offset, whole, how, combiners[0], all);
         offset = whole;
-        rest = derive (b, rest, length, -length, 1);
+        rest = derive (sum, rest, length, -length, 1);
     }
 
     /* What is left over is still long for one item.  */
     if (lanes && getConstantIntValue (rest).value_or (least) >= least)
     {
-        cut how{ {}, derive (b, rest, width, 1, 0), lanes };
-        all = add_parts (b, sum, *dim, offset,
-                         derive (b, rest, width, width, 0), how, combiners[0],
-                         all);
+        OpFoldResult rows = derive (sum, rest, width, 1, 0);
+        OpFoldResult whole = derive (sum, rest, width, width, 0);
 
-        offset = derive (b, lengths[*dim], width, width, 0);
-        rest = derive (b, rest, width, -width, 1);
+        all = add_parts (b, sum, *dim, { offset, whole, {}, rows, lanes },
+                         combiners[0], all, open);
+
+        offset = derive (sum, lengths[*dim], width, width, 0);
+        rest = derive (sum, rest, width, -width, 1);
     }
 
     if (!isConstantIntValue (rest, 0))
-        all = add_part (b, sum, *dim, offset, rest, { {}, rest }, all);
+        all = add_part (b, sum, *dim, { offset, rest, {}, rest, 0 }, all);
 
     sum.getResult (0).replaceAllUsesWith (all);
     sum.erase ();
-}
-
-void
-sum_splitter::run ()
-{
-    func.walk ([&] (linalg::GenericOp op) { open.push_back (op); });
-
-    while (!open.empty ())
-        split (open.pop_back_val ());
 }
 
 }
@@ -481,7 +456,11 @@ LogicalResult
 split_sums (func::FuncOp func, const yo_target_t &target)
 {
     resolve_lengths (func);
-    sum_splitter{ func, target.isgpu, {} }.run ();
+
+    auto open = collect<linalg::GenericOp> (func);
+
+    while (!open.empty ())
+        split_sum (open.pop_back_val (), target.isgpu, open);
 
     return success ();
 }

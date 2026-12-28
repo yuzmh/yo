@@ -47,24 +47,6 @@ get_cost (linalg::LinalgOp op)
     return cost;
 }
 
-/* Return about how many cycles of computation take as long as a store and
-   a load of an element of OP.  */
-int64_t
-get_memory_cost (linalg::LinalgOp op, bool is_gpu)
-{
-    /* A GPU has many more units for each byte of its memory.  But few of
-       them are for long numbers, and reading several operands again takes as
-       long.  */
-    constexpr int64_t most_inputs = 2;
-
-    if (is_gpu && op.getNumDpsInputs () <= most_inputs
-        && getElementTypeOrSelf (op.getDpsInits ()[0]).getIntOrFloatBitWidth ()
-               <= 32)
-        return 64;
-
-    return 4;
-}
-
 /* Return whether the producer of OPERAND should move into its reader.  */
 bool
 should_fuse (OpOperand *operand, bool is_gpu)
@@ -78,11 +60,9 @@ should_fuse (OpOperand *operand, bool is_gpu)
     if (!maker || maker.getNumDpsInputs () + reader.getNumDpsInputs () > most)
         return false;
 
-    int64_t uses = std::distance (maker->use_begin (), maker->use_end ());
-    int64_t again = std::max (
-        get_num_iterations (reader) / get_num_iterations (maker), int64_t (1));
+    int64_t again = get_num_iterations (reader) / get_num_iterations (maker);
 
-    if (uses * again == 1)
+    if (maker->hasOneUse () && again <= 1)
         return true;
 
     /* A product that reads each element many times would compute it as often
@@ -95,7 +75,15 @@ should_fuse (OpOperand *operand, bool is_gpu)
             { return !isa<CastOpInterface, arith::ConstantOp> (x); }))
         return false;
 
-    return get_cost (maker) <= get_memory_cost (maker, is_gpu);
+    /* What storing and loading the element again takes.  A GPU has many more
+       units for each byte of its memory.  But few of them are for long numbers,
+       and reading several operands again takes as long.  */
+    Type element = getElementTypeOrSelf (maker.getDpsInits ()[0]);
+
+    bool is_slow = is_gpu && maker.getNumDpsInputs () <= 2
+                   && element.getIntOrFloatBitWidth () <= 32;
+
+    return get_cost (maker) <= (is_slow ? 64 : 4);
 }
 
 /* Sums over several axes of a product, which all operands have next to
@@ -191,6 +179,7 @@ fuse_loops (func::FuncOp func, const yo_target_t &target)
     MLIRContext *c = func.getContext ();
 
     RewritePatternSet join (c);
+
     auto may_fuse = [is_gpu = target.isgpu] (OpOperand *x)
     {
         return should_fuse (x, is_gpu);
