@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="doc/assets/logo.svg" alt="The logo of Yo, a narwhal" width="144">
+<img src="doc/assets/logo.svg" alt="The logo of Yo, a jellyfish" width="144">
 
 # Yo
 

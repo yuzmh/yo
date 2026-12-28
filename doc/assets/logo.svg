@@ -1,32 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Yo, a narwhal">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Yo">
+  <title>Yo</title>
   <defs>
-    <linearGradient id="sea" x2="0" y2="1">
-      <stop stop-color="#1f4577"/>
-      <stop offset="1" stop-color="#0b1a35"/>
+    <linearGradient id="bell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fd6ff"/>
+      <stop offset="1" stop-color="#3a5fe0"/>
     </linearGradient>
-    <linearGradient id="skin" x2="0" y2="1">
-      <stop stop-color="#9accf0"/>
-      <stop offset="1" stop-color="#5a92ce"/>
+    <linearGradient id="arms" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6f8cf5"/>
+      <stop offset="1" stop-color="#8fd6ff"/>
     </linearGradient>
-    <clipPath id="body">
-      <path d="M24 58c7 5 15 4 23-1 9-9 20-15 33-15 18 0 31 14 31 31 0 20-17 33-41 33-28 0-44-19-46-48z"/>
-    </clipPath>
-    <clipPath id="horn">
-      <path d="M88 48 119 13 98 57z"/>
-    </clipPath>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#sea)"/>
-  <g clip-path="url(#horn)">
-    <path d="M84 8h40v52H84z" fill="#ffe6b0"/>
-    <path d="m92 36 14 14M99 28l14 14M106 20l14 14" stroke="#e3b867" stroke-width="2.600"/>
+
+  <!-- The tentacles -->
+  <g fill="none" stroke="url(#arms)" stroke-linecap="round" stroke-width="16">
+    <path d="M124 250C96 310 152 348 122 420"/>
+    <path d="M178 262C150 330 208 380 176 470"/>
+    <path d="M334 262C362 330 304 380 336 470"/>
+    <path d="M388 250C416 310 360 348 390 420"/>
   </g>
-  <path d="M26 66C22 56 9 55 8 41c10-1 17 3 21 10 1-9 6-15 15-18 5 12-1 22-9 27z" fill="#5a92ce"/>
-  <g clip-path="url(#body)">
-    <path d="M16 36h100v76H16z" fill="url(#skin)"/>
-    <path d="M22 78c24 17 62 18 94-2v36H22z" fill="#eff7ff"/>
+
+  <!-- The arms in the middle -->
+  <path fill="#b9e4ff" d="M214 250C194 300 238 326 220 372C212 400 226 432 256 486C286 432 300 400 292 372C274 326 318 300 298 250Z"/>
+  <path fill="none" stroke="#5f86ee" stroke-linecap="round" stroke-width="9" d="M256 262V430"/>
+
+  <!-- The bell, and the light on it -->
+  <path fill="url(#bell)" d="M256 40C366 40 446 122 448 226C448 262 414 274 392 250C378 282 334 286 320 256C308 290 268 292 256 262C244 292 204 290 192 256C178 286 134 282 120 250C98 274 64 262 64 226C66 122 146 40 256 40Z"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-width="16" opacity=".85">
+    <path d="M122 176C138 128 176 96 224 86"/>
+    <path d="M107 214h.01"/>
   </g>
-  <path d="M55 80c5-2 10 1 9 6-1 9-8 16-18 18-1-9 2-20 9-24z" fill="#3c70af"/>
-  <circle cx="92" cy="68" r="4.300" fill="#0b1a35"/>
-  <circle cx="93.600" cy="66.400" r="1.500" fill="#fff"/>
-  <path d="M98 78c3 1.500 6 .6 8-1.800" stroke="#0b1a35" stroke-width="2.600" stroke-linecap="round" fill="none"/>
 </svg>
