@@ -213,6 +213,10 @@ void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
   for (Value V : Body.getTerminator()->getOperands())
     Out.push_back(Map.lookupOrDefault(V));
 
+  if (Op.getMasked()) {
+    auto If = scf::IfOp::create(B, Loc, Out.pop_back_val());
+    B.setInsertionPointToStart(If.thenBlock());
+  }
   Value V = Out.pop_back_val();
   update(B, Op, Out, V);
   B.eraseOp(Op);

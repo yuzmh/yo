@@ -69,10 +69,21 @@ struct BlobReader {
 bool isValid(const CompiledKernel &P, size_t Depth = 0) {
   size_t Slots = P.Slots.size();
 
+  // The loops around a command that skips others have to be those around the
+  // one after them.
+  std::vector<size_t> Depths;
   for (const Command &C : P.Commands) {
+    Depths.push_back(Depth);
+    Depth += C.Kind == CommandKind::Loop;
+    Depth -= C.Kind == CommandKind::End && Depth;
+  }
+  Depths.push_back(Depth);
+  Depth = 0;
+
+  for (const auto &[I, C] : llvm::enumerate(P.Commands)) {
     bool UsesPair = C.Kind == CommandKind::Copy || C.Kind == CommandKind::Swap;
 
-    if (C.Kind > CommandKind::Swap ||
+    if (C.Kind > CommandKind::Else ||
         (UsesPair && (C.A >= Slots || C.B >= Slots)))
       return false;
     if (C.Kind == CommandKind::Step && C.A >= P.Names.size())
@@ -81,6 +92,23 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
       Depth++;
     if (C.Kind == CommandKind::End && !Depth--)
       return false;
+
+    bool HasFlag =
+        C.Kind == CommandKind::If ||
+        ((C.Kind == CommandKind::Loop || C.Kind == CommandKind::End) &&
+         C.A != NoFlag);
+    if (HasFlag && C.A >= P.NumFlags)
+      return false;
+    if (C.Kind == CommandKind::Test && (C.A >= Slots || C.B >= P.NumFlags))
+      return false;
+    if (C.Kind == CommandKind::If || C.Kind == CommandKind::Else) {
+      if (C.Size >= P.Commands.size() - I)
+        return false;
+      auto Skipped = llvm::ArrayRef(Depths).slice(I + 1, C.Size + 1);
+      if (Skipped.back() != Depth ||
+          llvm::any_of(Skipped, [&](size_t D) { return D < Depth; }))
+        return false;
+    }
 
     for (uint32_t S : C.Slots) {
       if (S >= Slots)
@@ -101,6 +129,7 @@ std::vector<char> pack(const CompiledKernel &P) {
   BlobWriter W;
 
   W.number(P.ArenaSize);
+  W.number(P.NumFlags);
   W.list(P.Slots.data(), P.Slots.size());
 
   W.number(P.Commands.size());
@@ -131,6 +160,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   BlobReader R{Bytes};
 
   P->ArenaSize = R.number();
+  P->NumFlags = uint32_t(R.number());
   R.list(P->Slots);
 
   for (uint64_t Left = R.number(); Left && R.Good; Left--) {

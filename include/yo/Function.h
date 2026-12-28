@@ -99,13 +99,53 @@ public:
   /// the number of the iteration, starting with 0.
   Tensor beginLoop(int64_t Count);
 
-  /// End the innermost loop.
+  /// Begin a loop that goes on while \p Condition is true, but at most
+  /// \p MaxCount times. Return the number of the iteration.
+  ///
+  /// The condition is a single Bool. It is computed again before each iteration
+  /// from what the memory in it contains then, so it has to use the present
+  /// value of some memory.
+  Tensor beginWhile(Tensor Condition, int64_t MaxCount = INT64_MAX);
+
+  /// End the innermost loop. With endLoopWhile, it only goes on after an
+  /// iteration if \p Condition is true, which may use values of the loop.
   void endLoop();
+  void endLoopWhile(Tensor Condition);
 
   /// Add a loop whose iterations consist of what \p Body adds.
   template <typename BodyFn> void loop(int64_t Count, BodyFn &&Body) {
     Body(beginLoop(Count));
     endLoop();
+  }
+  template <typename BodyFn> void loopWhile(Tensor Condition, BodyFn &&Body) {
+    Body(beginWhile(Condition));
+    endLoop();
+  }
+
+  /// Begin a block that only runs if \p Condition, a single Bool, is true.
+  /// After beginElse, the block only runs if it is false.
+  ///
+  /// This decides about whole steps, so what does not run costs nothing. To
+  /// choose for each element, use select, storeIf or updateIf. A launch on a
+  /// GPU waits for the value of each condition of a block or a loop.
+  void beginIf(Tensor Condition);
+  void beginElse();
+  void endIf();
+
+  /// Add what \p Then adds for the case that \p Condition is true, and what
+  /// \p Else adds for the other.
+  template <typename ThenFn> void when(Tensor Condition, ThenFn &&Then) {
+    beginIf(Condition);
+    Then();
+    endIf();
+  }
+  template <typename ThenFn, typename ElseFn>
+  void when(Tensor Condition, ThenFn &&Then, ElseFn &&Else) {
+    beginIf(Condition);
+    Then();
+    beginElse();
+    Else();
+    endIf();
   }
 
   /// Compile the kernel, or find it in the caches in memory and on disk. Return

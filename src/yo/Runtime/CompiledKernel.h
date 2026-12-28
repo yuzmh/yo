@@ -31,9 +31,13 @@ enum class CommandKind : uint32_t {
   Step, // Run a step.
   Copy, // Copy SIZE bytes, or only the pieces, from slot A to slot B, unless
         // they are equal.
-  Loop, // Repeat the commands up to End SIZE times.
-  End,
-  Swap // Exchange slots A and B.
+  Loop, // Repeat the commands up to End SIZE times, or not at all if there is
+        // a flag A and it is 0.
+  End,  // Leave the loop if there is a flag A and it is 0.
+  Swap, // Exchange slots A and B.
+  Test, // Set flag B to the bit in slot A.
+  If,   // Pass over the next SIZE commands if flag A is 0.
+  Else  // Pass over the next SIZE commands.
 };
 
 /// COUNT rows of SIZE bytes, whose starts are STRIDE bytes apart. The first is
@@ -41,6 +45,9 @@ enum class CommandKind : uint32_t {
 struct CopyPiece {
   uint64_t Offset, Size, Stride, Count;
 };
+
+/// The number of a flag that does not exist.
+constexpr uint32_t NoFlag = UINT32_MAX;
 
 struct Command {
   CommandKind Kind;
@@ -67,6 +74,9 @@ struct CompiledKernel {
   /// The object file of each name.
   std::vector<std::vector<char>> Objects;
   uint64_t ArenaSize = 0;
+
+  /// The conditions that the program tests, each with a flag of its own.
+  uint32_t NumFlags = 0;
 
   /// What the device made of the objects and of the constants.
   std::unique_ptr<LoadedCode> Code;

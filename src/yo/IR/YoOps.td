@@ -261,6 +261,18 @@ def Yo_EmptyOp : Yo_Op<"empty", [Pure]> {
   let assemblyFormat = "attr-dict `:` type($result)";
 }
 
+def Yo_CopyOp : Yo_Op<"copy", [Pure, SameOperandsAndResultType]> {
+  let summary = "The same tensor, as another value";
+  let description = [{
+    While a kernel grows, each of its places has a value of its own. The
+    compiler removes this.
+  }];
+  let arguments = (ins Yo_Tensor:$source);
+  let results = (outs Yo_Tensor:$result);
+  let assemblyFormat = "$source attr-dict `:` type($source)";
+  let hasFolder = 1;
+}
+
 def Yo_LoadOp : Yo_Op<"load", [
     Pure, TypesMatchWith<"the result is an element", "source", "result",
                          "::llvm::cast<::mlir::ShapedType>($_self)"
@@ -306,17 +318,21 @@ def Yo_StoreOp : Yo_Op<"store", [Pure, AllTypesMatch<["dest", "result"]>]> {
   let hasVerifier = 1;
 }
 
-def Yo_UpdateOp : Yo_Op<"update", [Pure, AllTypesMatch<["dest", "result"]>]> {
+def Yo_UpdateOp : Yo_Op<"update", [
+    Pure, AttrSizedOperandSegments, AllTypesMatch<["dest", "result"]>]> {
   let summary = "A tensor with scalars combined into its elements";
   let description = [{
     Any number of indices may lead to the same element. Without `kind`, one of
-    their values replaces the element.
+    their values replaces the element. Indices for which `mask` is 0 change
+    nothing, and their position may be outside of the tensor.
   }];
 
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, Yo_Scalar:$value,
-                       Yo_Tensor:$dest, Variadic<Index>:$indices);
+                       Yo_Tensor:$dest, Variadic<Index>:$indices,
+                       Optional<Yo_Scalar>:$mask);
   let results = (outs Yo_Tensor:$result);
-  let assemblyFormat = "($kind^)? $value `,` $dest `[` $indices `]` attr-dict "
+  let assemblyFormat = "($kind^)? $value `,` $dest `[` $indices `]` "
+                       "(`if` $mask^ `:` type($mask))? attr-dict "
                        "`:` type($value) `,` type($dest)";
   let hasVerifier = 1;
 }
@@ -381,26 +397,45 @@ def Yo_CallOp : Yo_Op<"call", [
 
 def Yo_ForOp : Yo_Op<"for", [
     RecursiveMemoryEffects, SingleBlock, AutomaticAllocationScope,
-    AllTypesMatch<["starts", "results"]>]> {
+    AttrSizedOperandSegments, AllTypesMatch<["starts", "results"]>]> {
   let summary = "Iterations one after another";
   let description = [{
     The body gets the number of the iteration, and the values that the one
     before yielded. The first iteration gets `starts`.
+
+    There is no iteration if `first` is 0. If `tested` is set, the body yields
+    one more value, and the loop ends after an iteration where it is 0.
   }];
 
-  let arguments = (ins I64Attr:$count, Variadic<Yo_Tensor>:$starts);
+  let arguments = (ins I64Attr:$count, Variadic<Yo_Tensor>:$starts,
+                       Optional<Yo_Tensor>:$first, UnitAttr:$tested);
   let results = (outs Variadic<Yo_Tensor>:$results);
   let regions = (region SizedRegion<1>:$body);
-  let assemblyFormat = "$count `from` `(` $starts `)` attr-dict `:` "
+  let assemblyFormat = "$count (`tested` $tested^)? `from` `(` $starts `)` "
+                       "(`if` $first^ `:` type($first))? attr-dict `:` "
                        "type($starts) $body";
   let skipDefaultBuilders = 1;
   let builders = [OpBuilder<(ins "int64_t":$count,
-                                 "::mlir::ValueRange":$starts)>];
+                                 "::mlir::ValueRange":$starts,
+                                 "::mlir::Value":$first)>];
+}
+
+def Yo_IfOp : Yo_Op<"if", [
+    RecursiveMemoryEffects, SingleBlock, AutomaticAllocationScope]> {
+  let summary = "One of two blocks, whose values are the results";
+  let arguments = (ins Yo_Tensor:$cond);
+  let results = (outs Variadic<Yo_Tensor>:$results);
+  let regions = (region SizedRegion<1>:$then, SizedRegion<1>:$else);
+  let assemblyFormat = "$cond attr-dict `:` type($cond) `->` "
+                       "`(` type($results) `)` $then `else` $else";
+  let skipDefaultBuilders = 1;
+  let builders = [OpBuilder<(ins "::mlir::Value":$cond,
+                                 "::mlir::TypeRange":$results)>];
 }
 
 def Yo_YieldOp : Yo_Op<"yield", [Pure, ReturnLike, Terminator,
-                                 ParentOneOf<["ForOp", "ScatterOp"]>]> {
-  let summary = "The values for the next iteration";
+                                 ParentOneOf<["ForOp", "IfOp", "ScatterOp"]>]> {
+  let summary = "The values for what comes after a block";
   let arguments = (ins Variadic<AnyType>:$values);
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";
 }
@@ -418,15 +453,18 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
   let description = [{
     The body runs for all indices below `sizes`, in any order, and yields the
     positions in `dest` and the value for this place, as it is in memory. The
-    elements are of `type`, which may have fewer bits than their memory. With
-    buffers, there is no result.
+    elements are of `type`, which may have fewer bits than their memory. If
+    `masked` is set, it also yields whether to change the place. With buffers,
+    there is no result.
   }];
 
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, TypeAttr:$type,
-                       DenseI64ArrayAttr:$sizes, AnyShaped:$dest);
+                       DenseI64ArrayAttr:$sizes, UnitAttr:$masked,
+                       AnyShaped:$dest);
   let results = (outs Optional<AnyRankedTensor>:$result);
   let regions = (region SizedRegion<1>:$body);
-  let assemblyFormat = "($kind^)? $sizes `of` $type `into` $dest attr-dict `:` "
+  let assemblyFormat = "($kind^)? (`masked` $masked^)? $sizes `of` $type "
+                       "`into` $dest attr-dict `:` "
                        "type($dest) (`->` type($result)^)? $body";
 
   let extraClassDeclaration = [{
@@ -437,6 +475,33 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
     /// so that they can run at the same time.
     bool hasOwnRows();
   }];
+}
+
+def Yo_TestOp : Yo_Op<"test", [
+    MemoryEffectsOpInterface,
+    DeclareOpInterfaceMethods<BufferizableOpInterface, [
+      "bufferizesToMemoryRead", "bufferizesToMemoryWrite",
+      "getAliasingValues", "bufferize"]>]> {
+  let summary = "The only element of a tensor, for the program that launches";
+  let arguments = (ins AnyShaped:$source);
+  let results = (outs I1:$result);
+  let assemblyFormat = "$source attr-dict `:` type($source)";
+
+  let extraClassDeclaration = [{
+    void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
+                        ::mlir::MemoryEffects::Effect>> &effects);
+  }];
+}
+
+def Yo_WhileOp : Yo_Op<"while", [
+    AttrSizedOperandSegments, MemoryEffects<[MemWrite]>]> {
+  let summary = "What decides about the iterations of the loop around it";
+  let description = [{
+    The loop does not run if `first` is 0, and it ends after an iteration where
+    `next` is 0.
+  }];
+  let arguments = (ins Optional<I1>:$first, Optional<I1>:$next);
+  let assemblyFormat = "(`first` $first^)? (`next` $next^)? attr-dict";
 }
 
 def Yo_WordsOp : Yo_Op<"words", [

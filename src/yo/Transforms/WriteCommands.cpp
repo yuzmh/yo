@@ -46,6 +46,7 @@ private:
 
   llvm::DenseMap<Value, uint32_t> Slots;
   llvm::DenseMap<Value, uint32_t> Depths;
+  llvm::DenseMap<Value, uint32_t> Flags;
   std::vector<LiveRange> Spans;
 
   /// For each slot in the arena, its block, and -1 for others.
@@ -63,9 +64,12 @@ private:
 
   LogicalResult visit(Block &Blk, uint32_t Depth);
   void visitCopy(memref::CopyOp Op);
+  void visitSelect(arith::SelectOp Op);
   LogicalResult visitStep(StepOp Op);
   LogicalResult visitConstant(memref::GetGlobalOp Op);
   LogicalResult visitLoop(scf::ForOp Op, uint32_t Depth);
+  LogicalResult visitIf(scf::IfOp Op, uint32_t Depth);
+  uint32_t getFlag(Value V) { return V ? Flags.at(V) : NoFlag; }
   bool isFree(Value V, scf::ForOp Loop);
   void turn(scf::ForOp Op, ArrayRef<uint32_t> Now);
 
@@ -302,17 +306,84 @@ LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
   }
 
   Depths[Op.getInductionVar()] = Depth;
-  add(CommandKind::Loop).Size = uint64_t(Upper.getInt() - Lower.getInt());
+  WhileOp While;
+  for (auto X : Op.getBody()->getOps<WhileOp>())
+    While = X;
+  add(CommandKind::Loop, While ? getFlag(While.getFirst()) : NoFlag).Size =
+      uint64_t(Upper.getInt() - Lower.getInt());
 
   if (failed(visit(*Op.getBody(), Depth + 1)))
     return failure();
 
   turn(Op, Now);
-  add(CommandKind::End);
+  add(CommandKind::End, While ? getFlag(While.getNext()) : NoFlag);
 
   for (auto [Result, Slot] : llvm::zip(Op.getResults(), Now))
     Slots[Result] = Slot;
 
+  return success();
+}
+
+/// Run one of two blocks. Its values either have the same memory in both, or go
+/// to a new block of memory: by an exchange if the block of commands made them,
+/// and else by a copy.
+LogicalResult Planner::visitIf(scf::IfOp Op, uint32_t Depth) {
+  size_t Begin = P.Commands.size();
+  add(CommandKind::If, getFlag(Op.getCondition()));
+  if (failed(visit(*Op.thenBlock(), Depth)))
+    return failure();
+  size_t Middle = P.Commands.size();
+  bool HasElse = !Op.getElseRegion().empty();
+  if (HasElse && failed(visit(*Op.elseBlock(), Depth)))
+    return failure();
+
+  // The commands that make the results, for each of the blocks.
+  std::vector<Command> Moves[2];
+  llvm::SmallDenseSet<uint32_t> Taken;
+  auto Settle = [&](unsigned Block, Value V, uint32_t To) {
+    uint32_t From = Slots.at(V);
+    Operation *Maker = strip(V).getDefiningOp();
+    bool Swaps = Maker && Op->isProperAncestor(Maker) &&
+                 P.Slots[From].Origin != SlotOrigin::Constant &&
+                 Taken.insert(From).second;
+    Command C;
+    C.Kind = Swaps ? CommandKind::Swap : CommandKind::Copy;
+    C.A = From;
+    C.B = To;
+    C.Size = Swaps ? 0 : getSizeInBytes(V);
+    if (Swaps)
+      Pairs.push_back({From, To});
+    // Copies come first, while all values are still in their own slots.
+    Moves[Block].insert(Swaps ? Moves[Block].end() : Moves[Block].begin(),
+                        std::move(C));
+  };
+
+  for (OpResult Result : Op.getResults()) {
+    Value Then = Op.thenYield().getOperand(Result.getResultNumber());
+    Value Else = Op.elseYield().getOperand(Result.getResultNumber());
+    if (Slots.at(Then) == Slots.at(Else)) {
+      Slots[Result] = Slots.at(Then);
+      continue;
+    }
+    uint32_t To = createBlock(getSizeInBytes(Result));
+    Settle(0, Then, To);
+    Settle(1, Else, To);
+    Slots[Result] = To;
+  }
+
+  // The number of commands to pass over does not count from the start, so that
+  // those of the second block may still move.
+  llvm::append_range(P.Commands, Moves[1]);
+  size_t Rest = P.Commands.size() - Middle;
+  if (Rest) {
+    Command Else;
+    Else.Kind = CommandKind::Else;
+    Else.Size = Rest;
+    Moves[0].push_back(std::move(Else));
+  }
+  P.Commands.insert(P.Commands.begin() + ptrdiff_t(Middle), Moves[0].begin(),
+                    Moves[0].end());
+  P.Commands[Begin].Size = Middle + Moves[0].size() - Begin - 1;
   return success();
 }
 
@@ -387,6 +458,17 @@ void Planner::visitCopy(memref::CopyOp Op) {
         cast<MemRefType>(Op.getTarget().getType()), Box.asArrayRef());
 }
 
+/// MLIR makes this of conditions with empty blocks.
+void Planner::visitSelect(arith::SelectOp Op) {
+  uint64_t Size = getSizeInBytes(Op);
+  uint32_t To = createBlock(Size);
+  add(CommandKind::If, getFlag(Op.getCondition())).Size = 2;
+  copy(Slots.at(Op.getTrueValue()), To, Size);
+  add(CommandKind::Else).Size = 1;
+  copy(Slots.at(Op.getFalseValue()), To, Size);
+  Slots[Op] = To;
+}
+
 LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
   for (Operation &Op : Blk.without_terminator()) {
     LogicalResult Result = success();
@@ -395,6 +477,11 @@ LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
       Result = visitStep(Step);
     else if (auto Loop = dyn_cast<scf::ForOp>(Op))
       Result = visitLoop(Loop, Depth);
+    else if (auto If = dyn_cast<scf::IfOp>(Op))
+      Result = visitIf(If, Depth);
+    else if (auto Test = dyn_cast<TestOp>(Op))
+      add(CommandKind::Test, Slots.at(Test.getSource()),
+          Flags[Test] = P.NumFlags++);
     else if (auto Constant = dyn_cast<memref::GetGlobalOp>(Op))
       Result = visitConstant(Constant);
     else if (auto Memory = dyn_cast<memref::AllocOp>(Op))
@@ -403,7 +490,9 @@ LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
       visitCopy(Move);
     else if (auto Cast = dyn_cast<memref::CastOp>(Op))
       Slots[Cast] = Slots.at(Cast.getSource());
-    else if (!isa<arith::ConstantOp>(Op))
+    else if (auto Pick = dyn_cast<arith::SelectOp>(Op))
+      visitSelect(Pick);
+    else if (!isa<arith::ConstantOp, WhileOp>(Op))
       Result = reportError("internal: %s is left in a kernel",
                            Op.getName().getStringRef().str().c_str());
 
@@ -442,6 +531,8 @@ void Planner::findLiveRanges() {
       use(C.A, I);
       use(C.B, I);
     }
+    if (C.Kind == CommandKind::Test)
+      use(C.A, I);
     for (uint32_t Slot : C.Slots)
       use(Slot, I);
   }

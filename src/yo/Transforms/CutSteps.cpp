@@ -143,7 +143,7 @@ void StepCutter::addCopies(Block &Blk) {
   for (Operation &Op : llvm::make_early_inc_range(Blk)) {
     auto Tail = dyn_cast<tensor::InsertSliceOp>(Op);
 
-    if (!Tail && !isa<scf::ForOp, ScatterOp, WordsOp>(Op) &&
+    if (!Tail && !isa<scf::ForOp, ScatterOp, WordsOp, TestOp>(Op) &&
         !Op.hasTrait<OpTrait::IsTerminator>())
       continue;
 
@@ -548,9 +548,11 @@ void StepCutter::cutBlock(Block &Blk) {
       continue;
     }
 
-    for (Region &Rgn : Op->getRegions()) {
-      if (isa<scf::ForOp>(Op))
-        cutBlock(Rgn.front());
+    if (isa<scf::ForOp, scf::IfOp>(Op)) {
+      for (Region &Rgn : Op->getRegions()) {
+        if (!Rgn.empty())
+          cutBlock(Rgn.front());
+      }
     }
 
     Op = Op->getPrevNode();

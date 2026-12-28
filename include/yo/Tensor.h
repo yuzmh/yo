@@ -183,6 +183,12 @@ YO_ABI void store(Tensor Place, Tensor V);
 /// Any number of indices may lead to the same place.
 YO_ABI void update(BinaryOp Op, Tensor Place, Tensor V);
 
+/// Do the same only for the indices where \p Condition is true. The position of
+/// the others may be outside of the memory if several indices may lead to one
+/// place, as with positions that come from memory.
+YO_ABI void storeIf(Tensor Condition, Tensor Place, Tensor V);
+YO_ABI void updateIf(BinaryOp Op, Tensor Condition, Tensor Place, Tensor V);
+
 //===----------------------------------------------------------------------===//
 // Short names
 //===----------------------------------------------------------------------===//

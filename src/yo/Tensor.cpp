@@ -78,7 +78,7 @@ FunctionImpl *yo::getCommonFunction(ListRef<Tensor> In) {
       return nullptr;
     }
     if (!T.getImpl()->getWhole().getParentRegion()->isAncestor(Here)) {
-      F->setFault("a value of a loop is used after the end of the loop");
+      F->setFault("a value of a loop or a condition is used after its end");
       return nullptr;
     }
   }
@@ -439,8 +439,67 @@ static void storeWhole(FunctionImpl &F, MemoryPlace &Place, Value V) {
     F.setFault("the value and its memory have different shapes");
   else if (!Have && !getAxes(V).empty())
     F.setFault("the value depends on an axis that the place does not have");
+  else if (!Have)
+    Place.Now = spread(F, V, Want);
+  else if (llvm::any_of(F.Places,
+                        [&](const MemoryPlace &P) { return P.Now == V; }))
+    Place.Now = CopyOp::create(F.Builder, F.getLoc(), V);
   else
-    Place.Now = Have ? V : spread(F, V, Want);
+    Place.Now = V;
+}
+
+/// Set \p Mask to the scalar of the condition \p Cond in \p F. Return false
+/// after a mistake.
+static bool getMask(FunctionImpl &F, Tensor Cond, Value &Mask) {
+  if (!Cond || getCommonFunction({Cond}) != &F) {
+    if (F.Fault.empty())
+      F.setFault("a condition is null, or belongs to another function");
+    return false;
+  }
+  if (Cond.getElementType() != Bool) {
+    F.setFault("a condition needs the type Bool");
+    return false;
+  }
+  Mask = Cond.getImpl()->getValue();
+  if (isa<ShapedType>(Mask.getType())) {
+    F.setFault("a condition for one element cannot be a tensor");
+    return false;
+  }
+  return true;
+}
+
+void yo::storeIf(Tensor Condition, Tensor Place, Tensor V) {
+  FunctionImpl *F = getForStore(Place, V);
+  if (!F)
+    return;
+
+  // Where each index has a place of its own, the others keep their value.
+  TensorImpl &To = *Place.getImpl();
+  if (!To.IsElement || isDistinct(To.Positions)) {
+    if (!To.IsElement)
+      return store(Place, select(Condition, V, Place));
+    Value Now = F->Places[size_t(To.Place)].Now;
+    Value Old = LoadOp::create(F->Builder, F->getLoc(), Now, To.Positions);
+    return store(Place, select(Condition, V, F->createTensor(To.Ty, Old)));
+  }
+
+  Value Mask, Val = V.getImpl()->getValue();
+  if (!getMask(*F, Condition, Mask))
+    return;
+  if (isa<ShapedType>(Val.getType())) {
+    F->setFault("a tensor does not fit into one element");
+    return;
+  }
+  if (!isCovered(Val, To.Positions) || !isCovered(Mask, To.Positions)) {
+    F->setFault("the value or its condition depends on an axis that the place "
+                "does not have");
+    return;
+  }
+  MemoryPlace &Memory = F->Places[size_t(To.Place)];
+  Value Next = UpdateOp::create(F->Builder, F->getLoc(), Memory.Now.getType(),
+                                nullptr, Val, Memory.Now, To.Positions, Mask);
+  if (F->createChecked(To.Ty, Next))
+    Memory.Now = Next;
 }
 
 void yo::store(Tensor Place, Tensor V) {
@@ -468,13 +527,17 @@ void yo::store(Tensor Place, Tensor V) {
   Value Next = isDistinct(To.Positions)
                    ? Value(StoreOp::create(B, F->getLoc(), Val, Memory.Now,
                                            To.Positions))
-                   : Value(UpdateOp::create(B, F->getLoc(), nullptr, Val,
-                                            Memory.Now, To.Positions));
+                   : Value(UpdateOp::create(B, F->getLoc(),
+                                            Memory.Now.getType(), nullptr, Val,
+                                            Memory.Now, To.Positions, Value()));
   if (F->createChecked(To.Ty, Next))
     Memory.Now = Next;
 }
 
-void yo::update(BinaryOp Op, Tensor Place, Tensor V) {
+/// Combine \p Place with \p V by \p Op, where \p Condition is true, or
+/// everywhere without one.
+static void addUpdate(BinaryOp Op, bool HasCondition, Tensor Condition,
+                      Tensor Place, Tensor V) {
   FunctionImpl *F = getForStore(Place, V);
   if (!F)
     return;
@@ -499,19 +562,35 @@ void yo::update(BinaryOp Op, Tensor Place, Tensor V) {
 
   OpBuilder &B = F->Builder;
   MemoryPlace &Memory = F->Places[size_t(To.Place)];
-  Value Next;
+  Value Next, Mask;
+  if (HasCondition && !getMask(*F, Condition, Mask))
+    return;
 
   // Without collisions, this is a load and a store.
-  if (isDistinct(To.Positions) && isCovered(Val, To.Positions)) {
-    Value Old = LoadOp::create(B, F->getLoc(), Memory.Now, To.Positions);
-    Tensor Sum = binary(Op, F->createTensor(To.Ty, Old), V);
+  if (isDistinct(To.Positions) && isCovered(Val, To.Positions) &&
+      (!Mask || isCovered(Mask, To.Positions))) {
+    Tensor Old = F->createTensor(
+        To.Ty, LoadOp::create(B, F->getLoc(), Memory.Now, To.Positions));
+    Tensor Sum = binary(Op, Old, V);
+    if (Mask)
+      Sum = select(Condition, Sum, Old);
+    if (!Sum)
+      return;
     Next = StoreOp::create(B, F->getLoc(), Sum.getImpl()->Val, Memory.Now,
                            To.Positions);
   } else {
-    Next = UpdateOp::create(B, F->getLoc(),
+    Next = UpdateOp::create(B, F->getLoc(), Memory.Now.getType(),
                             ReductionKindAttr::get(B.getContext(), *Kind), Val,
-                            Memory.Now, To.Positions);
+                            Memory.Now, To.Positions, Mask);
   }
   if (F->createChecked(To.Ty, Next))
     Memory.Now = Next;
+}
+
+void yo::update(BinaryOp Op, Tensor Place, Tensor V) {
+  addUpdate(Op, /*HasCondition=*/false, {}, Place, V);
+}
+
+void yo::updateIf(BinaryOp Op, Tensor Condition, Tensor Place, Tensor V) {
+  addUpdate(Op, /*HasCondition=*/true, Condition, Place, V);
 }

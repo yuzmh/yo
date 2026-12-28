@@ -417,6 +417,25 @@ YO_ABI YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty,
 YO_ABI YoTensorRef YoBeginLoop(YoFunctionRef K, int64_t Count);
 YO_ABI void YoEndLoop(YoFunctionRef K);
 
+/** Begin a loop that goes on while Condition is true, but at most MaxCount
+    times. The condition is a single Bool. It is computed again before each
+    iteration from what the memory in it contains then, so it has to use the
+    present value of some memory. */
+YO_ABI YoTensorRef YoBeginWhile(YoFunctionRef K, YoTensorRef Condition,
+                                int64_t MaxCount);
+
+/** End the innermost loop, which only goes on after an iteration if Condition is
+    true. The condition may use values of the loop. */
+YO_ABI void YoEndLoopWhile(YoFunctionRef K, YoTensorRef Condition);
+
+/** Begin a block that only runs if Condition, a single Bool, is true. After
+    YoBeginElse, the block only runs if it is false. This decides about whole
+    steps, so what does not run costs nothing. A launch on a GPU waits for the
+    value of each condition of a block or a loop. */
+YO_ABI void YoBeginIf(YoFunctionRef K, YoTensorRef Condition);
+YO_ABI void YoBeginElse(YoFunctionRef K);
+YO_ABI void YoEndIf(YoFunctionRef K);
+
 /** Compile the kernel, or find it in the caches in memory and on disk. This
     fails if the kernel has a mistake or the device cannot run it. */
 YO_ABI YoBool YoCompileKernel(YoFunctionRef K);
@@ -496,6 +515,14 @@ YO_ABI void YoBuildStore(YoTensorRef Place, YoTensorRef V);
 /** Combine the element Place of memory with V by Op, one of YoAdd to YoXor, for
     all indices. Any number of them may lead to the same place. */
 YO_ABI void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V);
+
+/** Do the same only for the indices where Condition is true. The position of the
+    others may be outside of the memory if several indices may lead to one place,
+    as with positions that come from memory. */
+YO_ABI void YoBuildStoreIf(YoTensorRef Condition, YoTensorRef Place,
+                           YoTensorRef V);
+YO_ABI void YoBuildUpdateIf(YoBinaryOp Op, YoTensorRef Condition,
+                            YoTensorRef Place, YoTensorRef V);
 
 /** Short names, as in YoBuildAdd(A, B). */
 #define YO_BUILD_UNARY(OP)                                                     \

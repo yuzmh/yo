@@ -26,8 +26,8 @@ namespace yo {
 
 namespace {
 
-/// Add the arguments whose memory \p V may use to \p Out. Steps and loops may
-/// write their results into the memory that they start from.
+/// Add the arguments whose memory \p V may use to \p Out. Steps, loops and
+/// conditions may write their results into the memory that they start from.
 void addRoots(Value V, llvm::SetVector<Value> &Out) {
   if (!Out.insert(V))
     return;
@@ -45,6 +45,12 @@ void addRoots(Value V, llvm::SetVector<Value> &Out) {
     unsigned Number = cast<OpResult>(V).getResultNumber();
     addRoots(Loop.getInitArgs()[Number], Out);
     addRoots(Loop.getYieldedValues()[Number], Out);
+  }
+
+  if (auto If = V.getDefiningOp<scf::IfOp>()) {
+    unsigned Number = cast<OpResult>(V).getResultNumber();
+    addRoots(If.thenYield().getOperand(Number), Out);
+    addRoots(If.elseYield().getOperand(Number), Out);
   }
 }
 

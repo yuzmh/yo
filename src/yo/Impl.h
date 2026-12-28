@@ -53,10 +53,20 @@ struct MemoryPlace {
   mlir::Value Now;
 };
 
-/// A loop that has not ended yet.
-struct OpenLoop {
-  ForOp Op;
-  size_t NumPlaces;
+/// A loop or a condition that has not ended yet.
+struct OpenBlock {
+  mlir::Operation *Op;
+
+  /// The values of all places before it.
+  llvm::SmallVector<mlir::Value> Before;
+
+  /// For loops, what decides about the first iteration, or null.
+  mlir::Value Condition = {};
+
+  /// For conditions, the values of all places after the first block, once the
+  /// second has begun.
+  bool HasElse = false;
+  llvm::SmallVector<mlir::Value> Then = {};
 };
 
 struct BufferImpl;
@@ -85,7 +95,7 @@ struct FunctionImpl {
   std::vector<llvm::ArrayRef<int64_t>> ArgShapes;
   std::vector<Tensor> Args;
   std::vector<MemoryPlace> Places;
-  std::vector<OpenLoop> Loops;
+  std::vector<OpenBlock> Blocks;
   std::deque<TensorImpl> Values;
 
   /// The compiled kernel, which the context owns.

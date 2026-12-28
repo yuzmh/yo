@@ -26,6 +26,14 @@ struct Launcher {
   /// The iterations of the loops around the present command.
   SmallVector<int64_t, 4> Loops;
 
+  /// The conditions that were tested.
+  SmallVector<bool, 4> Flags;
+
+  /// Whether the innermost loop goes on.
+  bool GoesOn = true;
+
+  bool isSet(uint32_t Flag) const { return Flag == NoFlag || Flags[Flag]; }
+  size_t findEnd(size_t At) const;
   LogicalResult run(size_t &At);
   LogicalResult runStep(const Command &C);
   LogicalResult runCopy(const Command &C);
@@ -59,6 +67,15 @@ LogicalResult Launcher::runCopy(const Command &C) {
   return success();
 }
 
+/// Return the number of the command that ends the loop \p At.
+size_t Launcher::findEnd(size_t At) const {
+  for (size_t Depth = 0;; ++At) {
+    Depth += Program.Commands[At].Kind == CommandKind::Loop;
+    if (Program.Commands[At].Kind == CommandKind::End && !--Depth)
+      return At;
+  }
+}
+
 /// Run the commands from number \p At to the end of the loop or of the program,
 /// and set \p At to the command after them.
 LogicalResult Launcher::run(size_t &At) {
@@ -80,21 +97,44 @@ LogicalResult Launcher::run(size_t &At) {
       std::swap(Slots[C.A], Slots[C.B]);
       break;
 
+    case CommandKind::Test: {
+      uint8_t Bit = 0;
+      if (failed(Dev.read(&Bit, Slots[C.A], 1)))
+        return failure();
+      Flags[C.B] = Bit & 1;
+      break;
+    }
+
+    case CommandKind::If:
+      if (!Flags[C.A])
+        At += C.Size;
+      break;
+
+    case CommandKind::Else:
+      At += C.Size;
+      break;
+
     case CommandKind::Loop: {
-      size_t End = At + 1;
+      // The search for the end is only needed without any iteration.
+      size_t End = At;
       Loops.push_back(0);
-      for (uint64_t I = 0; I < C.Size; ++I) {
+      GoesOn = isSet(C.A);
+      for (uint64_t I = 0; I < C.Size && GoesOn; ++I) {
         Loops.back() = int64_t(I);
         End = At + 1;
         if (failed(run(End)))
           return failure();
       }
+      GoesOn = true;
+      if (End == At)
+        End = findEnd(At);
       Loops.pop_back();
       At = End;
       break;
     }
 
     case CommandKind::End:
+      GoesOn = isSet(C.A);
       return success();
     }
   }
@@ -235,7 +275,8 @@ bool Kernel::launch(ListRef<Buffer> Args) {
   if (!isRepeated(*Impl, Args) && failed(prepare(*Impl, Args)))
     return false;
 
-  Launcher L{*Impl->Ctx.Dev, *Impl->Program, Impl->LastSlots, {}};
+  Launcher L{*Impl->Ctx.Dev, *Impl->Program, Impl->LastSlots, {}, {}};
+  L.Flags.resize(Impl->Program->NumFlags);
   size_t At = 0;
   return succeeded(L.run(At));
 }

@@ -284,7 +284,7 @@ static void loops() {
   Old = neg(A);
   K.endLoop();
   store(A, Old);
-  WRONG("after the end");
+  WRONG("after its end");
 
   begin();
   CHECK(K.createVariable(F32, {1}));
@@ -388,7 +388,7 @@ static void callEnded() {
   Old = neg(A);
   K.endLoop();
   CHECK(!D(Old));
-  WRONG("after the end");
+  WRONG("after its end");
 }
 
 static void launches() {

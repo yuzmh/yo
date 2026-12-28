@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "yo/Function.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Verifier.h"
 #include "yo/Impl.h"
 #include "yo/Support/Error.h"
@@ -91,8 +92,8 @@ void FunctionImpl::finish(ValueRange Results) {
 
 LogicalResult FunctionImpl::close() {
   if (!IsClosed && Fault.empty()) {
-    if (!Loops.empty())
-      setFault("a loop of the kernel has no end");
+    if (!Blocks.empty())
+      setFault("a loop or a condition of the kernel has no end");
     else if (!IsKernel && ResultTy == ElementType())
       setFault("the function has no result");
   }
@@ -150,8 +151,8 @@ Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
     return {};
   if (Impl->Places.size() > Impl->ArgTys.size())
     return Impl->setFault("arguments have to come before variables");
-  if (!Impl->Loops.empty())
-    return Impl->setFault("arguments have to come before loops");
+  if (!Impl->Blocks.empty())
+    return Impl->setFault("arguments have to come before loops and conditions");
 
   // Functions take single elements as scalars.
   Type ArgTy = convertType(&Impl->Ctx.MLIRCtx, Ty);
@@ -348,7 +349,7 @@ Tensor Kernel::createVariable(ElementType Ty, ListRef<int64_t> Shape) {
     return {};
   if (!Impl->IsKernel)
     return Impl->setFault("a function has no variables");
-  if (!Impl->Loops.empty())
+  if (!Impl->Blocks.empty())
     return Impl->setFault(
         "variables have to come before the loops that use them");
 
@@ -357,49 +358,209 @@ Tensor Kernel::createVariable(ElementType Ty, ListRef<int64_t> Shape) {
                                            getTensorType(*Impl, Ty, Shape)));
 }
 
-Tensor Kernel::beginLoop(int64_t Count) {
-  if (!Impl || !Impl->isOpen())
-    return {};
-  if (!Impl->IsKernel)
-    return Impl->setFault("only a kernel has loops");
-  if (Count < 0)
-    return Impl->setFault("a loop cannot run %lld times", (long long)Count);
+/// Return the present values of all places of \p F.
+static SmallVector<Value> getPlaces(FunctionImpl &F) {
+  return llvm::map_to_vector(
+      F.Places, [](const MemoryPlace &Place) { return Place.Now; });
+}
 
+static void setPlaces(FunctionImpl &F, ValueRange Now) {
+  for (auto [Place, V] : llvm::zip_equal(F.Places, Now))
+    Place.Now = V;
+}
+
+/// Return the condition \p Cond of a block of \p F as a scalar, or null after a
+/// mistake.
+static Value getCondition(FunctionImpl &F, Tensor Cond) {
+  if (!Cond || getCommonFunction({Cond}) != &F) {
+    if (F.Fault.empty())
+      F.setFault("a condition is null, or belongs to another function");
+    return {};
+  }
+  Value V = Cond.getImpl()->getValue();
+  if (Cond.getElementType() != Bool || isa<ShapedType>(V.getType()) ||
+      !getAxes(V).empty()) {
+    F.setFault("the condition of a block needs to be a single Bool");
+    return {};
+  }
+  return V;
+}
+
+/// Return the scalar \p V as a tensor, which is how conditions get to the
+/// program that launches the steps.
+static Value getAsTensor(FunctionImpl &F, Value V) {
+  return BindOp::create(F.Builder, F.getLoc(),
+                        RankedTensorType::get({}, V.getType()), V,
+                        ValueRange{});
+}
+
+/// Compute \p V again with the values that \p Now has for others. Return \p V
+/// itself if it depends on none of them.
+static Value repeat(FunctionImpl &F, Value V, IRMapping &Now) {
+  if (Now.contains(V))
+    return Now.lookup(V);
+
+  Operation *Op = V.getDefiningOp();
+  bool Changed = false;
+  if (Op && !isa<ForOp, IfOp>(Op)) {
+    for (Value Operand : Op->getOperands())
+      Changed |= repeat(F, Operand, Now) != Operand;
+  }
+  if (!Changed)
+    Now.map(V, V);
+  else
+    F.Builder.clone(*Op, Now);
+  return Now.lookup(V);
+}
+
+/// Begin a loop of at most \p Count iterations in \p F. With \p First, it only
+/// begins if this is 1, and goes on while the same condition holds.
+static Tensor addLoop(FunctionImpl &F, int64_t Count, Value First) {
   // Any place may change in the loop. Those that do not are removed after
   // lowering.
-  SmallVector<Value> Now;
-  for (const MemoryPlace &Place : Impl->Places)
-    Now.push_back(Place.Now);
+  SmallVector<Value> Before = getPlaces(F);
+  auto Loop = ForOp::create(F.Builder, F.getLoc(), Count, Before,
+                            First ? getAsTensor(F, First) : Value());
+  Block &Body = Loop.getBody().front();
+  F.Blocks.push_back({Loop, std::move(Before), First});
+  F.Builder.setInsertionPointToEnd(&Body);
+  setPlaces(F, Body.getArguments().drop_front());
+  return F.createTensor(Index, Body.getArgument(0));
+}
 
-  auto Loop = ForOp::create(Impl->Builder, Impl->getLoc(), Count, Now);
-  Block *LoopBody = &Loop.getBody().front();
-  Impl->Loops.push_back({Loop, Impl->Places.size()});
-  Impl->Builder.setInsertionPointToEnd(LoopBody);
+/// Return whether \p K can have blocks now.
+static bool isOpenKernel(FunctionImpl *K) {
+  if (!K || !K->isOpen())
+    return false;
+  if (!K->IsKernel)
+    K->setFault("only a kernel has loops and conditions");
+  return K->IsKernel;
+}
 
-  for (auto [Place, Arg] :
-       llvm::zip(Impl->Places, LoopBody->getArguments().drop_front()))
-    Place.Now = Arg;
+Tensor Kernel::beginLoop(int64_t Count) {
+  if (!isOpenKernel(Impl))
+    return {};
+  if (Count < 0)
+    return Impl->setFault("a loop cannot run %lld times", (long long)Count);
+  return addLoop(*Impl, Count, {});
+}
 
-  return Impl->createTensor(Index, LoopBody->getArgument(0));
+Tensor Kernel::beginWhile(Tensor Condition, int64_t MaxCount) {
+  if (!isOpenKernel(Impl))
+    return {};
+  if (MaxCount < 0)
+    return Impl->setFault("a loop cannot run %lld times", (long long)MaxCount);
+  Value First = getCondition(*Impl, Condition);
+  if (!First)
+    return {};
+
+  // Without memory in the condition, the loop would never end.
+  llvm::SmallPtrSet<Value, 8> Memory;
+  Memory.insert_range(getPlaces(*Impl));
+  llvm::SetVector<Value> Parts;
+  Parts.insert(First);
+  bool Changes = false;
+  for (size_t I = 0; I < Parts.size() && !Changes; ++I) {
+    Changes = Memory.contains(Parts[I]);
+    if (Operation *Op = Parts[I].getDefiningOp())
+      Parts.insert_range(Op->getOperands());
+  }
+  if (!Changes)
+    return Impl->setFault("the condition of a loop does not depend on the "
+                          "present value of any memory");
+  return addLoop(*Impl, MaxCount, First);
+}
+
+/// End the innermost loop of \p F, which goes on while \p Next is 1, or for all
+/// its iterations if \p Next is null.
+static void finishLoop(FunctionImpl &F, Value Next) {
+  OpenBlock Loop = F.Blocks.back();
+  auto For = llvm::cast<ForOp>(Loop.Op);
+  if (Loop.Condition) {
+    IRMapping Now;
+    Now.map(Loop.Before, getPlaces(F));
+    Next = repeat(F, Loop.Condition, Now);
+  }
+
+  SmallVector<Value> Last = getPlaces(F);
+  if (Next)
+    Last.push_back(getAsTensor(F, Next));
+  For.setTested(bool(Next));
+  YieldOp::create(F.Builder, F.getLoc(), Last);
+  F.Builder.setInsertionPointAfter(For);
+  setPlaces(F, For.getResults());
+  F.Blocks.pop_back();
+}
+
+/// Return whether the innermost block of \p K is a loop, if \p IsLoop is set,
+/// or else a condition.
+static bool isInBlock(FunctionImpl *K, bool IsLoop) {
+  if (!K || !K->isOpen())
+    return false;
+  if (!K->Blocks.empty() && isa<ForOp>(K->Blocks.back().Op) == IsLoop)
+    return true;
+  K->setFault(IsLoop ? "there is no loop to end"
+                     : "there is no condition to end or to continue");
+  return false;
 }
 
 void Kernel::endLoop() {
-  if (!Impl || !Impl->isOpen())
+  if (isInBlock(Impl, /*IsLoop=*/true))
+    finishLoop(*Impl, {});
+}
+
+void Kernel::endLoopWhile(Tensor Condition) {
+  if (!isInBlock(Impl, /*IsLoop=*/true))
     return;
-  if (Impl->Loops.empty()) {
-    Impl->setFault("there is no loop to end");
+  if (Impl->Blocks.back().Condition) {
+    Impl->setFault("the loop has a condition at its beginning");
     return;
   }
+  if (Value Next = getCondition(*Impl, Condition))
+    finishLoop(*Impl, Next);
+}
 
-  OpenLoop Loop = Impl->Loops.back();
-  Impl->Loops.pop_back();
-  SmallVector<Value> Last;
-  for (size_t I = 0; I < Loop.NumPlaces; ++I)
-    Last.push_back(Impl->Places[I].Now);
+void Kernel::beginIf(Tensor Condition) {
+  if (!isOpenKernel(Impl))
+    return;
+  Value Cond = getCondition(*Impl, Condition);
+  if (!Cond)
+    return;
 
-  YieldOp::create(Impl->Builder, Impl->getLoc(), Last);
-  Impl->Builder.setInsertionPointAfter(Loop.Op);
+  SmallVector<Value> Before = getPlaces(*Impl);
+  auto If = IfOp::create(Impl->Builder, Impl->getLoc(),
+                         getAsTensor(*Impl, Cond), TypeRange(Before));
+  Impl->Builder.setInsertionPointToEnd(&If.getThen().front());
+  Impl->Blocks.push_back({If, std::move(Before), {}});
+}
 
-  for (size_t I = 0; I < Loop.NumPlaces; ++I)
-    Impl->Places[I].Now = Loop.Op.getResult(unsigned(I));
+void Kernel::beginElse() {
+  if (!isInBlock(Impl, /*IsLoop=*/false))
+    return;
+  OpenBlock &Open = Impl->Blocks.back();
+  if (Open.HasElse) {
+    Impl->setFault("a condition has only one other block");
+    return;
+  }
+  Open.HasElse = true;
+  Open.Then = getPlaces(*Impl);
+  setPlaces(*Impl, Open.Before);
+  Impl->Builder.setInsertionPointToEnd(
+      &llvm::cast<IfOp>(Open.Op).getElse().front());
+}
+
+void Kernel::endIf() {
+  if (!isInBlock(Impl, /*IsLoop=*/false))
+    return;
+  if (!Impl->Blocks.back().HasElse)
+    beginElse();
+
+  OpenBlock Open = Impl->Blocks.back();
+  Impl->Blocks.pop_back();
+  auto If = llvm::cast<IfOp>(Open.Op);
+  YieldOp::create(Impl->Builder, Impl->getLoc(), getPlaces(*Impl));
+  Impl->Builder.setInsertionPointToEnd(&If.getThen().front());
+  YieldOp::create(Impl->Builder, Impl->getLoc(), Open.Then);
+  Impl->Builder.setInsertionPointAfter(If);
+  setPlaces(*Impl, If.getResults());
 }

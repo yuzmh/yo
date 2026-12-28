@@ -108,6 +108,8 @@ LogicalResult SelectOp::verify() {
 
 // Axes and memory.
 
+OpFoldResult CopyOp::fold(FoldAdaptor) { return getSource(); }
+
 static LogicalResult checkAxes(Operation *Op, ValueRange Axes) {
   llvm::SmallPtrSet<Operation *, 8> Seen;
 
@@ -174,6 +176,15 @@ LogicalResult StoreOp::verify() {
 }
 
 LogicalResult UpdateOp::verify() {
+  if (Value Mask = getMask()) {
+    if (!Mask.getType().isInteger(1))
+      return emitOpError("needs a condition of type ui1");
+    // Only the program knows which positions the mask leaves out.
+    if (int64_t(getIndices().size()) != getDest().getType().getRank() ||
+        getValue().getType() != getDest().getType().getElementType())
+      return emitOpError("does not fit to its tensor");
+    return success();
+  }
   return checkPlace(*this, getValue().getType(), getDest().getType(),
                     getIndices());
 }
@@ -245,15 +256,27 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &Table) {
 }
 
 void ForOp::build(OpBuilder &B, OperationState &State, int64_t Count,
-                  ValueRange Starts) {
-  State.addAttribute(getCountAttrName(State.name), B.getI64IntegerAttr(Count));
+                  ValueRange Starts, Value First) {
+  auto &Props = State.getOrAddProperties<Properties>();
+  Props.count = B.getI64IntegerAttr(Count);
+  Props.operandSegmentSizes = {int32_t(Starts.size()), First ? 1 : 0};
   State.addOperands(Starts);
+  if (First)
+    State.addOperands(First);
   State.addTypes(Starts.getTypes());
 
   Block &Body = State.addRegion()->emplaceBlock();
   Body.addArgument(B.getIndexType(), State.location);
   for (Value V : Starts)
     Body.addArgument(V.getType(), V.getLoc());
+}
+
+void IfOp::build(OpBuilder &, OperationState &State, Value Cond,
+                 TypeRange Results) {
+  State.addOperands(Cond);
+  State.addTypes(Results);
+  State.addRegion()->emplaceBlock();
+  State.addRegion()->emplaceBlock();
 }
 
 // Interfaces of steps.
@@ -387,10 +410,43 @@ ScatterOp::bufferize(RewriterBase &B,
     return failure();
 
   auto Op = ScatterOp::create(B, getLoc(), TypeRange{}, getKindAttr(),
-                              getType(), getSizes(), *Memory);
+                              getType(), getSizes(), getMasked(), *Memory);
   Op.getBody().takeBody(getBody());
   bufferization::replaceOpWithBufferizedValues(B, *this, *Memory);
 
+  return success();
+}
+
+void TestOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &Out) {
+  if (isa<MemRefType>(getSource().getType()))
+    Out.emplace_back(MemoryEffects::Read::get(), &getSourceMutable());
+}
+
+bool TestOp::bufferizesToMemoryRead(OpOperand &,
+                                    const bufferization::AnalysisState &) {
+  return true;
+}
+
+bool TestOp::bufferizesToMemoryWrite(OpOperand &,
+                                     const bufferization::AnalysisState &) {
+  return false;
+}
+
+bufferization::AliasingValueList
+TestOp::getAliasingValues(OpOperand &, const bufferization::AnalysisState &) {
+  return {};
+}
+
+LogicalResult
+TestOp::bufferize(RewriterBase &B,
+                  const bufferization::BufferizationOptions &Options,
+                  bufferization::BufferizationState &State) {
+  auto Memory = bufferization::getBuffer(B, getSource(), Options, State);
+  if (failed(Memory))
+    return failure();
+  bufferization::replaceOpWithNewBufferizedOp<TestOp>(B, *this, B.getI1Type(),
+                                                      *Memory);
   return success();
 }
 

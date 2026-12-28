@@ -255,6 +255,23 @@ YoTensorRef YoBeginLoop(YoFunctionRef K, int64_t Count) {
 
 void YoEndLoop(YoFunctionRef K) { unwrapKernel(K).endLoop(); }
 
+YoTensorRef YoBeginWhile(YoFunctionRef K, YoTensorRef Condition,
+                         int64_t MaxCount) {
+  return wrap(unwrapKernel(K).beginWhile(unwrap(Condition), MaxCount));
+}
+
+void YoEndLoopWhile(YoFunctionRef K, YoTensorRef Condition) {
+  unwrapKernel(K).endLoopWhile(unwrap(Condition));
+}
+
+void YoBeginIf(YoFunctionRef K, YoTensorRef Condition) {
+  unwrapKernel(K).beginIf(unwrap(Condition));
+}
+
+void YoBeginElse(YoFunctionRef K) { unwrapKernel(K).beginElse(); }
+
+void YoEndIf(YoFunctionRef K) { unwrapKernel(K).endIf(); }
+
 YoBool YoCompileKernel(YoFunctionRef K) { return !unwrapKernel(K).compile(); }
 
 YoBool YoLaunchKernel(YoFunctionRef K, const YoBufferRef *Args,
@@ -369,4 +386,13 @@ void YoBuildStore(YoTensorRef Place, YoTensorRef V) {
 
 void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V) {
   update(unwrap(Op), unwrap(Place), unwrap(V));
+}
+
+void YoBuildStoreIf(YoTensorRef Condition, YoTensorRef Place, YoTensorRef V) {
+  storeIf(unwrap(Condition), unwrap(Place), unwrap(V));
+}
+
+void YoBuildUpdateIf(YoBinaryOp Op, YoTensorRef Condition, YoTensorRef Place,
+                     YoTensorRef V) {
+  updateIf(unwrap(Op), unwrap(Condition), unwrap(Place), unwrap(V));
 }

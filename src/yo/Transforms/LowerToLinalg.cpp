@@ -414,6 +414,8 @@ private:
                 int64_t Count, int64_t Parts);
   int64_t getParts(UpdateOp Op, ArrayRef<AxisOp> Axes, ShapedType Ty);
   void visit(ForOp Op);
+  void visit(IfOp Op);
+  void visitBranch(OpBuilder &Inner, Block &Blk);
 };
 
 /// Return a tensor without values over the axes \p Dims.
@@ -538,7 +540,7 @@ Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
   if (!Axes.empty())
     Sizes[Parts > 1] = Count;
   auto Scatter = ScatterOp::create(B, Loc, Dest.getType(), Op.getKindAttr(), Ty,
-                                   Sizes, Dest);
+                                   Sizes, bool(Op.getMask()), Dest);
 
   OpBuilder::InsertionGuard Guard(B);
   Block &Body = Scatter.getBody().emplaceBlock();
@@ -566,6 +568,8 @@ Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
   for (Value V : Op.getIndices())
     Out.push_back(Cloner.clone(V));
   Out.push_back(convertToMemory(B, Cloner.clone(Op.getValue()), Ty));
+  if (Value Mask = Op.getMask())
+    Out.push_back(Cloner.clone(Mask));
   YieldOp::create(B, Loc, Out);
   return Scatter->getResult(0);
 }
@@ -575,9 +579,10 @@ void KernelLowering::visit(UpdateOp Op) {
   Value Dest = Known.lookup(Op.getDest());
   auto DestTy = cast<RankedTensorType>(Dest.getType());
   llvm::SmallSetVector<Operation *, 4> All;
-  for (Value Idx : Op.getIndices())
-    All.insert_range(getAxes(Idx));
-  All.insert_range(getAxes(Op.getValue()));
+  for (Value V : Op.getOperands()) {
+    if (V != Op.getDest())
+      All.insert_range(getAxes(V));
+  }
   auto Axes = llvm::map_to_vector(
       All, [](Operation *Axis) { return cast<AxisOp>(Axis); });
   int64_t Size = Axes.empty() ? 1 : int64_t(Axes[0].getSize());
@@ -628,8 +633,38 @@ void KernelLowering::visit(UpdateOp Op) {
   Known[Op] = Done == Size ? Sum : scatter(Op, Axes, Sum, Done, Size - Done, 1);
 }
 
+/// Lower the block \p Blk of a condition to the end of that of \p Inner.
+void KernelLowering::visitBranch(OpBuilder &Inner, Block &Blk) {
+  OpBuilder::InsertionGuard Guard(B);
+  B.setInsertionPointToEnd(Inner.getInsertionBlock());
+  block(Blk);
+  SmallVector<Value> Last;
+  for (Value V : Blk.getTerminator()->getOperands())
+    Last.push_back(Known.lookup(V));
+  scf::YieldOp::create(B, Blk.getTerminator()->getLoc(), Last);
+}
+
+void KernelLowering::visit(IfOp Op) {
+  Value Cond =
+      TestOp::create(B, Op.getLoc(), B.getI1Type(), Known.lookup(Op.getCond()));
+  auto If = scf::IfOp::create(
+      B, Op.getLoc(), Cond,
+      [&](OpBuilder &Inner, Location) {
+        visitBranch(Inner, Op.getThen().front());
+      },
+      [&](OpBuilder &Inner, Location) {
+        visitBranch(Inner, Op.getElse().front());
+      });
+  for (auto [Old, Now] : llvm::zip(Op.getResults(), If.getResults()))
+    Known[Old] = Now;
+}
+
 void KernelLowering::visit(ForOp Op) {
   Location Loc = Op.getLoc();
+  Value First;
+  if (Op.getFirst())
+    First = TestOp::create(B, Loc, B.getI1Type(), Known.lookup(Op.getFirst()));
+
   Value Zero = arith::ConstantIndexOp::create(B, Loc, 0);
   Value One = arith::ConstantIndexOp::create(B, Loc, 1);
   Value Count = arith::ConstantIndexOp::create(B, Loc, int64_t(Op.getCount()));
@@ -653,12 +688,16 @@ void KernelLowering::visit(ForOp Op) {
 
   block(Body);
 
-  if (!Starts.empty()) {
-    SmallVector<Value> Last;
-    for (Value V : Body.getTerminator()->getOperands())
-      Last.push_back(Known.lookup(V));
+  SmallVector<Value> Last;
+  for (Value V : Body.getTerminator()->getOperands())
+    Last.push_back(Known.lookup(V));
+  Value Next;
+  if (Op.getTested())
+    Next = TestOp::create(B, Loc, B.getI1Type(), Last.pop_back_val());
+  if (First || Next)
+    WhileOp::create(B, Loc, First, Next);
+  if (!Starts.empty())
     scf::YieldOp::create(B, Loc, Last);
-  }
 
   for (auto [Old, Now] : llvm::zip(Op.getResults(), Loop.getResults()))
     Known[Old] = Now;
@@ -667,7 +706,7 @@ void KernelLowering::visit(ForOp Op) {
 void KernelLowering::block(Block &Blk) {
   for (Operation &Op : Blk.without_terminator()) {
     llvm::TypeSwitch<Operation *>(&Op)
-        .Case<ConstOp, BindOp, ReduceOp, StoreOp, UpdateOp, ForOp>(
+        .Case<ConstOp, BindOp, ReduceOp, StoreOp, UpdateOp, ForOp, IfOp>(
             [&](auto X) { visit(X); })
         .Case<EmptyOp>([&](EmptyOp X) {
           auto Ty = getStoredTensor(X.getType());
