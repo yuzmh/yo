@@ -239,6 +239,13 @@ compute_sincos (num_t x)
     return to_float (to_bits (out) ^ ((n & 2) << 30));
 }
 
+/* Return 1 / sqrt (X).  */
+num_t
+compute_rsqrt (num_t x)
+{
+    return num_t (1) / apply<math::SqrtOp> (x);
+}
+
 /* Return the third root of X: a first guess from the bits, which divides
    the exponent by three, and two steps of Halley.  */
 num_t
@@ -430,7 +437,8 @@ lower_math (func::FuncOp func, const yo_target_t &target)
     RewritePatternSet set (func.getContext ());
     populateMathF32ExpansionPatterns (set, is_function);
     populateMathPolynomialApproximationPatterns (set, is_used);
-    set.add (lower<math::ExpOp, compute_exp>);
+    set.add (lower<math::ExpOp, compute_exp>)
+        .add (lower<math::RsqrtOp, compute_rsqrt>);
 
     if (target.isgpu)
     {

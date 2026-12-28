@@ -21,7 +21,7 @@ runs:
           sudo tee /etc/apt/sources.list.d/llvm.list
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools \
+          clang-23 libclang-rt-23-dev lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools \
           libhwy-dev libomp-23-dev ninja-build ccache
         echo "CC=clang-23" >> "$GITHUB_ENV"
         echo "CXX=clang++-23" >> "$GITHUB_ENV"

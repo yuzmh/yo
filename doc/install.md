@@ -33,7 +33,7 @@ pip wheel . --no-deps
 
 | System         | Packages                                                                                                                  |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Arch Linux     | `cmake ninja gcc lld llvm mlir highway`                                                                                   |
+| Arch Linux     | `cmake ninja gcc lld llvm highway`, and `mlir` from the AUR                                                               |
 | Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools libomp-23-dev`, and `libhwy-dev` |
 | macOS          | `brew install cmake ninja llvm highway libomp`                                                                            |
 | FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                                                             |

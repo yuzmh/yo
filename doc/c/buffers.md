@@ -5,7 +5,7 @@ of the kernel. The program copies data to buffers and from them, or works with t
 
 ```c
 yo_buf_t *table = yo_bufnew (c, yo_f32, 100, 16);
-float row[16] = { 1, 2, 3 }, back[16];
+float row[16] = { 1, 2, 3 }, back[16] = { 0 };
 size_t size = sizeof row;
 
 /* Write row 7, copy it to row 8, and read that one.  */
@@ -201,7 +201,7 @@ that begins at byte `at` of `b`, with any type and any lengths:
 ```c
 yo_buf_t *b = yo_bufnew (c, yo_f32, 4, 16);
 uint32_t bits = 0x3f800000;
-float back;
+float back = 0;
 
 /* The second row as integers, and all elements in one dimension.  */
 yo_buf_t *row = yo_bufview (b, 64, yo_u32, 16);

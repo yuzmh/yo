@@ -152,14 +152,26 @@ yo_jitfree (void *jit)
     delete static_cast<orc::LLJIT *> (jit);
 }
 
-/* Return the features of this processor as LLVM writes them.  */
+/* Return the features of this processor as LLVM writes them.  The loops that
+   LLVM 23 makes for SVE can give wrong results, and vectors here have a known
+   length anyway, so ARM does without it.  */
 static std::string
 listfeatures ()
 {
     SmallVector<std::string> list;
 
     for (auto &entry : sys::getHostCPUFeatures ())
-        list.push_back ((entry.second ? "+" : "-") + entry.first ().str ());
+    {
+        StringRef name = entry.first ();
+        bool isscalable = name.starts_with ("sve") || name.starts_with ("sme");
+
+        if (!isscalable)
+            list.push_back ((entry.second ? "+" : "-") + name.str ());
+    }
+
+#ifdef __aarch64__
+    list.push_back ("-sve");
+#endif
 
     sort (list);
 
