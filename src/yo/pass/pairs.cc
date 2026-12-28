@@ -5,20 +5,18 @@
 
    Processors of the x86 family have an instruction that multiplies numbers
    of 16 bits, and adds the products of neighbors to one number of 32 bits.
-   This pass takes two iterations of the innermost loop of a matrix product
-   at once to use it, which halves the arithmetic:
+   This pass takes two iterations of a loop with a sum of products at once to
+   use it, which halves the arithmetic:
 
-     sum[i][j] += a[i][k] * b[k][j] + a[i][k + 1] * b[k + 1][j]  */
+     sum += a[k] * b[k] + a[k + 1] * b[k + 1]  */
 
 #include "llvm/TargetParser/Triple.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
-#include "mlir/IR/IRMapping.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "pass/num.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
 
@@ -43,341 +41,239 @@ find_instruction (const yo_target_t &target)
         return "llvm.x86.sse2.pmadd.wd";
     case 256:
         return "llvm.x86.avx2.pmadd.wd";
-    case 512:
+    default:
         return StringRef (target.features).contains ("+avx512bw")
                    ? "llvm.x86.avx512.pmaddw.d.512"
                    : "";
-    default:
-        return "";
     }
 }
 
-/* A factor of the products: what is read, and how it becomes larger.  */
-struct factor
+/* The sum of BEFORE and of the product of FACTORS, or nothing.  */
+struct product_sum
 {
-    vector::TransferReadOp read;
-    bool is_signed = false;
+    Value before, factors[2];
 };
 
-/* Return where V comes from if it is read from memory, and has a value of
-   16 bits with a sign.  */
-std::optional<factor>
-find_factor (Value v)
+typedef struct product_sum product_sum_t;
+
+/* What becomes a row of a factor, before it was extended: a number for all
+   lanes, or a vector.  */
+struct factor_row
 {
-    factor f;
-    bool extended = false;
+    Value v;
+    bool issigned;
+};
+
+typedef struct factor_row factor_row_t;
+
+/* Return the parts of V if it adds a product.  */
+product_sum_t
+find_sum (Value v)
+{
+    auto sum = v.getDefiningOp<arith::AddIOp> ();
+
+    for (unsigned i = 0; sum && i < 2; ++i)
+    {
+        if (auto product = sum->getOperand (i).getDefiningOp<arith::MulIOp> ())
+            return { sum->getOperand (1 - i),
+                     { product.getLhs (), product.getRhs () } };
+    }
+
+    return {};
+}
+
+/* Return where the row number ROW of the factor V comes from.  */
+factor_row_t
+find_row (Value v, int64_t row)
+{
+    std::optional<bool> issigned;
 
     while (Operation *op = v.getDefiningOp ())
     {
-        if (auto read = dyn_cast<vector::TransferReadOp> (op))
-        {
-            f.read = read;
+        auto insert = dyn_cast<vector::InsertOp> (op);
+
+        if (insert
+            && (insert.hasDynamicPosition ()
+                || insert.getDestVectorType ().getRank () != 2))
             break;
-        }
 
-        if (isa<arith::ExtSIOp, arith::ExtUIOp> (op))
+        if (insert && insert.getStaticPosition () == ArrayRef (row))
         {
-            if (extended)
-                return std::nullopt;
-
-            extended = true;
-            f.is_signed = isa<arith::ExtSIOp> (op);
-        }
-        else if (!isa<vector::BroadcastOp> (op))
-        {
-            return std::nullopt;
+            v = insert.getValueToStore ();
+            continue;
         }
 
-        v = op->getOperand (0);
+        if (isa<arith::ExtSIOp, arith::ExtUIOp> (op) && !issigned)
+            issigned = isa<arith::ExtSIOp> (op);
+        else if (!isa<vector::BroadcastOp> (op) && !insert)
+            break;
+
+        v = insert ? insert.getDest () : op->getOperand (0);
     }
 
-    if (!extended || !f.read || f.read.getMask () || f.read.hasOutOfBoundsDim ()
-        || !isa<MemRefType> (f.read.getBase ().getType ()))
-        return std::nullopt;
-
-    unsigned bits = f.read.getVectorType ().getElementTypeBitWidth ();
-
-    return bits == 8 || (bits == 16 && f.is_signed) ? std::optional (f)
-                                                    : std::nullopt;
+    return { v, issigned.value_or (false) };
 }
 
-/* A loop that adds the products of the rows of one factor, whose neighbors
-   along the loop are neighbors in memory, and of one row of the other
-   factor.  */
-struct product_loop
-{
-    scf::ForOp loop;
-    factor tall, wide;
-    int64_t height, width;
-
-    static std::optional<product_loop> find (scf::ForOp loop, int64_t lanes);
-    void run_pairs (StringRef instruction, int64_t lanes);
-};
-
-/* Return whether READ has the rows of LOOP in its first dimension, and one
-   number for all lanes, with its neighbor in the next iteration behind it.  */
+/* Return whether the products of ONE and TWO can be added in vectors of LANES
+   numbers: all factors are values of 16 bits with a sign, and those of both
+   have the same type.  */
 bool
-is_tall (vector::TransferReadOp read, scf::ForOp loop)
+can_pair (const product_sum_t &one, const product_sum_t &two, int64_t lanes)
 {
-    AffineMap map = read.getPermutationMap ();
-    OperandRange at = read.getIndices ();
-    Value counter = loop.getInductionVar ();
-    auto row = dyn_cast<AffineDimExpr> (map.getResult (0));
+    if (!one.before || !two.before)
+        return false;
 
-    return map.getNumResults () == 2 && row
-           && row.getPosition () + 1 < map.getNumDims ()
-           && isa<AffineConstantExpr> (map.getResult (1))
-           && at.back () == counter
-           && llvm::all_of (at.drop_back (), [&] (Value v)
-                            { return loop.isDefinedOutsideOfLoop (v); });
-}
+    auto ty = dyn_cast<VectorType> (one.before.getType ());
 
-std::optional<product_loop>
-product_loop::find (scf::ForOp loop, int64_t lanes)
-{
-    auto trips = loop.getStaticTripCount ();
+    if (!ty || ty.getRank () > 2 || !ty.getElementType ().isInteger (32)
+        || ty.getShape ().back () % lanes)
+        return false;
 
-    if (loop.getNumRegionIterArgs () != 1
-        || getConstantIntValue (loop.getStep ()) != 1
-        || (trips && trips->ult (2)))
-        return std::nullopt;
+    int64_t width = ty.getShape ().back ();
 
-    auto ty = dyn_cast<VectorType> (loop.getResult (0).getType ());
-
-    if (!ty || ty.getRank () != 2 || ty.isScalable ()
-        || !ty.getElementType ().isInteger (32) || ty.getDimSize (1) % lanes)
-        return std::nullopt;
-
-    /* All else in the loop can run twice.  */
-    for (Operation &op : loop.getBody ()->without_terminator ())
+    for (int64_t i = 0; i < 2 * ty.getNumElements () / width; ++i)
     {
-        if (op.getNumRegions ()
-            || (!isa<memref::PrefetchOp> (op) && !isMemoryEffectFree (&op)
-                && !isa<vector::TransferReadOp> (op)))
-            return std::nullopt;
+        factor_row_t x = find_row (one.factors[i % 2], i / 2);
+        factor_row_t y = find_row (two.factors[i % 2], i / 2);
+        auto numbers = dyn_cast<VectorType> (x.v.getType ());
+        unsigned bits = getElementTypeOrSelf (x.v).getIntOrFloatBitWidth ();
+
+        if (x.v.getType () != y.v.getType () || x.issigned != y.issigned
+            || (numbers && numbers.getShape () != ArrayRef (width))
+            || (bits != 8 && (bits != 16 || !x.issigned)))
+            return false;
     }
 
-    Value sum = loop.getRegionIterArg (0);
-    auto add = loop.getYieldedValues ()[0].getDefiningOp<arith::AddIOp> ();
-
-    if (!add || !sum.hasOneUse ()
-        || (add.getLhs () != sum && add.getRhs () != sum))
-        return std::nullopt;
-
-    Value rest = add.getLhs () == sum ? add.getRhs () : add.getLhs ();
-    auto product = rest.getDefiningOp<arith::MulIOp> ();
-
-    if (!product)
-        return std::nullopt;
-
-    auto x = find_factor (product.getLhs ()),
-         y = find_factor (product.getRhs ());
-
-    if (!x || !y)
-        return std::nullopt;
-
-    if (!is_tall (x->read, loop))
-        std::swap (x, y);
-
-    if (!is_tall (x->read, loop) || y->read.getVectorType ().getRank () != 1
-        || !y->read.getPermutationMap ().isMinorIdentity ()
-        || y->read.getVectorType ().getDimSize (0) != ty.getDimSize (1))
-        return std::nullopt;
-
-    return product_loop{ loop, *x, *y, ty.getDimSize (0), ty.getDimSize (1) };
+    return true;
 }
 
-/* Extend V to 16 bits.  */
+/* Return the numbers of X and Y in turn, each with 16 bits, for the LANES of a
+   sum from number FIRST on.  */
 Value
-extend (OpBuilder &b, Location loc, Value v, bool is_signed)
+mix (OpBuilder &b, Location loc, factor_row_t x, factor_row_t y, int64_t first,
+     int64_t lanes)
 {
-    auto ty = cast<VectorType> (v.getType ());
-    auto to = ty.clone (b.getI16Type ());
-
-    if (ty == to)
-        return v;
-
-    if (is_signed)
-        return arith::ExtSIOp::create (b, loc, to, v);
-
-    return arith::ExtUIOp::create (b, loc, to, v);
-}
-
-/* Replace the loop by one with half of the iterations.  An odd one is left
-   to the old loop.  */
-void
-product_loop::run_pairs (StringRef instruction, int64_t lanes)
-{
-    OpBuilder b (loop);
-    Location loc = loop.getLoc ();
-    int64_t parts = width / lanes;
-    auto part_ty = VectorType::get (lanes, b.getI32Type ());
-
-    /* Each register has a sum of its own.  */
-    SmallVector<Value> sums;
-
-    for (int64_t row = 0; row < height; ++row)
-    {
-        Value all
-            = vector::ExtractOp::create (b, loc, loop.getInitArgs ()[0], row);
-
-        for (int64_t part = 0; part < parts; ++part)
-            sums.push_back (vector::ExtractStridedSliceOp::create (
-                b, loc, all, part * lanes, lanes, 1));
-    }
-
-    Value first = loop.getLowerBound (), last = loop.getUpperBound ();
-    Value two = get_index (b, loc, 2);
-    Value trips = b.createOrFold<arith::SubIOp> (loc, last, first);
-    Value rest = b.createOrFold<arith::RemUIOp> (loc, trips, two);
-    Value middle = b.createOrFold<arith::SubIOp> (loc, last, rest);
-
-    auto pairs
-        = scf::ForOp::create (b, loc, loop.getLowerBound (), middle, two, sums);
-
-    b.setInsertionPointToStart (pairs.getBody ());
-    Value one = get_index (b, loc, 1);
-
-    Value counters[]
-        = { pairs.getInductionVar (),
-            arith::AddIOp::create (b, loc, pairs.getInductionVar (), one) };
-
-    Value rows[2];
-    vector::TransferReadOp tails;
-
-    for (int i : { 0, 1 })
-    {
-        IRMapping map;
-
-        map.map (loop.getInductionVar (), counters[i]);
-        map.map (loop.getRegionIterArg (0), loop.getInitArgs ()[0]);
-
-        for (Operation &op : loop.getBody ()->without_terminator ())
-            b.clone (op, map);
-
-        rows[i] = map.lookup (wide.read.getResult ());
-
-        if (!i)
-            tails = map.lookup (tall.read.getResult ())
-                        .getDefiningOp<vector::TransferReadOp> ();
-    }
-
-    /* Both numbers of a pair are read at once, and repeated together.  */
-    Type small = tall.read.getVectorType ().getElementType ();
+    Type small = getElementTypeOrSelf (x.v);
     unsigned bits = small.getIntOrFloatBitWidth ();
-    AffineMap old = tails.getPermutationMap ();
-    auto map = AffineMap::get (
-        old.getNumDims (), 0,
-        { old.getResult (0), b.getAffineDimExpr (old.getNumDims () - 1) },
-        b.getContext ());
+    Value out;
 
-    Value numbers = vector::TransferReadOp::create (
-        b, loc, VectorType::get ({ height, 2 }, small), tails.getBase (),
-        tails.getIndices (), tails.getPadding (), map,
-        ArrayRef<bool>{ true, true });
-
-    /* The lanes of the two rows alternate.  */
-    SmallVector<Value> mixed;
-
-    for (int64_t part = 0; part < parts; ++part)
+    if (auto ty = dyn_cast<VectorType> (x.v.getType ()))
     {
         SmallVector<int64_t> order;
 
-        for (int64_t lane = 0; lane < lanes; ++lane)
-            order.append ({ part * lanes + lane, width + part * lanes + lane });
+        for (int64_t i = first; i < first + lanes; ++i)
+            order.append ({ i, ty.getNumElements () + i });
 
-        Value lines
-            = vector::ShuffleOp::create (b, loc, rows[0], rows[1], order);
+        out = vector::ShuffleOp::create (b, loc, x.v, y.v, order);
+    }
+    else
+    {
+        /* LLVM reads neighbors in memory at once.  */
+        Type both = b.getIntegerType (2 * bits);
+        Num low = Num (b, x.v).convert<arith::ExtUIOp> (both);
+        Num high = Num (b, y.v).convert<arith::ExtUIOp> (both);
 
-        mixed.push_back (extend (b, loc, lines, wide.is_signed));
+        out = vector::BroadcastOp::create (
+            b, loc, VectorType::get (lanes, both), low | (high << bits));
+
+        out = vector::BitCastOp::create (
+            b, loc, VectorType::get (2 * lanes, small), out);
     }
 
-    Type twice = b.getIntegerType (2 * bits);
-    SmallVector<Value> next;
+    if (bits == 16)
+        return out;
 
-    for (int64_t row = 0; row < height; ++row)
+    return x.issigned ? Num (b, out).convert<arith::ExtSIOp> (b.getI16Type ())
+                      : Num (b, out).convert<arith::ExtUIOp> (b.getI16Type ());
+}
+
+/* Return the sum ONE with the products of ONE and TWO.  INSTRUCTION adds them,
+   and has so many LANES.  */
+Value
+add_pairs (OpBuilder &b, Location loc, const product_sum_t &one,
+           const product_sum_t &two, StringRef instruction, int64_t lanes)
+{
+    auto ty = cast<VectorType> (one.before.getType ());
+    auto part_ty = VectorType::get (lanes, ty.getElementType ());
+    int64_t width = ty.getShape ().back ();
+    Value sums = ub::PoisonOp::create (b, loc, ty);
+
+    for (int64_t row = 0; row < ty.getNumElements () / width; ++row)
     {
-        Value pair = vector::ExtractOp::create (b, loc, numbers, row);
+        SmallVector<Value> pairs[2];
 
-        pair = vector::BitCastOp::create (b, loc, VectorType::get (1, twice),
-                                          pair);
-
-        pair = vector::ExtractOp::create (b, loc, pair, 0);
-        pair = vector::BroadcastOp::create (
-            b, loc, VectorType::get (lanes, twice), pair);
-
-        pair = vector::BitCastOp::create (
-            b, loc, VectorType::get (2 * lanes, small), pair);
-
-        pair = extend (b, loc, pair, tall.is_signed);
-
-        for (int64_t part = 0; part < parts; ++part)
+        for (int64_t i = 0; i < 2 * width; i += lanes)
         {
-            Value products = LLVM::CallIntrinsicOp::create (
-                                 b, loc, part_ty, b.getStringAttr (instruction),
-                                 ValueRange{ pair, mixed[size_t (part)] })
-                                 .getResults ();
+            int k = i >= width;
 
-            Value sum = pairs.getRegionIterArg (unsigned (row * parts + part));
+            pairs[k].push_back (mix (b, loc, find_row (one.factors[k], row),
+                                     find_row (two.factors[k], row), i % width,
+                                     lanes));
+        }
 
-            next.push_back (arith::AddIOp::create (b, loc, sum, products));
+        for (auto [i, x, y] : llvm::enumerate (pairs[0], pairs[1]))
+        {
+            Value sum = LLVM::CallIntrinsicOp::create (
+                            b, loc, part_ty, b.getStringAttr (instruction),
+                            ValueRange{ x, y })
+                            .getResults ();
+
+            SmallVector<int64_t> place (size_t (ty.getRank () - 1), row);
+
+            place.push_back (int64_t (i) * lanes);
+            sums = vector::InsertStridedSliceOp::create (b, loc, sum, sums,
+                                                         place, 1);
         }
     }
 
-    scf::YieldOp::create (b, loc, next);
-
-    /* Join the registers.  */
-    b.setInsertionPoint (loop);
-    auto ty = cast<VectorType> (loop.getResult (0).getType ());
-    Value out = ub::PoisonOp::create (b, loc, ty);
-
-    for (int64_t row = 0; row < height; ++row)
-    {
-        Value all = ub::PoisonOp::create (
-            b, loc, VectorType::get (width, b.getI32Type ()));
-
-        for (int64_t part = 0; part < parts; ++part)
-            all = vector::InsertStridedSliceOp::create (
-                b, loc, pairs.getResult (unsigned (row * parts + part)), all,
-                part * lanes, 1);
-
-        out = vector::InsertOp::create (b, loc, all, out, row);
-    }
-
-    if (!isConstantIntValue (rest, 0))
-    {
-        loop.setLowerBound (middle);
-        loop.getInitArgsMutable ().assign (out);
-
-        return;
-    }
-
-    loop.getResult (0).replaceAllUsesWith (out);
-    loop.erase ();
+    return arith::AddIOp::create (b, loc, one.before, sums);
 }
 
 }
 
+/* Add products of small integers in pairs in the loops of FUNC, if TARGET has
+   an instruction for it.  This never fails.  */
 LogicalResult
 pair_products (func::FuncOp func, const yo_target_t &target)
 {
     StringRef instruction = find_instruction (target);
+    int64_t lanes = target.vectorbits / 32;
 
     if (instruction.empty ())
         return success ();
 
-    int64_t lanes = target.vectorbits / 32;
-    SmallVector<product_loop> all;
+    for (auto loop : collect<scf::ForOp> (func))
+    {
+        auto trips = loop.getStaticTripCount ();
+        bool issum = loop.getNumResults () && !(trips && trips->ult (2));
 
-    func.walk (
-        [&] (scf::ForOp loop)
-        {
-            if (auto found = product_loop::find (loop, lanes))
-                all.push_back (*found);
-        });
+        for (Value v : loop.getYieldedValues ())
+            issum &= can_pair (find_sum (v), find_sum (v), lanes);
 
-    for (product_loop &loop : all)
-        loop.run_pairs (instruction, lanes);
+        if (issum)
+            (void)loopUnrollByFactor (loop, 2);
+    }
+
+    auto sums = collect<arith::AddIOp> (func);
+
+    /* The last products of a sum come first.  */
+    for (auto sum : llvm::reverse (sums))
+    {
+        product_sum_t two = find_sum (sum), one = {};
+
+        if (two.before)
+            one = find_sum (two.before);
+
+        if (sum->use_empty () || !can_pair (one, two, lanes))
+            continue;
+
+        OpBuilder b (sum);
+
+        sum.replaceAllUsesWith (
+            add_pairs (b, sum.getLoc (), one, two, instruction, lanes));
+
+        sum.erase ();
+    }
 
     return success ();
 }

@@ -201,7 +201,7 @@ void add_far_copy (llvm::Function &body, mlir::Operation *func,
 
 /* Let the steps of MOD whose results are too large for the caches write
    past them.  */
-void write_past_caches (llvm::Module &mod, const yo_target_t &target);
+void write_past_caches (llvm::Module &mod);
 
 /* Print OP to stderr if YO_DUMP contains the word STAGE or is "all"  */
 void dump (mlir::Operation *op, llvm::StringRef stage);

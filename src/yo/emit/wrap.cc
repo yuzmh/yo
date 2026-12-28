@@ -3,10 +3,9 @@
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT
 
-   - On processors, it is a function of C: void step (void *const *slots,
-       const int64_t *numbers, int64_t first, int64_t last).
-     - On GPUs, it is a kernel with the slots and numbers as arguments, and the
-       number of the work item is the unit.  */
+   - On processors, it is a function of the type yo_step_t.
+   - On GPUs, it is a kernel with the slots and numbers as arguments, and the
+     number of the work item is the unit.  */
 
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
@@ -17,37 +16,48 @@ using llvm::SmallVector;
 namespace yo
 {
 
-/* Create the function that a processor calls for BODY.  */
+namespace
+{
+
+/* Add the function NAME with arguments of the types PARAMS to the module of
+   BODY.  Return it without any code.  */
+llvm::Function *
+add_function (llvm::Function &body, const std::string &name,
+              llvm::ArrayRef<llvm::Type *> params)
+{
+    auto *none = llvm::Type::getVoidTy (body.getContext ());
+
+    return llvm::Function::Create (
+        llvm::FunctionType::get (none, params, false),
+        llvm::Function::ExternalLinkage, name, body.getParent ());
+}
+
+}
+
+/* Add the function NAME of the type yo_step_t, which calls BODY.  */
 void
 wrap_for_cpu (llvm::Function &body, const std::string &name)
 {
     llvm::LLVMContext &c = body.getContext ();
     llvm::Type *ptr = llvm::PointerType::get (c, 0);
     llvm::Type *i64 = llvm::Type::getInt64Ty (c);
-    auto *ty = llvm::FunctionType::get (llvm::Type::getVoidTy (c),
-                                        { ptr, ptr, i64, i64 }, false);
-
-    auto *func = llvm::Function::Create (ty, llvm::Function::ExternalLinkage,
-                                         name, body.getParent ());
+    llvm::Function *func = add_function (body, name, { ptr, ptr, i64, i64 });
 
     llvm::IRBuilder<> b (llvm::BasicBlock::Create (c, "", func));
-
     SmallVector<llvm::Value *> args;
     unsigned slots = 0, numbers = 0;
-    unsigned count = unsigned (body.arg_size ());
 
-    for (unsigned i = 0; i < count - 2; i++)
+    for (llvm::Argument &arg : llvm::drop_end (body.args (), 2))
     {
-        llvm::Type *t = body.getArg (i)->getType ();
-        bool is_slot = t->isPointerTy ();
+        llvm::Type *t = arg.getType ();
+        bool isslot = t->isPointerTy ();
         llvm::Value *from = b.CreateConstInBoundsGEP1_64 (
-            t, func->getArg (is_slot ? 0 : 1), is_slot ? slots++ : numbers++);
+            t, func->getArg (isslot ? 0 : 1), isslot ? slots++ : numbers++);
 
         args.push_back (b.CreateLoad (t, from));
     }
 
-    args.push_back (func->getArg (2));
-    args.push_back (func->getArg (3));
+    args.append ({ func->getArg (2), func->getArg (3) });
 
     b.CreateCall (&body, args);
     b.CreateRetVoid ();
@@ -56,29 +66,21 @@ wrap_for_cpu (llvm::Function &body, const std::string &name)
     body.addFnAttr (llvm::Attribute::NoInline);
 }
 
-/* Create the kernel of a GPU for BODY, which has UNITS units of work, or
-   as many as its argument before the units says if this is 0.  */
+/* Add the kernel NAME, whose items call BODY for one unit each.  There are
+   UNITS of them, or as many as the argument before the units says if this
+   is 0.  */
 void
 wrap_for_gpu (llvm::Function &body, const std::string &name, int64_t units)
 {
     llvm::LLVMContext &c = body.getContext ();
-    llvm::Type *i64 = llvm::Type::getInt64Ty (c);
-    unsigned count = unsigned (body.arg_size ());
-
     SmallVector<llvm::Type *> types;
 
-    for (unsigned i = 0; i < count - 2; i++)
-    {
-        llvm::Type *t = body.getArg (i)->getType ();
+    for (llvm::Argument &arg : llvm::drop_end (body.args (), 2))
+        types.push_back (arg.getType ()->isPointerTy ()
+                             ? llvm::PointerType::get (c, 1)
+                             : arg.getType ());
 
-        types.push_back (t->isPointerTy () ? llvm::PointerType::get (c, 1) : t);
-    }
-
-    auto *ty
-        = llvm::FunctionType::get (llvm::Type::getVoidTy (c), types, false);
-
-    auto *func = llvm::Function::Create (ty, llvm::Function::ExternalLinkage,
-                                         name, body.getParent ());
+    llvm::Function *func = add_function (body, name, types);
 
     func->setCallingConv (llvm::CallingConv::AMDGPU_KERNEL);
     func->setVisibility (llvm::GlobalValue::ProtectedVisibility);
@@ -90,6 +92,7 @@ wrap_for_gpu (llvm::Function &body, const std::string &name, int64_t units)
     auto *end = llvm::BasicBlock::Create (c, "", func);
 
     llvm::IRBuilder<> b (start);
+    llvm::Type *i64 = b.getInt64Ty ();
 
     /* The items of a wave run in step and have consecutive numbers.  So the
        unit is written as a number that all of them share, and one of the
@@ -115,30 +118,30 @@ wrap_for_gpu (llvm::Function &body, const std::string &name, int64_t units)
         b.CreateZExt (wave, i64));
 
     llvm::Value *unit = b.CreateDisjointOr (first, b.CreateZExt (lane, i64));
+    llvm::Value *count = b.getInt64 (units);
 
-    llvm::Value *last
-        = units ? static_cast<llvm::Value *> (b.getInt64 (uint64_t (units)))
-                : func->getArg (count - 3);
+    if (!units)
+        count = func->getArg (func->arg_size () - 1);
 
-    b.CreateCondBr (b.CreateICmpULT (unit, last), work, end);
-
+    b.CreateCondBr (b.CreateICmpULT (unit, count), work, end);
     b.SetInsertPoint (work);
+
     SmallVector<llvm::Value *> args;
 
-    for (unsigned i = 0; i < count - 2; i++)
+    for (llvm::Argument &arg : func->args ())
     {
+        unsigned i = arg.getArgNo ();
         llvm::Type *t = body.getArg (i)->getType ();
-        llvm::Argument *arg = func->getArg (i);
 
-        args.push_back (t->isPointerTy () ? b.CreateAddrSpaceCast (arg, t)
-                                          : arg);
+        args.push_back (t->isPointerTy () ? b.CreateAddrSpaceCast (&arg, t)
+                                          : &arg);
 
         for (const llvm::Attribute &x : body.getAttributes ().getParamAttrs (i))
             func->addParamAttr (i, x);
     }
 
-    args.push_back (unit);
-    args.push_back (b.CreateNUWAdd (unit, b.getInt64 (1)));
+    args.append ({ unit, b.CreateNUWAdd (unit, b.getInt64 (1)) });
+
     b.CreateCall (&body, args);
     b.CreateBr (end);
 
