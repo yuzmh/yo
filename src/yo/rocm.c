@@ -29,11 +29,11 @@
     x (hostmalloc, "hipHostMalloc", (void **ptr, size_t size, unsigned flags))\
     x (hostfree, "hipHostFree", (void *ptr))                                  \
     x (upload, "hipMemcpyHtoDAsync",                                          \
-       (void *to, const void *from, size_t size, void *stream))               \
+       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
     x (download, "hipMemcpyDtoHAsync",                                        \
-       (void *to, const void *from, size_t size, void *stream))               \
+       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
     x (copy, "hipMemcpyDtoDAsync",                                            \
-       (void *to, const void *from, size_t size, void *stream))               \
+       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
     x (fill, "hipMemsetAsync",                                                \
        (void *to, int byte, size_t size, void *stream))                       \
     x (newstream, "hipStreamCreateWithFlags", (void **stream, unsigned flags))\
@@ -495,7 +495,8 @@ rocmfreemem (yo_dev_t *d, void *ptr)
 
 /* Send at most a piece, and set SIZE to what was sent.  */
 static int
-sendpiece (struct rocm *r, char *to, const char *from, size_t *size)
+sendpiece (struct rocm *r, char *restrict to, const char *restrict from,
+           size_t *restrict size)
 {
     if (r->taken == piecesize)
     {
@@ -522,7 +523,8 @@ sendpiece (struct rocm *r, char *to, const char *from, size_t *size)
 
 /* Copy SIZE bytes from the host to the GPU.  FROM can change after this.  */
 static int
-rocmwrite (yo_dev_t *d, void *to, const void *from, size_t size)
+rocmwrite (yo_dev_t *d, void *restrict to, const void *restrict from,
+           size_t size)
 {
     struct rocm *r = d->driver;
     const char *source = from;
@@ -563,7 +565,8 @@ least (size_t a, size_t b)
 
 /* Copy SIZE bytes from the GPU to the host, and wait for them.  */
 static int
-rocmread (yo_dev_t *d, void *to, const void *from, size_t size)
+rocmread (yo_dev_t *d, void *restrict to, const void *restrict from,
+          size_t size)
 {
     struct rocm *r = d->driver;
     struct ring *g = &r->down;
@@ -602,7 +605,8 @@ rocmread (yo_dev_t *d, void *to, const void *from, size_t size)
 
 /* Copy SIZE bytes on the GPU.  */
 static int
-rocmcopy (yo_dev_t *d, void *to, const void *from, size_t size)
+rocmcopy (yo_dev_t *d, void *restrict to, const void *restrict from,
+          size_t size)
 {
     struct rocm *r = d->driver;
     int old = enter (r);

@@ -70,7 +70,7 @@ fillpieces (void *const *slots, const int64_t *nums, int64_t first,
 
 /* Copy SIZE bytes, on all threads if they are many.  */
 static int
-cpucopy (yo_dev_t *d, void *to, const void *from, size_t size)
+cpucopy (yo_dev_t *d, void *restrict to, const void *restrict from, size_t size)
 {
     /* One thread cannot use all of the memory's speed.  */
     if (size < 4 * piece)

@@ -131,13 +131,13 @@ yo_trim (yo_ctx_t *c)
 }
 
 const yo_info_t *
-yo_device (yo_ctx_t *c)
+yo_device (const yo_ctx_t *c)
 {
     return &c->dev->info;
 }
 
 size_t
-yo_memused (yo_ctx_t *c)
+yo_memused (const yo_ctx_t *c)
 {
     size_t size = c->dev->used + c->dev->kept;
 
@@ -349,31 +349,31 @@ yo_buffill (yo_buf_t *b, uint8_t byte)
 }
 
 void *
-yo_bufptr (yo_buf_t *b)
+yo_bufptr (const yo_buf_t *b)
 {
     return b->ptr;
 }
 
 void *
-yo_bufdata (yo_buf_t *b)
+yo_bufdata (const yo_buf_t *b)
 {
     return b->c->dev->target.isgpu ? NULL : b->ptr;
 }
 
 yo_ctx_t *
-yo_bufctx (yo_buf_t *b)
+yo_bufctx (const yo_buf_t *b)
 {
     return b->c;
 }
 
 size_t
-yo_bufsize (yo_buf_t *b)
+yo_bufsize (const yo_buf_t *b)
 {
     return b->size;
 }
 
 int64_t
-yo_bufcount (yo_buf_t *b)
+yo_bufcount (const yo_buf_t *b)
 {
     int64_t count = 1;
 
@@ -384,19 +384,19 @@ yo_bufcount (yo_buf_t *b)
 }
 
 yo_type_t
-yo_buftype (yo_buf_t *b)
+yo_buftype (const yo_buf_t *b)
 {
     return b->type;
 }
 
 int
-yo_bufrank (yo_buf_t *b)
+yo_bufrank (const yo_buf_t *b)
 {
     return b->rank;
 }
 
 int64_t
-yo_bufdim (yo_buf_t *b, int i)
+yo_bufdim (const yo_buf_t *b, int i)
 {
     return i >= 0 && i < b->rank ? b->dims[i] : -1;
 }

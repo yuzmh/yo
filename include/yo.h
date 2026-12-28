@@ -221,11 +221,11 @@ yo_api int yo_idle (yo_ctx_t *c);
 yo_api void yo_trim (yo_ctx_t *c);
 
 /* Return what is known about the device of C, for as long as C is open.  */
-yo_api const yo_info_t *yo_device (yo_ctx_t *c);
+yo_api const yo_info_t *yo_device (const yo_ctx_t *c);
 
 /* Return the bytes that the buffers and the kernels of C take, together with
    the memory that it keeps for later.  */
-yo_api size_t yo_memused (yo_ctx_t *c);
+yo_api size_t yo_memused (const yo_ctx_t *c);
 
 /* Return 1 if kernels of C can compute with TYPE, and 0 if not.  Buffers can
    have all types.  */
@@ -273,28 +273,28 @@ yo_api int yo_bufcopy (yo_buf_t *b, size_t at, yo_buf_t *from, size_t fromat,
 yo_api int yo_buffill (yo_buf_t *b, uint8_t byte);
 
 /* Return the address of B on its device.  */
-yo_api void *yo_bufptr (yo_buf_t *b);
+yo_api void *yo_bufptr (const yo_buf_t *b);
 
 /* Return the address of B for this program, or NULL if it is on a GPU.  */
-yo_api void *yo_bufdata (yo_buf_t *b);
+yo_api void *yo_bufdata (const yo_buf_t *b);
 
 /* Return the context that B belongs to.  */
-yo_api yo_ctx_t *yo_bufctx (yo_buf_t *b);
+yo_api yo_ctx_t *yo_bufctx (const yo_buf_t *b);
 
 /* Return the size of B in bytes.  */
-yo_api size_t yo_bufsize (yo_buf_t *b);
+yo_api size_t yo_bufsize (const yo_buf_t *b);
 
 /* Return the number of elements of B.  */
-yo_api int64_t yo_bufcount (yo_buf_t *b);
+yo_api int64_t yo_bufcount (const yo_buf_t *b);
 
 /* Return the type of the elements of B.  */
-yo_api yo_type_t yo_buftype (yo_buf_t *b);
+yo_api yo_type_t yo_buftype (const yo_buf_t *b);
 
 /* Return the number of dimensions of B.  */
-yo_api int yo_bufrank (yo_buf_t *b);
+yo_api int yo_bufrank (const yo_buf_t *b);
 
 /* Return the length of dimension I of B, or -1 if there is none.  */
-yo_api int64_t yo_bufdim (yo_buf_t *b, int i);
+yo_api int64_t yo_bufdim (const yo_buf_t *b, int i);
 
 /* Kernels and functions.  */
 
@@ -311,25 +311,25 @@ yo_api yo_fn_t *yo_func (yo_ctx_t *c, const char *name);
 yo_api void yo_fnfree (yo_fn_t *f);
 
 /* Return the context that F belongs to.  */
-yo_api yo_ctx_t *yo_fnctx (yo_fn_t *f);
+yo_api yo_ctx_t *yo_fnctx (const yo_fn_t *f);
 
 /* Return the name of F, or "".  */
-yo_api const char *yo_fnname (yo_fn_t *f);
+yo_api const char *yo_fnname (const yo_fn_t *f);
 
 /* Return the number of arguments of F.  */
-yo_api int yo_fnargs (yo_fn_t *f);
+yo_api int yo_fnargs (const yo_fn_t *f);
 
 /* Return the type of argument number ARG of F, or 0 if there is none.  */
-yo_api yo_type_t yo_argtype (yo_fn_t *f, int arg);
+yo_api yo_type_t yo_argtype (const yo_fn_t *f, int arg);
 
 /* Return its number of dimensions, or -1 if there is no such argument.  */
-yo_api int yo_argrank (yo_fn_t *f, int arg);
+yo_api int yo_argrank (const yo_fn_t *f, int arg);
 
 /* Return the length of its dimension I, or -1 if there is none.  */
-yo_api int64_t yo_argdim (yo_fn_t *f, int arg, int i);
+yo_api int64_t yo_argdim (const yo_fn_t *f, int arg, int i);
 
 /* Return 1 if F stores into argument number ARG, and 0 if not.  */
-yo_api int yo_argisout (yo_fn_t *f, int arg);
+yo_api int yo_argisout (const yo_fn_t *f, int arg);
 
 /* Add an argument to F with elements of TYPE and the RANK lengths SHAPE, and
    return it.  Arguments come before variables and loops.  As a macro:
@@ -405,11 +405,11 @@ yo_api int yo_fndump (yo_fn_t *f, yo_writer_t write, void *user);
 
 /* Return the number of steps of F, which run one after another, or 0 if it is
    not compiled.  */
-yo_api unsigned yo_fnsteps (yo_fn_t *f);
+yo_api unsigned yo_fnsteps (const yo_fn_t *f);
 
 /* Return the bytes that a launch of F needs besides the buffers, or 0 if F is
    not compiled.  With dynamic lengths, this tells about the last launch.  */
-yo_api size_t yo_fntmp (yo_fn_t *f);
+yo_api size_t yo_fntmp (const yo_fn_t *f);
 
 /* Loops and conditions of a kernel.  They contain whole stores.  */
 
@@ -442,14 +442,14 @@ yo_api void yo_endif (yo_fn_t *f);
    too, unless one of them is a single number.  */
 
 /* Return the type of V, or 0 if V is a mistake.  */
-yo_api yo_type_t yo_typeof (yo_fn_t *f, yo_val_t v);
+yo_api yo_type_t yo_typeof (const yo_fn_t *f, yo_val_t v);
 
 /* Return the number of dimensions of V, or -1 if V is a mistake.  A number for
    each index of some axes has none.  */
-yo_api int yo_rank (yo_fn_t *f, yo_val_t v);
+yo_api int yo_rank (const yo_fn_t *f, yo_val_t v);
 
 /* Return the length of dimension I of V, or -1 if there is none.  */
-yo_api int64_t yo_dim (yo_fn_t *f, yo_val_t v, int i);
+yo_api int64_t yo_dim (const yo_fn_t *f, yo_val_t v, int i);
 
 /* Return the result of OP for A.  yo_isnan and its like return a bool.  */
 yo_api yo_val_t yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a);

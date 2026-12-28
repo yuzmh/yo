@@ -104,186 +104,203 @@ set_key (uint64_t key[2], ModuleOp mod, const yo_target_t &target)
     key[1] = hash.low64;
 }
 
-/* Runs a stage as a pass of MLIR.  */
+/* What changes a module or a function for a device.  */
 template <typename op_t>
-class stage_pass : public PassWrapper<stage_pass<op_t>, OperationPass<op_t>>
+using change_t = LogicalResult (op_t op, const yo_target_t &target);
+
+/* The devices that need a stage.  */
+enum
 {
-  public:
-    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID (stage_pass)
+    oncpu = 1,
+    ongpu = 2,
+    onall = oncpu | ongpu
+};
 
-    using run_fn = LogicalResult (op_t, const yo_target_t &);
+/* A stage of the compiler, which has one of these: a change of the module, a
+   change of each function, or a function that makes a pass of MLIR, for the
+   module or, if ISNESTED, for each function.  */
+struct stage
+{
+    change_t<ModuleOp> *mod = nullptr;
+    change_t<func::FuncOp> *func = nullptr;
 
-    stage_pass (run_fn *run, const yo_target_t &target)
-        : run (run), target (target)
+    std::unique_ptr<Pass> (*make) () = nullptr;
+    bool isnested = false;
+    int devices = onall;
+};
+
+/* Return a pass that simplifies all operations.  */
+std::unique_ptr<Pass>
+simplify ()
+{
+    return createCanonicalizerPass ();
+}
+
+/* Return a pass that joins equal operations.  */
+std::unique_ptr<Pass>
+join ()
+{
+    return createCSEPass ();
+}
+
+/* Return a pass that moves out of loops what is the same in all iterations.  */
+std::unique_ptr<Pass>
+hoist ()
+{
+    return createLoopInvariantCodeMotionPass ();
+}
+
+/* From the operations of the user to loops on tensors.  */
+constexpr stage highstages[] = {
+    { .make = simplify },
+    { .make = join },
+    { .mod = check_types },
+    { .mod = lower_to_linalg },
+    { .make = simplify },
+    { .make = join },
+    { .func = fuse_loops },
+    { .func = count_bits, .devices = oncpu },
+    { .func = pack_operands },
+    { .func = split_sums },
+    { .func = widen_sums, .devices = oncpu },
+    { .make = simplify },
+    { .make = join },
+};
+
+/* From there to steps, whose loops are cut for the device.  */
+constexpr stage stepstages[] = {
+    { .mod = cut_steps },
+    { .mod = bufferize_kernels },
+    { .make = join },
+    { .func = distribute_items, .devices = ongpu },
+    { .func = tile_loops, .devices = oncpu },
+};
+
+/* From there to loops on vectors in memory, for each step alone.  */
+constexpr stage loopstages[] = {
+    { .make = simplify, .isnested = true },
+    { .make = join, .isnested = true },
+    { .func = vectorize_loops },
+    { .make = simplify, .isnested = true },
+    { .make = join, .isnested = true },
+    { .func = bufferize_steps },
+    { .make = simplify, .isnested = true },
+    { .make = join, .isnested = true },
+    { .func = flatten_loops },
+    { .make = simplify, .isnested = true },
+    { .make = join, .isnested = true },
+    { .func = lower_math },
+    { .make = hoist, .isnested = true },
+    { .func = prefetch_rows, .devices = oncpu },
+    { .func = pack_bits },
+    { .func = pair_products, .devices = oncpu },
+    { .func = split_vectors },
+};
+
+/* A change as a pass of MLIR.  */
+template <typename op_t>
+struct change_pass : PassWrapper<change_pass<op_t>, OperationPass<op_t>>
+{
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID (change_pass)
+
+    change_t<op_t> *change;
+    const yo_target_t &target;
+
+    change_pass (change_t<op_t> *change, const yo_target_t &target)
+        : change (change), target (target)
     {
     }
 
+    /* Do the change for one operation.  */
     void
     runOnOperation () final
     {
-        if (failed (run (this->getOperation (), target)))
+        if (failed (change (this->getOperation (), target)))
             this->signalPassFailure ();
     }
-
-  private:
-    run_fn *run;
-    const yo_target_t &target;
 };
 
-/* Return the stage RUN as a pass.  */
-template <typename op_t>
-std::unique_ptr<Pass>
-create_stage (LogicalResult (*run) (op_t, const yo_target_t &),
-              const yo_target_t &target)
-{
-    return std::make_unique<stage_pass<op_t>> (run, target);
-}
-
-/* Run the passes that ADD adds.  */
+/* Run STAGES on MOD.  NAME is for YO_DUMP.  */
 LogicalResult
-run_passes (ModuleOp mod, const char *stage,
-            llvm::function_ref<void (OpPassManager &)> add)
+run_stages (ModuleOp mod, const char *name, ArrayRef<stage> stages,
+            const yo_target_t &target)
 {
     PassManager pm (mod.getContext ());
+
     pm.enableVerifier (yo_flag ("YO_VERIFY"));
-    add (pm);
+
+    for (const stage &s : stages)
+    {
+        if (!(s.devices & (target.isgpu ? ongpu : oncpu)))
+            continue;
+
+        if (s.mod)
+            pm.addPass (
+                std::make_unique<change_pass<ModuleOp>> (s.mod, target));
+        else if (s.func)
+            pm.addNestedPass<func::FuncOp> (
+                std::make_unique<change_pass<func::FuncOp>> (s.func, target));
+        else if (s.isnested)
+            pm.addNestedPass<func::FuncOp> (s.make ());
+        else
+            pm.addPass (s.make ());
+    }
 
     LogicalResult done = pm.run (mod);
 
-    dump (mod, stage);
+    dump (mod, name);
 
     return done;
 }
 
-/* Add the passes that remove what became useless.  */
-void
-add_cleanup (OpPassManager &pm)
+/* Compile the steps of MOD to the object files of D.  */
+LogicalResult
+compile_steps (ModuleOp mod, const yo_target_t &target, draft &d)
 {
-    pm.addPass (createCanonicalizerPass ());
-    pm.addPass (createCSEPass ());
+    MLIRContext &c = *mod.getContext ();
+    unsigned count = target.isgpu ? yo_numcores () : target.cores;
+
+    if (d.steps.size () < 2 || count < 2)
+        return failure (failed (run_stages (mod, "loop", loopstages, target))
+                        || failed (emit_objects (mod, target, d)));
+
+    /* These threads only exist while a kernel is compiled.  */
+    llvm::DefaultThreadPool pool (llvm::hardware_concurrency (count));
+
+    c.setThreadPool (pool);
+
+    LogicalResult done = run_stages (mod, "loop", loopstages, target);
+
+    if (succeeded (done))
+        done = emit_objects (mod, target, d);
+
+    c.disableMultithreading ();
+
+    return done;
 }
 
-/* Threads for the passes of MLIR, which run on several steps at once.
-   They only exist while a kernel is compiled.  */
-class pass_threads
-{
-  public:
-    pass_threads (MLIRContext &c, unsigned count)
-        : c (c), pool (llvm::hardware_concurrency (count))
-    {
-        c.setThreadPool (pool);
-    }
-
-    ~pass_threads ()
-    {
-        c.disableMultithreading ();
-    }
-
-  private:
-    MLIRContext &c;
-    llvm::DefaultThreadPool pool;
-};
-
-/* Compile MOD to P.  */
+/* Compile MOD for TARGET to D.  */
 LogicalResult
 compile (ModuleOp mod, const yo_target_t &target, draft &d)
 {
     dump (mod, "yo");
     mod.getContext ()->loadAllAvailableDialects ();
 
-    auto stage = [&] (auto *run)
-    {
-        return create_stage (run, target);
-    };
-
-    auto high = [&] (OpPassManager &pm)
-    {
-        add_cleanup (pm);
-        pm.addPass (stage (check_types));
-        pm.addPass (stage (lower_to_linalg));
-        add_cleanup (pm);
-        OpPassManager &f = pm.nest<func::FuncOp> ();
-
-        f.addPass (stage (fuse_loops));
-
-        if (!target.isgpu)
-            f.addPass (stage (count_bits));
-
-        f.addPass (stage (pack_operands));
-        f.addPass (stage (split_sums));
-
-        if (!target.isgpu)
-            f.addPass (stage (widen_sums));
-
-        add_cleanup (pm);
-    };
-
-    auto steps = [&] (OpPassManager &pm)
-    {
-        pm.addPass (stage (cut_steps));
-        pm.addPass (stage (bufferize_kernels));
-        pm.addPass (createCSEPass ());
-        pm.addNestedPass<func::FuncOp> (
-            stage (target.isgpu ? distribute_items : tile_loops));
-    };
-
-    auto low = [&] (OpPassManager &pm)
-    {
-        OpPassManager &f = pm.nest<func::FuncOp> ();
-
-        add_cleanup (f);
-        f.addPass (stage (vectorize_loops));
-        add_cleanup (f);
-        f.addPass (stage (bufferize_steps));
-        add_cleanup (f);
-        f.addPass (stage (flatten_loops));
-        add_cleanup (f);
-        f.addPass (stage (lower_math));
-        f.addPass (createLoopInvariantCodeMotionPass ());
-
-        if (!target.isgpu)
-            f.addPass (stage (prefetch_rows));
-
-        f.addPass (stage (pack_bits));
-
-        if (!target.isgpu)
-            f.addPass (stage (pair_products));
-
-        f.addPass (stage (split_vectors));
-    };
-
-    if (failed (run_passes (mod, "linalg", high))
-        || failed (run_passes (mod, "step", steps)))
+    if (failed (run_stages (mod, "linalg", highstages, target))
+        || failed (run_stages (mod, "step", stepstages, target)))
         return failure ();
 
-    for (auto func : llvm::to_vector (mod.getOps<func::FuncOp> ()))
-    {
-        if (func->hasAttr (mark::step))
-            continue;
-
-        if (failed (write_commands (func, target, d)))
+    /* What is left of the kernel itself becomes commands.  */
+    for (auto func : mod.getOps<func::FuncOp> ())
+        if (!func->hasAttr (mark::step)
+            && failed (write_commands (func, target, d)))
             return failure ();
 
-        func.erase ();
-    }
+    for (Operation &op : llvm::make_early_inc_range (*mod.getBody ()))
+        if (!op.hasAttr (mark::step))
+            op.erase ();
 
-    for (auto data : llvm::to_vector (mod.getOps<memref::GlobalOp> ()))
-        data.erase ();
-
-    if (d.steps.empty ())
-        return success ();
-
-    constexpr size_t least_steps = 2;
-    std::optional<pass_threads> threads;
-    unsigned count = target.isgpu ? yo_numcores () : target.cores;
-
-    if (d.steps.size () >= least_steps && count > 1)
-        threads.emplace (*mod.getContext (), count);
-
-    if (failed (run_passes (mod, "loop", low)))
-        return failure ();
-
-    return emit_objects (mod, target, d);
+    return d.steps.empty () ? success () : compile_steps (mod, target, d);
 }
 
 /* Compile MOD, and report problems as the last error.  */
@@ -292,16 +309,15 @@ compile_new (ModuleOp mod, const yo_target_t &target, draft &d)
 {
     std::string text;
 
-    ScopedDiagnosticHandler handler (mod.getContext (),
-                                     [&] (Diagnostic &problem)
-                                     {
-                                         if (problem.getSeverity ()
-                                                 == DiagnosticSeverity::Error
-                                             && text.empty ())
-                                             text = problem.str ();
+    /* The first error is the cause of others.  */
+    auto keep = [&] (Diagnostic &problem)
+    {
+        if (problem.getSeverity () == DiagnosticSeverity::Error
+            && text.empty ())
+            text = problem.str ();
+    };
 
-                                         return success ();
-                                     });
+    ScopedDiagnosticHandler handler (mod.getContext (), keep);
 
     yo_fail ("%s", "");
 

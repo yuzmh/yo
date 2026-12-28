@@ -54,19 +54,19 @@ yo_fnfree (yo_fn_t *f)
 }
 
 yo_ctx_t *
-yo_fnctx (yo_fn_t *f)
+yo_fnctx (const yo_fn_t *f)
 {
     return f->c;
 }
 
 const char *
-yo_fnname (yo_fn_t *f)
+yo_fnname (const yo_fn_t *f)
 {
     return f->name;
 }
 
 int
-yo_fnargs (yo_fn_t *f)
+yo_fnargs (const yo_fn_t *f)
 {
     return f->nargs;
 }
@@ -81,19 +81,19 @@ findarg (const yo_fn_t *f, int arg)
 }
 
 yo_type_t
-yo_argtype (yo_fn_t *f, int arg)
+yo_argtype (const yo_fn_t *f, int arg)
 {
     return findarg (f, arg)->type;
 }
 
 int
-yo_argrank (yo_fn_t *f, int arg)
+yo_argrank (const yo_fn_t *f, int arg)
 {
     return findarg (f, arg)->rank;
 }
 
 int64_t
-yo_argdim (yo_fn_t *f, int arg, int i)
+yo_argdim (const yo_fn_t *f, int arg, int i)
 {
     const yo_arginfo_t *a = findarg (f, arg);
 
@@ -101,19 +101,19 @@ yo_argdim (yo_fn_t *f, int arg, int i)
 }
 
 int
-yo_argisout (yo_fn_t *f, int arg)
+yo_argisout (const yo_fn_t *f, int arg)
 {
     return findarg (f, arg)->isout;
 }
 
 unsigned
-yo_fnsteps (yo_fn_t *f)
+yo_fnsteps (const yo_fn_t *f)
 {
     return f->prog ? f->prog->image->nsteps : 0;
 }
 
 size_t
-yo_fntmp (yo_fn_t *f)
+yo_fntmp (const yo_fn_t *f)
 {
     return f->bufs ? f->tmp : f->prog ? f->prog->image->tmp : 0;
 }
@@ -357,7 +357,8 @@ yo_place (yo_range_t *ranges, uint32_t count)
 
 /* Return N times the COUNT lengths at WORDS.  */
 static uint64_t
-product (uint64_t n, const int64_t *words, uint32_t count, const int64_t *known)
+product (uint64_t n, const int64_t *restrict words, uint32_t count,
+         const int64_t *restrict known)
 {
     for (uint32_t i = 0; i < count; i++)
         n *= yo_actual (words[i], known);
@@ -367,7 +368,8 @@ product (uint64_t n, const int64_t *words, uint32_t count, const int64_t *known)
 
 /* Finish the step C, whose lists begin at WORDS, for the lengths KNOWN.  */
 static void
-resolvestep (yo_cmd_t *c, int64_t *words, const int64_t *known, bool isgpu)
+resolvestep (yo_cmd_t *c, int64_t *restrict words,
+             const int64_t *restrict known, bool isgpu)
 {
     int64_t *nums = words + c->nslots, *list = nums + 2 * c->nnums;
     int64_t together = 1;
@@ -409,7 +411,8 @@ resolvestep (yo_cmd_t *c, int64_t *words, const int64_t *known, bool isgpu)
 
 /* Return a copy of a part of the image at *AT, and move *AT behind it.  */
 static void *
-copypart (char **at, const yo_image_t *image, yo_part_t part, size_t size)
+copypart (char **restrict at, const yo_image_t *restrict image, yo_part_t part,
+          size_t size)
 {
     void *to = *at;
 
@@ -521,7 +524,8 @@ reserve (yo_fn_t *f)
 /* Find the dynamic lengths KNOWN in the shape of argument I, or check those
    that are known already.  */
 static int
-matchshape (const yo_arginfo_t *arg, int i, const yo_buf_t *b, int64_t *known)
+matchshape (const yo_arginfo_t *arg, int i, const yo_buf_t *b,
+            int64_t *restrict known)
 {
     bool same = b->rank == arg->rank;
 
@@ -580,7 +584,8 @@ checkoverlap (const yo_fn_t *f, yo_buf_t *const *args)
 
 /* Check that the buffers ARGS fit to F, and find the dynamic lengths.  */
 static int
-checkargs (const yo_fn_t *f, int count, yo_buf_t *const *args, int64_t *known)
+checkargs (const yo_fn_t *f, int count, yo_buf_t *const *args,
+           int64_t *restrict known)
 {
     const yo_image_t *image = f->prog->image;
     const yo_limit_t *limits = yo_get (image, yo_partlimits);

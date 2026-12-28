@@ -291,7 +291,7 @@ atstart (yo_fn_t *f)
 
 /* Return a value to answer questions about it, or an empty one.  */
 static yo_value_t
-peek (yo_fn_t *f, yo_val_t v)
+peek (const yo_fn_t *f, yo_val_t v)
 {
     uint32_t i = indexof (v);
 
@@ -300,13 +300,13 @@ peek (yo_fn_t *f, yo_val_t v)
 }
 
 yo_type_t
-yo_typeof (yo_fn_t *f, yo_val_t v)
+yo_typeof (const yo_fn_t *f, yo_val_t v)
 {
     return peek (f, v).type;
 }
 
 int
-yo_rank (yo_fn_t *f, yo_val_t v)
+yo_rank (const yo_fn_t *f, yo_val_t v)
 {
     Value x = peek (f, v).v;
 
@@ -314,7 +314,7 @@ yo_rank (yo_fn_t *f, yo_val_t v)
 }
 
 int64_t
-yo_dim (yo_fn_t *f, yo_val_t v, int i)
+yo_dim (const yo_fn_t *f, yo_val_t v, int i)
 {
     return i >= 0 && i < yo_rank (f, v) ? shapeof (peek (f, v).v)[i] : -1;
 }
