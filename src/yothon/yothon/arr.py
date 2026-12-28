@@ -48,6 +48,14 @@ class DType:
         """Return the name."""
         return self.name
 
+    def __eq__(self, other):
+        """Compare with a type or with the name of one."""
+        return self is other or isinstance(other, str) and other == self.name
+
+    def __hash__(self):
+        """Return the hash of the name, which is equal to the type."""
+        return hash(self.name)
+
     def __call__(self, x):
         """Convert a number or an array."""
         return _core._value(x, self.code)
@@ -67,10 +75,22 @@ def _from_code(code):
     return _types[code]
 
 
+# The types of Python, and how the names of NumPy begin.
+_PYTHON = {bool: "bool", int: "i32", float: "f32"}
+_NUMPY = {"float": "f", "int": "i", "uint": "u"}
+
+
 def dtype(name):
-    """Return the type with a name, such as "f32". Raise ``TypeError`` if there is none."""
+    """Return the type with a name, such as "f32", or the one that a type of NumPy or
+    Python stands for. Raise ``TypeError`` if there is none."""
     if isinstance(name, DType):
         return name
+    if not isinstance(name, str):
+        text = getattr(name, "name", None) or getattr(name, "__name__", "")
+        kind = text.rstrip("0123456789")
+        name = _PYTHON.get(name) if name in _PYTHON else (
+            _NUMPY[kind] + text[len(kind) :] if kind in _NUMPY else text or name
+        )
     code = isinstance(name, str) and _core._typeby("bool" if name == "u1" else name)
     if not code:
         raise TypeError(f"{name!r} is not a type of elements")
@@ -557,7 +577,12 @@ def _arange(device, start, stop=None, step=1, dtype=None):
     n = math.ceil((stop - start) / step)
     if n < 1:
         raise ValueError("an array has at least one element")
-    return device._adopt(_core._apply(_COUNT, 0, n)).astype(dtype) * step + start
+    kind = _dtype(dtype)
+    if not kind.is_float:
+        # The steps between may not fit into the type.
+        whole = "f64" if isinstance(start + step, float) else "i64" if n > 1 << 30 else "i32"
+        kind = _dtype(whole if max(abs(start), abs(stop)) < 1 << 31 else "i64")
+    return (device._adopt(_core._apply(_COUNT, 0, n)).astype(kind) * step + start).astype(dtype)
 
 
 def _filled(shape, value, dtype):

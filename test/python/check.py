@@ -832,6 +832,62 @@ def views():
 
 
 @test
+def traps():
+    """What often goes wrong without a word."""
+    x = np.arange(24).reshape(2, 3, 4)
+    y = dev.array(x)
+    i, j, k = np.array([1, 0, 1]), np.array([2, 0, 1]), np.array([[3], [0]])
+    di, dj, dk = map(dev.array, (i, j, k))
+    same(y[di, dj], x[i, j])
+    same(y[di, dj, dk], x[i, j, k])
+    same(y[:, dj, dk], x[:, j, k])
+    same(y[di, 2, dk], x[i, 2, k])
+    same(y[:, dj], x[:, j])
+    same(y[dk // 3], x[k // 3])
+    fails(IndexError, lambda: y[di, :, dk])
+    fails(ValueError, lambda: y[di, dev.array([0, 1])])
+    fails(IndexError, lambda: y[True])
+    y[di[:2], dj[:2]] = -1
+    x[i[:2], j[:2]] = -1
+    same(y, x)
+
+    @yo.func
+    def pairs(x, i, j):
+        return x[i, j]
+
+    same(pairs(y, di, dj), x[i, j])
+
+    small = dev.array([1, 2], "u8")
+    for number in (300, -1, 1 << 70):
+        fails(OverflowError, lambda n=number: small + n)
+    fails(OverflowError, lambda: yo.i8(dev.array(1)) + 128)
+    fails(OverflowError, dev.array, 1 << 64)
+    same(small + 254, [255, 0])
+    same(dev.array((1 << 64) - 1), np.uint64((1 << 64) - 1))
+    same(dev.arange(5, 0, -2, "u8"), [5, 3, 1])
+    same(dev.arange(0, 2, 0.5, "i32"), [0, 0, 1, 1])
+    fails(ValueError, small.fill, 256)
+
+    t = dev.array([True, True, False])
+    same(t + t, [2, 2, 0])
+    same(t - 1, [0, 0, -1])
+    same(-t, [-1, -1, 0])
+    same(t * t, [True, True, False])
+    fails(TypeError, lambda: dev.ones(2) & 1)
+    fails(TypeError, yo.popcount, dev.ones(2))
+    same(yo.power(dev.array([2]), 3), [8])
+
+    assert y.dtype == "i64" and y.dtype != "i32" and y.dtype in {"i64"}
+    for name, want in (
+        (np.float32, "f32"), (np.dtype("i2"), "i16"), (np.bool_, "u1"),
+        (float, "f32"), (int, "i32"), (bool, "u1"), (np.uint64, "u64"),
+    ):
+        assert yo.dtype(name) == want
+    fails(TypeError, yo.dtype, complex)
+    same(yo.concat([dev.array([n]) for n in range(6)]), range(6))
+
+
+@test
 def mistakes():
     """Errors, after which all still works."""
     leaked = []

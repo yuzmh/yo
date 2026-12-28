@@ -35,6 +35,20 @@ extend (fact_t *fact, const fact_t *other)
     return 0;
 }
 
+/* Return whether OP only exists for integers.  */
+static bool
+needsints (const op_t *op)
+{
+    if (op->kind == opunary)
+        return op->code == yo_op_not || op->code == yo_op_popcount
+               || op->code == yo_op_clz || op->code == yo_op_ctz;
+
+    return op->kind == opbinary
+           && ((op->code >= yo_op_and && op->code <= yo_op_xor)
+               || op->code == yo_op_shl || op->code == yo_op_shr
+               || op->code == yo_op_mulhi);
+}
+
 /* Find the type and the shape of what OP gives for COUNT inputs with the facts
    IN.  Without inputs, IN[0] is what OP says itself.  Fail if they do not
    fit.  */
@@ -42,6 +56,11 @@ int
 infer (op_t *op, int count, const fact_t *in)
 {
     fact_t out = in[0];
+    char name[16];
+
+    if (needsints (op) && isfloat (in->type))
+        return fail (PyExc_TypeError, "this operation is for integers, not %s",
+                     yo_typename (in->type, name));
 
     switch (op->kind)
     {

@@ -159,7 +159,36 @@ numtype (PyObject *o, yo_type_t other)
 
     long n = PyLong_AsLongAndOverflow (o, &isbig);
 
+    if (isbig > 0)
+        return yo_u64;
+
     return isbig || n != (int32_t)n ? yo_i64 : yo_i32;
+}
+
+/* Write the bits of the integer O as a TYPE to BITS.  Fail if it does not
+   fit.  */
+static int
+intbits (PyObject *o, yo_type_t type, int64_t *bits)
+{
+    unsigned width = Py_MIN (yo_width (type), 64);
+    bool issigned = type >> 24 != 1;
+    char name[16];
+    int over;
+
+    int64_t n = PyLong_AsLongLongAndOverflow (o, &over);
+
+    /* The bits that all copies of the sign fill, or that are 0.  */
+    int64_t rest = issigned ? n >> (width - 1) : width < 64 ? n >> width : 0;
+
+    if (!over && (!rest || (issigned && rest == -1)) && (issigned || n >= 0))
+        *bits = n;
+    else if (over > 0 && !issigned && width == 64)
+        *bits = PyLong_AsUnsignedLongLong (o);
+    else
+        return fail (PyExc_OverflowError, "%R does not fit into %s", o,
+                     yo_typename (type, name));
+
+    return PyErr_Occurred () ? -1 : 0;
 }
 
 /* Write the bits of the number O as a TYPE to BITS.  Fail if it does not become
@@ -167,28 +196,21 @@ numtype (PyObject *o, yo_type_t other)
 int
 tobits (PyObject *o, yo_type_t type, int64_t *bits)
 {
-    word_t num;
-
-    if (PyFloat_Check (o) || isfloat (type))
+    if (isfloat (type))
     {
-        double x = PyFloat_AsDouble (o);
+        word_t num = { .r = PyFloat_AsDouble (o) };
 
-        if (x == -1 && PyErr_Occurred ())
-            return -1;
+        *bits = num.i;
 
-        if (isfloat (type))
-            num.r = x;
-        else if (isfinite (x))
-            num.i = x;
-        else
-            return fail (PyExc_ValueError, "%R is no integer", o);
+        return num.r == -1 && PyErr_Occurred () ? -1 : 0;
     }
-    else
-        num.i = PyLong_AsUnsignedLongLongMask (o);
 
-    *bits = num.i;
+    PyObject *whole = PyNumber_Long (o);
+    int failed = whole ? intbits (whole, type, bits) : -1;
 
-    return 0;
+    Py_XDECREF (whole);
+
+    return failed;
 }
 
 /* Return the number O as an array of a TYPE.  */
@@ -332,7 +354,7 @@ operands (int count, PyObject *const *from, PyObject **to)
 
 fail:
     for (int i = 0; i < count; i++)
-        Py_XDECREF (to[i]);
+        Py_CLEAR (to[i]);
 
     return -1;
 }
@@ -510,9 +532,46 @@ addposition (op_t *op, PyObject *o, int64_t size, PyObject **in, int *count)
     return addstart (op, n < 0 ? n + size : n, 0, in, count);
 }
 
-/* Add the positions in an array.  */
+/* Return the array V with the shape of FACT, to which it extends.  This takes
+   the reference.  */
+static PyObject *
+spread (PyObject *v, const fact_t *fact)
+{
+    item_t items[yo_maxrank] = { 0 };
+    op_t op = { .kind = opview, .items = items, .out = *fact };
+    fact_t from;
+
+    if (!v || getfact (v, &from))
+        return Py_XDECREF (v), NULL;
+
+    int skip = fact->rank - from.rank;
+
+    op.nitems = from.rank;
+
+    for (int i = 0; i < from.rank; i++)
+    {
+        items[i].axis = skip + i;
+        items[i].step = from.dims[i] == fact->dims[skip + i];
+    }
+
+    return apply (&op, 1, &v);
+}
+
+/* What all arrays of positions in a key have in common.  */
+struct places
+{
+    fact_t fact; /* The shape to which they extend.  */
+    int axis;    /* The first of its axes in the result, or -1.  */
+    bool isleft; /* Whether something else came after one.  */
+};
+
+typedef struct places places_t;
+
+/* Add the positions in an array.  Several of them belong together: the first
+   elements of all, the second ones, and so on.  */
 static int
-addplaces (op_t *op, PyObject *o, PyObject *dev, PyObject **in, int *count)
+addplaces (op_t *op, PyObject *o, PyObject *dev, places_t *all, PyObject **in,
+           int *count)
 {
     PyObject *v = tovalue (o, dev);
     fact_t fact;
@@ -534,14 +593,45 @@ addplaces (op_t *op, PyObject *o, PyObject *dev, PyObject **in, int *count)
     if (!v)
         return -1;
 
-    op->items[op->nitems++] = (item_t){ .axis = op->out.rank, .in = *count };
+    if (fact.rank && !(v = spread (v, &all->fact)))
+        return -1;
+
+    int axis = fact.rank && all->axis >= 0 ? all->axis : op->out.rank;
+
+    op->items[op->nitems++] = (item_t){ .axis = axis, .in = *count };
     in[(*count)++] = v;
 
-    for (int i = 0; i < fact.rank; i++)
-        if (adddim (op, fact.dims[i]))
+    if (!fact.rank)
+        return 0;
+
+    if (all->isleft)
+        return fail (PyExc_IndexError,
+                     "arrays of positions have to stand next to each other");
+
+    for (int i = 0; i < all->fact.rank && all->axis < 0; i++)
+        if (adddim (op, all->fact.dims[i]))
             return -1;
 
+    all->axis = axis;
+
     return 0;
+}
+
+/* Extend ALL to the shape of the positions O, if this is an array of them.  */
+static int
+joinplaces (PyObject *o, PyObject *dev, places_t *all)
+{
+    if (o == Py_None || o == Py_Ellipsis || PySlice_Check (o)
+        || PyLong_Check (o))
+        return 0;
+
+    PyObject *v = tovalue (o, dev);
+    fact_t fact;
+    int failed = !v || getfact (v, &fact) || extend (&all->fact, &fact);
+
+    Py_XDECREF (v);
+
+    return failed ? -1 : 0;
 }
 
 /* Read a key such as a[2, 1:5, None, i] of the array SELF, as a view and its
@@ -551,6 +641,7 @@ readkey (PyObject *self, PyObject *key, op_t *op, PyObject **in)
 {
     PyObject *dev = asarr (self)->node ? asarr (self)->node->dev : NULL;
     PyObject *list = NULL;
+    places_t all = { .axis = -1 };
     int count = 0;
     fact_t from;
 
@@ -572,6 +663,9 @@ readkey (PyObject *self, PyObject *key, op_t *op, PyObject **in)
         PyObject *o = PyTuple_GET_ITEM (list, i);
 
         rest -= o != Py_None && o != Py_Ellipsis;
+
+        if (joinplaces (o, dev, &all))
+            goto fail;
     }
 
     if (rest < 0)
@@ -601,13 +695,16 @@ readkey (PyObject *self, PyObject *key, op_t *op, PyObject **in)
             }
         else if (PySlice_Check (o))
             failed = addslice (op, o, n, in, &count);
-        else if (PyLong_Check (o))
+        else if (PyLong_Check (o) && !PyBool_Check (o))
             failed = addposition (op, o, n, in, &count);
         else
-            failed = addplaces (op, o, dev, in, &count);
+            failed = addplaces (op, o, dev, &all, in, &count);
 
         if (failed)
             goto fail;
+
+        if (o == Py_None || o == Py_Ellipsis || PySlice_Check (o))
+            all.isleft = all.axis >= 0;
     }
 
     Py_DECREF (list);
@@ -817,6 +914,38 @@ issize (PyObject *o)
     return isarr (o) && asarr (o)->size;
 }
 
+/* Return whether bools are numbers for an operation.  A product of two is also
+   a bool.  */
+static bool
+countsbools (yo_binop_t code)
+{
+    switch (code)
+    {
+    case yo_op_add:
+    case yo_op_sub:
+    case yo_op_rem:
+    case yo_op_shl:
+    case yo_op_shr:
+    case yo_op_floordiv:
+    case yo_op_mod:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Return V, or a bool as a number.  This takes the reference.  */
+static PyObject *
+tocount (PyObject *v)
+{
+    fact_t fact;
+
+    if (!v || getfact (v, &fact))
+        return Py_XDECREF (v), NULL;
+
+    return fact.type == yo_bool ? cast (v, yo_i32) : v;
+}
+
 /* Return the operation CODE of A and B, or NotImplemented if one of them is no
    operand.  */
 static PyObject *
@@ -847,6 +976,11 @@ binary (yo_binop_t code, PyObject *a, PyObject *b)
     {
         in[0] = toreal (in[0]);
         in[1] = toreal (in[1]);
+    }
+    else if (countsbools (code))
+    {
+        in[0] = tocount (in[0]);
+        in[1] = tocount (in[1]);
     }
 
     return apply (&op, 2, in);
@@ -941,7 +1075,7 @@ operator (mod);
 static PyObject *
 negate (PyObject *a)
 {
-    return unary (yo_op_neg, Py_NewRef (a));
+    return unary (yo_op_neg, tocount (Py_NewRef (a)));
 }
 
 /* Return ~A.  */
@@ -1232,7 +1366,13 @@ fill (PyObject *self, PyObject *byte)
     yo_buf_t *buf = ownbuf (self);
     int64_t n;
 
-    return buf && tosize (byte, &n) ? finish (yo_buffill (buf, n)) : NULL;
+    if (!buf || !tosize (byte, &n))
+        return NULL;
+
+    if (n < 0 || n > UINT8_MAX)
+        return PyErr_Format (PyExc_ValueError, "%R is no byte", byte);
+
+    return finish (yo_buffill (buf, n));
 }
 
 /* Return some elements of the first axis without a copy: the first one, and how
@@ -1312,12 +1452,19 @@ callunary (PyObject *self, PyObject *x)
 static PyObject *
 callbinary (PyObject *self, PyObject *args)
 {
-    op_t op = { .kind = opbinary, .code = PyLong_AsLong (self) };
+    yo_binop_t code = PyLong_AsLong (self);
+    op_t op = { .kind = opbinary, .code = code };
     PyObject *from[2], *in[2];
 
     if (!PyArg_ParseTuple (args, "OO", &from[0], &from[1])
         || operands (2, from, in))
         return NULL;
+
+    if (code == yo_op_pow || code == yo_op_atan2 || code == yo_op_copysign)
+    {
+        in[0] = toreal (in[0]);
+        in[1] = toreal (in[1]);
+    }
 
     return apply (&op, 2, in);
 }
@@ -1389,18 +1536,12 @@ static PyObject *
 converted (PyObject *self, PyObject *args)
 {
     Py_ssize_t count = PyTuple_GET_SIZE (args);
-    PyObject *in[3], *out;
+    PyObject *out = PyTuple_New (count);
 
-    if (count > 3 || operands (count, &PyTuple_GET_ITEM (args, 0), in))
-        return NULL;
-
-    out = PyTuple_New (count);
-
-    for (Py_ssize_t i = 0; i < count; i++)
-        if (out)
-            PyTuple_SET_ITEM (out, i, in[i]);
-        else
-            Py_DECREF (in[i]);
+    if (out
+        && operands (count, &PyTuple_GET_ITEM (args, 0),
+                     &PyTuple_GET_ITEM (out, 0)))
+        Py_CLEAR (out);
 
     return out;
 }
