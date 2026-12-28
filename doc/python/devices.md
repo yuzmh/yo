@@ -23,8 +23,8 @@ the first. A device that is not there raises `yo.Error`, which says what is miss
 `yo.device("cpu", threads=2)` uses at most two threads, and `cache=False` does not keep compiled
 kernels on disk.
 
-Several threads of Python can use one device. Calls on it wait for each other, and other threads of
-Python go on while a kernel compiles or runs.
+Several threads of Python can use one device. They take turns: while a kernel compiles, or runs on
+`cpu`, the other threads of Python wait. The kernel itself uses all threads of the processor.
 
 ## What a device can do
 

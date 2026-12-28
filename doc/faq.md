@@ -55,7 +55,8 @@ as in `yo.i32(a) * yo.i32(b)`. See [Types](python/types.md#overflow).
 **Do results differ between devices?** The last digits of floats can: sums are added in another
 order, and functions such as `exp` have another code. Integers are the same.
 
-**Is a device safe to use from several threads?** Yes. Their kernels run one after another.
+**Is a device safe to use from several threads?** In Python, yes: they take turns. In C, only one
+thread at a time may use a context; see [Threads](c/threads.md).
 
 **How do I remove Yo's files?** Delete `$HOME/.yo`, and uninstall the package.
 
