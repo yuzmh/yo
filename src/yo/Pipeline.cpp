@@ -181,8 +181,9 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
     PM.addPass(createCutStepsPass(Target));
     PM.addPass(createBufferizeKernelsPass());
     PM.addPass(createCSEPass());
-    PM.addNestedPass<func::FuncOp>(Target.IsGPU ? createDistributeItemsPass()
-                                                : createTileLoopsPass(Target));
+    PM.addNestedPass<func::FuncOp>(Target.IsGPU
+                                       ? createDistributeItemsPass(Target)
+                                       : createTileLoopsPass(Target));
   };
   auto Low = [&](OpPassManager &PM) {
     OpPassManager &F = PM.nest<func::FuncOp>();
@@ -200,7 +201,7 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
     F.addPass(createPackBitsPass());
     if (!Target.IsGPU)
       F.addPass(createPairProductsPass(Target));
-    F.addPass(createSplitVectorsPass());
+    F.addPass(createSplitVectorsPass(Target));
   };
 
   if (failed(runPasses(Mod, "linalg", High)) ||

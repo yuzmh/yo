@@ -1,0 +1,84 @@
+//===- Tiling.cpp - What both ways to cut loops share ---------------------===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#include "yo/Transforms/Tiling.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/IR/TypeUtilities.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "yo/Pipeline.h"
+
+using namespace mlir;
+using namespace yo;
+using linalg::LinalgOp;
+
+int yo::getDimOf(AffineExpr Expr) {
+  auto Dim = dyn_cast<AffineDimExpr>(Expr);
+
+  return Dim ? int(Dim.getPosition()) : -1;
+}
+
+int yo::getLastDim(AffineMap Map) {
+  return Map.getNumResults() ? getDimOf(Map.getResults().back()) : -1;
+}
+
+bool yo::isDenseAlong(AffineMap Map, int Dim) {
+  return getLastDim(Map) == Dim &&
+         llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
+           return X.isFunctionOfDim(unsigned(Dim));
+         });
+}
+
+bool yo::hasDim(AffineMap Map, int Dim) {
+  return Dim >= 0 && Map.isFunctionOfDim(unsigned(Dim));
+}
+
+unsigned yo::getBitWidth(Value V) {
+  return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
+}
+
+bool yo::isPlain(LinalgOp Op) {
+  for (Operation &X : *Op.getBlock()) {
+    if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
+        (isa<math::MathDialect>(X.getDialect()) &&
+         !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X)))
+      return false;
+  }
+
+  return llvm::all_of(Op->getOperands(),
+                      [](Value V) { return getBitWidth(V) >= 8; });
+}
+
+LogicalResult yo::cleanTiles(func::FuncOp Func) {
+  MLIRContext *C = Func.getContext();
+  RewritePatternSet Set(C);
+
+  linalg::populateLinalgTilingCanonicalizationPatterns(Set);
+  scf::populateSCFForLoopCanonicalizationPatterns(Set);
+  scf::ForOp::getCanonicalizationPatterns(Set, C);
+  linalg::GenericOp::getCanonicalizationPatterns(Set, C);
+  tensor::populateFoldTensorEmptyPatterns(Set);
+  C->getLoadedDialect<tensor::TensorDialect>()->getCanonicalizationPatterns(
+      Set);
+
+  return applyPatternsGreedily(Func, std::move(Set));
+}
+
+void yo::markSmall(func::FuncOp Func) {
+  constexpr int64_t Most = 256;
+
+  Func.walk([&](LinalgOp Op) {
+    int64_t Count = 1;
+    for (int64_t N : Op.getStaticLoopRanges())
+      Count = ShapedType::isDynamic(N) || Count > Most ? Most + 1 : Count * N;
+    if (Count <= Most && isPlain(Op))
+      Op->setAttr(mark::Small, UnitAttr::get(Func.getContext()));
+  });
+}

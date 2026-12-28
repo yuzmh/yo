@@ -299,7 +299,7 @@ LogicalResult ROCmDevice::open() {
 
 /// Find out what the compiler has to know.
 LogicalResult ROCmDevice::describeTarget() {
-  int Wave = 0, Items = 0, Cache = 0;
+  int Wave = 0, Items = 0, Cache = 0, Units = 0;
 
   if (failed(HIP.getChipName(Idx, Chip)) ||
       failed(HIP.check(HIP.GetAttribute(&Wave, HIPWaveSize, Idx),
@@ -307,7 +307,9 @@ LogicalResult ROCmDevice::describeTarget() {
       failed(HIP.check(HIP.GetAttribute(&Items, HIPMostItems, Idx),
                        "read the group size")) ||
       failed(HIP.check(HIP.GetAttribute(&Cache, HIPSecondCache, Idx),
-                       "read the cache size")))
+                       "read the cache size")) ||
+      failed(HIP.check(HIP.GetAttribute(&Units, HIPNumUnits, Idx),
+                       "read the number of compute units")))
     return failure();
 
   if (!StringRef(Chip).starts_with("gfx") || (Wave != 32 && Wave != 64) ||
@@ -334,6 +336,7 @@ LogicalResult ROCmDevice::describeTarget() {
   Target.HasVectorMath = false;
   Target.L1Bytes = 16 << 10;
   Target.L2Bytes = Cache > 0 ? size_t(Cache) : 2 << 20;
+  Target.NumCores = Units > 0 ? unsigned(Units) : 1;
 
   return success();
 }
@@ -433,13 +436,12 @@ void ROCmDevice::trim() {
 
 DeviceInfo ROCmDevice::getInfo() {
   CurrentDevice Current(HIP, Idx);
-  int Units = 0, Wave = 0, Cache = 0;
+  int Wave = 0, Cache = 0;
   DeviceInfo Info;
   Info.Name = HIP.getProductName(Idx);
   Info.Chip = Chip;
   Info.IsGPU = true;
-  if (!HIP.GetAttribute(&Units, HIPNumUnits, Idx) && Units > 0)
-    Info.NumCores = unsigned(Units);
+  Info.NumCores = Target.NumCores;
   if (!HIP.GetAttribute(&Wave, HIPWaveSize, Idx) && Wave > 0)
     Info.VectorBits = unsigned(Wave) * 32;
   if (!HIP.GetAttribute(&Cache, HIPSecondCache, Idx) && Cache > 0)

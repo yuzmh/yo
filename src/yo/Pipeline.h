@@ -91,7 +91,7 @@ std::unique_ptr<mlir::Pass> createFusePass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createCutStepsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createBufferizeKernelsPass();
 std::unique_ptr<mlir::Pass> createTileLoopsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createDistributeItemsPass();
+std::unique_ptr<mlir::Pass> createDistributeItemsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createVectorizePass();
 std::unique_ptr<mlir::Pass> createBufferizeStepsPass();
 std::unique_ptr<mlir::Pass> createFlattenPass(const TargetInfo &Target);
@@ -99,7 +99,7 @@ std::unique_ptr<mlir::Pass> createPrefetchPass();
 std::unique_ptr<mlir::Pass> createLowerMathPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createPackBitsPass();
 std::unique_ptr<mlir::Pass> createPairProductsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createSplitVectorsPass();
+std::unique_ptr<mlir::Pass> createSplitVectorsPass(const TargetInfo &Target);
 
 /// Return whether \p Target can compute with \p T, or at least convert it if it
 /// is a small float.

@@ -561,7 +561,69 @@ static void hugeResults() {
   turn<uint8_t>(U8, 6007, 4099);
 }
 
+/// Products and sums whose sizes do not fit the tiles, also with something
+/// added to the old result, and with a function of the sum.
+static void oddTiles() {
+  for (auto [M, Z, N] : {std::array<int64_t, 3>{1, 7, 3},
+                         {5, 1, 9},
+                         {33, 40, 65},
+                         {130, 17, 258},
+                         {255, 64, 257},
+                         {301, 90, 1001},
+                         {1024, 33, 700}}) {
+    std::vector<float> A(size_t(M * Z)), B(size_t(Z * N)), C(size_t(M * N));
+    std::vector<float> Plain(C.size()), More(C.size()), Rows((size_t)M);
+    for (float &X : A)
+      X = float(between(-4, 4));
+    for (float &X : B)
+      X = float(between(-4, 4));
+    for (float &X : C)
+      X = float(between(-9, 9));
+    for (int64_t I = 0; I < M; ++I) {
+      for (int64_t J = 0; J < N; ++J) {
+        float Sum = 0;
+        for (int64_t L = 0; L < Z; ++L)
+          Sum += A[size_t(I * Z + L)] * B[size_t(L * N + J)];
+        size_t At = size_t(I * N + J);
+        Plain[At] = std::max(Sum, 0.0f) + 1;
+        More[At] = C[At] + Sum;
+        Rows[size_t(I)] += Plain[At];
+      }
+    }
+
+    // The third product has the columns of the second matrix in its rows.
+    for (int Kind = 0; Kind < 3; ++Kind) {
+      Kernel K = Ctx->createKernel();
+      Tensor X = K.addArgument(F32, {M, Z});
+      Tensor Y = K.addArgument(F32, {Z, N});
+      Tensor R = K.addArgument(F32, {M, N}), S = K.addArgument(F32, {M});
+      Tensor I = K.createAxis(M), J = K.createAxis(N), L = K.createAxis(Z);
+      Tensor Turned = Y;
+      if (Kind == 2) {
+        Tensor V = K.createVariable(F32, {N, Z});
+        store(V(J, L), Y(L, J));
+        Turned = V;
+      }
+      Tensor Sum = sum(X(I, L) * (Kind == 2 ? Turned(J, L) : Y(L, J)), {L});
+      if (Kind == 1)
+        store(R(I, J), R(I, J) + Sum);
+      else
+        store(R(I, J), max(Sum, Sum.getInt(0)) + 1);
+      store(S(I), sum(R(I, J), {J}));
+      Buffer Out = makeBuffer(F32, {M, N}, C.data());
+      Buffer Sums = makeBuffer(F32, {M}, nullptr);
+      RUN(K, makeBuffer(F32, {M, Z}, A.data()),
+          makeBuffer(F32, {Z, N}, B.data()), Out, Sums);
+      EXPECT(Out, F32, M * N, Kind == 1 ? More.data() : Plain.data());
+      if (Kind != 1)
+        EXPECT(Sums, F32, M, Rows.data());
+    }
+    turn<float>(F32, M, N);
+    turn<double>(F64, N, M);
+  }
+}
+
 MAIN(TEST(softmaxes), TEST(normalize), TEST(matVecs), TEST(borders),
      TEST(updates), TEST(extremes), TEST(bitProducts), TEST(allMasks),
      TEST(largeProducts), TEST(headProducts), TEST(turns), TEST(launchAgain),
-     TEST(smallProducts), TEST(hugeResults))
+     TEST(smallProducts), TEST(hugeResults), TEST(oddTiles))

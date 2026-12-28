@@ -35,6 +35,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <numeric>
@@ -91,18 +92,6 @@ struct MicroKernel {
   bool Pieces = false;
 };
 
-/// Return the number of the only dimension in \p Expr, or -1.
-int getDimOf(AffineExpr Expr) {
-  auto Dim = dyn_cast<AffineDimExpr>(Expr);
-
-  return Dim ? int(Dim.getPosition()) : -1;
-}
-
-/// Return the dimension that is contiguous in an operand with \p Map, or -1.
-int getLastDim(AffineMap Map) {
-  return Map.getNumResults() ? getDimOf(Map.getResults().back()) : -1;
-}
-
 /// Return whether neighbors in the dimension \p Dim are neighbors in an operand
 /// of \p Op with \p Map, at least while the reductions stand still.
 bool isDense(LinalgOp Op, AffineMap Map, int Dim) {
@@ -120,37 +109,6 @@ bool isDense(LinalgOp Op, AffineMap Map, int Dim) {
   return llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
     return X.isFunctionOfDim(unsigned(Dim));
   });
-}
-
-/// Return whether only the last position of \p Map depends on \p Dim, and is
-/// it.
-bool isDenseAlong(AffineMap Map, int Dim) {
-  return getLastDim(Map) == Dim &&
-         llvm::none_of(Map.getResults().drop_back(), [&](AffineExpr X) {
-           return X.isFunctionOfDim(unsigned(Dim));
-         });
-}
-
-bool hasDim(AffineMap Map, int Dim) {
-  return Dim >= 0 && Map.isFunctionOfDim(unsigned(Dim));
-}
-
-unsigned getBitWidth(Value V) {
-  return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
-}
-
-/// Return whether MLIR can make vectors of the body of \p Op, and whether these
-/// are good.
-bool isPlain(LinalgOp Op) {
-  for (Operation &X : *Op.getBlock()) {
-    if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
-        (isa<math::MathDialect>(X.getDialect()) &&
-         !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X)))
-      return false;
-  }
-
-  return llvm::all_of(Op->getOperands(),
-                      [](Value V) { return getBitWidth(V) >= 8; });
 }
 
 class Tiler {
@@ -193,11 +151,9 @@ private:
                         ArrayRef<int64_t> Order, bool Fuse);
   LogicalResult peelAll();
   void cutSpread();
-  LogicalResult clean();
 
   bool isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K);
   void pack(const MicroKernel &K);
-  void markSmall();
   LogicalResult runKernel(MicroKernel K);
   LogicalResult runSquares(int Row, int Column);
   int64_t findBits();
@@ -558,22 +514,6 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
   setUnits(int64_t(llvm::divideCeil(Size, Grain)));
 }
 
-/// Simplify the function.
-LogicalResult Tiler::clean() {
-  MLIRContext *C = Func.getContext();
-  RewritePatternSet Set(C);
-
-  linalg::populateLinalgTilingCanonicalizationPatterns(Set);
-  scf::populateSCFForLoopCanonicalizationPatterns(Set);
-  scf::ForOp::getCanonicalizationPatterns(Set, C);
-  linalg::GenericOp::getCanonicalizationPatterns(Set, C);
-  tensor::populateFoldTensorEmptyPatterns(Set);
-  C->getLoadedDialect<tensor::TensorDialect>()->getCanonicalizationPatterns(
-      Set);
-
-  return applyPatternsGreedily(Func, std::move(Set));
-}
-
 /// Cut the loops of \p Op into tiles of \p Sizes, where 0 keeps a loop. \p
 /// Order lists the dimensions from the outermost loop. With \p Fuse, the
 /// operations that \p Op reads from move into its loops.
@@ -652,7 +592,7 @@ LogicalResult Tiler::peelAll() {
   }
   cutSpread();
 
-  return clean();
+  return cleanTiles(Func);
 }
 
 /// Limit the distributed loops to the units of this call.
@@ -736,19 +676,6 @@ void Tiler::pack(const MicroKernel &K) {
   });
 }
 
-/// Mark what is small enough for registers.
-void Tiler::markSmall() {
-  constexpr int64_t Most = 256;
-
-  Func.walk([&](LinalgOp Op) {
-    int64_t Count = 1;
-    for (int64_t N : Op.getStaticLoopRanges())
-      Count = ShapedType::isDynamic(N) || Count > Most ? Most + 1 : Count * N;
-    if (Count <= Most && isPlain(Op))
-      Op->setAttr(mark::Small, B.getUnitAttr());
-  });
-}
-
 LogicalResult Tiler::runKernel(MicroKernel K) {
   LoopNest Outer(Root), Inner(Core);
   size_t Rank = Outer.Sizes.size();
@@ -825,7 +752,7 @@ LogicalResult Tiler::runKernel(MicroKernel K) {
   if (failed(tileAll(IsCore, One, Last, false)))
     return failure();
 
-  markSmall();
+  markSmall(Func);
 
   return success();
 }
@@ -861,7 +788,7 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
   if (failed(tileAll(IsRoot, Sizes, Order, false)) || failed(peelAll()))
     return failure();
 
-  markSmall();
+  markSmall(Func);
 
   return success();
 }
@@ -1054,7 +981,7 @@ LogicalResult Tiler::runSums(unsigned Row) {
   }
   if (failed(peelAll()))
     return failure();
-  markSmall();
+  markSmall(Func);
   return success();
 }
 
@@ -1071,7 +998,7 @@ LogicalResult Tiler::runRows(unsigned Rows) {
                      true)))
     return failure();
   cutSpread();
-  return clean();
+  return cleanTiles(Func);
 }
 
 LogicalResult Tiler::run() {

@@ -1,0 +1,44 @@
+//===- Tiling.h - What both ways to cut loops share -------------*- C++ -*-===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef YO_TRANSFORMS_TILING_H
+#define YO_TRANSFORMS_TILING_H
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+
+namespace yo {
+
+/// Return the number of the only dimension in \p Expr, or -1.
+int getDimOf(mlir::AffineExpr Expr);
+
+/// Return the dimension that is contiguous in an operand with \p Map, or -1.
+int getLastDim(mlir::AffineMap Map);
+
+/// Return whether only the last position of \p Map depends on \p Dim, and is
+/// it.
+bool isDenseAlong(mlir::AffineMap Map, int Dim);
+
+/// Return whether \p Map depends on \p Dim, which may be -1.
+bool hasDim(mlir::AffineMap Map, int Dim);
+
+/// Return the bits of an element of \p V.
+unsigned getBitWidth(mlir::Value V);
+
+/// Return whether MLIR can make vectors of the body of \p Op, and whether these
+/// are good.
+bool isPlain(mlir::linalg::LinalgOp Op);
+
+/// Simplify \p Func after its loops were cut.
+llvm::LogicalResult cleanTiles(mlir::func::FuncOp Func);
+
+/// Mark the operations of \p Func that are small enough for registers.
+void markSmall(mlir::func::FuncOp Func);
+
+} // namespace yo
+
+#endif // YO_TRANSFORMS_TILING_H

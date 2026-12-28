@@ -30,6 +30,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace mlir;
 
@@ -169,6 +170,10 @@ struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
 struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectors)
 
+  bool IsX86;
+
+  explicit SplitVectors(bool IsX86) : IsX86(IsX86) {}
+
   StringRef getArgument() const final { return "yo-lanes"; }
   StringRef getDescription() const final { return "Lower vectors"; }
 
@@ -208,9 +213,11 @@ struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
     vector::populateVectorBroadcastLoweringPatterns(Set);
     vector::populateVectorShapeCastLoweringPatterns(Set);
 
-    auto Squares = x86::avx2::LoweringOptions().setTransposeOptions(
-        x86::avx2::TransposeLoweringOptions().lower8x8xf32());
-    x86::avx2::populateSpecializedTransposeLoweringPatterns(Set, Squares);
+    if (IsX86) {
+      auto Squares = x86::avx2::LoweringOptions().setTransposeOptions(
+          x86::avx2::TransposeLoweringOptions().lower8x8xf32());
+      x86::avx2::populateSpecializedTransposeLoweringPatterns(Set, Squares);
+    }
 
     if (failed(applyPatternsGreedily(Func, std::move(Set))))
       signalPassFailure();
@@ -223,8 +230,8 @@ std::unique_ptr<Pass> createVectorizePass() {
   return std::make_unique<VectorizeLoops>();
 }
 
-std::unique_ptr<Pass> createSplitVectorsPass() {
-  return std::make_unique<SplitVectors>();
+std::unique_ptr<Pass> createSplitVectorsPass(const TargetInfo &Target) {
+  return std::make_unique<SplitVectors>(llvm::Triple(Target.Triple).isX86());
 }
 
 } // namespace yo

@@ -113,6 +113,8 @@ struct SplitLongReduction : RewritePattern {
     if (!Sum || Sum.getNumDpsInits() != 1 || Sum.getNumReductionLoops() == 0 ||
         !Sum.hasPureTensorSemantics())
       return failure();
+    if (Target.IsGPU && succeeded(splitLanes(B, Sum)))
+      return success();
 
     SmallVector<int64_t> Loops = Sum.getStaticLoopRanges();
     SmallVector<unsigned> Parallel;
@@ -134,11 +136,15 @@ struct SplitLongReduction : RewritePattern {
     if (!Length)
       return failure();
 
-    return split(B, Sum, Dim, Loops[Dim], Length);
+    return split(B, Sum, Dim, Loops[Dim], Length, /*Lanes=*/false);
   }
 
+  LogicalResult splitLanes(PatternRewriter &B, linalg::GenericOp Sum) const;
+
+  /// Split the dimension \p Dim of \p Sum with \p N elements. The pieces have
+  /// \p Length neighbors, or with \p Lanes, elements that are \p Length apart.
   LogicalResult split(PatternRewriter &B, linalg::GenericOp Sum, unsigned Dim,
-                      int64_t N, int64_t Length) const {
+                      int64_t N, int64_t Length, bool Lanes) const {
     int64_t Whole = N / Length * Length;
 
     // What is left over continues the result of the pieces.
@@ -152,18 +158,54 @@ struct SplitLongReduction : RewritePattern {
     }
 
     auto Control = [&](linalg::LinalgOp) {
-      // The new loop comes first, so that a piece is contiguous.
+      // The new loop comes first, so that a piece is contiguous. Lanes are the
+      // last dimension, and so contiguous in the result too.
       linalg::SplitReductionOptions Options;
-      Options.ratio = Whole / Length;
-      Options.index = 0;
-      Options.innerParallel = false;
+      Options.ratio = Lanes ? Length : Whole / Length;
+      Options.index = Lanes ? Sum.getNumParallelLoops() : 0;
+      Options.innerParallel = Lanes;
 
       return Options;
     };
 
-    return linalg::splitReduction(B, Sum, Control);
+    // What is cut off stays so, even if MLIR cannot split this operation.
+    LogicalResult Done = linalg::splitReduction(B, Sum, Control);
+    return Whole != N ? success() : Done;
   }
 };
+
+/// The items of a wave read at the same time. So if a sum goes along a row,
+/// each of them adds every 32nd element, and together they read whole cache
+/// lines.
+LogicalResult SplitLongReduction::splitLanes(PatternRewriter &B,
+                                             linalg::GenericOp Sum) const {
+  constexpr int64_t Lanes = 32, Least = 512;
+  // One thread for each sum is enough for a wave of them.
+  constexpr int64_t Piece = 256 * Lanes;
+
+  AffineMap Out = Sum.getMatchingIndexingMap(Sum.getDpsInitOperand(0));
+  SmallVector<int64_t> Loops = Sum.getStaticLoopRanges();
+  std::optional<unsigned> Along;
+  if (!Out.isProjectedPermutation())
+    return failure();
+  for (OpOperand *X : Sum.getDpsInputOperands()) {
+    AffineMap Map = Sum.getMatchingIndexingMap(X);
+    if (!Map.isProjectedPermutation() || !Map.getNumResults())
+      return failure();
+    unsigned Last = Map.getDimPosition(Map.getNumResults() - 1);
+    if (Sum.getIteratorTypesArray()[Last] == utils::IteratorType::reduction)
+      Along = Last;
+    else if (Out.getNumResults() &&
+             Last == Out.getDimPosition(Out.getNumResults() - 1))
+      return failure();
+  }
+  if (!Along || Loops[*Along] < Least)
+    return failure();
+  // Pieces that waves can share come first.
+  if (Loops[*Along] >= 2 * Piece)
+    return split(B, Sum, *Along, Loops[*Along], Piece, /*Lanes=*/false);
+  return split(B, Sum, *Along, Loops[*Along], Lanes, /*Lanes=*/true);
+}
 
 /// Return whether MLIR can make vectors of the body of \p Op.
 bool isPlain(linalg::GenericOp Op) {
@@ -717,8 +759,9 @@ struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
       Split.add<JoinSums>(C, /*benefit=*/5);
       Split.add<CountWords>(C, /*benefit=*/4);
       Split.add<MakePanels>(C, Target);
-      Split.add<PrepareOperand, WidenCounts>(C);
+      Split.add<WidenCounts>(C);
     }
+    Split.add<PrepareOperand>(C);
     Split.add<SplitLongReduction>(C, Target);
 
     if (failed(applyPatternsGreedily(getOperation(), std::move(Split))))

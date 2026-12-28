@@ -14,11 +14,13 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
+#include "mlir/Dialect/SCF/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
@@ -29,23 +31,17 @@ namespace {
 
 using linalg::LinalgOp;
 
-unsigned getBitWidth(Value V) {
-  return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
-}
-
-/// Return the dimension that is contiguous in an operand with \p Map, or -1.
-int getLastDim(AffineMap Map) {
-  if (!Map.getNumResults())
-    return -1;
-  auto Dim = dyn_cast<AffineDimExpr>(Map.getResults().back());
-
-  return Dim ? int(Dim.getPosition()) : -1;
-}
-
 void setUnits(func::FuncOp Func, int64_t Units) {
   Func->setAttr(mark::Units,
                 Builder(Func.getContext()).getI64IntegerAttr(Units));
 }
+
+/// Name of the attribute of the operation that reduces.
+constexpr llvm::StringLiteral IsCore = "yo.core";
+
+/// The most items in a group, and those that run in step at least.
+constexpr int64_t GroupSize = 256;
+constexpr int64_t WaveSize = 32;
 
 /// Return whether units may write so many \p Elements each without sharing a
 /// byte.
@@ -76,9 +72,193 @@ LogicalResult cut(IRRewriter &B, LinalgOp Root, ArrayRef<int64_t> Sizes,
   return success();
 }
 
+/// Cut the sums of each core into single steps, whose results are in registers.
+LogicalResult cutSums(IRRewriter &B, func::FuncOp Func) {
+  SmallVector<LinalgOp> Cores;
+  Func.walk([&](LinalgOp Op) {
+    if (Op->removeAttr(IsCore))
+      Cores.push_back(Op);
+  });
+  for (LinalgOp Core : Cores) {
+    SmallVector<int64_t> Sizes;
+    for (utils::IteratorType Kind : Core.getIteratorTypesArray())
+      Sizes.push_back(Kind == utils::IteratorType::reduction);
+    scf::SCFTilingOptions Options;
+    Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes));
+    B.setInsertionPoint(Core);
+    auto Done = scf::tileUsingSCF(B, cast<TilingInterface>(Core.getOperation()),
+                                  Options);
+    if (failed(Done))
+      return failure();
+    B.replaceOp(Core, Done->replacements);
+  }
+  return success();
+}
+
+/// The part of the result that one work item computes. Dimensions are -1 if
+/// there are none, and then the item computes one element.
+struct ItemTile {
+  /// The dimension that is contiguous in the result.
+  int Wide = -1;
+  int64_t Width = 1;
+
+  /// A dimension that shares what is read, or that is contiguous in an operand.
+  int Tall = -1;
+  int64_t Height = 1;
+
+  /// The most items of a group that lie next to each other in a row.
+  int64_t Row = 1;
+};
+
+/// Return the only operation of \p Func that reduces, or null.
+LinalgOp findCore(func::FuncOp Func) {
+  LinalgOp Core;
+  bool Good = true;
+  Func.walk([&](LinalgOp Op) {
+    if (!Op.getNumReductionLoops())
+      return;
+    Good &= !Core;
+    Core = Op;
+  });
+  return Good ? Core : LinalgOp();
+}
+
+/// Return the dimension of \p Root that stands for \p Dim of \p Core, or -1.
+int getRootDim(LinalgOp Root, LinalgOp Core, unsigned Dim) {
+  if (Root == Core)
+    return int(Dim);
+  auto At = Core.getMatchingIndexingMap(Core.getDpsInitOperand(0))
+                .getResultPosition(getAffineDimExpr(Dim, Core.getContext()));
+  if (!At)
+    return -1;
+  for (OpOperand *X : Root.getDpsInputOperands()) {
+    if (X->get() == Core->getResult(0))
+      return getDimOf(Root.getMatchingIndexingMap(X).getResult(*At));
+  }
+  return -1;
+}
+
+/// Choose the tile of an item. An element that is read serves several results,
+/// and neighbors in memory are read at once.
+ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
+  ItemTile None, Tile;
+  LinalgOp Core = findCore(Func);
+  bool Good = true;
+  Func.walk([&](LinalgOp Op) {
+    if (isa<linalg::FillOp>(Op))
+      return;
+    Good &= isPlain(Op) && Op.getNumDpsInits() == 1 &&
+            (!Op.getNumReductionLoops() || Op == Core) &&
+            llvm::all_of(Op.getIndexingMapsArray(), [](AffineMap Map) {
+              return Map.isProjectedPermutation();
+            });
+  });
+  if (!Good)
+    return None;
+
+  SmallVector<int64_t> Loops = Root.getStaticLoopRanges();
+  Tile.Wide =
+      getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
+  if (Tile.Wide < 0)
+    return None;
+
+  if (!Core) {
+    // The rows of an operand become columns.
+    for (OpOperand *X : Root.getDpsInputOperands()) {
+      AffineMap Map = Root.getMatchingIndexingMap(X);
+      int Last = getLastDim(Map);
+      if (Last >= 0 && Last != Tile.Wide && hasDim(Map, Tile.Wide))
+        Tile.Tall = Last;
+    }
+    Tile.Width = 4;
+    Tile.Height = 8;
+    // Two items, or few more, write a line of the cache together.
+    constexpr int64_t RowBits = 512;
+    Tile.Row = std::max<int64_t>(
+        RowBits / (Tile.Width * getBitWidth(Root.getDpsInits()[0])), 1);
+  } else {
+    if (llvm::any_of(Core.getDpsInputs(),
+                     [](Value V) { return bool(V.getDefiningOp<LinalgOp>()); }))
+      return None;
+    SmallVector<unsigned> Parallel;
+    Core.getParallelDims(Parallel);
+    unsigned Wide = 0;
+    for (unsigned Dim : Parallel) {
+      if (getRootDim(Root, Core, Dim) == Tile.Wide)
+        Wide = Dim;
+    }
+    for (unsigned Dim : Parallel) {
+      int Out = getRootDim(Root, Core, Dim);
+      if (Out < 0)
+        return None;
+      bool Shares = Dim != Wide &&
+                    llvm::any_of(Core.getDpsInputOperands(), [&](OpOperand *X) {
+                      AffineMap Map = Core.getMatchingIndexingMap(X);
+                      return hasDim(Map, int(Wide)) && !hasDim(Map, int(Dim));
+                    });
+      if (Shares &&
+          (Tile.Tall < 0 || Loops[size_t(Out)] > Loops[size_t(Tile.Tall)]))
+        Tile.Tall = Out;
+    }
+    if (Tile.Tall < 0)
+      return None;
+
+    // The sums stay in registers, of which each item has 256. Larger tiles
+    // read less, as long as enough items are left to fill the units.
+    constexpr int64_t ItemsPerCore = 256, MostSums = 32;
+    int64_t Results = 1;
+    for (unsigned Dim : Parallel)
+      Results *= Core.getStaticLoopRanges()[Dim];
+    unsigned Bits = 1;
+    for (Value V : Core.getDpsInputs())
+      Bits = std::max(Bits, getBitWidth(V));
+    int64_t MostWidth = Bits <= 16 ? 8 : 4;
+    int64_t Sums = std::min(Results / (ItemsPerCore * Cores), MostSums);
+    while (2 * Tile.Width * Tile.Height <= Sums) {
+      if (Tile.Width <= Tile.Height && Tile.Width < MostWidth)
+        Tile.Width *= 2;
+      else
+        Tile.Height *= 2;
+    }
+    Tile.Row = WaveSize;
+  }
+
+  if (Tile.Tall < 0 || Loops[size_t(Tile.Tall)] < 2 ||
+      Loops[size_t(Tile.Wide)] < 2)
+    return None;
+  auto Limit = [&](int64_t Size, int Dim) {
+    return std::min(Size, int64_t(llvm::bit_floor(uint64_t(Loops[Dim]))));
+  };
+  Tile.Width = Limit(Tile.Width, Tile.Wide);
+  Tile.Height = Limit(Tile.Height, Tile.Tall);
+  return Tile;
+}
+
+/// Return how many of \p Count tiles, but at most \p Most, lie next to each
+/// other in a group. It is a power of two that leaves few items without work.
+int64_t getItemsInRow(int64_t Count, int64_t Most) {
+  int64_t N = Most;
+  while (N > 1 && (int64_t(llvm::alignTo(Count, N)) - Count) * 8 > Count)
+    N /= 2;
+  return N;
+}
+
+/// A loop over tiles, and the number of the one that an item computes.
+struct TileLoop {
+  int64_t Size, Count;
+  Value Start;
+
+  /// Whether some items have no tile, or a smaller one.
+  bool IsPartial;
+};
+
+/// Name of the attribute with the number of the tile loop that a loop is.
+constexpr llvm::StringLiteral LoopNumber = "yo.loop";
+
 /// Cut the parallel loops of \p Root, so that each unit of work is one tile.
+/// \p Lo is the number of the unit, and \p Cores those of the GPU.
 LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
-                       Value Lo) {
+                       Value Lo, int64_t Cores) {
   SmallVector<int64_t> All = Root.getStaticLoopRanges();
   SmallVector<unsigned> Parallel, Reduced;
   Root.getParallelDims(Parallel);
@@ -87,7 +267,6 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
   int Column =
       getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
-  int64_t Units = 1;
 
   for (unsigned Dim : Parallel) {
     Sizes[Dim] = All[Dim] > 1;
@@ -95,19 +274,26 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   }
   for (unsigned Dim : Reduced)
     Order.push_back(Dim);
-
-  size_t Depth = size_t(llvm::count_if(Sizes, [](int64_t N) { return N; }));
-  if (!Depth)
+  if (llvm::none_of(Sizes, [](int64_t N) { return N; }))
     return setUnits(Func, 1), success();
 
   // An item writes whole bytes, or else one item writes all.
   bool Single = false;
+  ItemTile Tile;
   if (Bits < 8) {
     int64_t Together = 8 / Bits;
     Single = Column < 0 || !isWholeBytes(Root, Together) ||
              All[size_t(Column)] % Together || All[size_t(Column)] == Together;
     if (!Single)
       Sizes[size_t(Column)] = Together;
+  } else {
+    Tile = findTile(Func, Root, Cores);
+  }
+  if (Tile.Tall >= 0) {
+    Sizes[size_t(Tile.Wide)] = Tile.Width;
+    Sizes[size_t(Tile.Tall)] = Tile.Height;
+    if (LinalgOp Core = findCore(Func))
+      Core->setAttr(IsCore, B.getUnitAttr());
   }
 
   if (failed(cut(B, Root, Sizes, Order)))
@@ -115,44 +301,118 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   if (Single)
     return setUnits(Func, 1), success();
 
-  SmallVector<scf::ForOp> Nest;
+  // The loops are in the order of Order.
+  SmallVector<TileLoop> Loops;
+  SmallVector<int> Numbers(All.size(), -1);
+  for (int64_t Dim : Order) {
+    int64_t Size = Sizes[size_t(Dim)], Length = All[size_t(Dim)];
+    if (!Size)
+      continue;
+    Numbers[size_t(Dim)] = int(Loops.size());
+    Loops.push_back({Size, int64_t(llvm::divideCeil(Length, Size)), Value(),
+                     Length % Size != 0});
+  }
+  size_t Next = 0;
   Func.walk<WalkOrder::PreOrder>([&](scf::ForOp Loop) {
-    if (Nest.size() < Depth)
-      Nest.push_back(Loop);
+    if (Next < Loops.size())
+      Loop->setAttr(LoopNumber, B.getI64IntegerAttr(int64_t(Next++)));
   });
 
-  Location Loc = Func.getLoc();
-  for (scf::ForOp Loop : llvm::reverse(Nest)) {
-    int64_t End = *getConstantIntValue(Loop.getUpperBound());
-    int64_t Step = *getConstantIntValue(Loop.getStep());
-    int64_t Count = llvm::divideCeil(End, Step);
-
-    B.setInsertionPoint(Nest.front());
-    Value Idx = Lo;
-    if (Units > 1)
-      Idx = arith::DivUIOp::create(
-          B, Loc, Idx, arith::ConstantIndexOp::create(B, Loc, Units));
-    if (Loop != Nest.front())
-      Idx = arith::RemUIOp::create(
-          B, Loc, Idx, arith::ConstantIndexOp::create(B, Loc, Count));
-    Value Start = arith::MulIOp::create(
-        B, Loc, Idx, arith::ConstantIndexOp::create(B, Loc, Step),
-        arith::IntegerOverflowFlags::nsw);
-
-    Units *= Count;
-    Loop.setLowerBound(Start);
-    Loop.setUpperBound(arith::AddIOp::create(
-        B, Loc, Start, arith::ConstantIndexOp::create(B, Loc, Step),
-        arith::IntegerOverflowFlags::nsw));
+  // The number of a unit has these digits, the lowest first. A group gets a
+  // rectangle of tiles, and each wave a part of a row, so that the items of a
+  // wave read from the same cache lines.
+  SmallVector<std::pair<int, int64_t>> Digits;
+  SmallVector<int64_t> Left;
+  for (TileLoop &Loop : Loops)
+    Left.push_back(Loop.Count);
+  if (Tile.Tall >= 0) {
+    int Wide = Numbers[size_t(Tile.Wide)], Tall = Numbers[size_t(Tile.Tall)];
+    int64_t Row = getItemsInRow(Left[size_t(Wide)], Tile.Row);
+    int64_t Rows = getItemsInRow(Left[size_t(Tall)], GroupSize / Row);
+    for (auto [I, N] : {std::pair(Wide, Row), std::pair(Tall, Rows)}) {
+      TileLoop &Loop = Loops[size_t(I)];
+      Loop.IsPartial |= Loop.Count % N != 0;
+      Digits.push_back({I, N});
+      Left[size_t(I)] = int64_t(llvm::divideCeil(Loop.Count, N));
+    }
   }
+  for (size_t I = Loops.size(); I--;)
+    Digits.push_back({int(I), Left[I]});
+
+  Location Loc = Func.getLoc();
+  auto Number = [&](int64_t N) -> Value {
+    return arith::ConstantIndexOp::create(B, Loc, N);
+  };
+  auto Flags = arith::IntegerOverflowFlags::nsw;
+  B.setInsertionPointToStart(&Func.getBody().front());
+  int64_t Units = 1;
+  SmallVector<int64_t> Weights;
+  for (TileLoop &Loop : Loops)
+    Weights.push_back(Loop.Size);
+  for (auto [Position, Digit] : llvm::enumerate(Digits)) {
+    auto [I, N] = Digit;
+    Value V = Lo;
+    if (Units > 1)
+      V = arith::DivUIOp::create(B, Loc, V, Number(Units));
+    if (Position + 1 < Digits.size())
+      V = arith::RemUIOp::create(B, Loc, V, Number(N));
+    V = arith::MulIOp::create(B, Loc, V, Number(Weights[size_t(I)]), Flags);
+    Value &Start = Loops[size_t(I)].Start;
+    Start = Start ? arith::AddIOp::create(B, Loc, Start, V, Flags) : V;
+    Weights[size_t(I)] *= N;
+    Units *= N;
+  }
+
+  // Smaller tiles at the end get loops of their own, so that all have a known
+  // size. Inner loops come first, as the others are copied with them.
+  SmallVector<scf::ForOp> Nest;
+  Func.walk([&](scf::ForOp Loop) {
+    if (Loop->hasAttr(LoopNumber))
+      Nest.push_back(Loop);
+  });
+  for (scf::ForOp Loop : Nest) {
+    scf::ForOp Rest;
+    B.setInsertionPoint(Loop);
+    (void)scf::peelForLoopAndSimplifyBounds(B, Loop, Rest);
+  }
+
+  // Each loop now runs its part of the tile, which is at most one iteration.
+  Func.walk([&](scf::ForOp Loop) {
+    auto Attr = dyn_cast_or_null<IntegerAttr>(Loop->removeAttr(LoopNumber));
+    if (!Attr)
+      return;
+    const TileLoop &Tile = Loops[size_t(Attr.getInt())];
+    B.setInsertionPoint(Loop);
+    Value First = Tile.Start;
+    Value Last = arith::AddIOp::create(B, Loc, First, Number(Tile.Size), Flags);
+    if (Tile.IsPartial) {
+      int64_t Begin = *getConstantIntValue(Loop.getLowerBound());
+      int64_t End = *getConstantIntValue(Loop.getUpperBound());
+      if (End - Begin <= Tile.Size)
+        Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
+      First = arith::MaxSIOp::create(B, Loc, First, Loop.getLowerBound());
+      Last = arith::MinSIOp::create(B, Loc, Last, Loop.getUpperBound());
+    }
+    Loop.setLowerBound(First);
+    Loop.setUpperBound(Last);
+  });
   setUnits(Func, Units);
 
+  if (Tile.Tall < 0)
+    return success();
+  if (failed(cleanTiles(Func)) || failed(cutSums(B, Func)))
+    return failure();
+  markSmall(Func);
   return success();
 }
 
 struct DistributeItems
     : PassWrapper<DistributeItems, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DistributeItems)
+
+  TargetInfo Target;
+
+  explicit DistributeItems(const TargetInfo &Target) : Target(Target) {}
 
   StringRef getArgument() const final { return "yo-item"; }
   StringRef getDescription() const final { return "Make work items"; }
@@ -191,7 +451,8 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
   LinalgOp Root;
   Func.walk([&](LinalgOp Op) { Root = Op; });
   if (Root)
-    return cutLoops(B, Func, Root, Func.getArgument(Count));
+    return cutLoops(B, Func, Root, Func.getArgument(Count),
+                    std::max(Target.NumCores, 1u));
 
   // Each update is a unit.
   int64_t Units = 1;
@@ -205,8 +466,8 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
 
 } // namespace
 
-std::unique_ptr<Pass> createDistributeItemsPass() {
-  return std::make_unique<DistributeItems>();
+std::unique_ptr<Pass> createDistributeItemsPass(const TargetInfo &Target) {
+  return std::make_unique<DistributeItems>(Target);
 }
 
 } // namespace yo
