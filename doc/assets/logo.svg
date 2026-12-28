@@ -1,32 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Yo">
   <title>Yo</title>
   <defs>
-    <linearGradient id="bell" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#8fd6ff"/>
-      <stop offset="1" stop-color="#3a5fe0"/>
+    <linearGradient id="a" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#3ecf8a"/>
+      <stop offset="1" stop-color="#0f7a4d"/>
     </linearGradient>
-    <linearGradient id="arms" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#6f8cf5"/>
-      <stop offset="1" stop-color="#8fd6ff"/>
+    <linearGradient id="w" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8ce8b8"/>
+      <stop offset="1" stop-color="#1c9a62"/>
     </linearGradient>
   </defs>
-
-  <!-- The tentacles -->
-  <g fill="none" stroke="url(#arms)" stroke-linecap="round" stroke-width="16">
-    <path d="M124 250C96 310 152 348 122 420"/>
-    <path d="M178 262C150 330 208 380 176 470"/>
-    <path d="M334 262C362 330 304 380 336 470"/>
-    <path d="M388 250C416 310 360 348 390 420"/>
-  </g>
-
-  <!-- The arms in the middle -->
-  <path fill="#b9e4ff" d="M214 250C194 300 238 326 220 372C212 400 226 432 256 486C286 432 300 400 292 372C274 326 318 300 298 250Z"/>
-  <path fill="none" stroke="#5f86ee" stroke-linecap="round" stroke-width="9" d="M256 262V430"/>
-
-  <!-- The bell, and the light on it -->
-  <path fill="url(#bell)" d="M256 40C366 40 446 122 448 226C448 262 414 274 392 250C378 282 334 286 320 256C308 290 268 292 256 262C244 292 204 290 192 256C178 286 134 282 120 250C98 274 64 262 64 226C66 122 146 40 256 40Z"/>
-  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-width="16" opacity=".85">
-    <path d="M122 176C138 128 176 96 224 86"/>
-    <path d="M107 214h.01"/>
+  <path d="M300 214C300 130 330 60 396 14C410 92 392 176 340 244Z" fill="#1c9a62"/>
+  <path d="M214 336C160 360 110 412 76 488C120 470 150 462 176 440C178 462 176 478 172 498C222 462 254 420 268 376Z" fill="#0f7a4d"/>
+  <path d="M400 156C440 150 474 150 508 156C474 164 440 170 404 176Z" fill="#7a7899"/>
+  <path d="M352 98C396 98 418 134 410 170C402 206 384 224 376 262C362 330 310 384 238 386C206 388 196 356 212 324C236 278 282 256 292 206C286 150 308 98 352 98Z" fill="url(#a)"/>
+  <path d="M410 170C402 206 384 224 376 262C362 330 310 384 238 386C300 350 332 310 340 262C344 226 372 196 410 170Z" fill="#fff3e6"/>
+  <path d="M412 160C408 204 384 226 366 238C340 226 338 190 356 176C374 166 394 166 412 160Z" fill="#e0263c"/>
+  <path d="M318 262C222 256 92 190 28 74C146 62 288 116 340 232C346 250 336 264 318 262Z" fill="url(#w)"/>
+  <path d="M300 240C222 212 150 164 98 108M312 222C250 184 204 146 170 106" fill="none" stroke="#0f7a4d" stroke-width="7" stroke-linecap="round" opacity=".45"/>
+  <circle cx="374" cy="142" r="12" fill="#2a1420"/>
+  <circle cx="378.2" cy="137.2" r="4.1" fill="#fff"/>
+  <g transform="translate(346 104) rotate(-14) scale(-0.44 0.44)">
+    <path d="M-90 -8C-84 -92 -26 -156 44 -154C102 -150 134 -112 140 -58C116 -86 96 -92 82 -84C90 -60 92 -32 90 -8Z" fill="#e0263c"/>
+    <path d="M82 -84C74 -106 58 -120 38 -126" fill="none" stroke="#a81428" stroke-width="7" stroke-linecap="round"/>
+    <rect x="-108" y="-26" width="216" height="50" rx="25" fill="#e9eff8"/>
+    <circle cx="140" cy="-44" r="27" fill="#e9eff8"/>
   </g>
 </svg>
