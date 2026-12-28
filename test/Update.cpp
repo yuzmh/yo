@@ -42,6 +42,50 @@ static void histograms() {
   histogram(Bool, 100001, 2);
 }
 
+/// Enough updates for copies of the result that parts of the device share.
+static void many(ElementType T, BinaryOp Op, int64_t N, int64_t Rows,
+                 int64_t Bins) {
+  Kernel K = Ctx->createKernel();
+  Tensor P = K.addArgument(I32, {Rows, N}), Y = K.addArgument(T, {3, Bins});
+  Tensor I = K.createAxis(Rows), J = K.createAxis(N), At = P(I, J);
+  int32_t *Place = allocate(4 * (size_t)(Rows * N));
+  void *Want = allocate(bytes(T, 3 * Bins));
+
+  for (int64_t X = 0; X < 3 * Bins; X++)
+    save(Want, T, X, Num{5, 5});
+  Buffer B = makeBuffer(T, {3, Bins}, Want);
+
+  // Every seventh place has no update.
+  updateIf(Op, ne(At % 7, At.getInt(3)), Y(cast(I % 3, Index), cast(At, Index)),
+           cast(At % 16 + cast(J % 4, I32), T));
+  for (int64_t X = 0; X < Rows; X++) {
+    for (int64_t Z = 0; Z < N; Z++) {
+      int32_t Bin = (int32_t)between(0, Bins - 1);
+      Place[X * N + Z] = Bin;
+      if (Bin % 7 == 3)
+        continue;
+      int64_t V = Bin % 16 + Z % 4, To = X % 3 * Bins + Bin;
+      save(
+          Want, T, To,
+          computeBinary(Op, T, load(Want, T, To), Num{(uint64_t)V, (double)V}));
+    }
+  }
+
+  if (!RUN(K, makeBuffer(I32, {Rows, N}, Place), B) ||
+      !EXPECT(B, T, 3 * Bins, Want))
+    printf("  operation %d on type 0x%x\n", int(Op), T.getRaw());
+}
+
+static void shared() {
+  for (ElementType T : {I32, U32, I64, F32, F64}) {
+    many(T, BinaryOp::Add, 100003, 5, 11);
+    many(T, BinaryOp::Max, 65536, 8, 600);
+    many(T, BinaryOp::Min, 77777, 6, 50);
+  }
+  many(U32, BinaryOp::Xor, 99999, 7, 40);
+  many(I32, BinaryOp::Add, 1 << 20, 1, 300);
+}
+
 /// All operations and types, with a value for each index.
 static void kind(BinaryOp Op, ElementType T, int64_t N) {
   enum { BINS = 17 };
@@ -233,5 +277,5 @@ static void partCopy() {
     EXPECT(D, I32, SizeN, C);
 }
 
-MAIN(TEST(histograms), TEST(kinds), TEST(large), TEST(plain), TEST(overlap),
-     TEST(collide), TEST(readOld), TEST(narrow), TEST(partCopy))
+MAIN(TEST(histograms), TEST(shared), TEST(kinds), TEST(large), TEST(plain),
+     TEST(overlap), TEST(collide), TEST(readOld), TEST(narrow), TEST(partCopy))

@@ -46,13 +46,22 @@ int64_t getCost(linalg::LinalgOp Op) {
   return Cost;
 }
 
+/// Return about how many cycles of computation take as long as a store and a
+/// load of an element of \p Op.
+int64_t getMemoryCost(linalg::LinalgOp Op, bool IsGPU) {
+  // A GPU has many more units for each byte of its memory. But few of them are
+  // for long numbers, and reading several operands again takes as long.
+  constexpr int64_t MostInputs = 2;
+  if (IsGPU && Op.getNumDpsInputs() <= MostInputs &&
+      getElementTypeOrSelf(Op.getDpsInits()[0]).getIntOrFloatBitWidth() <= 32)
+    return 64;
+  return 4;
+}
+
 /// Return whether the producer of \p Operand should move into its reader.
-bool shouldFuse(OpOperand *Operand) {
+bool shouldFuse(OpOperand *Operand, bool IsGPU) {
   auto Maker = Operand->get().getDefiningOp<linalg::LinalgOp>();
   auto Reader = cast<linalg::LinalgOp>(Operand->getOwner());
-
-  // A load and a store take about as long as this much computation.
-  constexpr int64_t Memory = 4;
 
   // More operands than this do not fit into the registers.
   constexpr int64_t Most = 12;
@@ -75,7 +84,7 @@ bool shouldFuse(OpOperand *Operand) {
         return !isa<CastOpInterface, arith::ConstantOp>(X);
       }))
     return false;
-  return getCost(Maker) <= Memory;
+  return getCost(Maker) <= getMemoryCost(Maker, IsGPU);
 }
 
 /// Sums over several axes of a product, which all operands have next to each
@@ -125,8 +134,11 @@ struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
     MLIRContext *C = &getContext();
 
     RewritePatternSet Join(C);
-    linalg::populateElementwiseOpsFusionPatterns(Join, shouldFuse);
-    linalg::populateConstantFoldLinalgOperations(Join, shouldFuse);
+    auto ShouldFuse = [IsGPU = Target.IsGPU](OpOperand *X) {
+      return shouldFuse(X, IsGPU);
+    };
+    linalg::populateElementwiseOpsFusionPatterns(Join, ShouldFuse);
+    linalg::populateConstantFoldLinalgOperations(Join, ShouldFuse);
     linalg::populateInlineConstantOperandsPatterns(Join);
     linalg::GenericOp::getCanonicalizationPatterns(Join, C);
     tensor::ExtractSliceOp::getCanonicalizationPatterns(Join, C);

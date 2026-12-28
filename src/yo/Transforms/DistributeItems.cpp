@@ -203,6 +203,22 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     if (Tile.Tall < 0)
       return None;
 
+    // Tiles save nothing if most of what they read is for one result only.
+    // Then the items of a wave are better off with neighbors.
+    int64_t Shared = 0, Own = 0;
+    for (OpOperand *X : Core.getDpsInputOperands()) {
+      AffineMap Map = Core.getMatchingIndexingMap(X);
+      auto Has = [&](int Dim) {
+        return llvm::any_of(Parallel, [&](unsigned I) {
+          return getRootDim(Root, Core, I) == Dim && hasDim(Map, int(I));
+        });
+      };
+      (Has(Tile.Wide) && Has(Tile.Tall) ? Own : Shared) +=
+          getLikelyElements(cast<ShapedType>(X->get().getType()));
+    }
+    if (Own > Shared)
+      return None;
+
     // The sums stay in registers of 32 bits, of which each item has 256.
     // Larger tiles read less, as long as enough items are left to fill the
     // units. The largest ones only leave room for few items at once, and so
@@ -477,6 +493,28 @@ struct DistributeItems
   LogicalResult run(func::FuncOp Func);
 };
 
+/// Return how many updates of \p Op each item should do in memory of its group,
+/// or 0 if they should go to the result at once. The items of a GPU wait for
+/// each other if they change the same element, and memory of a group is close.
+int64_t getBatch(ScatterOp Op, int64_t Cores) {
+  constexpr int64_t MostBytes = 16 << 10, LeastBatch = 16;
+  auto Ty = cast<ShapedType>(Op.getDest().getType());
+  unsigned Bits = Ty.getElementTypeBitWidth();
+  if (!Op.getKind() || *Op.getKind() == ReductionKind::Mul ||
+      !Ty.hasStaticShape() || !Op.getDynamic().empty() ||
+      (Bits != 32 && Bits != 64) ||
+      Bits != Op.getType().getIntOrFloatBitWidth() ||
+      Ty.getNumElements() * Bits / 8 > MostBytes)
+    return 0;
+
+  // Each element of the copy has to stand for a few updates.
+  int64_t Updates = 1;
+  for (int64_t N : Op.getSizes())
+    Updates *= N;
+  int64_t Batch = std::max(16 * Ty.getNumElements() / GroupSize, LeastBatch);
+  return Updates / (Batch * GroupSize) >= 2 * Cores ? Batch : 0;
+}
+
 LogicalResult DistributeItems::run(func::FuncOp Func) {
   IRRewriter B(&getContext());
   unsigned Count = Func.getNumArguments();
@@ -513,6 +551,12 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
   if (!Terms.empty())
     Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
 
+  Func.walk([&](ScatterOp Op) {
+    if (int64_t Batch = getBatch(Op, Target.NumCores)) {
+      Func->setAttr(mark::Batch, B.getI64IntegerAttr(Batch));
+      Units = int64_t(llvm::divideCeil(Units, Batch * GroupSize)) * GroupSize;
+    }
+  });
   return setUnits(Func, Units), success();
 }
 

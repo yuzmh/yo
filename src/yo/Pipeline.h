@@ -100,10 +100,17 @@ constexpr llvm::StringLiteral UnitTerms = "yo.unitterms";
 /// the step works in place.
 constexpr llvm::StringLiteral Same = "yo.same";
 
+/// On steps of a GPU that update memory: how many updates each item does in a
+/// copy that its group shares, before this is added to the memory.
+constexpr llvm::StringLiteral Batch = "yo.batch";
+
 /// On operations of linalg: they were cut to the size of registers.
 constexpr llvm::StringLiteral Small = "yo.small";
 
 } // namespace mark
+
+/// The number of the memory that the items of a group share, on a GPU.
+constexpr int GroupSpace = 3;
 
 /// The most bytes of a temporary copy, which is on the stack of a thread.
 constexpr int64_t MaxStackBytes = 256 << 10;

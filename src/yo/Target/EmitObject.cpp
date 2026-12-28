@@ -121,15 +121,29 @@ LogicalResult useLibrary(ModuleOp Mod) {
   return applyOpPatternsGreedily(All, std::move(Set));
 }
 
-/// The stack of a work item is in an address space of its own.
+/// The stack of a work item is in an address space of its own, and memory of a
+/// group is a global.
 void moveStack(ModuleOp Mod) {
   constexpr int Space = 5;
+  unsigned NumGlobals = 0;
   SmallVector<memref::AllocaOp> All;
   Mod.walk([&](memref::AllocaOp Op) { All.push_back(Op); });
 
   for (memref::AllocaOp Op : All) {
     OpBuilder B(Op);
     MemRefType Ty = Op.getType();
+    if (Ty.getMemorySpaceAsInt() == GroupSpace) {
+      std::string Name = "group" + std::to_string(NumGlobals++);
+      auto Top =
+          OpBuilder::atBlockBegin(Op->getParentOfType<ModuleOp>().getBody());
+      memref::GlobalOp::create(Top, Op.getLoc(), Name,
+                               B.getStringAttr("private"), Ty, B.getUnitAttr(),
+                               /*constant=*/false, /*alignment=*/IntegerAttr());
+      Op.replaceAllUsesWith(
+          memref::GetGlobalOp::create(B, Op.getLoc(), Ty, Name).getResult());
+      Op.erase();
+      continue;
+    }
     auto Own = MemRefType::get(Ty.getShape(), Ty.getElementType(),
                                Ty.getLayout(), B.getI64IntegerAttr(Space));
     Value Memory =
@@ -535,7 +549,7 @@ LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
       Units = 0;
     addHints(Func);
     for (StringRef Name : {mark::Step, mark::Units, mark::Work, mark::WorkTerms,
-                           mark::UnitTerms})
+                           mark::UnitTerms, mark::Batch})
       Func->removeAttr(Name);
 
     auto Part = ModuleOp::create(Func.getLoc());
