@@ -77,6 +77,9 @@ struct Command {
   /// units with, as pairs of a length and what a unit has of it.
   std::vector<int64_t> WorkTerms, UnitTerms;
 
+  /// For steps with dynamic lengths: the most units of a launch.
+  int64_t MostUnits = 96;
+
   /// For copies: the parts that are needed, or none for all of the memory.
   std::vector<CopyPiece> Pieces;
 };

@@ -47,6 +47,9 @@ struct MicroKernel {
   int64_t Height = 0;
   int64_t Many = 0;
 
+  /// The most elements of Tall whose data fits into the second cache.
+  int64_t Most = 0;
+
   /// The largest reduction, and the length of its pieces.
   int Deep = -1;
   int64_t Depth = 0;
@@ -101,7 +104,7 @@ private:
   bool isWholeBytes(int64_t Elements);
 
   llvm::LogicalResult tile(mlir::linalg::LinalgOp Op,
-                           llvm::ArrayRef<int64_t> Sizes,
+                           llvm::ArrayRef<mlir::OpFoldResult> Sizes,
                            llvm::ArrayRef<int64_t> Order, bool Fuse);
   llvm::LogicalResult tileAll(llvm::StringRef Mark,
                               llvm::ArrayRef<int64_t> Sizes,
@@ -113,6 +116,10 @@ private:
                 const MicroKernel &K);
   void pack(const MicroKernel &K);
   llvm::LogicalResult runKernel(MicroKernel K);
+  bool isOpen(const MicroKernel &K);
+  mlir::Value packOpen(mlir::OpOperand *X, const MicroKernel &K);
+  void cutOpen(const MicroKernel &K);
+  llvm::LogicalResult runOpenKernel(const MicroKernel &K);
   llvm::LogicalResult runSquares(int Row, int Column);
   int64_t findBits();
   llvm::LogicalResult runBits(int64_t Width);

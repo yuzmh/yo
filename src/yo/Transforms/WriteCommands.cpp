@@ -163,6 +163,8 @@ LogicalResult Planner::visitStep(StepOp Op) {
   }
   if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::WorkTerms))
     C.WorkTerms = Terms.asArrayRef().vec();
+  if (auto Most = Step->getAttrOfType<IntegerAttr>(mark::MostUnits))
+    C.MostUnits = Most.getInt();
   if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms)) {
     C.UnitTerms = Terms.asArrayRef().vec();
     for (size_t I = 0; I < C.UnitTerms.size(); I += 2)

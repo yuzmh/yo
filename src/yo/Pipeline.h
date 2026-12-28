@@ -17,7 +17,8 @@
 //   CutSteps.cpp         cuts the kernel into steps, each a function of its own
 //   Bufferize.cpp        gives tensors memory
 //   TileLoops.cpp        cuts the loops of a step for a processor, with
-//                        TileProducts.cpp and TileSums.cpp
+//                        TileProducts.cpp, TileOpenProducts.cpp and
+//                        TileSums.cpp
 //   DistributeItems.cpp  cuts them for the work items of a GPU
 //   Vectorize.cpp        turns the innermost loops into vectors
 //   WriteCommands.cpp    writes the commands, and places memory in the arena
@@ -95,6 +96,10 @@ constexpr llvm::StringLiteral WorkTerms = "yo.workterms";
 /// more argument, before the units: for a processor, how many units make one,
 /// and for a GPU, how many there are.
 constexpr llvm::StringLiteral UnitTerms = "yo.unitterms";
+
+/// On steps with dynamic lengths: the most units that are worth it, if larger
+/// ones save work.
+constexpr llvm::StringLiteral MostUnits = "yo.mostunits";
 
 /// On arguments of a step: the argument is the memory of the output, so that
 /// the step works in place.

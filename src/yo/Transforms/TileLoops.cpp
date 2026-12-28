@@ -24,6 +24,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
 #include "mlir/Dialect/SCF/Transforms/Transforms.h"
@@ -191,11 +192,11 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
 /// Cut the loops of \p Op into tiles of \p Sizes, where 0 keeps a loop. \p
 /// Order lists the dimensions from the outermost loop. With \p Fuse, the
 /// operations that \p Op reads from move into its loops.
-LogicalResult Tiler::tile(LinalgOp Op, ArrayRef<int64_t> Sizes,
+LogicalResult Tiler::tile(LinalgOp Op, ArrayRef<OpFoldResult> Sizes,
                           ArrayRef<int64_t> Order, bool Fuse) {
   auto Tiled = cast<TilingInterface>(Op.getOperation());
   scf::SCFTilingOptions Options;
-  Options.setTileSizes(getAsIndexOpFoldResult(B.getContext(), Sizes));
+  Options.setTileSizes(Sizes);
   Options.setInterchange(Order);
 
   B.setInsertionPoint(Op);
@@ -221,7 +222,7 @@ LogicalResult Tiler::tile(LinalgOp Op, ArrayRef<int64_t> Sizes,
   // The loops are in the order of Order, without those that stay.
   size_t Next = 0;
   for (int64_t Dim : Order) {
-    if (!Sizes[size_t(Dim)] || Next == Loops.size())
+    if (isConstantIntValue(Sizes[size_t(Dim)], 0) || Next == Loops.size())
       continue;
     if (Dim == Spread)
       Loops[Next]->setAttr(IsSpread, B.getUnitAttr());
@@ -241,7 +242,8 @@ LogicalResult Tiler::tileAll(StringRef Mark, ArrayRef<int64_t> Sizes,
   });
 
   for (LinalgOp Op : All) {
-    if (failed(tile(Op, Sizes, Order, Fuse)))
+    if (failed(tile(Op, getAsIndexOpFoldResult(B.getContext(), Sizes), Order,
+                    Fuse)))
       return failure();
   }
 
@@ -481,7 +483,7 @@ LogicalResult Tiler::run() {
   if (auto Rows = Func->getAttrOfType<IntegerAttr>(mark::Rows))
     Done = runRows(unsigned(Rows.getInt()));
   else if (auto Micro = findKernel())
-    Done = runKernel(*Micro);
+    Done = isOpen(*Micro) ? runOpenKernel(*Micro) : runKernel(*Micro);
   else if (int Shared = findSharedRow(); Shared >= 0)
     Done = runSums(unsigned(Shared));
   else if (int64_t Width = findBits())
@@ -513,7 +515,7 @@ struct TileLoopsPass : PassWrapper<TileLoopsPass, OperationPass<func::FuncOp>> {
 
   void getDependentDialects(DialectRegistry &R) const final {
     R.insert<affine::AffineDialect, bufferization::BufferizationDialect,
-             scf::SCFDialect>();
+             memref::MemRefDialect, scf::SCFDialect>();
   }
 
   void runOnOperation() final {

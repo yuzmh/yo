@@ -218,6 +218,7 @@ void Tiler::setMany(MicroKernel &K) {
 
   int64_t Most = int64_t(Target.L2Bytes) / 2 / std::max<int64_t>(Row, 1);
   Most = std::max(Most - Most % K.Height, K.Height);
+  K.Most = Most;
   int64_t Units = int64_t(llvm::divideCeil(Rows, Most));
   // Without copies of their own, short units cost nothing.
   if (!K.Panels.empty())

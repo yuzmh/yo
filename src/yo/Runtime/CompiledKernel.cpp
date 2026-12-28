@@ -80,7 +80,7 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
         return false;
       Terms = Terms.drop_front(2 + size_t(Terms[1]));
     }
-    if (C.UnitTerms.size() % 2)
+    if (C.UnitTerms.size() % 2 || C.MostUnits < 1)
       return false;
     for (size_t I = 1; I < C.UnitTerms.size(); I += 2) {
       if (C.UnitTerms[I] <= 0)
@@ -131,6 +131,7 @@ std::vector<char> pack(const CompiledKernel &P) {
     W.list(C.Lengths.data(), C.Lengths.size());
     W.list(C.WorkTerms.data(), C.WorkTerms.size());
     W.list(C.UnitTerms.data(), C.UnitTerms.size());
+    W.number(uint64_t(C.MostUnits));
     W.list(C.Pieces.data(), C.Pieces.size());
   }
 
@@ -175,6 +176,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
     R.list(C.Lengths);
     R.list(C.WorkTerms);
     R.list(C.UnitTerms);
+    C.MostUnits = int64_t(R.number());
     R.list(C.Pieces);
     P->Commands.push_back(std::move(C));
   }
@@ -272,7 +274,7 @@ LaunchPlan resolve(const CompiledKernel &P, llvm::SmallVector<int64_t> Known,
     // known lengths are enough.
     int64_t Together = 1;
     if (!C.UnitTerms.empty() && !IsGPU) {
-      int64_t Want = std::clamp<int64_t>(C.Extent.Work / 500, 1, 96);
+      int64_t Want = std::clamp<int64_t>(C.Extent.Work / 500, 1, C.MostUnits);
       Together =
           std::max<int64_t>(int64_t(llvm::divideCeil(C.Extent.Units, Want)), 1);
       C.Extent.Units = int64_t(llvm::divideCeil(C.Extent.Units, Together));

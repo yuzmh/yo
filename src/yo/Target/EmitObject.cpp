@@ -659,7 +659,7 @@ LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
       Units = 0;
     addHints(Func);
     for (StringRef Name : {mark::Step, mark::Units, mark::Work, mark::WorkTerms,
-                           mark::UnitTerms, mark::Batch})
+                           mark::UnitTerms, mark::MostUnits, mark::Batch})
       Func->removeAttr(Name);
 
     auto Part = ModuleOp::create(Func.getLoc());
