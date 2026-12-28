@@ -888,6 +888,40 @@ def traps():
 
 
 @test
+def rare():
+    """A type that a device does not know is an error, also if it is only stored."""
+    for name in ("f80", "f128", "f8e4m3", "f4e2m1fn", "i100", "u3"):
+        x = dev.ones(4, name)
+        for use in (lambda x: x.eval(), lambda x: x[::2].eval(), lambda x: (x + 1).eval()):
+            try:
+                use(x)
+            except yo.Error as error:
+                assert not dev.supports(name), error
+    fails(ValueError, yo.concat, [])
+
+
+@test
+def interface():
+    """The file with types has the names that the module has."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(yo.__file__).with_name("__init__.pyi").read_text())
+
+    def names(body):
+        out = {n.name for n in body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        out |= {n.target.id for n in body if isinstance(n, ast.AnnAssign)}
+        return {n for n in out if n[0] != "_"}
+
+    inside = {"arr", "fn", "ops"}
+    assert names(tree.body) == {n for n in dir(yo) if n[0] != "_"} - inside
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name not in ("Error", "DType"):
+            have = {n for n in dir(getattr(yo, node.name)) if n[0] != "_"}
+            assert names(node.body) == have, names(node.body) ^ have
+
+
+@test
 def mistakes():
     """Errors, after which all still works."""
     leaked = []

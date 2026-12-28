@@ -6,7 +6,7 @@
    Yo does not imitate types that a device has no instructions for.  A kernel
    that computes with one is an error.  Memory consists of bits, so that
    every device can store, load and choose elements of all types, and yo.bits
-   gives their bits.  */
+   gives their bits.  Only F80 is unknown to the compilers of other chips.  */
 
 #include "ir/ir.h"
 #include "llvm/TargetParser/Triple.h"
@@ -69,8 +69,8 @@ check_types (ModuleOp mod, const yo_target_t &target)
             bool computes = update ? bool (update.getKind ())
                                    : isa<Elementwise, ReduceOp> (op);
 
-            if (!computes || isa<SelectOp, BitsOp> (op))
-                return WalkResult::advance ();
+            if (isa<SelectOp, BitsOp> (op))
+                computes = false;
 
             SmallVector<Type> types (op->getOperandTypes ());
 
@@ -78,7 +78,9 @@ check_types (ModuleOp mod, const yo_target_t &target)
 
             for (Type t : types)
             {
-                if (failed (check (op, getElementTypeOrSelf (t), target)))
+                t = getElementTypeOrSelf (t);
+
+                if ((computes || t.isF80 ()) && failed (check (op, t, target)))
                     return WalkResult::interrupt ();
             }
 

@@ -886,10 +886,13 @@ getkey (const body_t *func, Py_ssize_t count, PyObject *const *args,
             list[n++] = -1;
             list[n++] = num.i;
         }
-        else if (PyObject_CheckBuffer (o) && !PyBytes_Check (o))
+        else if ((PyObject_CheckBuffer (o) && !PyBytes_Check (o))
+                 || PyList_Check (o) || PyDict_Check (o))
         {
             PyErr_Format (PyExc_TypeError,
-                          "argument %zd is a %T; use device.array()", i + 1, o);
+                          "argument %zd is a %T; use device.array() for "
+                          "numbers, or a tuple for a constant",
+                          i + 1, o);
 
             Py_CLEAR (key);
             break;

@@ -180,6 +180,8 @@ def _concat(axis, *xs):
 def concat(arrays, axis=0):
     """Return the arrays one after another along an axis."""
     xs = _core._operands(*arrays)
+    if not xs:
+        raise ValueError("there are no arrays to join")
     axis = find_axis(xs[0], axis)
     for x in xs:
         if x.ndim != xs[0].ndim or not builtins.all(
