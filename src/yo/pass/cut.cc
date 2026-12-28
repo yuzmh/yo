@@ -8,6 +8,7 @@
    function, and yo.step stays in its place in the kernel.  */
 
 #include "ir/ir.h"
+#include "llvm/ADT/MapVector.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -25,33 +26,25 @@ namespace yo
 namespace
 {
 
-/* Operations that only name a part of a tensor, or take no time.  Steps
-   have copies of them.  */
-bool
-is_view (Operation *op)
-{
-    if (auto constant = dyn_cast<arith::ConstantOp> (op))
-        return !isa<ShapedType> (constant.getType ())
-               || isa<SplatElementsAttr> (constant.getValue ());
-
-    return isa<tensor::ExtractSliceOp, tensor::ExpandShapeOp,
-               tensor::CollapseShapeOp, tensor::EmptyOp> (op);
-}
-
-/* What a step is made of.  */
-struct step_group
+struct step_t
 {
     /* The operation that writes the result.  */
-    Operation *root = nullptr;
+    Operation *root;
 
     /* The insertion of the result into a larger tensor, or null.  */
     tensor::InsertSliceOp tail;
 
+    /* The tensor of the kernel that the step writes.  */
+    Value output;
+
     /* All operations, including the root, but not the tail.  */
     llvm::SmallSetVector<Operation *, 8> members;
 
-    /* The tensors and numbers from outside.  */
-    llvm::SmallSetVector<Value, 8> tensors;
+    /* The tensors that the step reads, and whether it only reads the element
+       at the position that it writes.  */
+    llvm::MapVector<Value, bool> inputs;
+
+    /* The numbers from outside.  */
     llvm::SmallSetVector<Value, 4> scalars;
 
     /* How many outer loops all operations share, or 0 if the root has them
@@ -59,12 +52,50 @@ struct step_group
     unsigned rows = 0;
 };
 
+/* Return whether OP names a part of a tensor, or another shape of it.  OP may
+   be null.  */
+bool
+is_part (Operation *op)
+{
+    return isa_and_nonnull<tensor::ExtractSliceOp, tensor::ExpandShapeOp,
+                           tensor::CollapseShapeOp> (op);
+}
+
+/* Return whether OP makes a tensor whose old elements do not matter.  OP may
+   be null.  */
+bool
+is_new (Operation *op)
+{
+    return isa_and_nonnull<tensor::EmptyOp, linalg::FillOp> (op);
+}
+
+/* Return whether OP only names a part of a tensor, or takes no time.  Steps
+   have copies of these.  */
+bool
+is_free (Operation *op)
+{
+    if (auto constant = dyn_cast_or_null<arith::ConstantOp> (op))
+        return !isa<ShapedType> (constant.getType ())
+               || isa<SplatElementsAttr> (constant.getValue ());
+
+    return is_part (op) || is_new (op);
+}
+
+/* Return a new tensor with the type and the lengths of V.  */
+Value
+create_like (OpBuilder &b, Value v)
+{
+    return tensor::EmptyOp::create (
+        b, v.getLoc (), find_lengths (v),
+        cast<RankedTensorType> (v.getType ()).getElementType ());
+}
+
 /* Return whether each iteration of ROOT reads its own element of OPERAND.  */
 bool
-is_aligned (linalg::LinalgOp root, OpOperand *operand)
+is_aligned (linalg::LinalgOp root, OpOperand &operand)
 {
     return root.getNumParallelLoops () == root.getNumLoops ()
-           && root.getMatchingIndexingMap (operand).isIdentity ();
+           && root.getMatchingIndexingMap (&operand).isIdentity ();
 }
 
 /* Return whether OP reads some of its operands for many results, as a
@@ -75,137 +106,123 @@ is_product (linalg::GenericOp op)
 {
     constexpr int64_t least = 256;
     SmallVector<int64_t> sizes = get_loop_sizes (op);
+    loop_dims dims = get_dims (op);
     int64_t length = 1;
 
-    auto [parallel, reduced] = get_dims (op);
-
-    for (unsigned dim : reduced)
+    for (unsigned dim : dims.reduced)
         length *= sizes[dim];
 
-    return length >= least
-           && llvm::any_of (op.getDpsInputOperands (),
-                            [&] (auto *x)
-                            {
-                                AffineMap map = op.getMatchingIndexingMap (x);
+    if (length < least)
+        return false;
 
-                                return map.getNumResults ()
-                                       && llvm::any_of (
-                                           parallel,
-                                           [&] (unsigned dim)
-                                           {
-                                               return sizes[dim] > 1
-                                                      && !map.isFunctionOfDim (
-                                                          dim);
-                                           });
-                            });
-}
-
-/* Finds the group of a root, and moves it into a function.  */
-class step_cutter
-{
-  public:
-    step_cutter (func::FuncOp kern, bool is_gpu) : kern (kern), is_gpu (is_gpu)
+    for (OpOperand *x : op.getDpsInputOperands ())
     {
+        AffineMap map = op.getMatchingIndexingMap (x);
+
+        for (unsigned dim : dims.parallel)
+        {
+            if (map.getNumResults () && sizes[dim] > 1
+                && !map.isFunctionOfDim (dim))
+                return true;
+        }
     }
 
-    void run ();
-
-  private:
-    func::FuncOp kern;
-    bool is_gpu;
-    unsigned count = 0;
-
-    void cut_block (Block &blk);
-    void add_copies (Block &blk);
-    step_group find (Operation *root);
-    void pull (step_group &group, Operation *op);
-    bool find_rows (step_group &group);
-    void add_outside (step_group &group, Value v);
-
-    int64_t get_length (OpFoldResult size);
-    void set_work (func::FuncOp func, step_group &group);
-    Value get_output (OpBuilder &b, step_group &group);
-    void outline (step_group &group);
-    SmallVector<int64_t> get_box (step_group &group);
-    Value fill (OpBuilder &b, step_group &group, IRMapping &map, Value out);
-    std::vector<char> alignments (step_group &group, ArrayRef<Value> inputs);
-};
-
-/* Return a linalg operation before OP that copies V.  */
-Value
-create_copy_before (Operation *op, Value v)
-{
-    OpBuilder b (op);
-    auto ty = cast<RankedTensorType> (v.getType ());
-    Value out = tensor::EmptyOp::create (b, op->getLoc (), find_lengths (v),
-                                         ty.getElementType ());
-
-    return copy_elements (b, op->getLoc (), v,
-                          b.getMultiDimIdentityMap (unsigned (ty.getRank ())),
-                          out);
+    return false;
 }
 
 /* Add copies where the kernel itself uses a part of a tensor, or inserts
    something that is not from a linalg operation.  Then all work belongs to
    steps.  */
 void
-step_cutter::add_copies (Block &blk)
+add_copies (Block &blk)
 {
     for (Operation &op : llvm::make_early_inc_range (blk))
     {
-        auto tail = dyn_cast<tensor::InsertSliceOp> (op);
+        bool is_tail = isa<tensor::InsertSliceOp> (op);
 
-        if (!tail && !isa<scf::ForOp, ScatterOp, WordsOp, TestOp> (op)
+        if (!is_tail && !isa<scf::ForOp, ScatterOp, WordsOp, TestOp> (op)
             && !op.hasTrait<OpTrait::IsTerminator> ())
             continue;
 
         for (OpOperand &operand : op.getOpOperands ())
         {
-            Operation *maker = operand.get ().getDefiningOp ();
+            Value v = operand.get ();
+            Operation *maker = v.getDefiningOp ();
+            bool is_source = is_tail && operand.getOperandNumber () == 0;
 
-            bool is_part
-                = isa_and_nonnull<tensor::ExtractSliceOp, tensor::ExpandShapeOp,
-                                  tensor::CollapseShapeOp> (maker);
+            if (is_source ? isa_and_nonnull<linalg::LinalgOp> (maker)
+                                && maker->hasOneUse ()
+                          : !is_part (maker))
+                continue;
 
-            if (tail && operand.get () == tail.getSource ()
-                && &operand == &tail.getSourceMutable ())
-                is_part = !isa_and_nonnull<linalg::LinalgOp> (maker)
-                          || !maker->hasOneUse ();
+            OpBuilder b (&op);
+            unsigned rank
+                = unsigned (cast<ShapedType> (v.getType ()).getRank ());
 
-            if (is_part)
-                operand.set (create_copy_before (&op, operand.get ()));
+            operand.set (copy_elements (b, op.getLoc (), v,
+                                        b.getMultiDimIdentityMap (rank),
+                                        create_like (b, v)));
         }
     }
 }
 
-/* Note that GROUP uses the value V from outside.  */
-void
-step_cutter::add_outside (step_group &group, Value v)
+/* Return whether STEP only reads the elements of the operand USE at the
+   position that it writes.  */
+bool
+is_aligned_use (step_t &step, OpOperand &use)
 {
-    if (isa<ShapedType> (v.getType ()))
-        group.tensors.insert (v);
-    else
-        group.scalars.insert (v);
+    auto root = dyn_cast<linalg::LinalgOp> (step.root);
+    auto part = dyn_cast<tensor::ExtractSliceOp> (use.getOwner ());
+
+    if (!root)
+        return false;
+
+    if (!part || !step.tail)
+        return use.getOwner () == root && !step.tail && is_aligned (root, use);
+
+    /* A part is aligned if it is the part that is written.  */
+    return part.getMixedOffsets () == step.tail.getMixedOffsets ()
+           && part.getMixedSizes () == step.tail.getMixedSizes ()
+           && llvm::all_of (
+               part->getUses (), [&] (OpOperand &x)
+               { return x.getOwner () == root && is_aligned (root, x); });
 }
 
-/* Add OP and all views that it uses to GROUP.  */
+/* Add OP and all that is free and that it uses to STEP.  */
 void
-step_cutter::pull (step_group &group, Operation *op)
+pull (step_t &step, Operation *op)
 {
-    llvm::SetVector<Value> used (op->operand_begin (), op->operand_end ());
-    getUsedValuesDefinedAbove (op->getRegions (), used);
-
-    for (Value v : used)
+    auto add = [&] (Value v, bool is_aligned)
     {
         Operation *maker = v.getDefiningOp ();
 
-        if (maker && (is_view (maker) || isa<linalg::FillOp> (maker)))
-            pull (group, maker);
-        else if (!maker || !group.members.contains (maker))
-            add_outside (group, v);
+        if (is_free (maker))
+            pull (step, maker);
+        else if (step.members.contains (maker))
+            return;
+        else if (isa<ShapedType> (v.getType ()))
+            step.inputs.try_emplace (v, true).first->second &= is_aligned;
+        else
+            step.scalars.insert (v);
+    };
+
+    auto target = dyn_cast<DestinationStyleOpInterface> (op);
+    llvm::SetVector<Value> inner;
+
+    /* The old elements of the output are an input only if they are read in
+       another way too.  */
+    for (OpOperand &x : op->getOpOperands ())
+    {
+        if (x.get () != step.output || !target || !target.isDpsInit (&x))
+            add (x.get (), is_aligned_use (step, x));
     }
 
-    group.members.insert (op);
+    getUsedValuesDefinedAbove (op->getRegions (), inner);
+
+    for (Value v : inner)
+        add (v, false);
+
+    step.members.insert (op);
 }
 
 /* Return whether the first results of MAP are the first ROWS loops, and no
@@ -213,62 +230,57 @@ step_cutter::pull (step_group &group, Operation *op)
 bool
 starts_with_rows (AffineMap map, unsigned rows)
 {
-    if (map.getNumResults () < rows)
-        return false;
-
     for (auto [i, expr] : llvm::enumerate (map.getResults ()))
     {
-        if (i < rows
-                ? expr != getAffineDimExpr (unsigned (i), map.getContext ())
-                : llvm::any_of (
-                      llvm::seq (rows), [&, expr = expr] (unsigned dim)
-                      { return expr.isFunctionOfDim (dim); }))
-            return false;
+        for (unsigned dim = 0; dim < rows; ++dim)
+        {
+            if (i < rows ? expr != getAffineDimExpr (i, map.getContext ())
+                         : expr.isFunctionOfDim (dim))
+                return false;
+        }
     }
 
-    return true;
+    return map.getNumResults () >= rows;
 }
 
-/* Return whether the length of the rows behind the first ROWS dimensions
-   is not known.  They have no place on the stack then.  */
+/* Return whether each of the many rows of TY, which are what is behind the
+   first ROWS dimensions, stays in the first cache.  */
 bool
-has_dynamic_row (RankedTensorType ty, unsigned rows)
+has_small_rows (RankedTensorType ty, unsigned rows)
 {
-    return llvm::any_of (ty.getShape ().drop_front (rows),
-                         ShapedType::isDynamic);
+    constexpr int64_t most_bytes = 16 << 10, least_rows = 16;
+    ArrayRef<int64_t> shape = ty.getShape ();
+
+    auto row
+        = RankedTensorType::get (shape.drop_front (rows), ty.getElementType ());
+
+    auto rest
+        = RankedTensorType::get (shape.take_front (rows), ty.getElementType ());
+
+    if (!row.hasStaticShape () || get_likely_elements (rest) < least_rows)
+        return false;
+
+    int64_t bytes = ty.getElementTypeBitWidth () / 8 * row.getNumElements ();
+
+    return bytes && bytes <= most_bytes;
 }
 
 /* Look for operations that compute a row from the same row of other
    tensors, as the parts of a softmax do.  One after another, they would
    read the whole memory each time.  So they share the loop over the rows,
    and what one of them leaves for the next stays in the first cache.
-   Return whether there are any.  */
-bool
-step_cutter::find_rows (step_group &group)
+   Add them to STEP.  */
+void
+pull_rows (step_t &step)
 {
-    constexpr int64_t most_bytes = 16 << 10, least_rows = 16;
-    auto root = dyn_cast<linalg::GenericOp> (group.root);
+    auto root = dyn_cast<linalg::GenericOp> (step.root);
 
-    if (!root || root.getNumDpsInits () != 1)
-        return false;
+    if (!root || root->getNumResults () != 1 || is_product (root))
+        return;
 
-    /* Only the root tells how many loops there are, if it is a reduction.  */
-    auto is_row = [] (linalg::GenericOp op, unsigned rows)
-    {
-        unsigned parallel = op.getNumParallelLoops ();
-
-        return rows && rows <= parallel && op.getNumDpsInits () == 1
-               && get_output_map (op)
-                      == AffineMap::getMultiDimIdentityMap (op.getNumLoops (),
-                                                            op.getContext ())
-                             .getMajorSubMap (parallel);
-    };
-
+    /* Only the first reduction tells how many loops there are.  */
     unsigned rows
         = root.getNumReductionLoops () ? root.getNumParallelLoops () : 0;
-
-    if (is_product (root))
-        return false;
 
     llvm::SmallSetVector<Operation *, 8> found;
 
@@ -278,51 +290,35 @@ step_cutter::find_rows (step_group &group)
     {
         auto maker = dyn_cast<linalg::GenericOp> (op);
 
-        if (!maker || maker->use_empty () || is_product (maker))
+        if (!maker || maker->getNumResults () != 1 || maker->use_empty ()
+            || is_product (maker))
             continue;
 
-        unsigned shared = rows;
+        unsigned shared = rows, own = maker.getNumParallelLoops ();
+        bool is_sum = maker.getNumReductionLoops ();
 
-        if (!shared && maker.getNumReductionLoops ()
-            && maker.getNumParallelLoops () < root.getNumParallelLoops ())
-            shared = maker.getNumParallelLoops ();
-
-        if (!is_row (maker, shared) || !is_row (root, shared))
-            continue;
+        if (!shared && is_sum && own < root.getNumParallelLoops ())
+            shared = own;
 
         /* More results than one need the loops of a matrix product.  */
-        if (maker.getNumReductionLoops ()
-            && maker.getNumParallelLoops () != shared)
+        if (!shared || !starts_with_rows (get_output_map (maker), shared)
+            || !starts_with_rows (get_output_map (root), shared)
+            || (is_sum && own != shared)
+            || !has_small_rows (
+                cast<RankedTensorType> (maker.getResult (0).getType ()),
+                shared))
             continue;
 
-        auto ty = cast<RankedTensorType> (maker->getResult (0).getType ());
-        int64_t bytes = ty.getElementTypeBitWidth () / 8;
+        auto is_fine = [&] (OpOperand &use)
+        {
+            auto user = dyn_cast<linalg::GenericOp> (use.getOwner ());
 
-        if (has_dynamic_row (ty, shared))
-            continue;
+            return user && found.contains (user) && user.isDpsInput (&use)
+                   && starts_with_rows (user.getMatchingIndexingMap (&use),
+                                        shared);
+        };
 
-        for (int64_t size : ty.getShape ().drop_front (shared))
-            bytes *= size;
-
-        int64_t num_rows = 1;
-
-        for (int64_t size : ty.getShape ().take_front (shared))
-            num_rows *= get_likely_size (size);
-
-        if (!bytes || bytes > most_bytes || num_rows < least_rows)
-            continue;
-
-        if (llvm::all_of (
-                maker->getUses (),
-                [&] (OpOperand &use)
-                {
-                    auto user = dyn_cast<linalg::GenericOp> (use.getOwner ());
-
-                    return user && found.contains (user)
-                           && user.isDpsInput (&use)
-                           && starts_with_rows (
-                               user.getMatchingIndexingMap (&use), shared);
-                }))
+        if (llvm::all_of (maker->getUses (), is_fine))
         {
             found.insert (maker);
             rows = shared;
@@ -330,87 +326,83 @@ step_cutter::find_rows (step_group &group)
     }
 
     if (found.size () < 2)
-        return false;
+        return;
 
     for (Operation *op : llvm::reverse (found))
-        pull (group, op);
+        pull (step, op);
 
-    group.rows = rows;
-
-    return true;
+    step.rows = rows;
 }
 
-step_group
-step_cutter::find (Operation *root)
+/* Return the step that ends with ROOT.  */
+step_t
+find_step (Operation *root, bool is_gpu)
 {
-    step_group group;
+    step_t step;
 
-    group.root = root;
+    step.root = root;
 
     if (root->hasOneUse ())
-        group.tail = dyn_cast<tensor::InsertSliceOp> (*root->user_begin ());
+        step.tail = dyn_cast<tensor::InsertSliceOp> (*root->user_begin ());
 
-    if (group.tail && group.tail.getSource ().getDefiningOp () != root)
-        group.tail = nullptr;
+    if (step.tail && step.tail.getSource ().getDefiningOp () != root)
+        step.tail = nullptr;
+
+    if (step.tail)
+    {
+        step.output = step.tail.getDest ();
+    }
+    else
+    {
+        OpBuilder b (root);
+
+        /* An update needs the old elements, whatever they are.  */
+        step.output
+            = cast<DestinationStyleOpInterface> (root).getDpsInits ()[0];
+
+        if (!isa<ScatterOp> (root) && is_new (step.output.getDefiningOp ()))
+            step.output = create_like (b, step.output);
+    }
+
+    if (!is_gpu)
+        pull_rows (step);
 
     /* A reduction moves into the loops that use each of its results once.  */
-    auto linalg = dyn_cast<linalg::LinalgOp> (root);
-
-    if (!is_gpu && find_rows (group))
-    {
-        /* The root is already in the group.  */
-    }
-    else if (linalg)
+    if (auto linalg = dyn_cast<linalg::LinalgOp> (root); linalg && !step.rows)
     {
         for (OpOperand *operand : linalg.getDpsInputOperands ())
         {
             auto maker = operand->get ().getDefiningOp<linalg::GenericOp> ();
 
-            if (maker && maker->hasOneUse () && is_aligned (linalg, operand)
+            if (maker && maker->hasOneUse () && is_aligned (linalg, *operand)
                 && maker->getBlock () == root->getBlock ()
                 && (is_gpu || !is_product (maker)))
-                pull (group, maker);
+                pull (step, maker);
         }
     }
 
-    pull (group, root);
+    pull (step, root);
 
-    if (group.tail)
-    {
-        group.tensors.insert (group.tail.getDest ());
+    if (step.tail)
+        step.scalars.insert_range (step.tail->getOperands ().drop_front (2));
 
-        for (Value v : group.tail->getOperands ().drop_front (2))
-            group.scalars.insert (v);
-    }
-
-    return group;
+    return step;
 }
 
-/* Return the length SIZE of the kernel as a number that the launch knows.  */
-int64_t
-step_cutter::get_length (OpFoldResult size)
-{
-    if (auto number = getConstantIntValue (size))
-        return get_likely_size (*number);
-
-    int64_t length = get_length_of (cast<Value> (size));
-
-    return length ? length : likely_size;
-}
-
-/* Note at FUNC about how many nanoseconds GROUP takes on one thread.  If
+/* Note at FUNC about how many nanoseconds STEP takes on one thread.  If
    this depends on dynamic lengths, there is a list of terms too: each has
    a factor, the number of its lengths, and these.  */
 void
-step_cutter::set_work (func::FuncOp func, step_group &group)
+set_work (func::FuncOp func, step_t &step)
 {
     int64_t work = 0;
     SmallVector<int64_t> terms;
 
-    for (Operation *op : group.members)
+    for (Operation *op : step.members)
     {
-        int64_t runs = 1, cost = 1;
+        int64_t cost = 1;
         SmallVector<OpFoldResult> sizes;
+        SmallVector<int64_t> dynamic;
 
         if (auto scatter = dyn_cast<ScatterOp> (op))
         {
@@ -419,8 +411,7 @@ step_cutter::set_work (func::FuncOp func, step_group &group)
         }
         else if (auto words = dyn_cast<WordsOp> (op))
         {
-            runs = cast<ShapedType> (words.getSource ().getType ())
-                       .getNumElements ();
+            sizes = find_lengths (words.getSource ());
         }
         else if (auto linalg = dyn_cast<linalg::LinalgOp> (op))
         {
@@ -434,26 +425,26 @@ step_cutter::set_work (func::FuncOp func, step_group &group)
             continue;
         }
 
-        SmallVector<int64_t> dynamic;
-
         for (OpFoldResult size : sizes)
         {
-            int64_t length = get_length (size);
+            auto number = getConstantIntValue (size);
+            int64_t length = number ? get_likely_size (*number)
+                                    : get_length_of (cast<Value> (size));
 
             if (yo_isdyn (length))
                 dynamic.push_back (length);
             else
-                runs *= length;
+                cost *= length ? length : likely_size;
         }
 
         /* Vectors of eight elements, two of them in a cycle.  */
         if (dynamic.empty ())
         {
-            work += runs * cost / 32 + 1;
+            work += cost / 32 + 1;
             continue;
         }
 
-        terms.append ({ runs * cost, int64_t (dynamic.size ()) });
+        terms.append ({ cost, int64_t (dynamic.size ()) });
 
         llvm::append_range (terms, dynamic);
     }
@@ -465,300 +456,185 @@ step_cutter::set_work (func::FuncOp func, step_group &group)
         func->setAttr (mark::work_terms, b.getDenseI64ArrayAttr (terms));
 }
 
-/* Return the tensor of the kernel that GROUP writes to.  */
-Value
-step_cutter::get_output (OpBuilder &b, step_group &group)
+/* If STEP replaces a part of the output, note at FUNC the offsets and sizes
+   of this.  */
+void
+set_box (func::FuncOp func, step_t &step)
 {
-    if (group.tail)
-        return group.tail.getDest ();
+    auto root = dyn_cast<linalg::LinalgOp> (step.root);
 
-    /* An update needs the old elements, whatever they are.  */
-    Value init
-        = cast<DestinationStyleOpInterface> (group.root).getDpsInits ()[0];
+    if (!root || !step.tail || !step.tail.hasUnitStride ()
+        || !is_new (root.getDpsInits ()[0].getDefiningOp ()))
+        return;
 
-    if (isa<ScatterOp> (group.root)
-        || !isa_and_nonnull<tensor::EmptyOp, linalg::FillOp> (
-            init.getDefiningOp ()))
-        return init;
+    SmallVector<int64_t> box (step.tail.getStaticOffsets ());
+    llvm::append_range (box, step.tail.getStaticSizes ());
 
-    return tensor::EmptyOp::create (
-        b, init.getLoc (), find_lengths (init),
-        cast<RankedTensorType> (init.getType ()).getElementType ());
+    if (llvm::none_of (box, ShapedType::isDynamic))
+        func->setAttr (mark::box,
+                       DenseI64ArrayAttr::get (func.getContext (), box));
 }
 
-/* Return for each of INPUTS whether GROUP only reads the elements at the
-   position that it writes.  */
-std::vector<char>
-step_cutter::alignments (step_group &group, ArrayRef<Value> inputs)
+/* Return LIST with the values that MAP has for its own.  */
+SmallVector<OpFoldResult>
+replace (IRMapping &map, ArrayRef<OpFoldResult> list)
 {
-    auto root = dyn_cast<linalg::LinalgOp> (group.root);
-    std::vector<char> out;
+    SmallVector<OpFoldResult> out (list);
 
-    auto is_fine = [&] (OpOperand &use)
+    for (OpFoldResult &n : out)
     {
-        Operation *user = use.getOwner ();
-
-        /* A part is aligned if it is the part that is written.  */
-        if (auto part = dyn_cast<tensor::ExtractSliceOp> (user))
-        {
-            return group.tail
-                   && part.getMixedOffsets () == group.tail.getMixedOffsets ()
-                   && part.getMixedSizes () == group.tail.getMixedSizes ()
-                   && llvm::all_of (part->getUses (),
-                                    [&] (OpOperand &inner)
-                                    {
-                                        return inner.getOwner () == group.root
-                                               && is_aligned (root, &inner);
-                                    });
-        }
-
-        return user == group.root && !group.tail && is_aligned (root, &use);
-    };
-
-    for (Value v : inputs)
-    {
-        bool all = bool (root);
-
-        for (OpOperand &use : v.getUses ())
-        {
-            bool inside = false;
-
-            for (Operation *op : group.members)
-                inside |= op->isAncestor (use.getOwner ());
-
-            if (inside && all)
-                all = is_fine (use);
-        }
-
-        out.push_back (all);
+        if (auto v = dyn_cast<Value> (n))
+            n = map.lookupOrDefault (v);
     }
 
     return out;
 }
 
-/* Copy the operations of GROUP to B.  OUT is the tensor to write.  Return
+/* Copy the operations of STEP to B.  OUT is the tensor to write.  Return
    the result.  */
 Value
-step_cutter::fill (OpBuilder &b, step_group &group, IRMapping &map, Value out)
+fill (OpBuilder &b, step_t &step, IRMapping &map, Value out)
 {
     Value target = out;
-    auto get_inner = [&] (ArrayRef<OpFoldResult> all)
-    {
-        return llvm::map_to_vector (all,
-                                    [&] (OpFoldResult n) -> OpFoldResult
-                                    {
-                                        auto v = dyn_cast<Value> (n);
-
-                                        return v ? map.lookupOrDefault (v) : n;
-                                    });
-    };
+    tensor::InsertSliceOp tail = step.tail;
+    SmallVector<OpFoldResult> offsets, sizes;
 
     /* The loops write directly into the part that would be inserted.  */
-    if (auto tail = group.tail)
+    if (tail)
+    {
+        offsets = replace (map, tail.getMixedOffsets ());
+        sizes = replace (map, tail.getMixedSizes ());
         target = tensor::ExtractSliceOp::create (
-            b, tail.getLoc (), tail.getSourceType (), out,
-            get_inner (tail.getMixedOffsets ()),
-            get_inner (tail.getMixedSizes ()), tail.getMixedStrides ());
+            b, tail.getLoc (), tail.getSourceType (), out, offsets, sizes,
+            tail.getMixedStrides ());
+    }
 
-    for (Operation *op : group.members)
+    for (Operation *op : step.members)
         b.clone (*op, map);
 
     /* Start from the memory of the output, and not from a new tensor.  */
-    Operation *root = map.lookup (group.root->getResult (0)).getDefiningOp ();
-
-    OpOperand *init
-        = cast<DestinationStyleOpInterface> (root).getDpsInitOperand (0);
-
+    Value result = map.lookup (step.root->getResult (0));
+    auto root = result.getDefiningOp<DestinationStyleOpInterface> ();
+    OpOperand *init = root.getDpsInitOperand (0);
     auto start = init->get ().getDefiningOp<linalg::FillOp> ();
 
-    if (start && !isa<ScatterOp> (root))
+    if (start && !isa<ScatterOp> (step.root))
     {
+        OpBuilder::InsertionGuard guard (b);
+
         b.setInsertionPoint (root);
         auto own = cast<linalg::FillOp> (b.clone (*start));
 
         init->set (own.getResult (0));
         init = own.getDpsInitOperand (0);
-        b.setInsertionPointAfter (root);
     }
 
     init->set (target);
 
-    Value result = map.lookup (group.root->getResult (0));
+    if (!tail)
+        return result;
 
-    if (auto tail = group.tail)
-        result = tensor::InsertSliceOp::create (
-            b, tail.getLoc (), result, out, get_inner (tail.getMixedOffsets ()),
-            get_inner (tail.getMixedSizes ()), tail.getMixedStrides ());
-
-    return result;
+    return tensor::InsertSliceOp::create (b, tail.getLoc (), result, out,
+                                          offsets, sizes,
+                                          tail.getMixedStrides ());
 }
 
-/* Return the offsets and sizes of the part that GROUP replaces, or nothing
-   if it writes the whole output or needs its old elements.  */
-SmallVector<int64_t>
-step_cutter::get_box (step_group &group)
-{
-    auto root = dyn_cast<linalg::LinalgOp> (group.root);
-
-    if (!root || !group.tail || !group.tail.hasUnitStride ())
-        return {};
-
-    if (!root.getDpsInits ()[0].getDefiningOp<tensor::EmptyOp> ()
-        && !root.getDpsInits ()[0].getDefiningOp<linalg::FillOp> ())
-        return {};
-
-    SmallVector<int64_t> box (group.tail.getStaticOffsets ());
-    llvm::append_range (box, group.tail.getStaticSizes ());
-
-    return llvm::any_of (box, ShapedType::isDynamic) ? SmallVector<int64_t> ()
-                                                     : box;
-}
-
+/* Move STEP into the function NAME, and call it.  */
 void
-step_cutter::outline (step_group &group)
+outline (step_t &step, const std::string &name)
 {
-    Operation *last = group.tail ? group.tail.getOperation () : group.root;
+    Operation *last = step.tail ? step.tail.getOperation () : step.root;
     Location loc = last->getLoc ();
 
     OpBuilder b (last);
+    SmallVector<Value> args;
+    SmallVector<bool> aligned;
 
-    Value output = get_output (b, group);
-    bool keeps = !output.getDefiningOp<tensor::EmptyOp> ();
-
-    /* The old elements of the output are its own input only if they are read
-       in another way too.  */
-    SmallVector<Value> inputs;
-
-    for (Value v : group.tensors)
+    for (auto [v, is_aligned] : step.inputs)
     {
-        bool is_read = v != output
-                       || llvm::any_of (
-                           v.getUses (),
-                           [&] (auto &use)
-                           {
-                               for (Operation *op : group.members)
-                               {
-                                   if (!op->isAncestor (use.getOwner ()))
-                                       continue;
-
-                                   auto user
-                                       = dyn_cast<DestinationStyleOpInterface> (
-                                           use.getOwner ());
-
-                                   if (!user || !user.isDpsInit (&use))
-                                       return true;
-                               }
-
-                               return false;
-                           });
-
-        if (is_read)
-            inputs.push_back (v);
+        args.push_back (v);
+        aligned.push_back (is_aligned);
     }
 
-    SmallVector<Value> args (inputs);
-    args.push_back (output);
+    size_t num_inputs = args.size ();
 
     /* Each tensor comes with its lengths.  */
+    args.push_back (step.output);
+
     for (Value v : args)
     {
         for (OpFoldResult size : find_lengths (v))
         {
             if (auto length = dyn_cast<Value> (size))
-                group.scalars.insert (length);
+                step.scalars.insert (length);
         }
     }
 
-    llvm::append_range (args, group.scalars);
+    llvm::append_range (args, step.scalars);
 
-    std::string name = (kern.getName () + "_" + Twine (count++)).str ();
     auto func = func::FuncOp::create (
         loc, name,
-        b.getFunctionType (ValueRange (args).getTypes (), output.getType ()));
+        b.getFunctionType (ValueRange (args).getTypes (),
+                           step.output.getType ()));
 
+    last->getParentOfType<ModuleOp> ().push_back (func);
     func.setPrivate ();
     func->setAttr (mark::step, b.getUnitAttr ());
-    set_work (func, group);
+    set_work (func, step);
+    set_box (func, step);
 
-    if (group.rows)
-        func->setAttr (mark::rows, b.getI64IntegerAttr (group.rows));
-
-    if (auto box = get_box (group); !box.empty ())
-        func->setAttr (mark::box, b.getDenseI64ArrayAttr (box));
-
-    kern->getParentOfType<ModuleOp> ().push_back (func);
+    if (step.rows)
+        func->setAttr (mark::rows, b.getI64IntegerAttr (step.rows));
 
     Block *entry = func.addEntryBlock ();
-    OpBuilder inner = OpBuilder::atBlockBegin (entry);
+    ArrayRef<BlockArgument> inner = entry->getArguments ();
+    ArrayRef<Value> inputs = ArrayRef (args).take_front (num_inputs);
+    OpBuilder body = OpBuilder::atBlockBegin (entry);
     IRMapping map;
-    Value out = entry->getArgument (unsigned (inputs.size ()));
 
     /* Reads of the old elements of the output go to the input.  */
-    map.map (output, out);
+    map.map (args, inner);
+    map.map (inputs, inner.take_front (num_inputs));
 
-    for (auto [v, arg] : llvm::zip (inputs, entry->getArguments ()))
-        map.map (v, arg);
+    for (size_t i = 0; i <= num_inputs; ++i)
+        set_lengths (inner[i], replace (map, find_lengths (args[i])));
 
-    for (auto [v, arg] :
-         llvm::zip (group.scalars,
-                    entry->getArguments ().drop_front (inputs.size () + 1)))
-        map.map (v, arg);
+    func::ReturnOp::create (body, loc,
+                            fill (body, step, map, inner[num_inputs]));
 
-    for (auto [v, arg] : llvm::zip (args, entry->getArguments ()))
-    {
-        if (!isa<ShapedType> (v.getType ()))
-            break;
+    bool keeps = !step.output.getDefiningOp<tensor::EmptyOp> ();
+    auto call = StepOp::create (b, loc, step.output.getType (), name, inputs,
+                                step.output, step.scalars.getArrayRef (), keeps,
+                                aligned);
 
-        SmallVector<OpFoldResult> lengths = find_lengths (v);
+    last->replaceAllUsesWith (call);
 
-        for (OpFoldResult &size : lengths)
-        {
-            if (auto length = dyn_cast<Value> (size))
-                size = map.lookup (length);
-        }
+    if (step.tail)
+        step.tail.erase ();
 
-        set_lengths (arg, lengths);
-    }
-
-    Value result = fill (inner, group, map, out);
-
-    func::ReturnOp::create (inner, loc, result);
-
-    auto flags = alignments (group, inputs);
-
-    SmallVector<bool> aligned (flags.begin (), flags.end ());
-
-    auto step = StepOp::create (b, loc, output.getType (), name, inputs, output,
-                                group.scalars.getArrayRef (), keeps, aligned);
-
-    last->getResult (0).replaceAllUsesWith (step.getResult (0));
-
-    if (group.tail)
-        group.tail.erase ();
-
-    for (Operation *op : llvm::reverse (group.members))
+    for (Operation *op : llvm::reverse (step.members))
     {
         if (op->use_empty ())
             op->erase ();
     }
 }
 
+/* Cut BLK of the kernel KERN into steps.  COUNT is how many KERN has.  */
 void
-step_cutter::cut_block (Block &blk)
+cut_block (Block &blk, func::FuncOp kern, bool is_gpu, unsigned &count)
 {
     add_copies (blk);
 
     /* From the end, each operation that is left over is the last of a step.  */
-    for (Operation *op = blk.empty () ? nullptr : &blk.back (); op;)
+    for (Operation *op = &blk.back (); op;)
     {
         if (isa<linalg::LinalgOp, ScatterOp, WordsOp> (op) && !op->use_empty ())
         {
-            step_group group = find (op);
-
-            Operation *last = group.tail ? group.tail.getOperation () : op;
+            step_t step = find_step (op, is_gpu);
+            Operation *last = step.tail ? step.tail.getOperation () : op;
             Operation *next = last->getNextNode ();
 
-            outline (group);
+            outline (step, (kern.getName () + "_" + Twine (count++)).str ());
             op = next->getPrevNode ();
             continue;
         }
@@ -767,8 +643,8 @@ step_cutter::cut_block (Block &blk)
         {
             for (Region &rgn : op->getRegions ())
             {
-                if (!rgn.empty ())
-                    cut_block (rgn.front ());
+                for (Block &inner : rgn)
+                    cut_block (inner, kern, is_gpu, count);
             }
         }
 
@@ -776,20 +652,19 @@ step_cutter::cut_block (Block &blk)
     }
 }
 
-void
-step_cutter::run ()
-{
-    resolve_lengths (kern);
-    cut_block (kern.getBody ().front ());
 }
 
-}
-
+/* Cut all kernels of MOD into steps for TARGET.  This never fails.  */
 LogicalResult
 cut_steps (ModuleOp mod, const yo_target_t &target)
 {
     for (auto kern : llvm::to_vector (mod.getOps<func::FuncOp> ()))
-        step_cutter (kern, target.isgpu).run ();
+    {
+        unsigned count = 0;
+
+        resolve_lengths (kern);
+        cut_block (kern.getBody ().front (), kern, target.isgpu, count);
+    }
 
     return success ();
 }

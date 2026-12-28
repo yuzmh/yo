@@ -27,35 +27,10 @@ namespace yo
 namespace
 {
 
-/* Return the operation for Kind on numbers in memory.  */
-arith::AtomicRMWKind
-get_memory_kind (ScatterOp op)
-{
-    Type t = cast<MemRefType> (op.getDest ().getType ()).getElementType ();
-
-    if (isa<IntegerType> (t))
-        t = IntegerType::get (op.getContext (), t.getIntOrFloatBitWidth (),
-                              op.getType ().isUnsignedInteger ()
-                                  ? IntegerType::Unsigned
-                                  : IntegerType::Signed);
-
-    return get_arith_kind (*op.getKind (), t);
-}
-
-/* Return whether the memory V belongs to the caller of the step.  */
+/* Return whether each unit of work writes all of V, and V belongs to the
+   caller of the step.  */
 bool
-is_outside (Value v)
-{
-    while (auto part = v.getDefiningOp<ViewLikeOpInterface> ())
-        v = part.getViewSource ();
-
-    return isa<BlockArgument> (v);
-}
-
-/* Return whether the place of the memory V is the same for each unit of
-   work.  */
-bool
-is_fixed (Value v)
+is_whole_result (Value v)
 {
     while (auto part = v.getDefiningOp<ViewLikeOpInterface> ())
     {
@@ -67,7 +42,7 @@ is_fixed (Value v)
         v = part.getViewSource ();
     }
 
-    return true;
+    return isa<BlockArgument> (v);
 }
 
 /* Return whether FUNC runs more than once, for a part of the work each.  */
@@ -80,16 +55,37 @@ is_shared (func::FuncOp func)
            || (terms && !terms.empty ());
 }
 
+/* Return the type of the elements that OP updates, as they are in memory.  */
+Type
+get_memory_type (ScatterOp op)
+{
+    return cast<MemRefType> (op.getDest ().getType ()).getElementType ();
+}
+
+/* Return the operation of OP on numbers in memory.  */
+arith::AtomicRMWKind
+get_memory_kind (ScatterOp op)
+{
+    Type t = get_memory_type (op);
+
+    if (isa<IntegerType> (t))
+        t = IntegerType::get (op.getContext (), t.getIntOrFloatBitWidth (),
+                              op.getType ().isUnsignedInteger ()
+                                  ? IntegerType::Unsigned
+                                  : IntegerType::Signed);
+
+    return get_arith_kind (*op.getKind (), t);
+}
+
 /* Return whether a GPU has an instruction that combines a number of OP
    with its memory.  */
 bool
 is_direct (ScatterOp op)
 {
-    Type memory = cast<MemRefType> (op.getDest ().getType ()).getElementType ();
-    unsigned bits = memory.getIntOrFloatBitWidth ();
+    unsigned bits = get_memory_type (op).getIntOrFloatBitWidth ();
 
-    return bits >= 8 && bits == op.getType ().getIntOrFloatBitWidth ()
-           && *op.getKind () != ReductionKind::Mul;
+    return op.getKind () && *op.getKind () != ReductionKind::Mul && bits >= 8
+           && bits == op.getType ().getIntOrFloatBitWidth ();
 }
 
 /* Combine V with the place AT of MEMORY as OP does.  */
@@ -99,7 +95,6 @@ update (OpBuilder &b, const yo_target_t &target, ScatterOp op, Value memory,
 {
     Location loc = op.getLoc ();
     Type ty = op.getType ();
-    bool packed = v.getType ().getIntOrFloatBitWidth () < 8;
 
     /* The value may have fewer bits than its memory.  */
     auto combine = [&] (OpBuilder &b, Value old)
@@ -114,22 +109,13 @@ update (OpBuilder &b, const yo_target_t &target, ScatterOp op, Value memory,
         return convert_to_memory (b, now, ty);
     };
 
-    if (!op.getKind () && !(target.isgpu && packed))
-    {
-        memref::StoreOp::create (b, loc, v, memory, at);
-    }
-    else if (!target.isgpu)
-    {
-        Value old = memref::LoadOp::create (b, loc, memory, at);
-
-        memref::StoreOp::create (b, loc, combine (b, old), memory, at);
-    }
-    else if (op.getKind () && is_direct (op))
+    if (target.isgpu && is_direct (op))
     {
         memref::AtomicRMWOp::create (b, loc, get_memory_kind (op), v, memory,
                                      at);
     }
-    else
+    else if (target.isgpu
+             && (op.getKind () || v.getType ().getIntOrFloatBitWidth () < 8))
     {
         /* Other work items may change the same byte.  */
         auto all = memref::GenericAtomicRMWOp::create (b, loc, memory, at);
@@ -137,6 +123,13 @@ update (OpBuilder &b, const yo_target_t &target, ScatterOp op, Value memory,
         Value now = combine (inner, all.getCurrentValue ());
 
         memref::AtomicYieldOp::create (inner, loc, now);
+    }
+    else
+    {
+        if (op.getKind ())
+            v = combine (b, memref::LoadOp::create (b, loc, memory, at));
+
+        memref::StoreOp::create (b, loc, v, memory, at);
     }
 }
 
@@ -157,14 +150,15 @@ wait_for_group (OpBuilder &b, Location loc)
 /* Return the indices of the element NUMBER of a tensor with the lengths
    SIZES, whose last index is that of neighbors.  */
 SmallVector<Value>
-get_indices (OpBuilder &b, Location loc, Num number,
+get_indices (OpBuilder &b, Location loc, num_t number,
              ArrayRef<OpFoldResult> sizes)
 {
     SmallVector<Value> indices (sizes.size ());
 
     for (size_t i = sizes.size (); i--;)
     {
-        Num size (b, loc, sizes[i]);
+        num_t size (b, loc, sizes[i]);
+
         indices[i] = number % size;
         number = number / size;
     }
@@ -177,6 +171,7 @@ void
 run (OpBuilder &b, const yo_target_t &target, ScatterOp op, ValueRange indices,
      Value memory)
 {
+    OpBuilder::InsertionGuard guard (b);
     IRMapping map;
     Block &body = op.getBody ().front ();
 
@@ -189,8 +184,6 @@ run (OpBuilder &b, const yo_target_t &target, ScatterOp op, ValueRange indices,
 
     for (Value v : body.getTerminator ()->getOperands ())
         out.push_back (map.lookupOrDefault (v));
-
-    OpBuilder::InsertionGuard guard (b);
 
     if (op.getMasked ())
     {
@@ -207,41 +200,33 @@ run (OpBuilder &b, const yo_target_t &target, ScatterOp op, ValueRange indices,
 /* Let each item do BATCH updates of OP in a copy that its group shares,
    and then add this to the memory.  */
 void
-run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, int64_t batch)
+run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, num_t unit,
+           int64_t batch)
 {
     Location loc = op.getLoc ();
-    auto number = [&] (int64_t n)
-    {
-        return get_index (b, loc, n);
-    };
-
-    auto func = op->getParentOfType<func::FuncOp> ();
-
-    Num unit (b, func.getArgument (func.getNumArguments () - 2));
-    Num item = unit % yo_groupsize, group = unit / yo_groupsize;
-
     auto ty = cast<MemRefType> (op.getDest ().getType ());
+    num_t item = unit % yo_groupsize, group = unit / yo_groupsize;
 
-    auto own_ty
-        = MemRefType::get (ty.getShape (), ty.getElementType (), AffineMap (),
-                           b.getI64IntegerAttr (group_space));
+    Value own = memref::AllocaOp::create (
+        b, loc,
+        MemRefType::get (ty.getShape (), ty.getElementType (), AffineMap (),
+                         b.getI64IntegerAttr (group_space)));
 
-    Value own = memref::AllocaOp::create (b, loc, own_ty);
     Value start = arith::getIdentityValue (get_memory_kind (op),
                                            ty.getElementType (), b, loc);
 
     /* Each item has every 256th element of the copy.  */
-    SmallVector<OpFoldResult> shape
-        = getAsIndexOpFoldResult (b.getContext (), ty.getShape ());
-
     auto for_own = [&] (llvm::function_ref<void (ValueRange)> body)
     {
-        auto loop = scf::ForOp::create (
-            b, loc, item, number (ty.getNumElements ()), number (yo_groupsize));
-
         OpBuilder::InsertionGuard guard (b);
+        auto loop = scf::ForOp::create (
+            b, loc, item, get_index (b, loc, ty.getNumElements ()),
+            get_index (b, loc, yo_groupsize));
+
         b.setInsertionPointToStart (loop.getBody ());
-        body (get_indices (b, loc, { b, loop.getInductionVar () }, shape));
+        body (get_indices (
+            b, loc, { b, loop.getInductionVar () },
+            getAsIndexOpFoldResult (b.getContext (), ty.getShape ())));
     };
 
     for_own ([&] (ValueRange at)
@@ -249,39 +234,34 @@ run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, int64_t batch)
 
     wait_for_group (b, loc);
 
-    int64_t updates = 1;
+    int64_t updates = ShapedType::getNumElements (op.getSizes ());
 
-    for (int64_t n : op.getSizes ())
-        updates *= n;
+    auto loop
+        = scf::ForOp::create (b, loc, get_index (b, loc, 0),
+                              get_index (b, loc, batch), get_index (b, loc, 1));
 
+    b.setInsertionPointToStart (loop.getBody ());
+    num_t i
+        = (group * batch + num_t (b, loop.getInductionVar ())) * yo_groupsize
+          + item;
+
+    if (updates % (batch * yo_groupsize))
     {
-        OpBuilder::InsertionGuard guard (b);
-        auto loop = scf::ForOp::create (b, loc, number (0), number (batch),
-                                        number (1));
+        auto branch = scf::IfOp::create (b, loc, i < updates);
 
-        b.setInsertionPointToStart (loop.getBody ());
-        Num i
-            = (group * batch + Num (b, loop.getInductionVar ())) * yo_groupsize
-              + item;
-
-        if (updates % (batch * yo_groupsize))
-        {
-            auto branch = scf::IfOp::create (b, loc, i < updates);
-
-            b.setInsertionPointToStart (branch.thenBlock ());
-        }
-
-        run (b, target, op, get_indices (b, loc, i, op.getMixedSizes ()), own);
+        b.setInsertionPointToStart (branch.thenBlock ());
     }
 
+    run (b, target, op, get_indices (b, loc, i, op.getMixedSizes ()), own);
+    b.setInsertionPointAfter (loop);
     wait_for_group (b, loc);
 
     /* Many elements may have had no update.  */
     for_own (
         [&] (ValueRange at)
         {
-            Num v (b, memref::LoadOp::create (b, loc, own, at));
-            auto branch = scf::IfOp::create (b, loc, v != Num (b, start));
+            num_t v (b, memref::LoadOp::create (b, loc, own, at));
+            auto branch = scf::IfOp::create (b, loc, v != num_t (b, start));
 
             b.setInsertionPointToStart (branch.thenBlock ());
             update (b, target, op, op.getDest (), at, v);
@@ -290,55 +270,47 @@ run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, int64_t batch)
 
 /* Turn OP into loops, or into what a work item runs.  */
 void
-lower (IRRewriter &b, const yo_target_t &target, ScatterOp op)
+lower (OpBuilder &b, const yo_target_t &target, ScatterOp op)
 {
     Location loc = op.getLoc ();
     auto func = op->getParentOfType<func::FuncOp> ();
+    ArrayRef<BlockArgument> args = func.getArguments ();
+    SmallVector<OpFoldResult> sizes = op.getMixedSizes ();
 
-    b.setInsertionPoint (op);
-
-    if (auto batch = func->getAttrOfType<IntegerAttr> (mark::batch))
+    if (target.isgpu)
     {
-        run_batch (b, target, op, batch.getInt ());
-    }
-    else if (target.isgpu)
-    {
-        Num unit (b, func.getArgument (func.getNumArguments () - 2));
-        run (b, target, op, get_indices (b, loc, unit, op.getMixedSizes ()),
-             op.getDest ());
-    }
-    else
-    {
-        SmallVector<Value> indices;
-        Value zero = get_index (b, loc, 0), one = get_index (b, loc, 1);
+        num_t unit (b, args[args.size () - 2]);
 
-        for (auto [i, n] : llvm::enumerate (op.getMixedSizes ()))
-        {
-            Value first = zero,
-                  last = getValueOrCreateConstantIndexOp (b, loc, n);
+        if (auto batch = func->getAttrOfType<IntegerAttr> (mark::batch))
+            run_batch (b, target, op, unit, batch.getInt ());
+        else
+            run (b, target, op, get_indices (b, loc, unit, sizes),
+                 op.getDest ());
 
-            if (!i && op.hasOwnRows ())
-            {
-                auto args = func.getArguments ();
-
-                first = args.drop_back ().back ();
-                last = args.back ();
-            }
-
-            auto loop = scf::ForOp::create (b, loc, first, last, one);
-
-            indices.push_back (loop.getInductionVar ());
-            b.setInsertionPointToStart (loop.getBody ());
-        }
-
-        run (b, target, op, indices, op.getDest ());
+        return;
     }
 
-    b.eraseOp (op);
+    SmallVector<Value> first (sizes.size (), get_index (b, loc, 0));
+    SmallVector<Value> last = getValueOrCreateConstantIndexOp (b, loc, sizes);
+
+    SmallVector<Value> step (sizes.size (), get_index (b, loc, 1));
+
+    if (op.hasOwnRows ())
+    {
+        first[0] = args[args.size () - 2];
+        last[0] = args.back ();
+    }
+
+    scf::buildLoopNest (b, loc, first, last, step,
+                        [&] (OpBuilder &b, Location, ValueRange indices)
+                        { run (b, target, op, indices, op.getDest ()); });
 }
 
 }
 
+/* Turn all copies, linalg operations and updates of FUNC into loops for
+   TARGET.  This fails if MLIR cannot do it, or if each unit of work would copy
+   the whole result.  */
 LogicalResult
 flatten_loops (func::FuncOp func, const yo_target_t &target)
 {
@@ -346,24 +318,16 @@ flatten_loops (func::FuncOp func, const yo_target_t &target)
 
     for (auto op : collect<memref::CopyOp> (func))
     {
-        if (op.getSource () == op.getTarget ())
-        {
-            op.erase ();
-            continue;
-        }
-
-        /* Each unit of work would do this copy again.  */
-        if (op->getParentOp () == func && is_shared (func)
-            && is_outside (op.getTarget ()) && is_fixed (op.getTarget ()))
-        {
-            op.emitError ("a step copies its whole result");
-
-            return failure ();
-        }
-
         b.setInsertionPoint (op);
-        linalg::makeMemRefCopyOp (b, op.getLoc (), op.getSource (),
-                                  op.getTarget ());
+
+        if (op->getParentOp () == func && is_shared (func)
+            && op.getSource () != op.getTarget ()
+            && is_whole_result (op.getTarget ()))
+            return op.emitError ("a step copies its whole result");
+
+        if (op.getSource () != op.getTarget ())
+            linalg::makeMemRefCopyOp (b, op.getLoc (), op.getSource (),
+                                      op.getTarget ());
 
         b.eraseOp (op);
     }
@@ -379,7 +343,11 @@ flatten_loops (func::FuncOp func, const yo_target_t &target)
     }
 
     for (auto op : collect<ScatterOp> (func))
+    {
+        b.setInsertionPoint (op);
         lower (b, target, op);
+        b.eraseOp (op);
+    }
 
     RewritePatternSet set (func.getContext ());
     memref::populateFoldMemRefAliasOpPatterns (set);

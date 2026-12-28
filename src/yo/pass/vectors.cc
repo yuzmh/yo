@@ -11,7 +11,6 @@
 #include "ir/ir.h"
 #include "llvm/TargetParser/Triple.h"
 #include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Hoisting.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
@@ -28,6 +27,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "pass/pass.h"
+#include "pass/shapes.h"
 
 using namespace mlir;
 
@@ -37,30 +37,38 @@ namespace yo
 namespace
 {
 
-/* Remove the loops of OP with one iteration, and return what is left.
-   They would become lanes of their own, between those that belong
-   together.  */
-linalg::LinalgOp
-drop_unit_loops (IRRewriter &b, linalg::LinalgOp op)
+/* Turn OP into operations on vectors.  What cannot become a vector stays, and
+   becomes loops later.  */
+void
+vectorize (IRRewriter &b, linalg::LinalgOp op)
 {
-    auto generic = dyn_cast<linalg::GenericOp> (op.getOperation ());
+    if (op.hasDynamicShape ())
+        return;
 
-    if (!generic)
-        return op;
+    b.setInsertionPoint (op);
 
-    linalg::ControlDropUnitDims options;
+    /* Loops with one iteration would become lanes of their own, between those
+       that belong together.  */
+    if (auto generic = dyn_cast<linalg::GenericOp> (op.getOperation ()))
+    {
+        linalg::ControlDropUnitDims options;
 
-    options.rankReductionStrategy = linalg::ControlDropUnitDims::
-        RankReductionStrategy::ExtractInsertSlice;
+        options.rankReductionStrategy = linalg::ControlDropUnitDims::
+            RankReductionStrategy::ExtractInsertSlice;
 
-    auto less = linalg::dropUnitDims (b, generic, options);
+        auto less = linalg::dropUnitDims (b, generic, options);
 
-    if (failed (less) || less->resultOp == generic)
-        return op;
+        if (succeeded (less) && less->resultOp != generic)
+        {
+            b.replaceOp (op, less->replacements);
+            op = cast<linalg::LinalgOp> (less->resultOp.getOperation ());
+        }
+    }
 
-    b.replaceOp (op, less->replacements);
+    auto done = linalg::vectorize (b, op);
 
-    return cast<linalg::LinalgOp> (less->resultOp.getOperation ());
+    if (succeeded (done))
+        b.replaceOp (op, done->replacements);
 }
 
 /* Combine the lanes of each row on their own.  MLIR would turn the rows
@@ -69,10 +77,8 @@ LogicalResult
 reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
 {
     VectorType ty = op.getSourceVectorType ();
-    auto to = dyn_cast<VectorType> (op.getDestType ());
 
-    if (ty.getRank () != 2 || !to || to.getRank () != 1 || op.isReducedDim (0)
-        || !op.isReducedDim (1) || ty.isScalable ())
+    if (ty.getRank () != 2 || op.isReducedDim (0) || !op.isReducedDim (1))
         return failure ();
 
     Location loc = op.getLoc ();
@@ -81,7 +87,7 @@ reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
                      ? arith::FastMathFlags::reassoc
                      : arith::FastMathFlags::none;
 
-    Value out = ub::PoisonOp::create (b, loc, to);
+    Value out = ub::PoisonOp::create (b, loc, op.getType ());
 
     for (int64_t row = 0; row < ty.getDimSize (0); ++row)
     {
@@ -98,100 +104,60 @@ reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
     return success ();
 }
 
-/* Read a number that all lanes have once.  */
-LogicalResult
-read_once (vector::TransferReadOp op, PatternRewriter &b)
-{
-    AffineMap map = op.getPermutationMap ();
-
-    if (map.getNumResults () != 1
-        || !isa<AffineConstantExpr> (map.getResult (0)) || op.getMask ()
-        || op.hasOutOfBoundsDim ()
-        || !isa<MemRefType> (op.getBase ().getType ()))
-        return failure ();
-
-    Value one = memref::LoadOp::create (b, op.getLoc (), op.getBase (),
-                                        op.getIndices ());
-
-    b.replaceOpWithNewOp<vector::BroadcastOp> (op, op.getVectorType (), one);
-
-    return success ();
-}
-
 /* Do a few iterations of the innermost sums at once, so that one
    instruction reads neighbors of all of them, and at least 64 bits.  */
 void
 unroll_sums (func::FuncOp func)
 {
-    SmallVector<std::pair<scf::ForOp, uint64_t>> all;
+    auto is_innermost = [] (scf::ForOp loop)
+    {
+        return llvm::none_of (*loop.getBody (), [] (Operation &op)
+                              { return op.getNumRegions (); });
+    };
 
-    func.walk (
-        [&] (scf::ForOp loop)
+    for (auto loop : collect<scf::ForOp> (func, is_innermost))
+    {
+        unsigned bits = 32;
+
+        if (!loop.getNumRegionIterArgs ()
+            || !getConstantIntValue (loop.getStep ()))
+            continue;
+
+        for (Operation &op : *loop.getBody ())
         {
-            if (!loop.getNumRegionIterArgs ()
-                || !getConstantIntValue (loop.getStep ())
-                || llvm::any_of (*loop.getBody (), [] (Operation &op)
-                                 { return op.getNumRegions () != 0; }))
-                return;
+            if (isa<memref::LoadOp, vector::TransferReadOp> (op))
+                bits = std::min (bits, getElementTypeOrSelf (op.getOperand (0))
+                                           .getIntOrFloatBitWidth ());
+        }
 
-            unsigned bits = 32;
+        uint64_t factor = 64 / std::max (bits, 8u);
+        auto count = loop.getStaticTripCount ();
 
-            loop.walk (
-                [&] (Operation *op)
-                {
-                    if (isa<memref::LoadOp, vector::TransferReadOp> (op))
-                        bits = std::min (
-                            bits, getElementTypeOrSelf (op->getOperand (0))
-                                      .getIntOrFloatBitWidth ());
-                });
-
-            uint64_t factor = 64 / std::max (bits, 8u);
-            auto count = loop.getStaticTripCount ();
-
-            if (!count || count->getZExtValue () >= factor)
-                all.push_back ({ loop, factor });
-        });
-
-    for (auto [loop, factor] : all)
-        (void)loopUnrollByFactor (loop, factor);
+        if (!count || count->getZExtValue () >= factor)
+            (void)loopUnrollByFactor (loop, factor);
+    }
 }
 
 }
 
+/* Turn the marked operations of FUNC into vectors with several dimensions.
+   This fails if the rewrites do not come to an end.  */
 LogicalResult
 vectorize_loops (func::FuncOp func, const yo_target_t &)
 {
     MLIRContext *c = func.getContext ();
 
     IRRewriter b (c);
-    SmallVector<Operation *> all;
-
-    func.walk (
-        [&] (linalg::LinalgOp op)
-        {
-            if (op->hasAttr (mark::small))
-                all.push_back (op);
-        });
+    auto all = collect<linalg::LinalgOp> (
+        func, [] (auto op) { return op->hasAttr (mark::small); });
 
     if (all.empty ())
         return success ();
 
-    /* What cannot become a vector stays, and becomes loops later.  */
-    for (Operation *op : all)
+    for (auto op : all)
     {
         op->removeAttr (mark::small);
-
-        if (cast<linalg::LinalgOp> (op).hasDynamicShape ())
-            continue;
-
-        b.setInsertionPoint (op);
-        linalg::LinalgOp less
-            = drop_unit_loops (b, cast<linalg::LinalgOp> (op));
-
-        auto done = linalg::vectorize (b, less);
-
-        if (succeeded (done))
-            b.replaceOp (less, done->replacements);
+        vectorize (b, op);
     }
 
     RewritePatternSet parts (c);
@@ -225,6 +191,8 @@ vectorize_loops (func::FuncOp func, const yo_target_t &)
     return applyPatternsGreedily (func, std::move (set));
 }
 
+/* Break the vectors of FUNC into those that TARGET has.  This fails if the
+   rewrites do not come to an end.  */
 LogicalResult
 split_vectors (func::FuncOp func, const yo_target_t &target)
 {
@@ -255,7 +223,6 @@ split_vectors (func::FuncOp func, const yo_target_t &target)
         return failure ();
 
     RewritePatternSet set (c);
-    set.add (read_once, /*benefit=*/10);
     VectorTransferToSCFOptions options;
 
     options.enableFullUnroll ();
