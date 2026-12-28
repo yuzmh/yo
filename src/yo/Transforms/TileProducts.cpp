@@ -297,9 +297,8 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
     return false;
 
   // The copy is on the stack.
-  RankedTensorType Room =
-      findRoom(findLengths(Part), Part.getType().getElementType());
-  if (!Room || Room.getNumElements() * getBitWidth(Part) / 8 > MaxStackBytes)
+  if (!Part.getType().hasStaticShape() ||
+      Part.getType().getNumElements() * getBitWidth(Part) / 8 > MaxStackBytes)
     return false;
 
   // Either all rows of the tile share it, or all vectors do.
@@ -328,20 +327,6 @@ void Tiler::pack(const MicroKernel &K) {
 
       Value Part = X->get();
       B.setInsertionPointAfterValue(Part);
-      if (!cast<RankedTensorType>(Part.getType()).hasStaticShape()) {
-        // The copy is the first part of memory that is always large enough.
-        SmallVector<OpFoldResult> Sizes = findLengths(Part);
-        RankedTensorType Room =
-            findRoom(Sizes, getElementTypeOrSelf(Part.getType()));
-        SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
-        SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
-        Value All = bufferization::AllocTensorOp::create(B, Op.getLoc(), Room,
-                                                         ValueRange(), Value());
-        Value To = tensor::ExtractSliceOp::create(B, Op.getLoc(), All, Zeros,
-                                                  Sizes, Ones);
-        X->set(linalg::CopyOp::create(B, Op.getLoc(), Part, To).getResult(0));
-        continue;
-      }
       X->set(bufferization::AllocTensorOp::create(
           B, Op.getLoc(), cast<RankedTensorType>(Part.getType()), ValueRange(),
           Part));

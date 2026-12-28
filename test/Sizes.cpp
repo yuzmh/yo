@@ -328,6 +328,44 @@ static void edges() {
   }
 }
 
+/// Products of bits whose sums do not end at a whole word.
+static void words() {
+  constexpr int64_t N = 130, M = 128;
+  for (int64_t L : {64, 100, 700, 1000}) {
+    std::vector<uint8_t> X(size_t(N * L)), Y(size_t(L * M));
+    for (std::vector<uint8_t> *All : {&X, &Y})
+      for (uint8_t &V : *All)
+        V = uint8_t(between(0, 1));
+    Memory A = allocate(bytes(Bool, N * L)), B = allocate(bytes(Bool, L * M));
+    for (int64_t I = 0; I < N * L; ++I)
+      save(A, Bool, I, Num{X[size_t(I)], 0});
+    for (int64_t I = 0; I < L * M; ++I)
+      save(B, Bool, I, Num{Y[size_t(I)], 0});
+
+    Kernel K = Ctx->createKernel();
+    Tensor P = K.addArgument(Bool, {N, L}), Q = K.addArgument(Bool, {L, M});
+    Tensor Z = K.addArgument(I32, {N, M});
+    Tensor I = K.createAxis(N), J = K.createAxis(M), H = K.createAxis(L);
+    store(Z(I, J), sum(cast(P(I, H) & Q(H, J), I32), {H}));
+    Buffer Bufs[] = {Ctx->createBuffer(Bool, {N, L}),
+                     Ctx->createBuffer(Bool, {L, M}),
+                     Ctx->createBuffer(I32, {N, M})};
+    CHECK(Bufs[0].write(A) && Bufs[1].write(B));
+    CHECK(K(Bufs[0], Bufs[1], Bufs[2]));
+    std::vector<int> Got(size_t(N * M));
+    CHECK(Bufs[2].read(Got.data()));
+    bool Good = true;
+    for (int64_t R = 0; R < N; ++R)
+      for (int64_t C = 0; C < M; ++C) {
+        int Want = 0;
+        for (int64_t T = 0; T < L; ++T)
+          Want += X[size_t(R * L + T)] & Y[size_t(T * M + C)];
+        Good &= Got[size_t(R * M + C)] == Want;
+      }
+    CHECK(Good);
+  }
+}
+
 static void updates() {
   compare(
       "histogram",
@@ -446,5 +484,5 @@ static void mistakes() {
 }
 
 MAIN(TEST(elements), TEST(parts), TEST(reductions), TEST(products), TEST(turns),
-     TEST(large), TEST(edges), TEST(updates), TEST(loops), TEST(bits),
-     TEST(mistakes))
+     TEST(large), TEST(edges), TEST(words), TEST(updates), TEST(loops),
+     TEST(bits), TEST(mistakes))
