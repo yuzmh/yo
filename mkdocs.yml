@@ -2,9 +2,9 @@ site_name: Yo
 site_description: Kernels and arrays for Python and C, compiled with MLIR and LLVM
 docs_dir: doc
 site_dir: build/doc
-site_url: https://yuzmh.github.io/yopi/
-repo_url: https://github.com/yuzmh/yopi
-repo_name: yuzmh/yopi
+site_url: https://yuzmh.github.io/yo/
+repo_url: https://github.com/yuzmh/yo
+repo_name: yuzmh/yo
 edit_uri: edit/main/doc/
 strict: true
 

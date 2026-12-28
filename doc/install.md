@@ -5,9 +5,9 @@ or to change it.
 
 ## Wheels
 
-Each [release](https://github.com/yuzmh/yopi/releases) has wheels for Python 3.13 and 3.14, on
-x86-64 and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain LLVM
-and MLIR:
+Each [release](https://github.com/yuzmh/yo/releases) has wheels for Python 3.13 and 3.14, on x86-64
+and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain LLVM and
+MLIR:
 
 ```sh
 pip install ./yothon-0.3.0-cp313-cp313-manylinux_2_39_x86_64.whl
@@ -44,8 +44,8 @@ not tested. Windows is not supported.
 ## Build the Python module
 
 ```sh
-git clone https://github.com/yuzmh/yopi
-cd yopi
+git clone https://github.com/yuzmh/yo
+cd yo
 cmake --preset release
 cmake --build build
 export PYTHONPATH=$PWD/build/python

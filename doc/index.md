@@ -27,7 +27,7 @@ The [quick start](start.md) explains this step by step.
 
 This is version 0.3. The interface is not stable yet and may still change, but large changes before
 the stable version are not expected. The
-[changes](https://github.com/yuzmh/yopi/blob/main/CHANGELOG.md) of each version are listed.
+[changes](https://github.com/yuzmh/yo/blob/main/CHANGELOG.md) of each version are listed.
 
 ## Where to go next
 

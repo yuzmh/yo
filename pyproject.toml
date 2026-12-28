@@ -30,9 +30,9 @@ dynamic = ["version"]
 numpy = ["numpy>=2.1"]
 
 [project.urls]
-Documentation = "https://yuzmh.github.io/yopi/"
-Repository = "https://github.com/yuzmh/yopi"
-Changes = "https://github.com/yuzmh/yopi/blob/main/CHANGELOG.md"
+Documentation = "https://yuzmh.github.io/yo/"
+Repository = "https://github.com/yuzmh/yo"
+Changes = "https://github.com/yuzmh/yo/blob/main/CHANGELOG.md"
 
 [tool.scikit-build]
 minimum-version = "0.11"
