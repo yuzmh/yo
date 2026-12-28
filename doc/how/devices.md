@@ -8,7 +8,7 @@ units. On a GPU, each work item runs one. This page tells how the compiler cuts 
 The stage `tile.cc` chooses between these shapes of loops:
 
 - **Products** compute a block of results that fills the registers. Its size depends on their number
-  and width. Rows and columns that such blocks do not divide get smaller blocks at their ends.
+  and width. Loops for the rest follow the whole blocks.
 - **Sums** along a few rows of a matrix run at once, so that what they all read is loaded once.
 - **Transpositions** go through squares as large as a vector.
 - **Single bits** next to larger elements are taken a word at a time.
@@ -24,9 +24,9 @@ Other stages help with memory and arithmetic:
 - **Large results** are written past the caches, if the step does not read them again. This saves
   loading the old contents.
 
-With [dynamic lengths](pipeline.md#dynamic-lengths), the blocks of a product have one size. At the
-ends, a whole block is computed in memory of its own, and only the needed part is kept. The step
-decides whether to copy its operands while it runs.
+Products with [dynamic lengths](pipeline.md#dynamic-lengths), and large ones whose last blocks are
+not whole, have no loops for the rest. At the ends, they compute a whole block in memory of its own,
+and keep the part that is needed. While the step runs, it decides whether to copy the operands.
 
 ### Threads
 
