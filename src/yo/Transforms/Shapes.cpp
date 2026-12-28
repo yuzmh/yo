@@ -97,6 +97,8 @@ SmallVector<OpFoldResult> yo::findLengths(Value V) {
       })
       .Case<tensor::InsertSliceOp>(
           [](auto Op) { return findLengths(Op.getDest()); })
+      .Case<memref::ReinterpretCastOp>(
+          [](auto Op) { return Shape(Op.getMixedSizes()); })
       .Case<tensor::ExpandShapeOp>(
           [](auto Op) { return Shape(Op.getMixedOutputShape()); })
       .Case<tensor::CastOp, memref::CastOp>(

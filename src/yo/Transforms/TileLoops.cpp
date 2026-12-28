@@ -363,7 +363,7 @@ void Tiler::setMany(MicroKernel &K) {
 
   // The launch joins small units.
   if (isUnknown(Core, K.Tall))
-    K.Many = std::min(K.Many, 4 * K.Height);
+    K.Many = std::min(K.Many, 8 * K.Height);
 }
 
 std::optional<MicroKernel> Tiler::findKernel() {
@@ -638,11 +638,8 @@ LogicalResult Tiler::peelAll() {
       All.push_back(Loop);
   });
 
-  for (scf::ForOp Loop : All) {
-    scf::ForOp Rest;
-    B.setInsertionPoint(Loop);
-    (void)scf::peelForLoopAndSimplifyBounds(B, Loop, Rest);
-  }
+  for (scf::ForOp Loop : All)
+    peelLoop(B, Loop);
   cutSpread();
 
   return cleanTiles(Func);
@@ -686,8 +683,7 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
   AffineMap Map = Op.getMatchingIndexingMap(X);
   auto Part = X->get().getDefiningOp<tensor::ExtractSliceOp>();
 
-  if (!Part || !Part.getType().hasStaticShape() || !hasDim(Map, K.Deep) ||
-      Map.getNumResults() < 2 ||
+  if (!Part || !hasDim(Map, K.Deep) || Map.getNumResults() < 2 ||
       llvm::any_of(K.Panels, [&](int Dim) { return hasDim(Map, Dim); }))
     return false;
 
@@ -697,7 +693,9 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
     return false;
 
   // The copy is on the stack.
-  if (Part.getType().getNumElements() * getBitWidth(Part) / 8 > MaxStackBytes)
+  RankedTensorType Room =
+      findRoom(findLengths(Part), Part.getType().getElementType());
+  if (!Room || Room.getNumElements() * getBitWidth(Part) / 8 > MaxStackBytes)
     return false;
 
   // Either all rows of the tile share it, or all vectors do.
@@ -726,6 +724,20 @@ void Tiler::pack(const MicroKernel &K) {
 
       Value Part = X->get();
       B.setInsertionPointAfterValue(Part);
+      if (!cast<RankedTensorType>(Part.getType()).hasStaticShape()) {
+        // The copy is the first part of memory that is always large enough.
+        SmallVector<OpFoldResult> Sizes = findLengths(Part);
+        RankedTensorType Room =
+            findRoom(Sizes, getElementTypeOrSelf(Part.getType()));
+        SmallVector<OpFoldResult> Zeros(Sizes.size(), B.getIndexAttr(0));
+        SmallVector<OpFoldResult> Ones(Sizes.size(), B.getIndexAttr(1));
+        Value All = bufferization::AllocTensorOp::create(B, Op.getLoc(), Room,
+                                                         ValueRange(), Value());
+        Value To = tensor::ExtractSliceOp::create(B, Op.getLoc(), All, Zeros,
+                                                  Sizes, Ones);
+        X->set(linalg::CopyOp::create(B, Op.getLoc(), Part, To).getResult(0));
+        continue;
+      }
       X->set(bufferization::AllocTensorOp::create(
           B, Op.getLoc(), cast<RankedTensorType>(Part.getType()), ValueRange(),
           Part));

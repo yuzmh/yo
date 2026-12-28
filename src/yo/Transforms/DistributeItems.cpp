@@ -20,6 +20,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 #include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -156,7 +157,7 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
   if (!Good)
     return None;
 
-  SmallVector<int64_t> Loops = Root.getStaticLoopRanges();
+  SmallVector<int64_t> Loops = getLoopSizes(Root);
   Tile.Wide =
       getLastDim(Root.getMatchingIndexingMap(Root.getDpsInitOperand(0)));
   if (Tile.Wide < 0)
@@ -208,7 +209,7 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     constexpr int64_t ItemsPerCore = 256, MostSums = 32;
     int64_t Results = 1;
     for (unsigned Dim : Parallel)
-      Results *= Core.getStaticLoopRanges()[Dim];
+      Results *= getLoopSizes(Core)[Dim];
     unsigned Bits = 1;
     for (Value V : Core.getDpsInputs())
       Bits = std::max(Bits, getBitWidth(V));
@@ -246,6 +247,9 @@ int64_t getItemsInRow(int64_t Count, int64_t Most) {
 /// A loop over tiles, and the number of the one that an item computes.
 struct TileLoop {
   int64_t Size, Count;
+
+  /// The iterations of the loop that is cut.
+  OpFoldResult Length;
   Value Start;
 
   /// Whether some items have no tile, or a smaller one.
@@ -259,7 +263,8 @@ constexpr llvm::StringLiteral LoopNumber = "yo.loop";
 /// \p Lo is the number of the unit, and \p Cores those of the GPU.
 LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
                        Value Lo, int64_t Cores) {
-  SmallVector<int64_t> All = Root.getStaticLoopRanges();
+  SmallVector<int64_t> All = getLoopSizes(Root);
+  SmallVector<OpFoldResult> Lengths = findLoopLengths(Root);
   SmallVector<unsigned> Parallel, Reduced;
   Root.getParallelDims(Parallel);
   Root.getReductionDims(Reduced);
@@ -282,8 +287,9 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   ItemTile Tile;
   if (Bits < 8) {
     int64_t Together = 8 / Bits;
-    Single = Column < 0 || !isWholeBytes(Root, Together) ||
-             All[size_t(Column)] % Together || All[size_t(Column)] == Together;
+    Single = Column < 0 || !hasKnownLoops(Root) ||
+             !isWholeBytes(Root, Together) || All[size_t(Column)] % Together ||
+             All[size_t(Column)] == Together;
     if (!Single)
       Sizes[size_t(Column)] = Together;
   } else {
@@ -296,8 +302,13 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
       Core->setAttr(IsCore, B.getUnitAttr());
   }
 
+  // Without its length, a loop cannot be a part of the number of a unit.
+  for (OpFoldResult Length : Lengths)
+    Single |= getConstantIntValue(Length) == ShapedType::kDynamic;
+
   if (failed(cut(B, Root, Sizes, Order)))
     return failure();
+  resolveLengths(Func);
   if (Single)
     return setUnits(Func, 1), success();
 
@@ -309,8 +320,10 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     if (!Size)
       continue;
     Numbers[size_t(Dim)] = int(Loops.size());
-    Loops.push_back({Size, int64_t(llvm::divideCeil(Length, Size)), Value(),
-                     Length % Size != 0});
+    Loops.push_back(
+        {Size, int64_t(llvm::divideCeil(Length, Size)), Lengths[size_t(Dim)],
+         Value(),
+         Length % Size != 0 || !getConstantIntValue(Lengths[size_t(Dim)])});
   }
   size_t Next = 0;
   Func.walk<WalkOrder::PreOrder>([&](scf::ForOp Loop) {
@@ -336,6 +349,7 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
       Left[size_t(I)] = int64_t(llvm::divideCeil(Loop.Count, N));
     }
   }
+  size_t NumInner = Digits.size();
   for (size_t I = Loops.size(); I--;)
     Digits.push_back({int(I), Left[I]});
 
@@ -346,22 +360,46 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   auto Flags = arith::IntegerOverflowFlags::nsw;
   B.setInsertionPointToStart(&Func.getBody().front());
   int64_t Units = 1;
-  SmallVector<int64_t> Weights;
+  SmallVector<int64_t> Weights, Terms;
   for (TileLoop &Loop : Loops)
     Weights.push_back(Loop.Size);
+
+  // What the digits so far count, as a number and as a value for the rest.
+  Value Before;
   for (auto [Position, Digit] : llvm::enumerate(Digits)) {
     auto [I, N] = Digit;
     Value V = Lo;
     if (Units > 1)
       V = arith::DivUIOp::create(B, Loc, V, Number(Units));
+    if (Before)
+      V = arith::DivUIOp::create(B, Loc, V, Before);
+
+    // How many tiles or groups of them an unknown length has.
+    Value Count;
+    auto Length = dyn_cast<Value>(Loops[size_t(I)].Length);
+    if (Position >= NumInner && Length) {
+      int64_t Weight = Weights[size_t(I)];
+      Count = arith::DivUIOp::create(
+          B, Loc,
+          arith::AddIOp::create(B, Loc, Length, Number(Weight - 1), Flags),
+          Number(Weight));
+      Terms.append(
+          {int64_t(cast<BlockArgument>(Length).getArgNumber()), Weight});
+      N = 1;
+    }
     if (Position + 1 < Digits.size())
-      V = arith::RemUIOp::create(B, Loc, V, Number(N));
+      V = arith::RemUIOp::create(B, Loc, V, Count ? Count : Number(N));
     V = arith::MulIOp::create(B, Loc, V, Number(Weights[size_t(I)]), Flags);
     Value &Start = Loops[size_t(I)].Start;
     Start = Start ? arith::AddIOp::create(B, Loc, Start, V, Flags) : V;
     Weights[size_t(I)] *= N;
     Units *= N;
+    if (Count)
+      Before =
+          Before ? arith::MulIOp::create(B, Loc, Before, Count, Flags) : Count;
   }
+  if (Func->hasAttr(mark::UnitTerms))
+    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
 
   // Smaller tiles at the end get loops of their own, so that all have a known
   // size. Inner loops come first, as the others are copied with them.
@@ -370,11 +408,8 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     if (Loop->hasAttr(LoopNumber))
       Nest.push_back(Loop);
   });
-  for (scf::ForOp Loop : Nest) {
-    scf::ForOp Rest;
-    B.setInsertionPoint(Loop);
-    (void)scf::peelForLoopAndSimplifyBounds(B, Loop, Rest);
-  }
+  for (scf::ForOp Loop : Nest)
+    peelLoop(B, Loop);
 
   // Each loop now runs its part of the tile, which is at most one iteration.
   Func.walk([&](scf::ForOp Loop) {
@@ -386,9 +421,9 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     Value First = Tile.Start;
     Value Last = arith::AddIOp::create(B, Loc, First, Number(Tile.Size), Flags);
     if (Tile.IsPartial) {
-      int64_t Begin = *getConstantIntValue(Loop.getLowerBound());
-      int64_t End = *getConstantIntValue(Loop.getUpperBound());
-      if (End - Begin <= Tile.Size)
+      auto Begin = getConstantIntValue(Loop.getLowerBound());
+      auto End = getConstantIntValue(Loop.getUpperBound());
+      if (Begin && End && *End - *Begin <= Tile.Size)
         Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
       First = arith::MaxSIOp::create(B, Loc, First, Loop.getLowerBound());
       Last = arith::MinSIOp::create(B, Loc, Last, Loop.getUpperBound());
@@ -444,6 +479,11 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
   Type Idx = B.getIndexType();
   Location Loc = Func.getLoc();
 
+  if (hasUnknownLengths(Func)) {
+    if (failed(Func.insertArgument(Count++, Idx, {}, Loc)))
+      return failure();
+    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr({}));
+  }
   if (failed(Func.insertArguments({Count, Count}, {Idx, Idx}, {{}, {}},
                                   {Loc, Loc})))
     return failure();
@@ -456,10 +496,18 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
 
   // Each update is a unit.
   int64_t Units = 1;
+  SmallVector<int64_t> Terms;
   Func.walk([&](ScatterOp Op) {
-    for (int64_t N : Op.getSizes())
-      Units *= N;
+    for (OpFoldResult N : Op.getMixedSizes()) {
+      if (auto Number = getConstantIntValue(N))
+        Units *= *Number;
+      else
+        Terms.append(
+            {int64_t(cast<BlockArgument>(cast<Value>(N)).getArgNumber()), 1});
+    }
   });
+  if (!Terms.empty())
+    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr(Terms));
 
   return setUnits(Func, Units), success();
 }

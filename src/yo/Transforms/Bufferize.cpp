@@ -21,6 +21,7 @@
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
 #include "yo/Transforms/Shapes.h"
+#include "yo/Transforms/Tiling.h"
 
 using namespace mlir;
 
@@ -287,11 +288,17 @@ BlockArgument BufferizeSteps::takeStep(func::FuncOp Func) {
 
 /// Move temporary memory of \p Func to the stack.
 LogicalResult BufferizeSteps::moveToStack(func::FuncOp Func) {
+  resolveLengths(Func);
   SmallVector<memref::AllocOp> All;
   Func.walk([&](memref::AllocOp Op) { All.push_back(Op); });
 
   for (memref::AllocOp Op : All) {
-    MemRefType Ty = Op.getType();
+    MemRefType Ty = Op.getType(), Own = Ty;
+    if (!Ty.hasStaticShape()) {
+      RankedTensorType Room = findRoom(Op.getMixedSizes(), Ty.getElementType());
+      if (Room)
+        Ty = MemRefType::get(Room.getShape(), Ty.getElementType());
+    }
     if (!Ty.hasStaticShape() ||
         Ty.getNumElements() * Ty.getElementTypeBitWidth() > 8 * MaxStackBytes)
       return Op.emitError("a step needs too much memory of its own");
@@ -299,7 +306,17 @@ LogicalResult BufferizeSteps::moveToStack(func::FuncOp Func) {
     OpBuilder B = OpBuilder::atBlockBegin(&Func.getBody().front());
     auto Stack =
         memref::AllocaOp::create(B, Op.getLoc(), Ty, B.getI64IntegerAttr(64));
-    Op.replaceAllUsesWith(Stack.getResult());
+    if (Ty == Own) {
+      Op.replaceAllUsesWith(Stack.getResult());
+      Op.erase();
+      continue;
+    }
+    // The rows only have the length that is needed.
+    B.setInsertionPoint(Op);
+    Value Start = memref::ReinterpretCastOp::create(
+        B, Op.getLoc(), MemRefType::get({}, Ty.getElementType()), Stack,
+        B.getIndexAttr(0), ArrayRef<OpFoldResult>(), ArrayRef<OpFoldResult>());
+    Op.replaceAllUsesWith(getWhole(B, Start, Own, Op.getMixedSizes()));
     Op.erase();
   }
 

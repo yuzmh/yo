@@ -98,11 +98,11 @@ struct VectorizeLoops
       return signalPassFailure();
 
     // Keep sums in registers. A distributed loop may have no iteration in this
-    // call. Then it must not write, so that results stay inside.
+    // call. Then it must not write, so that results stay inside. These loops do
+    // not start with a constant.
     Func.walk([&](scf::ForOp Loop) {
       moveLoopInvariantCode(Loop);
-      if (getConstantIntValue(Loop.getLowerBound()) &&
-          getConstantIntValue(Loop.getUpperBound()))
+      if (getConstantIntValue(Loop.getLowerBound()))
         hoistLoopInvariantSubsets(B, Loop);
     });
 

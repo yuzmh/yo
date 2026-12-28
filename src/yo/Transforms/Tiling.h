@@ -10,6 +10,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 
 namespace yo {
 
@@ -38,6 +39,16 @@ llvm::LogicalResult cleanTiles(mlir::func::FuncOp Func);
 
 /// Mark the operations of \p Func that are small enough for registers.
 void markSmall(mlir::func::FuncOp Func);
+
+/// Give the last iteration of \p Loop a copy of its own if it is smaller, so
+/// that all others have a known size. Those sizes that stay unknown keep their
+/// upper bound.
+void peelLoop(mlir::IRRewriter &B, mlir::scf::ForOp Loop);
+
+/// Return the type of the smallest tensor of a known size that has room for the
+/// lengths \p Shape, or null if there is none.
+mlir::RankedTensorType findRoom(llvm::ArrayRef<mlir::OpFoldResult> Shape,
+                                mlir::Type Element);
 
 } // namespace yo
 

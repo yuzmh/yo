@@ -6,12 +6,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "yo/Transforms/Tiling.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
+#include "mlir/Dialect/SCF/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/IR/TypeUtilities.h"
+#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/Pipeline.h"
 
@@ -81,4 +84,41 @@ void yo::markSmall(func::FuncOp Func) {
     if (Count <= Most && isPlain(Op))
       Op->setAttr(mark::Small, UnitAttr::get(Func.getContext()));
   });
+}
+
+void yo::peelLoop(IRRewriter &B, scf::ForOp Loop) {
+  scf::ForOp Rest;
+  auto Step = getConstantIntValue(Loop.getStep());
+  B.setInsertionPoint(Loop);
+  if (failed(scf::peelForLoopAndSimplifyBounds(B, Loop, Rest)) || !Rest ||
+      !Step)
+    return;
+
+  // What is left over is shorter than a step, which MLIR cannot see any more.
+  Rest.walk([&](affine::AffineApplyOp Size) {
+    AffineMap Map = Size.getAffineMap();
+    SmallVector<Value> Operands(Size.getMapOperands());
+    if (Operands !=
+            SmallVector<Value>{Rest.getInductionVar(), Rest.getUpperBound()} ||
+        Map.getNumDims() != 1 ||
+        Map.getResult(0) != B.getAffineSymbolExpr(0) - B.getAffineDimExpr(0))
+      return;
+    AffineExpr Results[] = {Map.getResult(0), B.getAffineConstantExpr(*Step)};
+    B.setInsertionPoint(Size);
+    B.replaceOpWithNewOp<affine::AffineMinOp>(
+        Size, AffineMap::get(1, 1, Results, B.getContext()), Operands);
+  });
+}
+
+RankedTensorType yo::findRoom(ArrayRef<OpFoldResult> Shape, Type Element) {
+  SmallVector<int64_t> Room;
+  for (OpFoldResult Size : Shape) {
+    auto Most = ValueBoundsConstraintSet::computeConstantBound(
+        presburger::BoundType::UB, Size, /*stopCondition=*/nullptr,
+        ValueBoundsOptions{/*closedUB=*/true});
+    if (failed(Most) || *Most < 1)
+      return {};
+    Room.push_back(*Most);
+  }
+  return RankedTensorType::get(Room, Element);
 }

@@ -12,6 +12,8 @@
 #include "mlir/Conversion/MemRefToLLVM/MemRefToLLVM.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Affine/IR/ValueBoundsOpInterfaceImpl.h"
+#include "mlir/Dialect/Arith/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -19,9 +21,11 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/IR/TensorInferTypeOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/IR/TensorTilingInterfaceImpl.h"
+#include "mlir/Dialect/Tensor/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/SubsetInsertionOpInterfaceImpl.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
@@ -303,13 +307,17 @@ const DialectRegistry &getDialects() {
              linalg::LinalgDialect, math::MathDialect, memref::MemRefDialect,
              scf::SCFDialect, tensor::TensorDialect, ub::UBDialect,
              vector::VectorDialect, x86::X86Dialect>();
+    affine::registerValueBoundsOpInterfaceExternalModels(R);
     arith::registerBufferizableOpInterfaceExternalModels(R);
+    arith::registerValueBoundsOpInterfaceExternalModels(R);
     linalg::registerAllDialectInterfaceImplementations(R);
     scf::registerBufferizableOpInterfaceExternalModels(R);
+    scf::registerValueBoundsOpInterfaceExternalModels(R);
     tensor::registerBufferizableOpInterfaceExternalModels(R);
     tensor::registerInferTypeOpInterfaceExternalModels(R);
     tensor::registerSubsetOpInterfaceExternalModels(R);
     tensor::registerTilingInterfaceExternalModels(R);
+    tensor::registerValueBoundsOpInterfaceExternalModels(R);
     vector::registerBufferizableOpInterfaceExternalModels(R);
     vector::registerSubsetOpInterfaceExternalModels(R);
     arith::registerConvertArithToLLVMInterface(R);
