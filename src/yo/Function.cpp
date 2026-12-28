@@ -10,6 +10,8 @@
 #include "mlir/IR/Verifier.h"
 #include "yo/Impl.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Size.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include <cstdarg>
 #include <cstring>
 
@@ -106,6 +108,18 @@ LogicalResult FunctionImpl::close() {
   if (IsClosed)
     return success();
 
+  // The launch finds them in the shapes of the buffers.
+  llvm::SmallBitVector Found(NumSizes);
+  for (ArrayRef<int64_t> Shape : ArgShapes) {
+    for (int64_t N : Shape) {
+      if (isUnknownSize(N))
+        Found.set(getUnknownNumber(N));
+    }
+  }
+  if (!Found.all())
+    return reportError("no argument has the unknown length %d",
+                       Found.find_first_unset());
+
   IsClosed = true;
   if (!IsKernel)
     return success();
@@ -122,6 +136,12 @@ LogicalResult FunctionImpl::close() {
 // Function
 //===----------------------------------------------------------------------===//
 
+/// Return whether \p Size is a length that \p F can use.
+static bool isValidSize(FunctionImpl &F, int64_t Size) {
+  return Size > 0 ||
+         (isUnknownSize(Size) && getUnknownNumber(Size) < F.NumSizes);
+}
+
 /// Check the type and the shape of a tensor for \p F.
 static bool isValidShape(FunctionImpl &F, ElementType Ty,
                          ListRef<int64_t> Shape) {
@@ -133,17 +153,18 @@ static bool isValidShape(FunctionImpl &F, ElementType Ty,
     F.setFault("a tensor cannot have %zu dimensions", Shape.size());
     return false;
   }
-  if (!getNumBytes(Ty, {Shape.data(), Shape.size()})) {
+  if (llvm::any_of(Shape, [&](int64_t N) { return !isValidSize(F, N); }) ||
+      !getNumBytes(Ty, {Shape.data(), Shape.size()})) {
     F.setFault("a dimension is not positive, or the tensor is too large");
     return false;
   }
   return true;
 }
 
-static RankedTensorType getTensorType(FunctionImpl &F, ElementType Ty,
-                                      ListRef<int64_t> Shape) {
-  return RankedTensorType::get(ArrayRef(Shape.data(), Shape.size()),
-                               convertType(&F.Ctx.MLIRCtx, Ty));
+static RankedTensorType createTensorType(FunctionImpl &F, ElementType Ty,
+                                         ListRef<int64_t> Shape) {
+  return yo::getTensorType(ArrayRef(Shape.data(), Shape.size()),
+                           convertType(&F.Ctx.MLIRCtx, Ty));
 }
 
 Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
@@ -157,13 +178,13 @@ Tensor Function::addArgument(ElementType Ty, ListRef<int64_t> Shape) {
   // Functions take single elements as scalars.
   Type ArgTy = convertType(&Impl->Ctx.MLIRCtx, Ty);
   if (Impl->IsKernel || !Shape.empty())
-    ArgTy = getTensorType(*Impl, Ty, Shape);
+    ArgTy = createTensorType(*Impl, Ty, Shape);
 
   Value V = Impl->Body->addArgument(ArgTy, Impl->getLoc());
   Impl->ArgTys.push_back(Ty);
   Impl->ArgShapes.push_back(ArrayRef<int64_t>());
   if (auto TensorTy = dyn_cast<RankedTensorType>(ArgTy))
-    Impl->ArgShapes.back() = TensorTy.getShape();
+    Impl->ArgShapes.back() = getLengths(TensorTy);
   Impl->Args.push_back(Impl->IsKernel ? Impl->createPlace(Ty, V)
                                       : Impl->createTensor(Ty, V));
   return Impl->Args.back();
@@ -225,11 +246,13 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
     return {};
   if (!Data)
     return Impl->setFault("a constant needs data");
+  if (hasUnknownSize({Shape.data(), Shape.size()}))
+    return Impl->setFault("a constant needs known lengths");
 
   OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
   return Impl->createTensor(
       Ty, ConstOp::create(B, Impl->getLoc(),
-                          getElements(getTensorType(*Impl, Ty, Shape),
+                          getElements(createTensorType(*Impl, Ty, Shape),
                                       getStorageBits(Ty), Data)));
 }
 
@@ -245,7 +268,7 @@ std::string Function::getText() const {
 Tensor Function::createAxis(int64_t Size) {
   if (!Impl || !Impl->isOpen())
     return {};
-  if (Size <= 0)
+  if (!isValidSize(*Impl, Size))
     return Impl->setFault("an axis needs a positive length");
 
   // At the start, an axis can be used everywhere.
@@ -355,7 +378,32 @@ Tensor Kernel::createVariable(ElementType Ty, ListRef<int64_t> Shape) {
 
   return Impl->createPlace(Ty,
                            EmptyOp::create(Impl->Builder, Impl->getLoc(),
-                                           getTensorType(*Impl, Ty, Shape)));
+                                           createTensorType(*Impl, Ty, Shape)));
+}
+
+int64_t Kernel::createSize() {
+  if (!Impl || !Impl->isOpen())
+    return 0;
+  if (!Impl->IsKernel) {
+    Impl->setFault("only a kernel has unknown lengths");
+    return 0;
+  }
+  if (Impl->NumSizes == MaxUnknownSizes) {
+    Impl->setFault("a kernel cannot have more unknown lengths");
+    return 0;
+  }
+  return getUnknownSize(Impl->NumSizes++);
+}
+
+Tensor Kernel::getSize(int64_t Size) {
+  if (!Impl || !Impl->isOpen())
+    return {};
+  if (!isValidSize(*Impl, Size))
+    return Impl->setFault("this is not a length of the kernel");
+  if (!isUnknownSize(Size))
+    return getInt(Index, Size);
+  OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
+  return Impl->createTensor(Index, SizeOp::create(B, Impl->getLoc(), Size));
 }
 
 /// Return the present values of all places of \p F.

@@ -48,7 +48,7 @@ def Yo_Int : Type<
     "integer with or without a sign">;
 
 def Yo_Scalar : AnyTypeOf<[Yo_Int, AnyFloat, Index]>;
-def Yo_Tensor : StaticShapeTensorOf<[Yo_Scalar]>;
+def Yo_Tensor : RankedTensorOf<[Yo_Scalar]>;
 def Yo_Value : AnyTypeOf<[Yo_Scalar, Yo_Tensor]>;
 
 // The operations of yo.reduce and yo.update.
@@ -93,14 +93,14 @@ class Yo_Each<string name, int cycles, list<Trait> traits = []>
 
 class Yo_Unary<string name, Type type, int cycles = 1>
     : Yo_Each<name, cycles, [SameOperandsAndResultType]> {
-  let arguments = (ins AnyTypeOf<[type, StaticShapeTensorOf<[type]>]>:$a);
-  let results = (outs AnyTypeOf<[type, StaticShapeTensorOf<[type]>]>:$result);
+  let arguments = (ins AnyTypeOf<[type, RankedTensorOf<[type]>]>:$a);
+  let results = (outs AnyTypeOf<[type, RankedTensorOf<[type]>]>:$result);
   let assemblyFormat = "$a attr-dict `:` type($a)";
 }
 
 class Yo_Test<string name>
     : Yo_Each<name, 1, [SameOperandsAndResultShape]> {
-  let arguments = (ins AnyTypeOf<[AnyFloat, StaticShapeTensorOf<[AnyFloat]>]>:$a);
+  let arguments = (ins AnyTypeOf<[AnyFloat, RankedTensorOf<[AnyFloat]>]>:$a);
   let results = (outs Yo_Value:$result);
   let assemblyFormat = "$a attr-dict `:` type($a) `->` type($result)";
 }
@@ -109,8 +109,8 @@ class Yo_Binary<string name, Type type, int cycles = 1, list<Trait> more = [],
                 string iscompare = "false">
     : Yo_Each<name, cycles, !listconcat(more, [
         DeclareOpInterfaceMethods<InferTypeOpInterface>])> {
-  let arguments = (ins AnyTypeOf<[type, StaticShapeTensorOf<[type]>]>:$a,
-                       AnyTypeOf<[type, StaticShapeTensorOf<[type]>]>:$b);
+  let arguments = (ins AnyTypeOf<[type, RankedTensorOf<[type]>]>:$a,
+                       AnyTypeOf<[type, RankedTensorOf<[type]>]>:$b);
   let results = (outs Yo_Value:$result);
   let assemblyFormat = "$a `,` $b attr-dict `:` type($a) `,` type($b)";
 
@@ -250,9 +250,17 @@ def Yo_AxisOp : Yo_Op<"axis", [Pure]> {
     merge equal operations, as CSE does after inlining.
   }];
 
-  let arguments = (ins I64Attr:$id, ConfinedAttr<I64Attr, [IntPositive]>:$size);
+  let arguments = (ins I64Attr:$id, I64Attr:$size);
   let results = (outs Index:$result);
   let assemblyFormat = "$id `:` $size attr-dict";
+  let hasVerifier = 1;
+}
+
+def Yo_SizeOp : Yo_Op<"size", [Pure]> {
+  let summary = "A length that only the launch knows";
+  let arguments = (ins I64Attr:$size);
+  let results = (outs Index:$result);
+  let assemblyFormat = "$size attr-dict";
 }
 
 def Yo_EmptyOp : Yo_Op<"empty", [Pure]> {
@@ -454,22 +462,27 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
     The body runs for all indices below `sizes`, in any order, and yields the
     positions in `dest` and the value for this place, as it is in memory. The
     elements are of `type`, which may have fewer bits than their memory. If
-    `masked` is set, it also yields whether to change the place. With buffers,
-    there is no result.
+    `masked` is set, it also yields whether to change the place. `unknown` has
+    the sizes that are dynamic. With buffers, there is no result.
   }];
 
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, TypeAttr:$type,
                        DenseI64ArrayAttr:$sizes, UnitAttr:$masked,
-                       AnyShaped:$dest);
+                       AnyShaped:$dest, Variadic<Index>:$unknown);
   let results = (outs Optional<AnyRankedTensor>:$result);
   let regions = (region SizedRegion<1>:$body);
-  let assemblyFormat = "($kind^)? (`masked` $masked^)? $sizes `of` $type "
-                       "`into` $dest attr-dict `:` "
+  let assemblyFormat = "($kind^)? (`masked` $masked^)? $sizes "
+                       "(`with` $unknown^)? `of` $type `into` $dest attr-dict "
+                       "`:` "
                        "type($dest) (`->` type($result)^)? $body";
 
   let extraClassDeclaration = [{
     void getEffects(::llvm::SmallVectorImpl<::mlir::SideEffects::EffectInstance<
                         ::mlir::MemoryEffects::Effect>> &effects);
+
+    ::llvm::SmallVector<::mlir::OpFoldResult> getMixedSizes() {
+      return ::mlir::getMixedValues(getSizes(), getUnknown(), getContext());
+    }
 
     /// Return whether each iteration of the outer loop writes a row of its own,
     /// so that they can run at the same time.

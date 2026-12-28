@@ -328,7 +328,7 @@ struct LowerWhole : OpInterfaceRewritePattern<Elementwise> {
     Location Loc = Op->getLoc();
     SmallVector<Value> Axes, Operands;
 
-    for (int64_t N : Ty.getShape())
+    for (int64_t N : getLengths(Ty))
       Axes.push_back(AxisOp::create(B, Loc, NextId++, uint64_t(N)));
 
     for (Value V : Op->getOperands()) {

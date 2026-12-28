@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
 #include "mlir/Dialect/Bufferization/Transforms/Transforms.h"
@@ -19,6 +20,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 
 using namespace mlir;
 
@@ -91,7 +93,10 @@ void takeMemory(func::FuncOp Func) {
   addCopies(Entry);
 
   for (auto [I, Arg] : llvm::enumerate(Entry.getArguments())) {
-    auto Ty = cast<RankedTensorType>(Arg.getType());
+    // The lengths come last.
+    auto Ty = dyn_cast<RankedTensorType>(Arg.getType());
+    if (!Ty)
+      break;
     auto Memory = MemRefType::get(Ty.getShape(), Ty.getElementType());
     Value Last = End->getOperand(unsigned(I));
     bool Changed = Last != Arg;
@@ -115,6 +120,7 @@ void takeMemory(func::FuncOp Func) {
   }
 
   End->setOperands({});
+  Types.append(Func.getNumArguments() - Types.size(), B.getIndexType());
   Func.setFunctionType(B.getFunctionType(Types, {}));
 }
 
@@ -177,7 +183,8 @@ struct BufferizeSteps
   StringRef getDescription() const final { return "Give steps memory"; }
 
   void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<bufferization::BufferizationDialect, memref::MemRefDialect>();
+    R.insert<arith::ArithDialect, bufferization::BufferizationDialect,
+             memref::MemRefDialect>();
   }
 
   void runOnOperation() final {
@@ -203,12 +210,39 @@ struct BufferizeSteps
   LogicalResult moveToStack(func::FuncOp Func);
 };
 
+/// Return the memory of type \p Ty with the lengths \p Lengths that starts at
+/// \p Start.
+Value getWhole(OpBuilder &B, Value Start, MemRefType Ty,
+               ArrayRef<OpFoldResult> Lengths) {
+  Location Loc = Start.getLoc();
+  SmallVector<OpFoldResult> Strides(Lengths.size());
+  OpFoldResult Stride = B.getIndexAttr(1);
+  for (size_t I = Lengths.size(); I--;) {
+    Strides[I] = Stride;
+    if (!I)
+      break;
+    auto X = getConstantIntValue(Stride), Y = getConstantIntValue(Lengths[I]);
+    if (X && Y)
+      Stride = B.getIndexAttr(*X * *Y);
+    else
+      Stride = arith::MulIOp::create(
+                   B, Loc, getValueOrCreateConstantIndexOp(B, Loc, Stride),
+                   getValueOrCreateConstantIndexOp(B, Loc, Lengths[I]),
+                   arith::IntegerOverflowFlags::nsw)
+                   .getResult();
+  }
+  Value Whole = memref::ReinterpretCastOp::create(
+      B, Loc, Start, B.getIndexAttr(0), Lengths, Strides);
+  return memref::CastOp::create(B, Loc, Ty, Whole);
+}
+
 /// Make the tensors that \p Func takes memory. Return the output.
 BlockArgument BufferizeSteps::takeStep(func::FuncOp Func) {
   Block &Entry = Func.getBody().front();
   Operation *End = Entry.getTerminator();
   OpBuilder B(Func.getContext());
   BlockArgument Out;
+  Value Target;
 
   // The output is the last tensor.
   for (BlockArgument Arg : Entry.getArguments()) {
@@ -222,16 +256,26 @@ BlockArgument BufferizeSteps::takeStep(func::FuncOp Func) {
     if (!Ty)
       continue;
 
-    Arg.setType(MemRefType::get(Ty.getShape(), Ty.getElementType()));
-    auto Before = bufferization::ToTensorOp::create(B, Func.getLoc(), Ty, Arg,
+    // Without known lengths, the argument is only the start of the memory.
+    SmallVector<OpFoldResult> Lengths = findLengths(Arg);
+    bool IsKnown = Ty.hasStaticShape();
+    auto Memory = MemRefType::get(Ty.getShape(), Ty.getElementType());
+    SmallVector<Operation *> Users(Arg.getUsers());
+    Arg.setType(IsKnown ? Memory : MemRefType::get({}, Ty.getElementType()));
+    Value Whole = IsKnown ? Value(Arg) : getWhole(B, Arg, Memory, Lengths);
+    auto Before = bufferization::ToTensorOp::create(B, Func.getLoc(), Ty, Whole,
                                                     /*restrict=*/true,
                                                     /*writable=*/Arg == Out);
-    Arg.replaceAllUsesExcept(Before, Before);
+    Arg.replaceUsesWithIf(Before, [&](OpOperand &Use) {
+      return llvm::is_contained(Users, Use.getOwner());
+    });
+    if (Arg == Out)
+      Target = Whole;
   }
 
   B.setInsertionPoint(End);
   auto Store = bufferization::MaterializeInDestinationOp::create(
-      B, Func.getLoc(), End->getOperand(0), Out);
+      B, Func.getLoc(), End->getOperand(0), Target);
   Store.setRestrict(true);
   Store.setWritable(true);
 

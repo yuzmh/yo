@@ -16,6 +16,7 @@
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
 #include "yo/Support/Error.h"
+#include "yo/Transforms/Shapes.h"
 #include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
@@ -24,11 +25,10 @@ namespace yo {
 
 namespace {
 
-/// Memory of the arena, and the commands between which it is in use.
-struct LiveRange {
+/// The bytes of memory, or the bits without its unknown lengths, and these.
+struct MemorySize {
   uint64_t Size;
-  size_t First, Last;
-  uint64_t Offset = 0;
+  std::vector<int64_t> Lengths;
 };
 
 /// Writes the commands of a kernel.
@@ -55,12 +55,13 @@ private:
   /// Slots that exchange their memory, as pairs.
   std::vector<std::pair<uint32_t, uint32_t>> Pairs;
 
-  static uint64_t getSizeInBytes(Value V);
+  int64_t getLength(Value V);
+  MemorySize getSize(Value V);
   uint32_t createSlot(SlotOrigin Origin, uint64_t Val, int Blk);
-  int createLiveRange(uint64_t Size);
-  uint32_t createBlock(uint64_t Size);
+  int createLiveRange(MemorySize Size);
+  uint32_t createBlock(MemorySize Size);
   Command &add(CommandKind Kind, uint32_t A = 0, uint32_t B = 0);
-  void copy(uint32_t From, uint32_t To, uint64_t Size);
+  void copy(uint32_t From, uint32_t To, MemorySize Size);
 
   LogicalResult visit(Block &Blk, uint32_t Depth);
   void visitCopy(memref::CopyOp Op);
@@ -78,12 +79,25 @@ private:
   void assign();
 };
 
-uint64_t Planner::getSizeInBytes(Value V) {
-  auto Ty = cast<MemRefType>(V.getType());
-  uint64_t Bits =
-      uint64_t(Ty.getNumElements()) * getStorageWidth(Ty.getElementType());
+/// Return the length that the argument \p V of the kernel is.
+int64_t Planner::getLength(Value V) {
+  auto Sizes = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes);
+  return Sizes[size_t(cast<BlockArgument>(V).getArgNumber()) + Sizes.size() -
+               Func.getNumArguments()];
+}
 
-  return llvm::divideCeil(Bits, 8);
+MemorySize Planner::getSize(Value V) {
+  auto Ty = cast<MemRefType>(V.getType());
+  MemorySize Out = {getStorageWidth(Ty.getElementType()), {}};
+  for (OpFoldResult N : findLengths(V)) {
+    if (auto Number = getConstantIntValue(N))
+      Out.Size *= uint64_t(*Number);
+    else
+      Out.Lengths.push_back(getLength(cast<Value>(N)));
+  }
+  if (Out.Lengths.empty())
+    Out.Size = llvm::divideCeil(Out.Size, 8);
+  return Out;
 }
 
 uint32_t Planner::createSlot(SlotOrigin Origin, uint64_t Val, int Blk) {
@@ -96,14 +110,16 @@ uint32_t Planner::createSlot(SlotOrigin Origin, uint64_t Val, int Blk) {
 /// Return the number of a new span for \p Size bytes. Memory that is exchanged
 /// with an argument has to live as long as the argument is in use, so that this
 /// gets a span without bytes.
-int Planner::createLiveRange(uint64_t Size) {
-  Spans.push_back({llvm::alignTo(Size, 64), SIZE_MAX, 0});
+int Planner::createLiveRange(MemorySize Size) {
+  if (Size.Lengths.empty())
+    Size.Size = llvm::alignTo(Size.Size, 64);
+  Spans.push_back({Size.Size, SIZE_MAX, 0, 0, std::move(Size.Lengths)});
 
   return int(Spans.size()) - 1;
 }
 
-uint32_t Planner::createBlock(uint64_t Size) {
-  return createSlot(SlotOrigin::Arena, 0, createLiveRange(Size));
+uint32_t Planner::createBlock(MemorySize Size) {
+  return createSlot(SlotOrigin::Arena, 0, createLiveRange(std::move(Size)));
 }
 
 Command &Planner::add(CommandKind Kind, uint32_t A, uint32_t B) {
@@ -116,10 +132,11 @@ Command &Planner::add(CommandKind Kind, uint32_t A, uint32_t B) {
   return C;
 }
 
-void Planner::copy(uint32_t From, uint32_t To, uint64_t Size) {
+void Planner::copy(uint32_t From, uint32_t To, MemorySize Size) {
   Command &C = add(CommandKind::Copy, From, To);
 
-  C.Size = Size;
+  C.Size = Size.Size;
+  C.Lengths = std::move(Size.Lengths);
   if (P.Slots[To].Origin == SlotOrigin::Argument)
     P.Slots[To].Written = 1;
 }
@@ -145,8 +162,21 @@ LogicalResult Planner::visitStep(StepOp Op) {
     C.Slots.push_back(Slot);
     P.Slots[Slot].Written = 1;
   }
-  for (Value V : Op.getScalars())
-    C.Loops.push_back(Depths.at(V));
+  for (Value V : Op.getScalars()) {
+    auto Depth = Depths.find(V);
+    if (Depth != Depths.end())
+      C.Numbers.push_back({StepNumber::Iteration, Depth->second});
+    else
+      C.Numbers.push_back({StepNumber::Length, getLength(V)});
+  }
+  if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::WorkTerms))
+    C.WorkTerms = Terms.asArrayRef().vec();
+  if (auto Terms = Step->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms)) {
+    C.UnitTerms = Terms.asArrayRef().vec();
+    for (size_t I = 0; I < C.UnitTerms.size(); I += 2)
+      C.UnitTerms[I] = getLength(Op->getOperand(unsigned(C.UnitTerms[I])));
+    C.Numbers.push_back({StepNumber::Units, 0});
+  }
 
   return success();
 }
@@ -160,7 +190,7 @@ LogicalResult Planner::visitConstant(memref::GetGlobalOp Op) {
 
   P.Constants.resize(llvm::alignTo(P.Constants.size(), 64));
   uint64_t Start = P.Constants.size();
-  P.Constants.resize(Start + getSizeInBytes(Op));
+  P.Constants.resize(Start + getSize(Op).Size);
 
   size_t I = 0;
   for (Attribute X : All.getValues<Attribute>()) {
@@ -276,7 +306,7 @@ void Planner::turn(scf::ForOp Op, ArrayRef<uint32_t> Now) {
   }
 
   for (auto [I, Next] : Copies)
-    copy(PlaceOf(Next), Now[I], getSizeInBytes(Op.getInitArgs()[I]));
+    copy(PlaceOf(Next), Now[I], getSize(Op.getInitArgs()[I]));
 }
 
 LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
@@ -290,12 +320,12 @@ LogicalResult Planner::visitLoop(scf::ForOp Op, uint32_t Depth) {
     uint32_t Slot;
 
     if (!isFree(Init, Op)) {
-      Slot = createBlock(getSizeInBytes(Init));
-      copy(Old, Slot, getSizeInBytes(Init));
+      Slot = createBlock(getSize(Init));
+      copy(Old, Slot, getSize(Init));
     } else if (llvm::is_contained(Func.getArguments(), strip(Init))) {
       // The slot of the argument itself never changes.
       Slot = createSlot(SlotOrigin::Argument, P.Slots[Old].Value,
-                        createLiveRange(0));
+                        createLiveRange({0, {}}));
       P.Slots[Old].Written = P.Slots[Slot].Written = 1;
     } else {
       Slot = Old;
@@ -350,7 +380,11 @@ LogicalResult Planner::visitIf(scf::IfOp Op, uint32_t Depth) {
     C.Kind = Swaps ? CommandKind::Swap : CommandKind::Copy;
     C.A = From;
     C.B = To;
-    C.Size = Swaps ? 0 : getSizeInBytes(V);
+    if (!Swaps) {
+      MemorySize Size = getSize(V);
+      C.Size = Size.Size;
+      C.Lengths = std::move(Size.Lengths);
+    }
     if (Swaps)
       Pairs.push_back({From, To});
     // Copies come first, while all values are still in their own slots.
@@ -365,7 +399,7 @@ LogicalResult Planner::visitIf(scf::IfOp Op, uint32_t Depth) {
       Slots[Result] = Slots.at(Then);
       continue;
     }
-    uint32_t To = createBlock(getSizeInBytes(Result));
+    uint32_t To = createBlock(getSize(Result));
     Settle(0, Then, To);
     Settle(1, Else, To);
     Slots[Result] = To;
@@ -393,7 +427,7 @@ std::vector<CopyPiece> getPiecesOutside(MemRefType Ty, ArrayRef<int64_t> Box) {
   constexpr size_t Most = 4096;
   unsigned Bits = getStorageWidth(Ty.getElementType());
   ArrayRef<int64_t> Shape = Ty.getShape();
-  if (Bits < 8 || Box.size() != 2 * Shape.size())
+  if (Bits < 8 || !Ty.hasStaticShape() || Box.size() != 2 * Shape.size())
     return {};
 
   // Of the elements that are inside in all dimensions before Dim, take those
@@ -443,7 +477,7 @@ void Planner::visitCopy(memref::CopyOp Op) {
   uint32_t From = Slots.at(Op.getSource()), To = Slots.at(Op.getTarget());
   if (From == To)
     return;
-  copy(From, To, getSizeInBytes(Op.getSource()));
+  copy(From, To, getSize(Op.getSource()));
 
   // What the next step replaces does not have to be copied. A GPU copies all of
   // it faster than many parts.
@@ -460,7 +494,7 @@ void Planner::visitCopy(memref::CopyOp Op) {
 
 /// MLIR makes this of conditions with empty blocks.
 void Planner::visitSelect(arith::SelectOp Op) {
-  uint64_t Size = getSizeInBytes(Op);
+  MemorySize Size = getSize(Op);
   uint32_t To = createBlock(Size);
   add(CommandKind::If, getFlag(Op.getCondition())).Size = 2;
   copy(Slots.at(Op.getTrueValue()), To, Size);
@@ -485,7 +519,7 @@ LogicalResult Planner::visit(Block &Blk, uint32_t Depth) {
     else if (auto Constant = dyn_cast<memref::GetGlobalOp>(Op))
       Result = visitConstant(Constant);
     else if (auto Memory = dyn_cast<memref::AllocOp>(Op))
-      Slots[Memory] = createBlock(getSizeInBytes(Memory));
+      Slots[Memory] = createBlock(getSize(Memory));
     else if (auto Move = dyn_cast<memref::CopyOp>(Op))
       visitCopy(Move);
     else if (auto Cast = dyn_cast<memref::CastOp>(Op))
@@ -581,49 +615,27 @@ void Planner::findLiveRanges() {
   }
 }
 
-/// Give each block an offset. Large spans come first, and each takes the
-/// smallest gap that is free as long as it lives.
+/// Place the blocks, or leave that to the launch if it has to find lengths.
 void Planner::assign() {
-  std::vector<LiveRange *> Order;
-  for (LiveRange &Blk : Spans) {
-    if (Blk.Size && Blk.First != SIZE_MAX)
-      Order.push_back(&Blk);
-  }
-  llvm::stable_sort(
-      Order, [](LiveRange *A, LiveRange *B) { return A->Size > B->Size; });
-
-  std::vector<LiveRange *> Placed;
-  for (LiveRange *Blk : Order) {
-    uint64_t Best = 0, Bestgap = UINT64_MAX, End = 0;
-
-    for (LiveRange *Other : Placed) {
-      if (Other->Last < Blk->First || Other->First > Blk->Last)
-        continue;
-      uint64_t Gap = Other->Offset > End ? Other->Offset - End : 0;
-      if (Gap >= Blk->Size && Gap < Bestgap) {
-        Best = End;
-        Bestgap = Gap;
-      }
-      End = std::max(End, Other->Offset + Other->Size);
-    }
-
-    Blk->Offset = Bestgap == UINT64_MAX ? End : Best;
-    P.ArenaSize = std::max(P.ArenaSize, Blk->Offset + Blk->Size);
-
-    auto After = llvm::partition_point(
-        Placed, [&](LiveRange *X) { return X->Offset < Blk->Offset; });
-    Placed.insert(After, Blk);
-  }
+  P.HasUnknown = Func->hasAttr(mark::Sizes);
+  if (!P.HasUnknown)
+    P.ArenaSize = placeRanges(Spans);
 
   for (size_t I = 0; I < P.Slots.size(); I++) {
     if (P.Slots[I].Origin == SlotOrigin::Arena)
-      P.Slots[I].Value = Spans[size_t(RangeOf[I])].Offset;
+      P.Slots[I].Value = P.HasUnknown ? uint64_t(RangeOf[I])
+                                      : Spans[size_t(RangeOf[I])].Offset;
   }
+  if (P.HasUnknown)
+    P.Ranges = std::move(Spans);
 }
 
 LogicalResult Planner::run() {
-  for (auto [I, Arg] : llvm::enumerate(Func.getArguments()))
-    Slots[Arg] = createSlot(SlotOrigin::Argument, I, -1);
+  resolveLengths(Func);
+  for (auto [I, Arg] : llvm::enumerate(Func.getArguments())) {
+    if (isa<MemRefType>(Arg.getType()))
+      Slots[Arg] = createSlot(SlotOrigin::Argument, I, -1);
+  }
 
   if (failed(visit(Func.getBody().front(), 0)))
     return failure();

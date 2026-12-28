@@ -16,6 +16,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Utils/Utils.h"
@@ -77,6 +78,9 @@ struct PackBits : PassWrapper<PackBits, OperationPass<func::FuncOp>> {
         &getContext(), Func.getBody().getArgumentTypes(), {}));
   }
 
+  /// The lengths of the memory that is converted.
+  SmallVector<OpFoldResult> Lengths;
+
   void unroll(func::FuncOp Func);
   BitPlace find(OpBuilder &B, Location Loc, MemRefType Ty, ValueRange At);
   LogicalResult convert(Value Memory);
@@ -124,8 +128,9 @@ BitPlace PackBits::find(OpBuilder &B, Location Loc, MemRefType Ty,
       arith::IntegerOverflowFlags::nsw | arith::IntegerOverflowFlags::nuw;
   Value Sum = Number(0);
 
-  for (auto [N, I] : llvm::zip(Ty.getShape(), At)) {
-    Sum = arith::MulIOp::create(B, Loc, Sum, Number(N), Flags);
+  for (auto [N, I] : llvm::zip(Lengths, At)) {
+    Sum = arith::MulIOp::create(
+        B, Loc, Sum, getValueOrCreateConstantIndexOp(B, Loc, N), Flags);
     Sum = arith::AddIOp::create(B, Loc, Sum, I, Flags);
   }
 
@@ -398,8 +403,31 @@ void PackBits::words(WordsOp Op, MemRefType Ty) {
 /// Make \p Memory consist of bytes, and change all accesses.
 LogicalResult PackBits::convert(Value Memory) {
   auto Ty = cast<MemRefType>(Memory.getType());
+  Lengths = getAsIndexOpFoldResult(&getContext(), Ty.getShape());
+
+  // With unknown lengths, there is a cast of the start of the memory.
+  for (Operation *User : llvm::to_vector(Memory.getUsers())) {
+    auto Start = dyn_cast<memref::ReinterpretCastOp>(User);
+    if (!Start)
+      continue;
+    Lengths = Start.getMixedSizes();
+    Value Whole = Start;
+    if (Start->hasOneUse()) {
+      if (auto Cast = dyn_cast<memref::CastOp>(*Start->user_begin()))
+        Whole = Cast;
+    }
+    Ty = cast<MemRefType>(Whole.getType());
+    Whole.replaceAllUsesWith(Memory);
+    if (Whole != Start)
+      Whole.getDefiningOp()->erase();
+    Start.erase();
+  }
+
   int64_t Bytes =
-      llvm::divideCeil(Ty.getNumElements() * Ty.getElementTypeBitWidth(), 8);
+      !Ty.hasStaticShape()
+          ? 1
+          : llvm::divideCeil(Ty.getNumElements() * Ty.getElementTypeBitWidth(),
+                             8);
 
   Memory.setType(MemRefType::get({Bytes}, IntegerType::get(&getContext(), 8)));
 

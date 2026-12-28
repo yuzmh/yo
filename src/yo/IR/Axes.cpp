@@ -7,11 +7,28 @@
 
 #include "mlir/IR/Matchers.h"
 #include "yo/IR/YoDialect.h"
+#include "yo/Support/Size.h"
 #include "llvm/ADT/SetVector.h"
 
 using namespace mlir;
 
 namespace yo {
+
+RankedTensorType getTensorType(ArrayRef<int64_t> Shape, Type Element) {
+  if (!hasUnknownSize(Shape))
+    return RankedTensorType::get(Shape, Element);
+  auto Dims = llvm::map_to_vector(Shape, [](int64_t N) {
+    return isUnknownSize(N) ? ShapedType::kDynamic : N;
+  });
+  return RankedTensorType::get(
+      Dims, Element, DenseI64ArrayAttr::get(Element.getContext(), Shape));
+}
+
+ArrayRef<int64_t> getLengths(Type T) {
+  auto Ty = cast<RankedTensorType>(T);
+  auto Lengths = dyn_cast_or_null<DenseI64ArrayAttr>(Ty.getEncoding());
+  return Lengths ? Lengths.asArrayRef() : Ty.getShape();
+}
 
 using AxisSet = llvm::SmallSetVector<Operation *, 4>;
 
@@ -82,6 +99,11 @@ std::optional<IndexRange> getIndexRange(Value V) {
   auto A = getIndexRange(Op->getOperand(0));
   auto B = getIndexRange(Op->getOperand(1));
   if (!A || !B)
+    return std::nullopt;
+
+  // Only an unknown length plus a constant has a form.
+  bool X = isUnknownSize(A->Hi), Y = isUnknownSize(B->Hi);
+  if ((X && Y) || (X && isa<MulOp>(Op)) || (Y && !isa<AddOp>(Op)))
     return std::nullopt;
 
   if (isa<AddOp>(Op))

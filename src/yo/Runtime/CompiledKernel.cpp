@@ -6,6 +6,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "yo/Runtime/CompiledKernel.h"
+#include "yo/Support/Size.h"
+#include "llvm/Support/MathExtras.h"
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 
@@ -114,8 +117,32 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
       if (S >= Slots)
         return false;
     }
-    for (uint32_t L : C.Loops) {
-      if (L >= Depth)
+    for (const StepNumber &N : C.Numbers) {
+      if (N.Origin > StepNumber::Units ||
+          (N.Origin == StepNumber::Iteration && uint64_t(N.Value) >= Depth))
+        return false;
+    }
+  }
+
+  // A file may be damaged in any place, and the terms must not lead outside.
+  for (const Command &C : P.Commands) {
+    llvm::ArrayRef<int64_t> Terms = C.WorkTerms;
+    while (!Terms.empty()) {
+      if (Terms.size() < 2 || Terms[1] < 0 ||
+          uint64_t(Terms[1]) > Terms.size() - 2)
+        return false;
+      Terms = Terms.drop_front(2 + size_t(Terms[1]));
+    }
+    if (C.UnitTerms.size() % 2)
+      return false;
+    for (size_t I = 1; I < C.UnitTerms.size(); I += 2) {
+      if (C.UnitTerms[I] <= 0)
+        return false;
+    }
+  }
+  if (P.HasUnknown) {
+    for (const MemorySlot &Slot : P.Slots) {
+      if (Slot.Origin == SlotOrigin::Arena && Slot.Value >= P.Ranges.size())
         return false;
     }
   }
@@ -129,6 +156,14 @@ std::vector<char> pack(const CompiledKernel &P) {
   BlobWriter W;
 
   W.number(P.ArenaSize);
+  W.number(P.HasUnknown);
+  W.number(P.Ranges.size());
+  for (const LiveRange &Range : P.Ranges) {
+    W.number(Range.Size);
+    W.number(Range.First);
+    W.number(Range.Last);
+    W.list(Range.Lengths.data(), Range.Lengths.size());
+  }
   W.number(P.NumFlags);
   W.list(P.Slots.data(), P.Slots.size());
 
@@ -140,7 +175,10 @@ std::vector<char> pack(const CompiledKernel &P) {
     W.number(C.Size);
     W.writeBytes(&C.Extent, sizeof C.Extent);
     W.list(C.Slots.data(), C.Slots.size());
-    W.list(C.Loops.data(), C.Loops.size());
+    W.list(C.Numbers.data(), C.Numbers.size());
+    W.list(C.Lengths.data(), C.Lengths.size());
+    W.list(C.WorkTerms.data(), C.WorkTerms.size());
+    W.list(C.UnitTerms.data(), C.UnitTerms.size());
     W.list(C.Pieces.data(), C.Pieces.size());
   }
 
@@ -160,6 +198,15 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   BlobReader R{Bytes};
 
   P->ArenaSize = R.number();
+  P->HasUnknown = R.number();
+  for (uint64_t Left = R.number(); Left && R.Good; Left--) {
+    LiveRange Range;
+    Range.Size = R.number();
+    Range.First = size_t(R.number());
+    Range.Last = size_t(R.number());
+    R.list(Range.Lengths);
+    P->Ranges.push_back(std::move(Range));
+  }
   P->NumFlags = uint32_t(R.number());
   R.list(P->Slots);
 
@@ -171,7 +218,10 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
     C.Size = R.number();
     R.readBytes(&C.Extent, sizeof C.Extent);
     R.list(C.Slots);
-    R.list(C.Loops);
+    R.list(C.Numbers);
+    R.list(C.Lengths);
+    R.list(C.WorkTerms);
+    R.list(C.UnitTerms);
     R.list(C.Pieces);
     P->Commands.push_back(std::move(C));
   }
@@ -184,6 +234,99 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   R.list(P->Constants);
 
   return R.Good && R.Bytes.empty() && isValid(*P) ? std::move(P) : nullptr;
+}
+
+/// Give each range an offset. Large ranges come first, and each takes the
+/// smallest gap that is free as long as it lives.
+uint64_t placeRanges(std::vector<LiveRange> &Ranges) {
+  std::vector<LiveRange *> Order;
+  for (LiveRange &Range : Ranges) {
+    if (Range.Size && Range.First != SIZE_MAX)
+      Order.push_back(&Range);
+  }
+  llvm::stable_sort(
+      Order, [](LiveRange *A, LiveRange *B) { return A->Size > B->Size; });
+
+  uint64_t All = 0;
+  std::vector<LiveRange *> Placed;
+  for (LiveRange *Range : Order) {
+    uint64_t Best = 0, BestGap = UINT64_MAX, End = 0;
+
+    for (LiveRange *Other : Placed) {
+      if (Other->Last < Range->First || Other->First > Range->Last)
+        continue;
+      uint64_t Gap = Other->Offset > End ? Other->Offset - End : 0;
+      if (Gap >= Range->Size && Gap < BestGap) {
+        Best = End;
+        BestGap = Gap;
+      }
+      End = std::max(End, Other->Offset + Other->Size);
+    }
+
+    Range->Offset = BestGap == UINT64_MAX ? End : Best;
+    All = std::max(All, Range->Offset + Range->Size);
+
+    auto After = llvm::partition_point(
+        Placed, [&](LiveRange *X) { return X->Offset < Range->Offset; });
+    Placed.insert(After, Range);
+  }
+  return All;
+}
+
+LaunchPlan resolve(const CompiledKernel &P, llvm::ArrayRef<int64_t> Known,
+                   bool IsGPU) {
+  LaunchPlan Plan = P;
+  auto GetBytes = [&](uint64_t Bits, llvm::ArrayRef<int64_t> Lengths) {
+    for (int64_t N : Lengths)
+      Bits *= uint64_t(getActualSize(N, Known));
+    return llvm::divideCeil(Bits, 8);
+  };
+
+  std::vector<LiveRange> Ranges = P.Ranges;
+  for (LiveRange &Range : Ranges) {
+    if (!Range.Lengths.empty())
+      Range.Size = llvm::alignTo(GetBytes(Range.Size, Range.Lengths), 64);
+  }
+  Plan.ArenaSize = placeRanges(Ranges);
+  for (MemorySlot &Slot : Plan.Slots) {
+    if (Slot.Origin == SlotOrigin::Arena)
+      Slot.Value = Ranges[size_t(Slot.Value)].Offset;
+  }
+
+  for (Command &C : Plan.Commands) {
+    if (!C.Lengths.empty())
+      C.Size = GetBytes(C.Size, C.Lengths);
+
+    llvm::ArrayRef<int64_t> Terms = C.WorkTerms;
+    while (!Terms.empty()) {
+      double Work = double(Terms[0]) / 32;
+      for (int64_t N : Terms.slice(2, size_t(Terms[1])))
+        Work *= double(getActualSize(N, Known));
+      C.Extent.Work += int64_t(std::min(Work, 1e15)) + 1;
+      Terms = Terms.drop_front(2 + size_t(Terms[1]));
+    }
+    for (size_t I = 0; I < C.UnitTerms.size(); I += 2)
+      C.Extent.Units *= int64_t(
+          llvm::divideCeil(uint64_t(getActualSize(C.UnitTerms[I], Known)),
+                           uint64_t(C.UnitTerms[I + 1])));
+
+    // The compiler made the smallest units that are possible. As many as with
+    // known lengths are enough.
+    int64_t Together = 1;
+    if (!C.UnitTerms.empty() && !IsGPU) {
+      int64_t Want = std::clamp<int64_t>(C.Extent.Work / 500, 1, 96);
+      Together =
+          std::max<int64_t>(int64_t(llvm::divideCeil(C.Extent.Units, Want)), 1);
+      C.Extent.Units = int64_t(llvm::divideCeil(C.Extent.Units, Together));
+    }
+    for (StepNumber &N : C.Numbers) {
+      if (N.Origin == StepNumber::Length)
+        N.Value = getActualSize(N.Value, Known);
+      else if (N.Origin == StepNumber::Units)
+        N.Value = IsGPU ? C.Extent.Units : Together;
+    }
+  }
+  return Plan;
 }
 
 } // namespace yo

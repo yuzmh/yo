@@ -23,6 +23,7 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "yo/IR/YoDialect.h.inc"
 #include "yo/IR/YoEnums.h.inc"
 #include "yo/IR/YoInterfaces.h.inc"
@@ -33,13 +34,22 @@
 
 namespace yo {
 
+/// Return the tensor type with the lengths \p Shape, of which some may be
+/// unknown. The type keeps apart which is which.
+mlir::RankedTensorType getTensorType(llvm::ArrayRef<int64_t> Shape,
+                                     mlir::Type Element);
+
+/// Return the lengths of the type \p T of a tensor of the dialect.
+llvm::ArrayRef<int64_t> getLengths(mlir::Type T);
+
 /// The axes that a scalar depends on, in the order of their creation.
 using AxisList = llvm::SmallVector<AxisOp>;
 
 /// Return the axes that \p V depends on. Tensors depend on none.
 AxisList getAxes(mlir::Value V);
 
-/// The smallest and the largest value that a position can have.
+/// The smallest and the largest value that a position can have. The largest may
+/// be an unknown length plus a constant.
 struct IndexRange {
   int64_t Lo, Hi;
 };

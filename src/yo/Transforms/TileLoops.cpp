@@ -35,6 +35,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 #include "yo/Transforms/Tiling.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -52,6 +53,7 @@ using linalg::LinalgOp;
 constexpr llvm::StringLiteral IsRoot = "yo.root";
 constexpr llvm::StringLiteral IsCore = "yo.core";
 constexpr llvm::StringLiteral IsSpread = "yo.spread";
+constexpr llvm::StringLiteral IsCut = "yo.done";
 
 /// How many sums with a common operand are computed at once.
 constexpr int64_t RowsAtOnce = 4;
@@ -62,7 +64,7 @@ struct LoopNest {
   SmallVector<unsigned> Parallel;
   SmallVector<unsigned> Reduced;
 
-  explicit LoopNest(LinalgOp Op) : Sizes(Op.getStaticLoopRanges()) {
+  explicit LoopNest(LinalgOp Op) : Sizes(getLoopSizes(Op)) {
     Op.getParallelDims(Parallel);
     Op.getReductionDims(Reduced);
   }
@@ -91,6 +93,11 @@ struct MicroKernel {
   /// vectors.
   bool Pieces = false;
 };
+
+/// Return whether the length of the loop \p Dim of \p Op is not known.
+bool isUnknown(LinalgOp Op, int Dim) {
+  return ShapedType::isDynamic(Op.getStaticLoopRanges()[size_t(Dim)]);
+}
 
 /// Return whether neighbors in the dimension \p Dim are neighbors in an operand
 /// of \p Op with \p Map, at least while the reductions stand still.
@@ -124,12 +131,15 @@ private:
   IRRewriter B;
   Value Lo, Hi;
 
+  /// How many units run as one, if lengths are unknown.
+  Value Together;
+
   /// The operation with the result, and the one that takes the time.
   LinalgOp Root, Core;
 
   /// The distributed dimension of a processor, and its elements in a unit.
   int Spread = -1;
-  int64_t Grain = 0;
+  int64_t Grain = 1;
 
   LogicalResult splitPanels();
   std::optional<MicroKernel> findKernel();
@@ -141,6 +151,7 @@ private:
   bool isTransposed(int &Row, int &Column);
 
   void setUnits(int64_t Units);
+  bool setOpenUnits(Value Length);
   void chooseSpread(ArrayRef<int64_t> Sizes);
   int64_t getOutputGap(int Dim);
   bool isWholeBytes(int64_t Elements);
@@ -169,7 +180,7 @@ private:
 /// Give them these two dimensions too, so that each loop has its own.
 LogicalResult Tiler::splitPanels() {
   auto Op = dyn_cast_or_null<linalg::GenericOp>(Core.getOperation());
-  if (!Op || Root != Core)
+  if (!Op || Root != Core || !hasKnownLoops(Op))
     return success();
   AffineMap Map = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
   unsigned Loops = Op.getNumLoops();
@@ -269,7 +280,7 @@ bool Tiler::hasFarRows(const MicroKernel &K) {
 
     return hasDim(Map, K.Wide) && hasDim(Map, K.Deep) &&
            !Map.getResults().back().isFunctionOfDim(unsigned(K.Deep)) &&
-           Shape.back() * getBitWidth(X->get()) / 8 >= FarBytes;
+           getLikelySize(Shape.back()) * getBitWidth(X->get()) / 8 >= FarBytes;
   });
 }
 
@@ -315,6 +326,12 @@ void Tiler::setDepth(MicroKernel &K) {
                                          : int64_t(Target.L1Bytes) * 3 / 4;
   int64_t Most = std::max<int64_t>(PanelBytes / Bytes / K.Width, 32);
 
+  if (isUnknown(Core, K.Deep)) {
+    K.Depth = Most;
+    K.Pieces = true;
+    return;
+  }
+
   // Pieces of about the same length.
   K.Depth = Size <= Most ? Size
                          : llvm::divideCeil(Size, llvm::divideCeil(Size, Most));
@@ -343,6 +360,10 @@ void Tiler::setMany(MicroKernel &K) {
   Units = llvm::alignTo(Units, Target.NumCores);
 
   K.Many = llvm::alignTo(llvm::divideCeil(Rows, Units), K.Height);
+
+  // The launch joins small units.
+  if (isUnknown(Core, K.Tall))
+    K.Many = std::min(K.Many, 4 * K.Height);
 }
 
 std::optional<MicroKernel> Tiler::findKernel() {
@@ -420,6 +441,18 @@ void Tiler::setUnits(int64_t Units) {
   Func->setAttr(mark::Units, B.getI64IntegerAttr(Units));
 }
 
+/// Tell that a unit has Grain of the unknown \p Length. Return false if that is
+/// not an argument.
+bool Tiler::setOpenUnits(Value Length) {
+  auto Arg = dyn_cast<BlockArgument>(Length);
+  if (!Arg || Arg.getOwner() != &Func.getBody().front())
+    return false;
+  setUnits(1);
+  Func->setAttr(mark::UnitTerms,
+                B.getDenseI64ArrayAttr({int64_t(Arg.getArgNumber()), Grain}));
+  return true;
+}
+
 /// Return the distance in elements between results that are neighbors in the
 /// dimension \p Dim.
 int64_t Tiler::getOutputGap(int Dim) {
@@ -437,7 +470,7 @@ int64_t Tiler::getOutputGap(int Dim) {
     for (size_t I = Whole.size(); I--;) {
       if (!Dropped[unsigned(I)])
         Gaps.insert(Gaps.begin(), Gap);
-      Gap *= Whole[I];
+      Gap *= getLikelySize(Whole[I]);
     }
     for (auto [I, Expr] : llvm::enumerate(Map.getResults())) {
       if (getDimOf(Expr) == Dim)
@@ -449,7 +482,7 @@ int64_t Tiler::getOutputGap(int Dim) {
   for (size_t I = Shape.size(); I--;) {
     if (getDimOf(Map.getResult(unsigned(I))) == Dim)
       return Gap;
-    Gap *= Shape[I];
+    Gap *= getLikelySize(Shape[I]);
   }
 
   return 1;
@@ -463,6 +496,8 @@ bool Tiler::isWholeBytes(int64_t Elements) {
 
   if (Bits >= 8)
     return true;
+  if (!cast<ShapedType>(Out.getType()).hasStaticShape())
+    return false;
   if (Out.getDefiningOp<tensor::ExtractSliceOp>())
     return false;
 
@@ -497,21 +532,33 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
   // more than their work.
   int64_t Size = Loops.Sizes[size_t(Spread)];
   int64_t Want = std::clamp<int64_t>(Work / 500, 1, 96);
-  Grain = llvm::divideCeil(Most, Want) * Sizes[size_t(Spread)];
+  bool IsOpen = isUnknown(Root, Spread);
+  Grain = (IsOpen ? 1 : llvm::divideCeil(Most, Want)) * Sizes[size_t(Spread)];
 
   for (int I = 0; I < 3 && !isWholeBytes(Grain * getOutputGap(Spread)); I++)
     Grain *= 2;
-  if (!isWholeBytes(Grain * getOutputGap(Spread)))
+  if (!isWholeBytes(Grain * getOutputGap(Spread))) {
+    if (IsOpen) {
+      Spread = -1;
+      return setUnits(1);
+    }
     Grain = llvm::alignTo(Size, Sizes[size_t(Spread)]);
+  }
 
   // Units along a row begin at a cache line: their vectors do not cross lines,
   // and two cores do not write the same one.
   unsigned Bits = getBitWidth(Root.getDpsInits()[0]);
   int64_t Line = Bits ? 512 / Bits : 1;
-  if (getOutputGap(Spread) == 1 && Grain > Line)
+  if (getOutputGap(Spread) == 1 && (Grain > Line || IsOpen))
     Grain = llvm::alignTo(Grain, std::lcm(Line, Sizes[size_t(Spread)]));
 
-  setUnits(int64_t(llvm::divideCeil(Size, Grain)));
+  if (!IsOpen)
+    return setUnits(int64_t(llvm::divideCeil(Size, Grain)));
+  auto Length = dyn_cast<Value>(findLoopLengths(Root)[size_t(Spread)]);
+  if (!Length || !setOpenUnits(Length)) {
+    Spread = -1;
+    setUnits(1);
+  }
 }
 
 /// Cut the loops of \p Op into tiles of \p Sizes, where 0 keeps a loop. \p
@@ -579,9 +626,15 @@ LogicalResult Tiler::tileAll(StringRef Mark, ArrayRef<int64_t> Sizes,
 LogicalResult Tiler::peelAll() {
   SmallVector<scf::ForOp> All;
   // The distributed loop is already cut, and begins and ends between tiles.
+  resolveLengths(Func);
   Func.walk([&](scf::ForOp Loop) {
-    if (getConstantIntValue(Loop.getLowerBound()) &&
-        getConstantIntValue(Loop.getUpperBound()))
+    if (Loop->hasAttr(IsCut) || !getConstantIntValue(Loop.getLowerBound()))
+      return;
+    // Larger tiles may have any size, as they are cut again.
+    constexpr int64_t MostOpen = 64;
+    auto Step = getConstantIntValue(Loop.getStep());
+    if (getConstantIntValue(Loop.getUpperBound()) ||
+        (Step && *Step > 1 && *Step <= MostOpen))
       All.push_back(Loop);
   });
 
@@ -606,13 +659,16 @@ void Tiler::cutSpread() {
 
     // The index of a single iteration is known, but whether this call runs it
     // is not.
-    int64_t Start = *getConstantIntValue(Loop.getLowerBound());
-    int64_t End = *getConstantIntValue(Loop.getUpperBound());
-    if (End - Start <= *getConstantIntValue(Loop.getStep()))
+    auto Start = getConstantIntValue(Loop.getLowerBound());
+    auto End = getConstantIntValue(Loop.getUpperBound());
+    if (Start && End && *End - *Start <= *getConstantIntValue(Loop.getStep()))
       Loop.getInductionVar().replaceAllUsesWith(Loop.getLowerBound());
 
+    Loop->setAttr(IsCut, B.getUnitAttr());
     Value Unit = arith::ConstantIndexOp::create(B, Loc, Grain);
     auto Flags = arith::IntegerOverflowFlags::nsw;
+    if (Together)
+      Unit = arith::MulIOp::create(B, Loc, Unit, Together, Flags);
     Value First = arith::MulIOp::create(B, Loc, Lo, Unit, Flags);
     Value Last = arith::MulIOp::create(B, Loc, Hi, Unit, Flags);
 
@@ -635,7 +691,8 @@ bool Tiler::isPacked(LinalgOp Op, OpOperand *X, const MicroKernel &K) {
       llvm::any_of(K.Panels, [&](int Dim) { return hasDim(Map, Dim); }))
     return false;
 
-  int64_t Bytes = Part.getSourceType().getNumElements() * getBitWidth(Part) / 8;
+  int64_t Bytes =
+      getLikelyElements(Part.getSourceType()) * getBitWidth(Part) / 8;
   if (Bytes < int64_t(Target.L1Bytes) * 2)
     return false;
 
@@ -798,7 +855,8 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
 /// the bits one by one. Return 0 for other steps.
 int64_t Tiler::findBits() {
   auto Op = dyn_cast<linalg::GenericOp>(Root.getOperation());
-  if (!Op || Core || Op.getNumDpsInits() != 1 || !Op.getNumLoops())
+  if (!Op || Core || Op.getNumDpsInits() != 1 || !Op.getNumLoops() ||
+      hasUnknownLengths(Func))
     return 0;
   for (Operation &X : *Op.getBlock()) {
     if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
@@ -972,6 +1030,10 @@ LogicalResult Tiler::runSums(unsigned Row) {
       All.push_back(Op);
   });
   for (LinalgOp Op : All) {
+    // The sums of a part whose size is not known would have no place.
+    if (llvm::any_of(Loops.Parallel,
+                     [&](unsigned Dim) { return isUnknown(Op, int(Dim)); }))
+      continue;
     B.setInsertionPoint(Op);
     auto Done =
         scf::tileUsingSCF(B, cast<TilingInterface>(Op.getOperation()), Options);
@@ -1006,6 +1068,12 @@ LogicalResult Tiler::run() {
   unsigned Count = Func.getNumArguments();
   Type Idx = B.getIndexType();
 
+  if (hasUnknownLengths(Func)) {
+    if (failed(Func.insertArgument(Count, Idx, {}, Loc)))
+      return failure();
+    Together = Func.getArgument(Count++);
+    Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr({}));
+  }
   if (failed(Func.insertArguments({Count, Count}, {Idx, Idx}, {{}, {}},
                                   {Loc, Loc})))
     return failure();
@@ -1024,9 +1092,12 @@ LogicalResult Tiler::run() {
     Func.walk([&](ScatterOp Op) {
       if (Op.hasOwnRows())
         Units = Op.getSizes()[0];
+      if (ShapedType::isDynamic(Units))
+        setOpenUnits(Op.getUnknown()[0]);
     });
     Func.walk([&](WordsOp Op) { Units = Op.getNumParts(); });
-    setUnits(Units);
+    if (!ShapedType::isDynamic(Units))
+      setUnits(Units);
     return success();
   }
 

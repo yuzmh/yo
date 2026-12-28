@@ -14,6 +14,7 @@
 #include "yo/Pipeline.h"
 #include "yo/Stamp.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Size.h"
 #include "llvm/Support/xxhash.h"
 #include <cstring>
 
@@ -76,12 +77,18 @@ std::vector<char> Kernel::save() {
 
   std::vector<char> Rest;
   addText(Rest, getTargetName(Impl->Ctx.Dev->Target));
+  addNumber(Rest, Impl->NumSizes);
   addNumber(Rest, Impl->ArgTys.size());
   for (auto [Ty, Shape] : llvm::zip(Impl->ArgTys, Impl->ArgShapes)) {
     addNumber(Rest, Ty.getRaw());
     addNumber(Rest, Shape.size());
     for (int64_t Dim : Shape)
       addNumber(Rest, uint64_t(Dim));
+  }
+  addNumber(Rest, Impl->Limits.size());
+  for (auto [Last, Size] : Impl->Limits) {
+    addNumber(Rest, uint64_t(Last));
+    addNumber(Rest, uint64_t(Size));
   }
   std::vector<char> Code = pack(*Impl->Program);
   Rest.insert(Rest.end(), Code.begin(), Code.end());
@@ -109,6 +116,8 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
   }
 
   Kernel K = createKernel();
+  K.getImpl()->NumSizes =
+      unsigned(std::min<uint64_t>(R.number(), MaxUnknownSizes));
   for (uint64_t Left = R.number(); Left && R.Good; --Left) {
     auto Ty = ElementType::getFromRaw(uint32_t(R.number()));
     SmallVector<int64_t, MaxRank> Shape;
@@ -116,6 +125,10 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
       Shape.push_back(int64_t(R.number()));
     if (!K.addArgument(Ty, Shape))
       return {};
+  }
+  for (uint64_t Left = R.number(); Left && R.Good; --Left) {
+    int64_t Last = int64_t(R.number());
+    K.getImpl()->Limits.push_back({Last, int64_t(R.number())});
   }
   auto Program = R.Good ? unpack(R.Bytes) : nullptr;
   if (!Program) {

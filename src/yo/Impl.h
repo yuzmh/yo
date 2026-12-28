@@ -98,6 +98,11 @@ struct FunctionImpl {
   std::vector<OpenBlock> Blocks;
   std::deque<TensorImpl> Values;
 
+  /// How many lengths the launch has to find, and pairs of a position and the
+  /// length that it has to stay below.
+  unsigned NumSizes = 0;
+  std::vector<std::pair<int64_t, int64_t>> Limits;
+
   /// The compiled kernel, which the context owns.
   CompiledKernel *Program = nullptr;
 
@@ -106,6 +111,10 @@ struct FunctionImpl {
   llvm::SmallVector<BufferImpl *, 8> LastArgs;
   llvm::SmallVector<void *, 16> LastSlots;
   uint64_t LastEpoch = 0;
+
+  /// With unknown lengths, what they were in the last launch, and its plan.
+  llvm::SmallVector<int64_t> LastSizes;
+  std::unique_ptr<LaunchPlan> OwnPlan;
 
   FunctionImpl(ContextImpl &Ctx, bool IsKernel);
 
@@ -176,7 +185,7 @@ struct ContextImpl {
 /// Return the type of the dialect for \p Ty, or null if it is not valid.
 mlir::Type convertType(mlir::MLIRContext *Ctx, ElementType Ty);
 
-/// Return the product of the lengths \p Shape.
+/// Return the product of the lengths \p Shape, or -1 if one is unknown.
 int64_t getNumElements(llvm::ArrayRef<int64_t> Shape);
 
 /// Return the bits that an element of type \p Ty takes in memory, or 0 if the

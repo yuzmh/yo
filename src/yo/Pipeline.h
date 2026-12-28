@@ -10,6 +10,7 @@
 //   CheckTypes.cpp       refuses types that the device cannot compute with
 //   LowerToLinalg.cpp    axes become loops of linalg.generic on tensors
 //   Fuse.cpp             joins computations, and splits long reductions
+//   Shapes.cpp           finds the lengths of tensors that a launch knows
 //   CutSteps.cpp         cuts the kernel into steps, each a function of its own
 //   Bufferize.cpp        gives tensors memory
 //   TileLoops.cpp        cuts the loops of a step for a processor
@@ -69,6 +70,24 @@ constexpr llvm::StringLiteral Box = "yo.box";
 /// share.
 constexpr llvm::StringLiteral Rows = "yo.rows";
 
+/// On functions with unknown lengths: the length that each of the last
+/// arguments of a kernel is.
+constexpr llvm::StringLiteral Sizes = "yo.sizes";
+
+/// On arguments: the lengths of the tensor. A negative number ~I stands for
+/// argument I of the function.
+constexpr llvm::StringLiteral Shape = "yo.shape";
+
+/// On steps with unknown lengths: what comes on top of Work, as terms of a
+/// factor, the number of its lengths, and these.
+constexpr llvm::StringLiteral WorkTerms = "yo.workterms";
+
+/// On steps with unknown lengths: what to multiply Units with, as pairs of the
+/// argument that is a length and of what a unit has of it. Such a step has one
+/// more argument, before the units: for a processor, how many units make one,
+/// and for a GPU, how many there are.
+constexpr llvm::StringLiteral UnitTerms = "yo.unitterms";
+
 /// On arguments of a step: the argument is the memory of the output, so that
 /// the step works in place.
 constexpr llvm::StringLiteral Same = "yo.same";
@@ -123,7 +142,7 @@ llvm::LogicalResult emitObjects(mlir::ModuleOp Mod, const TargetInfo &Target,
                                 CompiledKernel &P);
 
 /// Add the function \p Name, which runs the step \p Body. On a GPU, the step
-/// has Units units of work.
+/// has Units units of work. If this is 0, the argument before them tells it.
 void wrapForCPU(llvm::Function &Body, const std::string &Name);
 void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units);
 

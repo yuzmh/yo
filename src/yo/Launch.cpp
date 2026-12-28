@@ -8,6 +8,7 @@
 #include "yo/Impl.h"
 #include "yo/Pipeline.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Size.h"
 
 using namespace mlir;
 using namespace yo;
@@ -19,6 +20,7 @@ namespace {
 struct Launcher {
   Device &Dev;
   CompiledKernel &Program;
+  const LaunchPlan &Plan;
 
   /// The memory of each slot.
   SmallVector<void *, 16> Slots;
@@ -46,8 +48,9 @@ LogicalResult Launcher::runStep(const Command &C) {
   SmallVector<int64_t, 4> Scalars;
   for (uint32_t Slot : C.Slots)
     Pointers.push_back(Slots[Slot]);
-  for (uint32_t Depth : C.Loops)
-    Scalars.push_back(Loops[Depth]);
+  for (const StepNumber &N : C.Numbers)
+    Scalars.push_back(N.Origin == StepNumber::Iteration ? Loops[size_t(N.Value)]
+                                                        : N.Value);
   return Dev.run(*Program.Code, C.A, Pointers, Scalars, C.Extent);
 }
 
@@ -70,8 +73,8 @@ LogicalResult Launcher::runCopy(const Command &C) {
 /// Return the number of the command that ends the loop \p At.
 size_t Launcher::findEnd(size_t At) const {
   for (size_t Depth = 0;; ++At) {
-    Depth += Program.Commands[At].Kind == CommandKind::Loop;
-    if (Program.Commands[At].Kind == CommandKind::End && !--Depth)
+    Depth += Plan.Commands[At].Kind == CommandKind::Loop;
+    if (Plan.Commands[At].Kind == CommandKind::End && !--Depth)
       return At;
   }
 }
@@ -79,8 +82,8 @@ size_t Launcher::findEnd(size_t At) const {
 /// Run the commands from number \p At to the end of the loop or of the program,
 /// and set \p At to the command after them.
 LogicalResult Launcher::run(size_t &At) {
-  for (; At < Program.Commands.size(); ++At) {
-    const Command &C = Program.Commands[At];
+  for (; At < Plan.Commands.size(); ++At) {
+    const Command &C = Plan.Commands[At];
 
     switch (C.Kind) {
     case CommandKind::Step:
@@ -160,8 +163,55 @@ static LogicalResult reserveArena(ContextImpl &Ctx, size_t Size) {
   return success();
 }
 
-/// Check that the buffers \p Args fit the arguments of \p K.
-static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args) {
+/// Return a length that may be unknown as text.
+static std::string getText(int64_t Size, ArrayRef<int64_t> Known) {
+  return std::to_string(getActualSize(Size, Known));
+}
+
+/// Find the unknown lengths of \p K in the shape of argument \p I, or check
+/// those that are \p Known already.
+static LogicalResult matchShape(FunctionImpl &K, size_t I,
+                                ArrayRef<int64_t> Shape,
+                                MutableArrayRef<int64_t> Known) {
+  ArrayRef<int64_t> Want = K.ArgShapes[I];
+  if (Shape.size() != Want.size())
+    return reportError("buffer %zu has another shape than the argument", I);
+  for (auto [Have, Size] : llvm::zip(Shape, Want)) {
+    if (!isUnknownSize(Size)) {
+      if (Have != Size)
+        return reportError("buffer %zu has another shape than the argument", I);
+      continue;
+    }
+    int64_t &N = Known[getUnknownNumber(Size)];
+    int64_t Now = Have - getUnknownOffset(Size);
+    if (Now <= 0)
+      return reportError("a dimension of buffer %zu is too short", I);
+    if (N && N != Now)
+      return reportError("buffer %zu does not fit to the others: its dimension "
+                         "of length %lld should have %s",
+                         I, (long long)Have, getText(Size, Known).c_str());
+    N = Now;
+  }
+  return success();
+}
+
+/// Check that the lengths \p Known fit to what \p K does.
+static LogicalResult checkLengths(FunctionImpl &K, ArrayRef<int64_t> Known) {
+  for (auto [Last, Size] : K.Limits) {
+    if (getActualSize(Last, Known) >= getActualSize(Size, Known))
+      return reportError("the kernel reaches position %s of a dimension of "
+                         "length %s",
+                         getText(Last, Known).c_str(),
+                         getText(Size, Known).c_str());
+  }
+  return success();
+}
+
+/// Check that the buffers \p Args fit the arguments of \p K, and find the
+/// unknown lengths \p Known.
+static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args,
+                                    SmallVectorImpl<int64_t> &Known) {
+  Known.assign(K.NumSizes, 0);
   if (Args.size() != K.ArgTys.size())
     return reportError("the kernel has %zu arguments, but got %zu buffers",
                        K.ArgTys.size(), Args.size());
@@ -174,10 +224,10 @@ static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args) {
       return reportError("buffer %zu belongs to another context", I);
     if (B->Ty != K.ArgTys[I])
       return reportError("buffer %zu has another type than the argument", I);
-    if (ArrayRef<int64_t>(B->Shape) != K.ArgShapes[I])
-      return reportError("buffer %zu has another shape than the argument", I);
+    if (failed(matchShape(K, I, B->Shape, Known)))
+      return failure();
   }
-  return success();
+  return checkLengths(K, Known);
 }
 
 /// Check that nothing that \p Program stores into is also another argument.
@@ -218,7 +268,10 @@ unsigned Kernel::getNumSteps() const {
 }
 
 size_t Kernel::getTempSize() const {
-  return Impl && Impl->Program ? size_t(Impl->Program->ArenaSize) : 0;
+  if (!Impl || !Impl->Program)
+    return 0;
+  return size_t(Impl->OwnPlan ? Impl->OwnPlan->ArenaSize
+                              : Impl->Program->ArenaSize);
 }
 
 /// Check the buffers \p Args for the compiled kernel \p K, and find the memory
@@ -227,12 +280,21 @@ static LogicalResult prepare(FunctionImpl &K, ListRef<Buffer> Args) {
   ContextImpl &Ctx = K.Ctx;
   CompiledKernel &Program = *K.Program;
   K.LastEpoch = 0;
-  if (failed(checkArguments(K, Args)) || failed(checkShared(Program, Args)) ||
-      failed(reserveArena(Ctx, Program.ArenaSize)))
+  SmallVector<int64_t> Known;
+  if (failed(checkArguments(K, Args, Known)) ||
+      failed(checkShared(Program, Args)))
+    return failure();
+  if (Program.HasUnknown && (!K.OwnPlan || K.LastSizes != Known)) {
+    K.OwnPlan = std::make_unique<LaunchPlan>(
+        resolve(Program, Known, Ctx.Dev->Target.IsGPU));
+    K.LastSizes = Known;
+  }
+  const LaunchPlan &Plan = Program.HasUnknown ? *K.OwnPlan : Program;
+  if (failed(reserveArena(Ctx, Plan.ArenaSize)))
     return failure();
 
   K.LastSlots.clear();
-  for (const MemorySlot &Slot : Program.Slots) {
+  for (const MemorySlot &Slot : Plan.Slots) {
     void *Memory = nullptr;
     switch (Slot.Origin) {
     case SlotOrigin::Argument:
@@ -274,8 +336,10 @@ bool Kernel::launch(ListRef<Buffer> Args) {
   if (!isRepeated(*Impl, Args) && failed(prepare(*Impl, Args)))
     return false;
 
-  Launcher L{*Impl->Ctx.Dev, *Impl->Program, Impl->LastSlots, {}, {}};
-  L.Flags.resize(Impl->Program->NumFlags);
+  CompiledKernel &Program = *Impl->Program;
+  const LaunchPlan &Plan = Program.HasUnknown ? *Impl->OwnPlan : Program;
+  Launcher L{*Impl->Ctx.Dev, Program, Plan, Impl->LastSlots, {}, {}};
+  L.Flags.resize(Program.NumFlags);
   size_t At = 0;
   return succeeded(L.run(At));
 }

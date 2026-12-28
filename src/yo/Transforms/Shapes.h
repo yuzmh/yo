@@ -1,0 +1,56 @@
+//===- Shapes.h - Lengths of tensors in steps -------------------*- C++ -*-===//
+//
+// Part of the Yo project, under the MIT License.
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef YO_TRANSFORMS_SHAPES_H
+#define YO_TRANSFORMS_SHAPES_H
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "yo/Support/Size.h"
+
+namespace yo {
+
+/// What decisions about loops take for a length that is not known.
+constexpr int64_t LikelySize = 1024;
+
+inline int64_t getLikelySize(int64_t Size) {
+  return isUnknownSize(Size) || mlir::ShapedType::isDynamic(Size) ? LikelySize
+                                                                  : Size;
+}
+
+/// Return the iterations of the loops of \p Op, or what is likely.
+llvm::SmallVector<int64_t> getLoopSizes(mlir::linalg::LinalgOp Op);
+
+/// Return the elements of a tensor of type \p Ty, or what is likely.
+int64_t getLikelyElements(mlir::ShapedType Ty);
+
+/// Return whether all loops of \p Op have a known length.
+bool hasKnownLoops(mlir::linalg::LinalgOp Op);
+
+/// Note at the argument \p Arg of a function that it has the lengths \p Shape,
+/// which are numbers or other arguments. Nothing is noted if all are known.
+void setLengths(mlir::BlockArgument Arg,
+                llvm::ArrayRef<mlir::OpFoldResult> Shape);
+
+/// Return the lengths of the tensor or memory \p V, or nothing if one of them
+/// cannot be found.
+llvm::SmallVector<mlir::OpFoldResult> findLengths(mlir::Value V);
+
+/// Return the iterations of the loops of \p Op. Those that cannot be found are
+/// ShapedType::kDynamic.
+llvm::SmallVector<mlir::OpFoldResult>
+findLoopLengths(mlir::linalg::LinalgOp Op);
+
+/// Return whether a tensor of the step \p Func has an unknown length.
+bool hasUnknownLengths(mlir::func::FuncOp Func);
+
+/// Replace the operations of \p Func that ask for the length of a tensor.
+void resolveLengths(mlir::func::FuncOp Func);
+
+} // namespace yo
+
+#endif // YO_TRANSFORMS_SHAPES_H

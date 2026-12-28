@@ -20,6 +20,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 #include "llvm/Support/SwapByteOrder.h"
 
 using namespace mlir;
@@ -28,10 +29,10 @@ namespace yo {
 
 namespace {
 
-/// Return how often the body of \p Op runs.
+/// Return how often the body of \p Op runs, or what is likely.
 int64_t getNumIterations(linalg::LinalgOp Op) {
   int64_t Runs = 1;
-  for (int64_t N : Op.getStaticLoopRanges())
+  for (int64_t N : getLoopSizes(Op))
     Runs *= N;
 
   return Runs;
@@ -111,7 +112,7 @@ struct SplitLongReduction : RewritePattern {
   LogicalResult matchAndRewrite(Operation *Op, PatternRewriter &B) const final {
     auto Sum = dyn_cast<linalg::GenericOp>(Op);
     if (!Sum || Sum.getNumDpsInits() != 1 || Sum.getNumReductionLoops() == 0 ||
-        !Sum.hasPureTensorSemantics())
+        !Sum.hasPureTensorSemantics() || !hasKnownLoops(Sum))
       return failure();
     if (Target.IsGPU && succeeded(splitLanes(B, Sum)))
       return success();
@@ -231,7 +232,7 @@ struct PrepareOperand : OpRewritePattern<linalg::GenericOp> {
     if (!Out.getNumResults() || !Out.isProjectedPermutation())
       return failure();
     unsigned Wide = Out.getDimPosition(Out.getNumResults() - 1);
-    if (Op.getStaticLoopRanges()[Wide] < 8)
+    if (getLoopSizes(Op)[Wide] < 8)
       return failure();
 
     for (OpOperand *X : Op.getDpsInputOperands()) {
@@ -324,7 +325,7 @@ LogicalResult CountWords::matchAndRewrite(linalg::GenericOp Op,
 
   if (Op.getNumReductionLoops() != 1 || Op.getNumDpsInits() != 1 ||
       !Op.hasPureTensorSemantics() || Op.getNumDpsInputs() == 0 ||
-      !llvm::sys::IsLittleEndianHost)
+      !llvm::sys::IsLittleEndianHost || !hasKnownLoops(Op))
     return failure();
   SmallVector<unsigned> Reduced;
   Op.getReductionDims(Reduced);
@@ -407,7 +408,8 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
                                            PatternRewriter &B) const {
   constexpr int64_t Least = 32;
   if (Op.getNumReductionLoops() != 1 || Op.getNumDpsInits() != 1 ||
-      !Op.getNumParallelLoops() || !Op.hasPureTensorSemantics())
+      !Op.getNumParallelLoops() || !Op.hasPureTensorSemantics() ||
+      !hasKnownLoops(Op))
     return failure();
   Value Init = Op.getDpsInits()[0], Term = getAddend(Op);
   auto Less = Term ? Term.getDefiningOp<arith::TruncIOp>() : nullptr;
@@ -510,7 +512,7 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
                                           PatternRewriter &B) const {
   if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
       Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
-      !Op.hasPureTensorSemantics() || !isPlain(Op))
+      !Op.hasPureTensorSemantics() || !isPlain(Op) || !hasKnownLoops(Op))
     return failure();
   AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
   if (!Out.isProjectedPermutation() ||
@@ -660,7 +662,7 @@ LogicalResult PrepareOperand::prepare(linalg::GenericOp Op, OpOperand *X,
   AffineMap Map = Op.getMatchingIndexingMap(X);
   auto Ty = cast<RankedTensorType>(X->get().getType());
   if (!Map.isProjectedPermutation() || !Map.getNumResults() ||
-      getNumIterations(Op) / Ty.getNumElements() < Least)
+      getNumIterations(Op) / getLikelyElements(Ty) < Least)
     return failure();
 
   bool Turned = Map.isFunctionOfDim(Wide) &&
@@ -683,10 +685,12 @@ LogicalResult PrepareOperand::prepare(linalg::GenericOp Op, OpOperand *X,
     Order.push_back(*Map.getResultPosition(B.getAffineDimExpr(Wide)));
 
   Type Element = Packed ? B.getI8Type() : Ty.getElementType();
-  SmallVector<int64_t> Shape;
+  SmallVector<OpFoldResult> Old = findLengths(X->get()), Shape;
+  if (Old.empty())
+    return failure();
   SmallVector<AffineExpr> From(Order.size()), Exprs;
   for (auto [I, Dim] : llvm::enumerate(Order)) {
-    Shape.push_back(Ty.getDimSize(Dim));
+    Shape.push_back(Old[Dim]);
     From[Dim] = B.getAffineDimExpr(unsigned(I));
     Exprs.push_back(Map.getResult(Dim));
   }

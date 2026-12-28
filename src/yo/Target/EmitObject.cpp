@@ -532,8 +532,11 @@ LogicalResult emitObjects(ModuleOp Mod, const TargetInfo &Target,
   llvm::StringMap<std::pair<ModuleOp, int64_t>> Parts;
   for (auto Func : llvm::to_vector(Mod.getOps<func::FuncOp>())) {
     int64_t Units = Func->getAttrOfType<IntegerAttr>(mark::Units).getInt();
+    if (Func->hasAttr(mark::UnitTerms))
+      Units = 0;
     addHints(Func);
-    for (StringRef Name : {mark::Step, mark::Units, mark::Work})
+    for (StringRef Name : {mark::Step, mark::Units, mark::Work, mark::WorkTerms,
+                           mark::UnitTerms})
       Func->removeAttr(Name);
 
     auto Part = ModuleOp::create(Func.getLoc());

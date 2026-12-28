@@ -236,6 +236,12 @@ YoTensorRef YoBuildCall(YoFunctionRef F, const YoTensorRef *Args,
   return wrap(unwrap(F).call(unwrap<Tensor>(Args, NumArgs)));
 }
 
+int64_t YoCreateSize(YoFunctionRef K) { return unwrapKernel(K).createSize(); }
+
+YoTensorRef YoGetSize(YoFunctionRef K, int64_t Size) {
+  return wrap(unwrapKernel(K).getSize(Size));
+}
+
 YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty, const int64_t *Shape,
                              unsigned Rank) {
   return wrap(unwrapKernel(K).createVariable(unwrap(Ty), {Shape, Rank}));

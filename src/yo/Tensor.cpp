@@ -9,6 +9,7 @@
 #include "yo/Function.h"
 #include "yo/Impl.h"
 #include "yo/Support/Error.h"
+#include "yo/Support/Size.h"
 #include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
@@ -34,8 +35,8 @@ Value TensorImpl::getValue() const {
 }
 
 ArrayRef<int64_t> TensorImpl::getShape() const {
-  auto Ty = dyn_cast<ShapedType>(getWhole().getType());
-  return Ty ? Ty.getShape() : ArrayRef<int64_t>();
+  Type Ty = getWhole().getType();
+  return isa<ShapedType>(Ty) ? getLengths(Ty) : ArrayRef<int64_t>();
 }
 
 ElementType Tensor::getType() const { return Impl ? Impl->Ty : ElementType(); }
@@ -108,6 +109,13 @@ Tensor Tensor::at(ListRef<Tensor> Positions) const {
     return F->setFault("the tensor needs %d positions, not %zu", getRank(),
                        Positions.size());
 
+  for (auto [V, Size] : llvm::zip(At, Impl->getShape())) {
+    auto Range = getIndexRange(V);
+    if (Range && (isUnknownSize(Range->Hi) || isUnknownSize(Size)) &&
+        !llvm::is_contained(F->Limits, std::pair(Range->Hi, Size)))
+      F->Limits.push_back({Range->Hi, Size});
+  }
+
   Value V = LoadOp::create(F->Builder, F->getLoc(), Impl->getValue(), At);
   Tensor Out = F->createChecked(Impl->Ty, V);
   if (Out && Impl->Place >= 0) {
@@ -174,7 +182,7 @@ static bool areCompatible(FunctionImpl &F, ArrayRef<Value> In) {
   RankedTensorType Shaped;
   for (Value V : In) {
     auto Ty = dyn_cast<RankedTensorType>(V.getType());
-    if (Ty && Shaped && Ty.getShape() != Shaped.getShape()) {
+    if (Ty && Shaped && getLengths(Ty) != getLengths(Shaped)) {
       F.setFault("two tensors have different shapes");
       return false;
     }
@@ -197,7 +205,7 @@ static bool areCompatible(FunctionImpl &F, ArrayRef<Value> In) {
 static Value spread(FunctionImpl &F, Value V, RankedTensorType Like) {
   OpBuilder B = OpBuilder::atBlockBegin(F.Body);
   SmallVector<Value> Axes;
-  for (int64_t N : Like.getShape())
+  for (int64_t N : getLengths(Like))
     Axes.push_back(AxisOp::create(B, V.getLoc(), F.Ctx.NumAxes++, uint64_t(N)));
   return BindOp::create(F.Builder, V.getLoc(), Like.clone(V.getType()), V,
                         Axes);
@@ -347,7 +355,7 @@ Tensor yo::bind(Tensor V, ListRef<Tensor> Axes) {
       return F->setFault("the value depends on an axis that is not bound");
   }
 
-  auto Ty = RankedTensorType::get(Shape, Scalar.getType());
+  auto Ty = getTensorType(Shape, Scalar.getType());
   return F->createChecked(
       V.getType(), BindOp::create(F->Builder, Scalar.getLoc(), Ty, Scalar, At));
 }
@@ -429,7 +437,7 @@ static void storeWhole(FunctionImpl &F, MemoryPlace &Place, Value V) {
   auto Want = cast<RankedTensorType>(Place.Now.getType());
   auto Have = dyn_cast<RankedTensorType>(V.getType());
 
-  if (Have && Have.getShape() != Want.getShape())
+  if (Have && getLengths(Have) != getLengths(Want))
     F.setFault("the value and its memory have different shapes");
   else if (!Have && !getAxes(V).empty())
     F.setFault("the value depends on an axis that the place does not have");

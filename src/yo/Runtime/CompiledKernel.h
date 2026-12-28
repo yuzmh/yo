@@ -49,31 +49,70 @@ struct CopyPiece {
 /// The number of a flag that does not exist.
 constexpr uint32_t NoFlag = UINT32_MAX;
 
+/// A number that a step gets.
+struct StepNumber {
+  enum Kind : uint32_t {
+    Iteration, // That of the loop with depth VALUE.
+    Length,    // VALUE is a length.
+    Units      // How many units run as one, or how many a GPU has.
+  } Origin;
+  int64_t Value;
+};
+
 struct Command {
   CommandKind Kind;
   uint32_t A = 0, B = 0;
   uint64_t Size = 0;
 
-  /// For steps: the slots, and the depths of the loops whose iterations are the
-  /// scalars.
+  /// For steps: the slots and the numbers that they get.
   StepExtent Extent = {0, 0};
   std::vector<uint32_t> Slots;
-  std::vector<uint32_t> Loops;
+  std::vector<StepNumber> Numbers;
+
+  /// For copies with unknown lengths: these. SIZE is the bits of an element
+  /// then.
+  std::vector<int64_t> Lengths;
+
+  /// For steps with unknown lengths: what comes on top of the work, as terms of
+  /// a factor, the number of its lengths, and these, and what to multiply the
+  /// units with, as pairs of a length and what a unit has of it.
+  std::vector<int64_t> WorkTerms, UnitTerms;
 
   /// For copies: the parts that are needed, or none for all of the memory.
   std::vector<CopyPiece> Pieces;
 };
 
-/// A kernel that is ready for launches.
-struct CompiledKernel {
+/// Memory of the arena, and the commands between which it is in use.
+struct LiveRange {
+  uint64_t Size;
+  size_t First, Last;
+  uint64_t Offset = 0;
+
+  /// The unknown lengths, if there are any. SIZE is the bits of the rest then.
+  std::vector<int64_t> Lengths = {};
+};
+
+/// Give each range an offset, and return the bytes of all of them.
+uint64_t placeRanges(std::vector<LiveRange> &Ranges);
+
+/// What a launch does.
+struct LaunchPlan {
   std::vector<MemorySlot> Slots;
   std::vector<Command> Commands;
+  uint64_t ArenaSize = 0;
+};
+
+/// A kernel that is ready for launches. If it has ranges, the values of the
+/// slots in the arena are the numbers of these, and each launch with other
+/// lengths needs a plan of its own.
+struct CompiledKernel : LaunchPlan {
+  std::vector<LiveRange> Ranges;
+  bool HasUnknown = false;
   std::vector<std::string> Names;
   std::vector<char> Constants;
 
   /// The object file of each name.
   std::vector<std::vector<char>> Objects;
-  uint64_t ArenaSize = 0;
 
   /// The conditions that the program tests, each with a flag of its own.
   uint32_t NumFlags = 0;
@@ -85,6 +124,10 @@ struct CompiledKernel {
   /// The key in the caches.
   std::string Key;
 };
+
+/// Return the plan of \p P if the unknown lengths are \p Known.
+LaunchPlan resolve(const CompiledKernel &P, llvm::ArrayRef<int64_t> Known,
+                   bool IsGPU);
 
 /// Convert the parts of \p P that do not depend on the process to bytes, and
 /// back. The latter returns null if the bytes are damaged.

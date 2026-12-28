@@ -5,6 +5,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Linalg/Utils/Utils.h"
@@ -59,7 +60,9 @@ bool isFixed(Value V) {
 
 /// Return whether \p Func runs more than once, for a part of the work each.
 bool isShared(func::FuncOp Func) {
-  return Func->getAttrOfType<IntegerAttr>(mark::Units).getInt() > 1;
+  auto Terms = Func->getAttrOfType<DenseI64ArrayAttr>(mark::UnitTerms);
+  return Func->getAttrOfType<IntegerAttr>(mark::Units).getInt() > 1 ||
+         (Terms && !Terms.empty());
 }
 
 struct FlattenLoops : PassWrapper<FlattenLoops, OperationPass<func::FuncOp>> {
@@ -181,8 +184,8 @@ void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
     auto Func = Op->getParentOfType<func::FuncOp>();
     Value Left = Func.getArgument(Func.getNumArguments() - 2);
 
-    for (int64_t N : llvm::reverse(Op.getSizes())) {
-      Value Size = Number(N);
+    for (OpFoldResult N : llvm::reverse(Op.getMixedSizes())) {
+      Value Size = getValueOrCreateConstantIndexOp(B, Loc, N);
       Indices.insert(Indices.begin(),
                      arith::RemUIOp::create(B, Loc, Left, Size));
       Left = arith::DivUIOp::create(B, Loc, Left, Size);
@@ -190,8 +193,8 @@ void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
   } else {
     Value Zero = Number(0), One = Number(1);
 
-    for (auto [I, N] : llvm::enumerate(Op.getSizes())) {
-      Value First = Zero, Last = Number(N);
+    for (auto [I, N] : llvm::enumerate(Op.getMixedSizes())) {
+      Value First = Zero, Last = getValueOrCreateConstantIndexOp(B, Loc, N);
       if (!I && Op.hasOwnRows()) {
         auto Args = Op->getParentOfType<func::FuncOp>().getArguments();
         First = Args.drop_back().back();

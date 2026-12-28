@@ -55,7 +55,8 @@ void wrapForCPU(llvm::Function &Body, const std::string &Name) {
   Body.addFnAttr(llvm::Attribute::NoInline);
 }
 
-/// Create the kernel of a GPU for \p Body, which has \p Units units of work.
+/// Create the kernel of a GPU for \p Body, which has \p Units units of work, or
+/// as many as its argument before the units says if this is 0.
 void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units) {
   llvm::LLVMContext &C = Body.getContext();
   llvm::Type *I64 = llvm::Type::getInt64Ty(C);
@@ -87,7 +88,10 @@ void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units) {
   llvm::Value *Unit = B.CreateNUWAdd(
       B.CreateNUWMul(B.CreateZExt(Group, I64), B.getInt64(GroupSize)),
       B.CreateZExt(Item, I64));
-  B.CreateCondBr(B.CreateICmpULT(Unit, B.getInt64(uint64_t(Units))), Work, End);
+  llvm::Value *Last =
+      Units ? static_cast<llvm::Value *>(B.getInt64(uint64_t(Units)))
+            : Func->getArg(Count - 3);
+  B.CreateCondBr(B.CreateICmpULT(Unit, Last), Work, End);
 
   B.SetInsertPoint(Work);
   SmallVector<llvm::Value *> Args;

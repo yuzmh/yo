@@ -12,6 +12,7 @@
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/FunctionImplementation.h"
 #include "mlir/Transforms/InliningUtils.h"
+#include "yo/Support/Size.h"
 
 using namespace mlir;
 
@@ -125,6 +126,28 @@ static LogicalResult checkAxes(Operation *Op, ValueRange Axes) {
   return success();
 }
 
+/// Return whether the order of the lengths \p A and \p B is known.
+static bool canCompare(int64_t A, int64_t B) {
+  return isUnknownSize(A) == isUnknownSize(B) &&
+         (!isUnknownSize(A) || getUnknownNumber(A) == getUnknownNumber(B));
+}
+
+static std::string getLengthText(int64_t Size) {
+  if (!isUnknownSize(Size))
+    return std::to_string(Size);
+  int64_t Offset = getUnknownOffset(Size);
+  std::string Text = "N" + std::to_string(getUnknownNumber(Size));
+  return Offset ? Text + (Offset > 0 ? "+" : "") + std::to_string(Offset)
+                : Text;
+}
+
+LogicalResult AxisOp::verify() {
+  int64_t Size = int64_t(getSize());
+  if (Size <= 0 && !isUnknownSize(Size))
+    return emitOpError("needs a positive length");
+  return success();
+}
+
 static LogicalResult checkPlace(Operation *Op, Type Val, ShapedType Shape,
                                 ValueRange Indices) {
   if (int64_t(Indices.size()) != Shape.getRank())
@@ -132,13 +155,17 @@ static LogicalResult checkPlace(Operation *Op, Type Val, ShapedType Shape,
   if (Val != Shape.getElementType())
     return Op->emitOpError("has a value of another type than its tensor");
 
-  for (auto [Idx, Size] : llvm::zip(Indices, Shape.getShape())) {
+  for (auto [Idx, Size] : llvm::zip(Indices, getLengths(Shape))) {
     auto Span = getIndexRange(Idx);
+
+    // The launch checks what depends on two unknown lengths.
+    if (Span && Span->Lo >= 0 && !canCompare(Span->Hi, Size))
+      continue;
 
     if (Span && (Span->Lo < 0 || Span->Hi >= Size))
       return Op->emitOpError("reaches position ")
-             << (Span->Lo < 0 ? Span->Lo : Span->Hi)
-             << " of a dimension of length " << Size;
+             << getLengthText(Span->Lo < 0 ? Span->Lo : Span->Hi)
+             << " of a dimension of length " << getLengthText(Size);
   }
 
   return success();
@@ -157,7 +184,7 @@ LogicalResult BindOp::verify() {
       Ty.getElementType() != getValue().getType())
     return emitOpError("has a result of the wrong type");
 
-  for (auto [Axis, Size] : llvm::zip(getAxes(), Ty.getShape())) {
+  for (auto [Axis, Size] : llvm::zip(getAxes(), getLengths(Ty))) {
     if (int64_t(Axis.getDefiningOp<AxisOp>().getSize()) != Size)
       return emitOpError("has a result of the wrong shape");
   }
@@ -409,8 +436,9 @@ ScatterOp::bufferize(RewriterBase &B,
   if (failed(Memory))
     return failure();
 
-  auto Op = ScatterOp::create(B, getLoc(), TypeRange{}, getKindAttr(),
-                              getType(), getSizes(), getMasked(), *Memory);
+  auto Op =
+      ScatterOp::create(B, getLoc(), TypeRange{}, getKindAttr(), getType(),
+                        getSizes(), getMasked(), *Memory, getUnknown());
   Op.getBody().takeBody(getBody());
   bufferization::replaceOpWithBufferizedValues(B, *this, *Memory);
 

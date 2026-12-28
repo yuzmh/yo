@@ -19,6 +19,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 
 using namespace mlir;
 
@@ -72,7 +73,7 @@ bool isAligned(linalg::LinalgOp Root, OpOperand *Operand) {
 /// keep parts of the operands in its caches.
 bool isProduct(linalg::GenericOp Op) {
   constexpr int64_t Least = 256;
-  SmallVector<int64_t> Sizes = Op.getStaticLoopRanges();
+  SmallVector<int64_t> Sizes = getLoopSizes(Op);
   SmallVector<unsigned> Parallel, Reduced;
   int64_t Length = 1;
 
@@ -110,7 +111,8 @@ private:
   bool findRows(StepGroup &Group);
   void addOutside(StepGroup &Group, Value V);
 
-  int64_t getWork(StepGroup &Group);
+  int64_t getLength(OpFoldResult Size);
+  void setWork(func::FuncOp Func, StepGroup &Group);
   Value getOutput(OpBuilder &B, StepGroup &Group);
   void outline(StepGroup &Group);
   SmallVector<int64_t> getBox(StepGroup &Group);
@@ -122,7 +124,7 @@ private:
 Value createCopyBefore(Operation *Op, Value V) {
   OpBuilder B(Op);
   auto Ty = cast<RankedTensorType>(V.getType());
-  Value Out = tensor::EmptyOp::create(B, Op->getLoc(), Ty.getShape(),
+  Value Out = tensor::EmptyOp::create(B, Op->getLoc(), findLengths(V),
                                       Ty.getElementType());
   AffineMap Map = B.getMultiDimIdentityMap(unsigned(Ty.getRank()));
   SmallVector<utils::IteratorType> Loops(size_t(Ty.getRank()),
@@ -205,6 +207,12 @@ bool startsWithRows(AffineMap Map, unsigned Rows) {
   return true;
 }
 
+/// Return whether the length of the rows behind the first \p Rows dimensions is
+/// not known. They have no place on the stack then.
+bool hasUnknownRow(RankedTensorType Ty, unsigned Rows) {
+  return llvm::any_of(Ty.getShape().drop_front(Rows), ShapedType::isDynamic);
+}
+
 /// Look for operations that compute a row from the same row of other tensors,
 /// as the parts of a softmax do. One after another, they would read the whole
 /// memory each time. So they share the loop over the rows, and what one of them
@@ -247,11 +255,13 @@ bool StepCutter::findRows(StepGroup &Group) {
 
     auto Ty = cast<RankedTensorType>(Maker->getResult(0).getType());
     int64_t Bytes = Ty.getElementTypeBitWidth() / 8;
+    if (hasUnknownRow(Ty, Shared))
+      continue;
     for (int64_t Size : Ty.getShape().drop_front(Shared))
       Bytes *= Size;
     int64_t NumRows = 1;
     for (int64_t Size : Ty.getShape().take_front(Shared))
-      NumRows *= Size;
+      NumRows *= getLikelySize(Size);
     if (!Bytes || Bytes > MostBytes || NumRows < LeastRows)
       continue;
 
@@ -298,39 +308,72 @@ StepGroup StepCutter::find(Operation *Root) {
 
   pull(Group, Root);
 
-  if (Group.Tail)
+  if (Group.Tail) {
     Group.Tensors.insert(Group.Tail.getDest());
+    for (Value V : Group.Tail->getOperands().drop_front(2))
+      Group.Scalars.insert(V);
+  }
 
   return Group;
 }
 
-/// Return about how many nanoseconds \p Group takes on one thread.
-int64_t StepCutter::getWork(StepGroup &Group) {
+/// Return the length \p Size of the kernel as a number that the launch knows.
+int64_t StepCutter::getLength(OpFoldResult Size) {
+  if (auto Number = getConstantIntValue(Size))
+    return getLikelySize(*Number);
+  auto Arg = dyn_cast<BlockArgument>(cast<Value>(Size));
+  auto Sizes = Kern->getAttrOfType<DenseI64ArrayAttr>(mark::Sizes);
+  if (!Arg || Arg.getOwner() != &Kern.getBody().front() || !Sizes)
+    return LikelySize;
+  return Sizes[size_t(Arg.getArgNumber()) + Sizes.size() -
+               Kern.getNumArguments()];
+}
+
+/// Note at \p Func about how many nanoseconds \p Group takes on one thread. If
+/// this depends on unknown lengths, there is a list of terms too: each has a
+/// factor, the number of its lengths, and these.
+void StepCutter::setWork(func::FuncOp Func, StepGroup &Group) {
   int64_t Work = 0;
+  SmallVector<int64_t> Terms;
 
   for (Operation *Op : Group.Members) {
     int64_t Runs = 1, Cost = 1;
+    SmallVector<OpFoldResult> Sizes;
 
     if (auto Scatter = dyn_cast<ScatterOp>(Op)) {
-      for (int64_t N : Scatter.getSizes())
-        Runs *= N;
+      Sizes = Scatter.getMixedSizes();
       Cost = 16;
     } else if (auto Words = dyn_cast<WordsOp>(Op)) {
       Runs = cast<ShapedType>(Words.getSource().getType()).getNumElements();
     } else if (auto Linalg = dyn_cast<linalg::LinalgOp>(Op)) {
-      for (int64_t N : Linalg.getStaticLoopRanges())
-        Runs *= N;
+      Sizes = findLoopLengths(Linalg);
       for (Operation &X : *Linalg.getBlock())
         Cost += isa<math::MathDialect>(X.getDialect()) ? 20 : 1;
     } else {
       continue;
     }
 
+    SmallVector<int64_t> Unknown;
+    for (OpFoldResult Size : Sizes) {
+      int64_t Length = getLength(Size);
+      if (isUnknownSize(Length))
+        Unknown.push_back(Length);
+      else
+        Runs *= Length;
+    }
     // Vectors of eight elements, two of them in a cycle.
-    Work += Runs * Cost / 32 + 1;
+    if (Unknown.empty()) {
+      Work += Runs * Cost / 32 + 1;
+      continue;
+    }
+    Terms.append({Runs * Cost, int64_t(Unknown.size())});
+    llvm::append_range(Terms, Unknown);
   }
 
-  return Work;
+  Builder B(Func.getContext());
+  Func->setAttr(mark::Work, B.getI64IntegerAttr(Work));
+  if (!Terms.empty())
+    Func->setAttr(mark::WorkTerms, B.getDenseI64ArrayAttr(Terms));
 }
 
 /// Return the tensor of the kernel that \p Group writes to.
@@ -352,7 +395,7 @@ Value StepCutter::getOutput(OpBuilder &B, StepGroup &Group) {
 
   auto Ty = cast<RankedTensorType>(Init.getType());
 
-  return tensor::EmptyOp::create(B, Init.getLoc(), Ty.getShape(),
+  return tensor::EmptyOp::create(B, Init.getLoc(), findLengths(Init),
                                  Ty.getElementType());
 }
 
@@ -401,12 +444,19 @@ std::vector<char> StepCutter::alignments(StepGroup &Group,
 Value StepCutter::fill(OpBuilder &B, StepGroup &Group, IRMapping &Map,
                        Value Out) {
   Value Target = Out;
+  auto GetInner = [&](ArrayRef<OpFoldResult> All) {
+    return llvm::map_to_vector(All, [&](OpFoldResult N) -> OpFoldResult {
+      auto V = dyn_cast<Value>(N);
+      return V ? Map.lookupOrDefault(V) : N;
+    });
+  };
 
   // The loops write directly into the part that would be inserted.
   if (auto Tail = Group.Tail)
     Target = tensor::ExtractSliceOp::create(
-        B, Tail.getLoc(), Tail.getSourceType(), Out, Tail.getMixedOffsets(),
-        Tail.getMixedSizes(), Tail.getMixedStrides());
+        B, Tail.getLoc(), Tail.getSourceType(), Out,
+        GetInner(Tail.getMixedOffsets()), GetInner(Tail.getMixedSizes()),
+        Tail.getMixedStrides());
 
   for (Operation *Op : Group.Members)
     B.clone(*Op, Map);
@@ -435,8 +485,8 @@ Value StepCutter::fill(OpBuilder &B, StepGroup &Group, IRMapping &Map,
 
   if (auto Tail = Group.Tail)
     Result = tensor::InsertSliceOp::create(
-        B, Tail.getLoc(), Result, Out, Tail.getMixedOffsets(),
-        Tail.getMixedSizes(), Tail.getMixedStrides());
+        B, Tail.getLoc(), Result, Out, GetInner(Tail.getMixedOffsets()),
+        GetInner(Tail.getMixedSizes()), Tail.getMixedStrides());
 
   return Result;
 }
@@ -487,6 +537,13 @@ void StepCutter::outline(StepGroup &Group) {
 
   SmallVector<Value> Args(Inputs);
   Args.push_back(Output);
+  // Each tensor comes with its lengths.
+  for (Value V : Args) {
+    for (OpFoldResult Size : findLengths(V)) {
+      if (auto Length = dyn_cast<Value>(Size))
+        Group.Scalars.insert(Length);
+    }
+  }
   llvm::append_range(Args, Group.Scalars);
 
   std::string Name = (Kern.getName() + "_" + Twine(Count++)).str();
@@ -495,7 +552,7 @@ void StepCutter::outline(StepGroup &Group) {
       B.getFunctionType(ValueRange(Args).getTypes(), Output.getType()));
   Func.setPrivate();
   Func->setAttr(mark::Step, B.getUnitAttr());
-  Func->setAttr(mark::Work, B.getI64IntegerAttr(getWork(Group)));
+  setWork(Func, Group);
   if (Group.Rows)
     Func->setAttr(mark::Rows, B.getI64IntegerAttr(Group.Rows));
   if (auto Box = getBox(Group); !Box.empty())
@@ -514,6 +571,17 @@ void StepCutter::outline(StepGroup &Group) {
   for (auto [V, Arg] : llvm::zip(
            Group.Scalars, Entry->getArguments().drop_front(Inputs.size() + 1)))
     Map.map(V, Arg);
+
+  for (auto [V, Arg] : llvm::zip(Args, Entry->getArguments())) {
+    if (!isa<ShapedType>(V.getType()))
+      break;
+    SmallVector<OpFoldResult> Lengths = findLengths(V);
+    for (OpFoldResult &Size : Lengths) {
+      if (auto Length = dyn_cast<Value>(Size))
+        Size = Map.lookup(Length);
+    }
+    setLengths(Arg, Lengths);
+  }
 
   Value Result = fill(Inner, Group, Map, Out);
   func::ReturnOp::create(Inner, Loc, Result);
@@ -559,7 +627,10 @@ void StepCutter::cutBlock(Block &Blk) {
   }
 }
 
-void StepCutter::run() { cutBlock(Kern.getBody().front()); }
+void StepCutter::run() {
+  resolveLengths(Kern);
+  cutBlock(Kern.getBody().front());
+}
 
 struct CutSteps : PassWrapper<CutSteps, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CutSteps)
