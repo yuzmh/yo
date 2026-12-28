@@ -86,7 +86,14 @@ nav:
       - Reference: python/reference.md
   - C:
       - c/index.md
-NAVC
+      - Kernels and launches: c/kernels.md
+      - Values: c/values.md
+      - Memory access: c/memory.md
+      - Loops and conditions: c/loops.md
+      - Dynamic lengths: c/sizes.md
+      - Devices and buffers: c/devices.md
+      - Cookbook: c/cookbook.md
+      - Reference: c/reference.md
   - How it works:
       - how/pipeline.md
       - how/devices.md

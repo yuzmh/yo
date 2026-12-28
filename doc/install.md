@@ -122,4 +122,4 @@ The [C guide](c/index.md) goes on from here.
 ## Caches
 
 Yo keeps compiled kernels in `$HOME/.yo`. The folder can be deleted at any time. See [The
-cache](how/pipeline.md#the-cache).
+cache](how/pipeline.md#caches).

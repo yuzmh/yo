@@ -1,19 +1,18 @@
 # Cookbook
 
-Complete kernels to copy and change. Each recipe is a function that builds a kernel for given sizes.
-The caller launches it. The recipes need `#include <yo.h>`, and attention also `#include <math.h>`.
-The [guide](guide.md) explains the parts.
+Complete kernels to copy and change. Each _recipe_ is a function that builds a kernel for given
+sizes, and the caller launches it. They need `#include <yo.h>`, and attention also `#include
+<math.h>`.
 
-## How to use a recipe
-
-This program has the first recipe and all that is needed to run it. The others take the same steps:
-open a context, build the kernel, create one buffer for each argument, write, launch and read.
+This program has all that is needed to run a recipe. The others take the same steps: open a context,
+build the kernel, make one buffer for each argument, write, launch and read.
 
 ```c
+#include <assert.h>
 #include <stdio.h>
 #include <yo.h>
 
-/* y = a * x + y for n numbers. a is a single number. */
+/* y = a * x + y for n numbers.  a is a single number.  */
 static yo_fn_t *
 axpy (yo_ctx_t *c, int64_t n)
 {
@@ -44,27 +43,20 @@ main (void)
         || yo_bufread (yb, 0, y, sizeof y))
         return puts (yo_error ()), 1;
 
-    printf ("%g %g %g %g %g\n", y[0], y[1], y[2], y[3], y[4]);
+    assert (y[0] == 11 && y[1] == 21 && y[4] == 51);
     yo_close (c);
 
     return 0;
 }
 ```
 
-```text
-11 21 31 41 51
-```
-
-A number that changes between launches, like `a` here, is an argument without dimensions. A number
-that is always the same is better as `yo_num` or `yo_real`, since the compiler can then use its
-value.
+The number `a` is an argument, as it can be another one in each launch. A number that is always the
+same is better as `yo_num`; see [Numbers](values.md#numbers).
 
 ## Matrix product
 
-`r[i][j]` is the sum of `a[i][k] * b[k][j]` over all `k`.
-
 ```c
-/* r = a * b, for an m x k matrix a and a k x n matrix b. */
+/* r = a * b, for an m x k matrix a and a k x n matrix b.  */
 static yo_fn_t *
 product (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
@@ -80,14 +72,16 @@ product (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 }
 ```
 
-Other products only differ in the positions. `yo_load (f, b, j, l)` reads `b` transposed. One more
-axis `t` in all three, as in `yo_load (f, a, t, i, l)`, makes many products of small matrices at
-once.
+Other products only have other positions:
+
+- `yo_load (f, b, j, l)` loads from `b` as if it were transposed.
+- One more axis `t` in all three places, as in `yo_load (f, a, t, i, l)`, makes many products of
+  small matrices in one launch.
 
 ## Matrix times vector
 
 ```c
-/* y = a * x, for an m x n matrix a. */
+/* y = a * x, for an m x n matrix a.  */
 static yo_fn_t *
 matvec (yo_ctx_t *c, int64_t m, int64_t n)
 {
@@ -106,7 +100,7 @@ matvec (yo_ctx_t *c, int64_t m, int64_t n)
 ## Transposition
 
 ```c
-/* b[j][i] = a[i][j], for an m x n matrix a of any type. */
+/* b[j][i] = a[i][j], for an m x n matrix a of any type.  */
 static yo_fn_t *
 transpose (yo_ctx_t *c, yo_type_t type, int64_t m, int64_t n)
 {
@@ -120,8 +114,8 @@ transpose (yo_ctx_t *c, yo_type_t type, int64_t m, int64_t n)
 }
 ```
 
-A square matrix can also be transposed in place, with one argument `a` and
-`yo_store (f, a, yo_load (f, a, i, j), j, i)`: the value is read before anything is stored.
+A square matrix can stay in its place: use one argument `a`, and
+`yo_store (f, a, yo_load (f, a, i, j), j, i)`. The old elements are loaded before any is stored.
 
 ## Convolution
 
@@ -129,8 +123,8 @@ A position may be a sum of axes. This one computes only the results for which th
 in the image, so that no position is out of bounds.
 
 ```c
-/* Convolve an image of h x w points and d channels with s x s windows. The
-   result has h - s + 1 rows, w - s + 1 columns and e channels. */
+/* Convolve an image of h x w points and d channels with s x s windows.  The
+   result has h - s + 1 rows, w - s + 1 columns and e channels.  */
 static yo_fn_t *
 convolution (yo_ctx_t *c, int64_t h, int64_t w, int64_t d, int64_t s, int64_t e)
 {
@@ -152,16 +146,16 @@ convolution (yo_ctx_t *c, int64_t h, int64_t w, int64_t d, int64_t s, int64_t e)
 }
 ```
 
-To get a result of the same size as the image, move the points outside to the closest edge.
-`yo_clamp` keeps a position between two others:
+For a result of the same size as the image, `yo_clamp` moves the points outside to the closest edge:
 
 ```c
-/* The mean of the 3 x 3 points around each point of an h x w image. */
+/* The mean of the 3 x 3 points around each point of an h x w image.  */
 static yo_fn_t *
 blur (yo_ctx_t *c, int64_t h, int64_t w)
 {
     yo_fn_t *f = yo_kernel (c, "blur");
-    yo_val_t image = yo_arg (f, yo_f32, h, w), result = yo_arg (f, yo_f32, h, w);
+    yo_val_t image = yo_arg (f, yo_f32, h, w);
+    yo_val_t result = yo_arg (f, yo_f32, h, w);
     yo_val_t y = yo_axis (f, h), x = yo_axis (f, w);
     yo_val_t u = yo_axis (f, 3), v = yo_axis (f, 3);
     yo_val_t zero = yo_num (f, y, 0), one = yo_num (f, y, 1);
@@ -181,11 +175,11 @@ blur (yo_ctx_t *c, int64_t h, int64_t w)
 
 ## Stencil in a loop
 
-The values are read before any is stored, so one array is enough. The points at the edge stay as
-they are.
+A _stencil_ computes each point of a grid from its neighbors. All points are loaded before any is
+stored, so one array is enough. The points at the edge stay as they are.
 
 ```c
-/* Let heat flow on a grid of n x n points, for a number of steps, in place. */
+/* Let heat flow on a grid of n x n points, for a number of steps, in place.  */
 static yo_fn_t *
 heat (yo_ctx_t *c, int64_t n, int64_t steps)
 {
@@ -213,12 +207,14 @@ heat (yo_ctx_t *c, int64_t n, int64_t steps)
 }
 ```
 
+More in [Loops and conditions](loops.md).
+
 ## Softmax
 
-The largest number of a row is taken away first, so that `exp` never overflows.
+The largest number of a row is subtracted first, so that `exp` never overflows.
 
 ```c
-/* The softmax of each row of an m x n matrix. */
+/* The softmax of each row of an m x n matrix.  */
 static yo_fn_t *
 softmax (yo_ctx_t *c, int64_t m, int64_t n)
 {
@@ -238,7 +234,7 @@ softmax (yo_ctx_t *c, int64_t m, int64_t n)
 
 ```c
 /* Give each row of an m x n matrix the mean 0 and the variance 1, and then
-   scale and shift each column. */
+   scale and shift each column.  */
 static yo_fn_t *
 layernorm (yo_ctx_t *c, int64_t m, int64_t n)
 {
@@ -263,15 +259,13 @@ layernorm (yo_ctx_t *c, int64_t m, int64_t n)
 
 ## Attention
 
-`t` tokens have queries, keys and values for `h` heads of `d` numbers each. The weights are used for
-all `d` numbers of a result, so `yo_bind` makes a tensor of them. With `causal`, a token only sees
-itself and those before it.
+`t` tokens have queries, keys and values for `h` heads of `d` numbers each. `yo_bind` makes a tensor
+of the weights, as all `d` numbers of a result use them. With `causal`, a token only sees itself and
+those before it.
 
 ```c
-#include <math.h>
-
 /* r[i][g] = the sum over j of softmax(q[i][g] . key[j][g] / sqrt(d)) * v[j][g],
-   for each head g. */
+   for each head g.  */
 static yo_fn_t *
 attention (yo_ctx_t *c, int64_t t, int64_t h, int64_t d, int causal)
 {
@@ -304,10 +298,10 @@ attention (yo_ctx_t *c, int64_t t, int64_t h, int64_t d, int causal)
 
 ## Histogram
 
-Several indices lead to the same bin, so this needs an update. A store would lose some of them.
+Several indices lead to one bin, so this needs an [update](memory.md#updates) and not a store.
 
 ```c
-/* Count how often each of the 256 values is in n bytes. */
+/* Count how often each of the 256 values is in n bytes.  */
 static yo_fn_t *
 histogram (yo_ctx_t *c, int64_t n)
 {
@@ -329,7 +323,7 @@ The result of an operation has the type of its operands, so a sum of products of
 around. Cast before the product:
 
 ```c
-/* r = a * b with elements of 8 bits, and sums of 32 bits. */
+/* r = a * b with elements of 8 bits, and sums of 32 bits.  */
 static yo_fn_t *
 product8 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
@@ -346,11 +340,11 @@ product8 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 }
 ```
 
-The way back to 8 bits needs a factor, rounding and limits, since `yo_cast` alone keeps the lowest
-bits of a number that is too large:
+The way back to 8 bits takes a factor, rounding and limits, as `yo_cast` only keeps the lowest bits
+of a number that is too large:
 
 ```c
-/* y = x * factor, rounded and limited to 8 bits, for n numbers. */
+/* y = x * factor, rounded and limited to 8 bits, for n numbers.  */
 static yo_fn_t *
 quantize (yo_ctx_t *c, int64_t n, double factor)
 {
@@ -368,12 +362,12 @@ quantize (yo_ctx_t *c, int64_t n, double factor)
 
 ## Products of bits
 
-If the bits of a word stand for the numbers 1 and -1, the product of two rows is a count of equal
-bits. Here, all rows of `a` meet all rows of `b`.
+If the bits of a word stand for 1 and -1, the product of two rows follows from the number of equal
+bits. It is `2 * r[i][j] - 64 * w` here, where all rows of `a` meet all rows of `b`:
 
 ```c
-/* r[i][j] = the number of equal bits in row i of a and row j of b. a has m
-   rows, b has n rows, and each row has w words of 64 bits. */
+/* r[i][j] = the number of equal bits in row i of a and row j of b.  a has m
+   rows, b has n rows, and each row has w words of 64 bits.  */
 static yo_fn_t *
 equalbits (yo_ctx_t *c, int64_t m, int64_t n, int64_t w)
 {
@@ -391,13 +385,11 @@ equalbits (yo_ctx_t *c, int64_t m, int64_t n, int64_t w)
 }
 ```
 
-The product of the rows as numbers is `2 * r[i][j] - 64 * w`.
-
-Single bits work too: with `yo_bool`, memory has 8 elements in each byte. This is a product of two
-matrices of bits, where `and` is the product:
+Single bits work too. Memory of `yo_bool` has 8 elements in each byte. In this product of two
+matrices of bits, `and` is the product of two elements:
 
 ```c
-/* r[i][j] = the number of l for which a[i][l] and b[l][j] are both 1. */
+/* r[i][j] = the number of l for which a[i][l] and b[l][j] are both 1.  */
 static yo_fn_t *
 product1 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
@@ -415,13 +407,12 @@ product1 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 
 ## Position of the largest number
 
-There is no operation for this, but two reductions do it: the first finds the largest number, and
-the second the first position that has it. Reductions do not work on positions, so this casts them
-to integers of 64 bits.
+Two reductions do this. The first one finds the largest number, and the second one the first
+position that has it. Positions cannot be reduced, so they become integers of 64 bits.
 
 ```c
-/* p[i] = the first position of the largest number in row i. If the row has a
-   NaN, p[i] is n. */
+/* p[i] = the first position of the largest number in row i.  If the row has a
+   NaN, p[i] is n.  */
 static yo_fn_t *
 argmax (yo_ctx_t *c, int64_t m, int64_t n)
 {
@@ -441,11 +432,11 @@ argmax (yo_ctx_t *c, int64_t m, int64_t n)
 
 ## Prefix sums
 
-There is no operation for prefix sums either. This kernel adds each element to the one 1 after it,
-then 2 after it, then 4, and so on. A store reads the old elements, so it works in place.
+This kernel adds each element to the one 1 after it, then 2 after it, then 4, and so on. The loop is
+one of C, which runs while the kernel is built.
 
 ```c
-/* x[i] = the sum of x[0] to x[i], for n numbers. */
+/* x[i] = the sum of x[0] to x[i], for n numbers.  */
 static yo_fn_t *
 prefixsum (yo_ctx_t *c, int64_t n)
 {
@@ -465,18 +456,17 @@ prefixsum (yo_ctx_t *c, int64_t n)
 }
 ```
 
-This is more work than one pass over the array: about `log2(n)` passes. A plain loop in C can be the
-better choice for a prefix sum alone. The loop in the recipe is one of C, which runs while the
-kernel is built.
+This takes about `log2 (n)` passes over the array. For a prefix sum alone, one plain loop in C can
+be the better choice.
 
 ## Access by an index
 
-A position may come from memory. It has to be cast to `yo_index`, and Yo does not check whether it
-is inside of the shape. This reads rows of a table, as for the embeddings of tokens:
+This loads rows of a table, as for the embeddings of tokens. The rows have to be inside of the
+table, which Yo does not check; see [Out of bounds](memory.md#out-of-bounds).
 
 ```c
 /* out[i] = table[rows[i]], for m rows out of a table of n rows with d
-   numbers. */
+   numbers.  */
 static yo_fn_t *
 gather (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 {
@@ -492,10 +482,10 @@ gather (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 }
 ```
 
-This is the opposite, which adds rows into a table. The same row may come several times:
+This is the opposite, which adds rows to a table. The same row may come several times:
 
 ```c
-/* table[rows[i]] += in[i], for m rows. */
+/* table[rows[i]] += in[i], for m rows.  */
 static yo_fn_t *
 scatter (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 {
@@ -513,12 +503,13 @@ scatter (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 
 ## Random numbers
 
-There is no generator with a state, as all elements are computed at once. Instead, mix the bits of
-the position and of a seed. This is the generator SplitMix64, whose state is only a counter:
+All elements are computed at once, so there is no state that goes from one number to the next.
+Instead, the kernel mixes the bits of the position and of a seed. This is the generator SplitMix64,
+whose state is only a counter:
 
 ```c
-/* Fill x with n random numbers from 0 to 1, without 1. Each seed gives other
-   numbers, and the same seed always the same ones. */
+/* Fill x with n random numbers from 0 to 1, without 1.  Each seed gives other
+   numbers, and the same seed always the same ones.  */
 static yo_fn_t *
 randoms (yo_ctx_t *c, int64_t n)
 {
@@ -536,7 +527,7 @@ randoms (yo_ctx_t *c, int64_t n)
     z = yo_mul (f, z, yo_int (f, yo_u64, 0x94d049bb133111ebu));
     z = yo_xor (f, z, yo_shr (f, z, yo_num (f, z, 31)));
 
-    /* The upper 24 bits fit into a float without rounding. */
+    /* The upper 24 bits fit into a float without rounding.  */
     yo_val_t v = yo_cast (f, yo_shr (f, z, yo_num (f, z, 40)), yo_f32);
 
     yo_store (f, x, yo_mul (f, v, yo_num (f, v, 0x1p-24)), i);

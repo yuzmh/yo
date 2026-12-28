@@ -42,4 +42,4 @@ and `x.slice(2, 3)` shares memory. See [Tensors](python/tensors.md).
 **Can I use Yo without Python?** Yes, the library has an interface in C. See the [C
 guide](c/index.md).
 
-**Where are compiled kernels kept?** In `$HOME/.yo`. See [The cache](how/pipeline.md#the-cache).
+**Where are compiled kernels kept?** In `$HOME/.yo`. See [Caches](how/pipeline.md#caches).
