@@ -3,7 +3,6 @@
 python test/python/check.py DEVICE [NAME...]
 """
 
-import resource
 import sys
 from typing import TypeVar
 
@@ -33,10 +32,10 @@ def same(have, want, tolerance=0.0):
         np.testing.assert_array_equal(have, want)
 
 
-def fails(kind, f, *args):
+def fails(kind, f, *args, **names):
     """Check that a call raises an error of a kind, and return its text."""
     try:
-        f(*args)
+        f(*args, **names)
     except kind as error:
         return str(error)
     raise AssertionError(f"there is no {kind.__name__}")
@@ -312,7 +311,7 @@ def scans():
         same(yo.scan("min", x), np.minimum.accumulate(a))
     # In a kernel, a scan consists of blocks.
     a = reals(100000)
-    f = yo.func(lambda x: yo.cumsum(x))
+    f = yo.kernel(lambda x: yo.cumsum(x))
     same(f(dev.array(a)), a.cumsum(dtype="f8"), 1e-2)
     same(dev.ones(70000, "f16").astype("i32").cumsum()[-1], 70000)
     same(yo.scan("max", dev.array(a.astype("f2"))), np.maximum.accumulate(a.astype("f2")))
@@ -369,7 +368,7 @@ def large():
     same(dev.array(a).sort(), np.sort(a))
     same(dev.array(few).cumsum(), few.cumsum())
     same(yo.scan("max", dev.array(few.reshape(2, -1))), np.maximum.accumulate(few))
-    f = yo.func(lambda x: (x.sort(), x.argsort()))
+    f = yo.kernel(lambda x: (x.sort(), x.argsort()))
     y, i = f(dev.array(holes[:5000]))
     same(y, np.sort(holes[:5000]))
     same(i, np.argsort(holes[:5000], kind="stable"))
@@ -462,7 +461,7 @@ def flow():
 
     fails(yo.Error, left, x)
 
-    @yo.func
+    @yo.kernel
     def nested(x):
         out = yo.var((), "i32")
         out[...] = 0
@@ -506,7 +505,7 @@ def numbers():
 def halves():
     """Numbers of 64 bits that become F16 or BF16, which needs functions of libgcc."""
 
-    @yo.func
+    @yo.kernel
     def times[T: yo.Float](x: yo.Array[T, "n"], by: T):
         return x * by
 
@@ -537,23 +536,23 @@ def generics():
 
     T = TypeVar("T")
 
-    @yo.func
+    @yo.kernel
     def halves(x: yo.Array[T, ...]):
         return x[: x.shape[0] // 2], x.astype(T)
 
     a, b = halves(dev.arange(6))
     assert a.tolist() == [0, 1, 2] and b.dtype is yo.i32
 
-    @yo.func
+    @yo.kernel
     def middle(x: yo.f32["n"]):
         n = x.shape[0]
         return x[1 : n - 1], x[-1], yo.mean(x)
 
-    @yo.func
+    @yo.kernel
     def inner(x: yo.f32["n"], y: yo.f32["n"]):
         return x * y + x.shape[0]
 
-    @yo.func
+    @yo.kernel
     def outer(x: yo.f32["n"], y: yo.f32["n"]):
         n = x.shape[0]
         return inner(x, y).reshape(n, 1), x[None] @ y[:, None], x * (n * 2)
@@ -575,7 +574,7 @@ def results():
     """Functions that return arrays."""
     weights = dev.array([1.0, 2.0, 3.0])
 
-    @yo.func
+    @yo.kernel
     def f(x):
         total = yo.var((), "f32")
         total[...] = 0
@@ -588,14 +587,14 @@ def results():
     weights[0] = 100
     assert f(dev.ones(3))[1].tolist() == [2, 3, 4]
 
-    @yo.func
+    @yo.kernel
     def twice(g, x):
         return g(g(x))
 
-    square = yo.func(lambda x: x * x)
+    square = yo.kernel(lambda x: x * x)
     assert twice(square, dev.array([2.0])).tolist() == [16]
 
-    @yo.func
+    @yo.kernel
     def everything(x):
         y = x.cumsum(1)
         z = x.sort(1)
@@ -610,9 +609,153 @@ def results():
 
 
 @test
+def waiting():
+    """Kernels that return one array become a part of what needs it."""
+    seen = []
+
+    @yo.kernel
+    def scale(x, by: yo.f32, plus: yo.i64):
+        seen.append(0)
+        return x * by + plus
+
+    @yo.kernel
+    def total(x):
+        return x.sum()
+
+    a = reals(5, 7)
+    x = dev.array(a)
+    y = scale(scale(x, 2.5, 1), by=-0.3, plus=4)
+    x[0] = 0
+    want = (a * np.float32(2.5) + 1) * np.float32(-0.3) + 4
+    same(y + 1, want + 1, 1e-6)
+    same(y, want, 1e-6)
+    same(total(scale(y, 3.0, 2) * 2), ((want * 3 + 2) * 2).sum(), 1e-4)
+    same(scale(dev.array(2.0), 3, 1) + 1, 8)
+    same(total(scale(total(x), 2, 0)), a[1:].sum() * 2, 1e-4)
+    assert len(seen) == 2
+
+    # Variables, loops and other arrays also become a part of the kernel.
+    weights = dev.array([1.0, 2.0, 3.0])
+
+    @yo.kernel
+    def power(x, n: yo.i32):
+        y = yo.var(x)
+        for _ in yo.loop(n):
+            y[...] = y * weights
+        return y
+
+    y = power(dev.ones(3) + 1, 3)
+    weights[0] = 9
+    same(y, [2, 16, 54])
+    same(power(y - 1, 1) + weights, [10, 32, 162])
+
+    # The body runs in a kernel that needs an array which waits.
+    late = scale(dev.ones(3), 2, 0)
+    uses = yo.kernel(lambda x: x + late)
+    same(uses(dev.ones(3)), [3] * 3)
+
+    # Its axes become those of the result in a kernel too.
+    @yo.kernel
+    def turned(x):
+        j, i = yo.axes(x.shape[1], x.shape[0])
+        return x[i, j]
+
+    @yo.kernel
+    def rows(x):
+        j, i = yo.axes(x.shape[1], x.shape[0])
+        return turned(x)[j, i] * yo.f32(j)
+
+    a = x.numpy()
+    same(rows(x), a.T * np.arange(7)[:, None], 1e-6)
+    same(yo.kernel(lambda x: turned(x) @ x)(x), a.T @ a, 1e-5)
+
+    # A value that a long formula reads twice is computed once.
+    def waves(x):
+        for _ in range(20):
+            x = yo.sin(x) * 0.5 + x
+        return x
+
+    assert yo.kernel(waves).compile(x).steps == 1
+    same(yo.kernel(waves)(x), waves(x), 1e-5)
+
+    # Long chains and loops end.
+    turn = yo.kernel(lambda x: (x + x.T) * 0.5)
+    
+    @yo.kernel
+    def move(x):
+        i = yo.axis(x)
+        return x[(i + 1) % x.shape[0]] + x[i]
+
+    y, z = dev.array(a[:, :5]), dev.ones(8)
+    for _ in range(100):
+        y, z = turn(y), move(z) * 0.5
+    same(y, (a[:, :5] + a[:, :5].T) / 2, 1e-5)
+    same(z, [1] * 8)
+
+    # One in another device or without elements is an error.
+    fails(TypeError, scale, x, "a", 1)
+    fails(ValueError, lambda: scale(dev.ones((2, 3)), 1, 1) @ dev.ones((2, 3)))
+
+
+@test
+def given():
+    """Arrays that a call gets for its results."""
+    scale = yo.kernel(lambda x, by: x * by)
+
+    @yo.kernel
+    def both(x: yo.f32["n"]):
+        return x + 1, x[x.shape[0] - 1 - yo.axis(x)]
+
+    x, y = dev.array([1.0, 2.0, 3.0]), dev.empty(3)
+    ptr = y.ptr
+    assert scale(x, 2, out=y) is y and y.ptr == ptr
+    same(y, [2, 4, 6])
+    old = y + 0
+    scale(y + 1, 2, out=y)
+    same(y, [6, 10, 14])
+    same(old, [2, 4, 6])
+    scale(y, 0.5, out=y)
+    same(y, [3, 5, 7])
+
+    # Nothing else that has the memory sees the result.
+    part = y[1:]
+    other = y.view()
+    scale(x, 1, out=y)
+    same(y, [1, 2, 3])
+    same(part, [5, 7])
+    same(other, [3, 5, 7])
+
+    both(x, out=(x, y))
+    same(x, [2, 3, 4])
+    same(y, [3, 2, 1])
+    both(y, out=(x, y))
+    same(x, [4, 3, 2])
+    same(y, [1, 2, 3])
+
+    @yo.kernel
+    def inside(x, y):
+        scale(x, 3, out=y)
+
+    inside(x, y)
+    same(y, [12, 9, 6])
+
+    @yo.kernel
+    def named(x, out):
+        out[...] = x
+
+    named(x, out=y)
+    same(y, [4, 3, 2])
+    fails(ValueError, scale, x, 2, out=dev.empty(4))
+    fails(ValueError, scale, x, 2, out=dev.empty(3, "i32"))
+    fails(TypeError, scale, x, 2, out=[1])
+    fails(TypeError, both, x, out=y)
+    fails(TypeError, inside, x, y, out=y)
+
+
+@test
 def saved():
     """Compiled kernels as bytes, and what is known about them."""
-    @yo.func
+    @yo.kernel
     def f(x: yo.f32["n"], by: yo.f32, plus):
         return x * by + plus
 
@@ -640,7 +783,7 @@ def rounding():
             same(dev.array(a) // dev.array(b), a // b)
             same(dev.array(a) % dev.array(b), a % b)
 
-    @yo.func
+    @yo.kernel
     def turn(x, k):
         i = yo.axis(x)
         return x[(i - k) % x.shape[0]] + yo.f32((i - k) // 4) * 0
@@ -655,7 +798,7 @@ def edges():
     """Elements next to an array."""
     x = reals(5, 4)
 
-    @yo.func
+    @yo.kernel
     def look(x, di, dj, edge):
         i, j = yo.axes(x)
         return x.at(i + di, j + dj, edge=edge)
@@ -668,7 +811,7 @@ def edges():
             want = wide[3 + di : 8 + di, 3 + dj : 7 + dj]
             same(look(dev.array(x), di, dj, edge), want)
 
-    @yo.func
+    @yo.kernel
     def second(x: yo.f32["n"]):
         return x.at(yo.axis(x) + 1, edge=0)
 
@@ -684,14 +827,14 @@ def shorter():
     """What is there to write less: axes of arrays, axes of results, variables."""
     a, b = reals(3, 4, 5), reals(3, 5, 6)
 
-    @yo.func
+    @yo.kernel
     def products(a, b):
         n, i, j, k = yo.axes(a.shape[0], a.shape[1], b.shape[2], b.shape[1])
         return yo.sum(a[n, i, k] * b[n, k, j], k)
 
     same(products(dev.array(a), dev.array(b)), a @ b, 1e-5)
 
-    @yo.func
+    @yo.kernel
     def order(x):
         j, i = yo.axes(x.shape[1], x.shape[0])
         return x[i, j], yo.bind(x[i, j], i, j), x[0, 0]
@@ -856,7 +999,7 @@ def traps():
     x[i[:2], j[:2]] = -1
     same(y, x)
 
-    @yo.func
+    @yo.kernel
     def pairs(x, i, j):
         return x[i, j]
 
@@ -930,7 +1073,7 @@ def counts():
         for _ in yo.loop(n, when=x.max() < 308):
             x[...] = x + 1
 
-    @yo.func
+    @yo.kernel
     def places(x: yo.f32["n"]):
         i = yo.axis(x)
         return yo.sum(yo.i32(i), i)
@@ -979,12 +1122,6 @@ def mistakes():
     fails(RuntimeError, yo.axis, 3)
 
     @yo.kernel
-    def returns(x):
-        return x
-
-    fails(TypeError, returns, dev.zeros(2))
-
-    @yo.func
     def writes(x):
         y = x + 1
         y[0] = 1
@@ -1001,12 +1138,6 @@ def mistakes():
     fails(KeyError, raises, dev.zeros(2))
     leak(dev.zeros(2))
 
-
-# A mistake should end this program, and not take the memory of all others.
-# The checks of memory in a debug build reserve far more than they use.
-MOST_BYTES = 4 << 30
-if dev.name == "cpu" and "libasan" not in open("/proc/self/maps").read():
-    resource.setrlimit(resource.RLIMIT_DATA, (MOST_BYTES, MOST_BYTES))
 
 failures = 0
 for name in sys.argv[2:] or tests:

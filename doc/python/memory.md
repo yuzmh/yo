@@ -54,7 +54,7 @@ A position that is not checked and wrong reads or writes other memory, and can s
 `x.at(...)` reads an element that may be out of bounds. `edge` says what is there:
 
 ```python
-@yo.func
+@yo.kernel
 def blur(x, edge):
     i = yo.axis(x)
     return (x.at(i - 1, edge=edge) + x[i] + x.at(i + 1, edge=edge)) / 3

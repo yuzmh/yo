@@ -383,8 +383,10 @@ yo_api yo_val_t yo_len (yo_fn_t *f, int64_t n);
 yo_api void yo_return (yo_fn_t *f, yo_val_t v);
 
 /* Return the result of the function CALLEE for the COUNT arguments ARGS, which
-   are values of F.  CALLEE cannot change after this, but may be freed.  As a
-   macro: yo_call (f, callee, a, b).  */
+   are values of F.  CALLEE cannot change after this, but may be freed.  It may
+   also be a kernel with known lengths that only stores into its last argument.
+   Then ARGS has all others, and the result is what the kernel would store.  As
+   a macro: yo_call (f, callee, a, b).  */
 yo_api yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count,
                           const yo_val_t *args);
 

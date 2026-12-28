@@ -22,11 +22,15 @@ def _need_kernel(name):
         raise RuntimeError(f"{name}() only works in a kernel or a function")
 
 
+# The axes that the running body has made.
+_made = []
+
+
 def axis(length):
     """Return an axis: all positions below a length, or those of an array with one axis."""
     if isinstance(length, Array) and length.ndim:
         (length,) = length.shape
-    return _core._axis(length)
+    return axes(length)[0]
 
 
 def axes(*lengths):
@@ -34,7 +38,9 @@ def axes(*lengths):
     out = []
     for n in lengths:
         out += n.shape if isinstance(n, Array) and n.ndim else (n,)
-    return tuple(map(_core._axis, out))
+    out = tuple(map(_core._axis, out))
+    _made.extend(out)
+    return out
 
 
 def var(shape, dtype=None):
@@ -245,18 +251,17 @@ def _same_size(old, n):
 
 
 class Function(_core._Function):
-    """What ``kernel`` and ``func`` return. There is one compiled form for each
-    combination of types, shapes and constants."""
+    """What ``kernel`` returns. There is one form for each combination of types, shapes
+    and constants."""
 
-    def __init__(self, body, is_kernel):
+    def __init__(self, body):
         """Wrap a function of Python, which runs at the first call."""
         functools.update_wrapper(self, body)
-        self._is_kernel = is_kernel
         self._signature = None
 
     def __repr__(self):
-        """Return the kind and the name."""
-        return f"<{'kernel' if self._is_kernel else 'function'} {self.__name__}>"
+        """Return the name."""
+        return f"<kernel {self.__name__}>"
 
     def compile(self, *args, **kwargs):
         """Compile for some arguments, and return this form."""
@@ -272,7 +277,8 @@ class Function(_core._Function):
                 raise TypeError(f"{self.__name__}: only *args may come last")
             self._parameters = list(map(_Parameter, known))
             facts = tuple(p.get_facts() for p in self._parameters)
-            self._setparams(bool(known and known[-1].kind == 2), facts)
+            has_out = "out" in signature.parameters
+            self._setparams(bool(known and known[-1].kind == 2), has_out, facts)
             self._signature = signature
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()
@@ -280,11 +286,14 @@ class Function(_core._Function):
 
     def _call(self, *args, **kwargs):
         """Run for arguments in any order. The core calls this."""
+        out = None
+        if "out" in kwargs and "out" not in inspect.signature(self.__wrapped__).parameters:
+            out = kwargs.pop("out")
         args = self._order(args, kwargs)
         if not in_kernel():
             if not args:
                 raise TypeError(f"{self.__name__}() needs an array")
-            return self(*args)
+            return self(*args) if out is None else self(*args, out=out)
         match = _Match(_same_size)
         for p, x in self._pair(args):
             if isinstance(x, Array):
@@ -295,7 +304,23 @@ class Function(_core._Function):
             else x
             for p, x in self._pair(args)
         ]
-        return match.specialize(self.__wrapped__)(*values)
+        # The axes that the body makes become those of its results, as in a launch.
+        global _made
+        outside, _made = _made, []
+        try:
+            result = match.specialize(self.__wrapped__)(*values)
+            is_one = not isinstance(result, tuple)
+            result = tuple(
+                _core._bindown(x, _made) if isinstance(x, Array) else x
+                for x in ((result,) if is_one else result)
+            )
+        finally:
+            _made = outside
+        if out is None:
+            return result[0] if is_one else result
+        for place, x in zip((out,) if is_one else out, result, strict=True):
+            place[...] = x
+        return out
 
     def _pair(self, args):
         """Return each argument with its parameter."""
@@ -347,11 +372,8 @@ class Function(_core._Function):
                 values[i] = kind(bits[n].bitcast("f64") if kind.is_float else bits[n])
         places = [_core._argument(*facts) for facts in results]
 
+        _made.clear()
         out = match.specialize(self.__wrapped__)(*values)
-        if self._is_kernel and out is not None:
-            raise TypeError(
-                "a kernel stores its results into arguments; yo.func returns values"
-            )
         is_one = not isinstance(out, tuple)
         out = [bind(_core._value(x)) for x in ((out,) if is_one else out) if x is not None]
         if not places:
@@ -364,10 +386,7 @@ class Function(_core._Function):
 
 
 def kernel(body):
-    """Turn a function that stores into its arguments into a kernel."""
-    return Function(body, True)
-
-
-def func(body):
-    """Turn a function that returns values into one that returns new arrays."""
-    return Function(body, False)
+    """Turn a function into a kernel, which stores into its arguments, returns new
+    arrays, or both. A single result is computed when it is needed, like those of
+    operators, so that kernels become a part of each other."""
+    return Function(body)

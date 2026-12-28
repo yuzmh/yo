@@ -71,7 +71,7 @@ of zeros.
 types and shapes:
 
 ```python
-@yo.func
+@yo.kernel
 def f(x):
     y = x.sum(-1)
     print(y)

@@ -35,7 +35,7 @@ numbers that change a type, as in `rate: yo.f32`, and lengths that change a name
 `yo.f32["n"]`. See [Parameters](python/params.md).
 
 **Why is the first call slow?** It compiles. Later processes find the code on disk. `compile` does
-it ahead; see [Kernels and functions](python/kernels.md#compiling-ahead).
+it ahead; see [Kernels](python/kernels.md#compiling-ahead).
 
 **Why is my time for the GPU so short?** A launch returns before the GPU is done. Call `dev.sync()`
 before you stop the clock.

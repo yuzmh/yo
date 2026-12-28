@@ -1,7 +1,8 @@
-# Kernels and functions
+# Kernels
 
-A kernel is a Python function with the decorator `@yo.kernel`. It stores its results into its
-arguments. Its body says what each element is, and Yo decides how to compute them.
+A kernel is a Python function with the decorator `@yo.kernel`. It stores into its arguments, or
+[returns](#kernels-that-return) new arrays. Its body says what each element is, and Yo decides how
+to compute them.
 
 ```python
 import yothon as yo
@@ -120,13 +121,13 @@ assert a.tolist() == [0.0, 0.0] and b.tolist() == [1.0, 1.0]
 
 With `old = x`, the last line would store the new elements of `x`.
 
-## Functions that return
+## Kernels that return
 
-`@yo.func` returns new arrays instead of storing. A tuple returns several, and `None` in it is left
+A kernel can return new arrays instead of storing. A tuple returns several, and `None` in it is left
 out:
 
 ```python
-@yo.func
+@yo.kernel
 def minmax(x):
     return x.min(), x.max()
 
@@ -139,7 +140,7 @@ A result may still depend on axes. It becomes an array with these axes, in the o
 `yo.axes` made them:
 
 ```python
-@yo.func
+@yo.kernel
 def matmul(a, b):
     i, j, k = yo.axes(a.shape[0], b.shape[1], b.shape[0])
     return yo.sum(a[i, k] * b[k, j], k)
@@ -151,20 +152,74 @@ assert matmul(dev.ones((2, 5)), dev.ones((5, 3))).shape == (2, 3)
 `yo.bind(value, j, i)` makes the same tensor with an order that you choose, and is needed if you
 want to go on with the tensor in the body.
 
-A result is computed at once, not when it is needed. Its memory is new. A kernel that returns a
-value raises `TypeError`.
+A kernel can store and return as well.
+
+## Calls that wait
+
+If a kernel only returns one array, and stores into none of its arguments, a call does not have to
+run at once. It is an operation like `+`, and [waits](tensors.md#lazy-expressions) until somebody
+needs the elements. Then it becomes one kernel together with all that waits before it:
+
+```python
+@yo.kernel
+def times(x, by):
+    return x * by
+
+
+@yo.kernel
+def plus(x, by):
+    return x + by
+
+
+x = dev.array([1.0, 2.0, 3.0, 4.0])
+y = plus(times(x, 2.0), 1.0) / 2  # nothing has run yet
+assert y.tolist() == [1.5, 2.5, 3.5, 4.5]  # one kernel, which reads x once
+```
+
+| The kernel                                                           | A call                                          |
+| -------------------------------------------------------------------- | ----------------------------------------------- |
+| returns one array, whose elements come from the same positions       | waits, and joins what needs its result          |
+| returns one array, with a sum, a loop, a variable or other positions | runs now, and joins what its arguments wait for |
+| stores into an argument, or returns a tuple                          | runs now, after its arguments                   |
+| has a [dynamic length](params.md#dynamic-lengths)                    | runs now, after its arguments                   |
+
+The second line keeps loops such as `x = step(x)` short: a kernel that reads its neighbors, or that
+adds up rows, would do more and more work again if it joined the next one.
+
+- `y.eval()` runs what waits. Do this for a result that several others need, or each of them
+  computes it.
+- A call has the elements that its arguments had at that time. A later store does not change it.
+- Mistakes in types, shapes and annotations are raised by the call. One that only the compiler
+  finds, such as a type that the device does not have, is raised when the result is needed.
+
+## Memory for results
+
+A result gets new memory. `out=` in a call gives it an array instead, which has the type and the
+shape of the result. The call then runs at once, and returns this array:
+
+```python
+y = dev.empty(4)
+for by in (2.0, 3.0):
+    times(x, by, out=y)
+assert y.tolist() == [3.0, 6.0, 9.0, 12.0]
+```
+
+For a kernel that returns a tuple, it is a tuple of arrays. An array may be an argument and `out=`
+of the same call. If something still needs its old elements, it gets new memory.
+
+A kernel with a parameter of the name `out` gets `out=` as this argument.
 
 ## Kernels in kernels
 
 A call from the body of another kernel puts the body of the called one into the one that is
-compiled. This works for `@yo.kernel`, `@yo.func` and plain Python functions:
+compiled. Plain Python functions work as well, and need no decorator:
 
 ```python
 def square(v):
     return v * v
 
 
-@yo.func
+@yo.kernel
 def length(x):
     return yo.sqrt(square(x).sum(-1))
 
@@ -179,8 +234,11 @@ lengths(dev.array([[3.0, 4.0], [6.0, 8.0]]), out)
 assert out.tolist() == [5.0, 10.0]
 ```
 
-Annotations of the inner function are checked, and there is no launch for it. `yo.in_kernel()` tells
+Annotations of the inner kernel are checked, and there is no launch for it. `yo.in_kernel()` tells
 whether a body runs now, for functions that do something else outside.
+
+A result is the same in both cases: axes that the inner kernel made become those of the array that
+it returns.
 
 ## Arrays from outside
 
@@ -191,7 +249,7 @@ and are not copied into it. Lists, numbers and arrays of NumPy become constants:
 table = dev.array([10.0, 20.0, 30.0])
 
 
-@yo.func
+@yo.kernel
 def lookup(places):
     return table[places] + [0.0, 0.5]
 
@@ -260,4 +318,4 @@ kernels [on disk](../how/pipeline.md#caches) by itself.
 
 A kernel keeps the name and the docstring of its function. `scale.__name__` is `"scale"`, which is
 also in error messages, and `scale.__wrapped__` is the original function. A lambda works as well, as
-in `yo.func(lambda x: x + 1)`.
+in `yo.kernel(lambda x: x + 1)`.

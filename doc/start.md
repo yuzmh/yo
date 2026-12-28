@@ -71,18 +71,21 @@ assert bins.tolist() == [1, 0, 3]
 
 More in [Memory access](python/memory.md), also about elements next to an array.
 
-## Functions that return
+## Kernels that return
 
-`@yo.func` returns new arrays, and works on whole arrays as on elements:
+A kernel can return new arrays instead of storing, and works on whole arrays as on elements:
 
 ```python
-@yo.func
+@yo.kernel
 def normalize(x):
     return x / yo.sqrt((x * x).sum(-1, keepdims=True))
 
 
 assert normalize(dev.array([[3.0, 4.0], [0.0, 2.0]])).shape == (2, 2)
 ```
+
+Such calls join each other into one kernel, and `out=` gives them an array for the result. More in
+[Kernels](python/kernels.md#kernels-that-return).
 
 ## Numbers that change
 
@@ -126,7 +129,7 @@ More in [Loops and conditions](python/flow.md).
 ## Any type and length
 
 ```python
-@yo.func
+@yo.kernel
 def halve[T: yo.Float](x: yo.Array[T, "n"]):
     return x * 0.5
 

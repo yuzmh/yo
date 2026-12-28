@@ -132,7 +132,7 @@ are in bytes. A shape has 0 to `yo_maxrank` lengths, each above 0.
 
 More in [Buffers](buffers.md).
 
-## Kernels and functions
+## Kernels
 
 | Name          | Signature                                              | Meaning                                                                                                                                        |
 | ------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -162,11 +162,11 @@ Arguments, variables and lengths:
 
 Calls of functions:
 
-| Name        | Signature                                                                          | Meaning                                                                                                                                          |
-| ----------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `yo_return` | `void yo_return (yo_fn_t *f, yo_val_t v)`                                          | Sets the result of the function `f` to `v`, and ends `f`. `v` depends on no axis.                                                                |
-| `yo_call`   | `yo_val_t yo_call (yo_fn_t *f, yo_fn_t *callee, ...)`                              | The result of `callee` for values of `f`, which have the types and shapes of its arguments. `callee` cannot change after this, but may be freed. |
-| `yo_callv`  | `yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)` | The same with an array of values.                                                                                                                |
+| Name        | Signature                                                                          | Meaning                                                                                                                                                                                                                                 |
+| ----------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `yo_return` | `void yo_return (yo_fn_t *f, yo_val_t v)`                                          | Sets the result of the function `f` to `v`, and ends `f`. `v` depends on no axis.                                                                                                                                                       |
+| `yo_call`   | `yo_val_t yo_call (yo_fn_t *f, yo_fn_t *callee, ...)`                              | The result of `callee` for values of `f`, which have the types and shapes of its arguments. `callee` cannot change after this, but may be freed. It may be a kernel that only stores into its last argument, which the call leaves out. |
+| `yo_callv`  | `yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)` | The same with an array of values.                                                                                                                                                                                                       |
 
 Compiling, launching and saving:
 

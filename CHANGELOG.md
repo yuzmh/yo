@@ -1,5 +1,28 @@
 # Changes
 
+## Not released
+
+**Changed**
+
+- `yo.func` is gone. `yo.kernel` does both: write `@yo.kernel` in place of `@yo.func`.
+- A call of a kernel that only returns one array waits until this is needed, and joins what needs
+  it, as operators do. Several small kernels are as fast as one that does all.
+- A compiled form that returns one array waits too.
+
+**New**
+
+- `out=` in a call is an array for the result.
+- In C, `yo_call` also takes a kernel that only stores into its last argument.
+
+**Faster**
+
+- A long formula that reads its values more than once is one step, and not one for each value.
+
+**Building**
+
+- The build compiles fewer sources at once if the computer has little memory, and each test may only
+  take 3 GB.
+
 ## 0.3.1
 
 - `sort`, `argsort` and the scans of arrays are kernels on all devices. The code for processors is

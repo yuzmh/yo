@@ -37,11 +37,14 @@ Fill all arrays first, as the system often reserves memory only when it is writt
 ## Put more into one kernel
 
 This is the most important rule. Inside of one kernel, elements stay in registers from one operation
-to the next. Between two kernels, all of them go through memory. So write one `@yo.func` instead of
-many small ones, or call the small ones from a larger one:
+to the next. Between two kernels, all of them go through memory.
+
+Kernels that return an array [do this alone](kernels.md#calls-that-wait) when you call one with the
+result of another. Kernels that store, or that return several arrays, do not: call them from a
+larger one.
 
 ```python
-@yo.func
+@yo.kernel
 def model(x, w):
     h = x @ w
     h = yo.max(h, 0)

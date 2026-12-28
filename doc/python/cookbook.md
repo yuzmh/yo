@@ -11,7 +11,7 @@ dev = yo.device("cpu")
 ## Convolution
 
 ```python
-@yo.func
+@yo.kernel
 def conv2d(x, w):
     n, c_in, h, width = x.shape
     c_out, _, kh, kw = w.shape
@@ -28,7 +28,7 @@ The names of the axes are the formula: `i + p` is the row of the image below the
 filter. With a border of zeros, the result has the size of the image:
 
 ```python
-@yo.func
+@yo.kernel
 def conv2d_same(x, w):
     b, o, i, j = yo.axes(x.shape[0], w.shape[0], *x.shape[2:])
     c, p, q = yo.axes(*w.shape[1:])
@@ -43,7 +43,7 @@ assert y.shape == (2, 4, 8, 8) and y[0, 0, 0, 0].item() == 12.0
 ## Maximum pooling
 
 ```python
-@yo.func
+@yo.kernel
 def pool(x, size):
     n, c, h, w = x.shape
     b, k, i, j, p, q = yo.axes(n, c, h // size, w // size, size, size)
@@ -57,7 +57,7 @@ assert y.tolist() == [[[[5.0, 7.0], [13.0, 15.0]]]]
 ## Layer normalization
 
 ```python
-@yo.func
+@yo.kernel
 def layernorm(x, scale, shift, eps=1e-5):
     d = x - x.mean(-1, keepdims=True)
     return d * yo.rsqrt((d * d).mean(-1, keepdims=True) + eps) * scale + shift
@@ -70,7 +70,7 @@ assert abs(y[0, 1].item() - 1) < 1e-4
 ## Attention with a mask
 
 ```python
-@yo.func
+@yo.kernel
 def attention(q, k, v):
     score = q @ k.T / q.shape[-1] ** 0.5
     i, j = yo.axes(score)
@@ -103,7 +103,7 @@ assert y[0, 0].item() == -960
 The Hamming distance of all pairs of rows, with one bit for each element:
 
 ```python
-@yo.func
+@yo.kernel
 def hamming(a: yo.u1["n", 512], b: yo.u1["m", 512]):
     i, j, k = yo.axes(a.shape[0], b.shape[0], a.shape[1])
     return yo.sum(a[i, k] ^ b[j, k], k)
@@ -164,7 +164,7 @@ assert 0 < x[8, 8].item() < x[2, 8].item() < 1
 ## The game of life
 
 ```python
-@yo.func
+@yo.kernel
 def life(x):
     h, w = x.shape
     i, j, p, q = yo.axes(h, w, 3, 3)
@@ -217,7 +217,7 @@ assert largest(dev.array([[1.0, 9.0, 5.0], [7.0, 2.0, 3.0]]), 2).tolist() == [[1
 ## A histogram of numbers
 
 ```python
-@yo.func
+@yo.kernel
 def histogram(x, low, high, bins):
     count = yo.var(bins, "i32")
     count[...] = 0
@@ -238,7 +238,7 @@ assert y.tolist() == [2, 3]
 The elements that are not 0 stand in three arrays: the row, the column and the value of each.
 
 ```python
-@yo.func
+@yo.kernel
 def sparse(rows, columns, values, x, height):
     y = yo.var(height)
     y[...] = 0
@@ -258,7 +258,7 @@ The generator Philox computes each number from its position and a seed. So all t
 their numbers at the same time, and the same seed always gives the same ones:
 
 ```python
-@yo.func
+@yo.kernel
 def uniform(n, seed: yo.u32, like):
     a, b = yo.u32(yo.axis(n)), yo.u32(0)
     key = seed

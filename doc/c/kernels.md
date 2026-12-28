@@ -230,6 +230,9 @@ if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2), yo_bufwrap (c, y, yo_f32, 2)))
 assert (y[0] == 2 && y[1] == 5);
 ```
 
+- `yo_call` also takes a kernel, if this has known lengths and only stores into its last argument.
+  The call gets all other arguments, and returns what the kernel would store. So one kernel can be
+  launched alone, or be a part of another one.
 - The arguments of a function are values, and not memory, so a function cannot store to them.
 - Arguments and results can be tensors. A result must not depend on an axis;
   [`yo_bind`](values.md#bound-tensors) makes a tensor of it.

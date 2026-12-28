@@ -46,20 +46,20 @@ More in [Devices](devices.md) and [Arrays and NumPy](arrays.md).
 
 ## Kernels
 
-| Name          | Meaning                                                                                                           |
-| ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `@kernel`     | Turns a function that stores into its arguments into a kernel. `TypeError` at the call if it returns a value.     |
-| `@func`       | Turns a function that returns values into one that returns new arrays. Values that depend on axes get these axes. |
-| `in_kernel()` | Whether Python runs the body of a kernel now.                                                                     |
+| Name          | Meaning                                                                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@kernel`     | Turns a function into a kernel, which stores into its arguments, returns new arrays, or both. Values that depend on axes get these axes. |
+| `in_kernel()` | Whether Python runs the body of a kernel now.                                                                                            |
 
-Both decorators return a `Function`:
+The decorator returns a `Function`:
 
-| Name                         | Meaning                                                                                             |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- |
-| `f(*args, **kwargs)`         | Runs it, and compiles before if this form is new. In another kernel, it becomes a part of this one. |
-| `f.compile(*args, **kwargs)` | Compiles for some arguments without running, and returns the `Compiled` form.                       |
-| `f.clear()`                  | Forgets all compiled forms, so that the next call runs the body again.                              |
-| `f.__wrapped__`              | The function of Python.                                                                             |
+| Name                         | Meaning                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `f(*args, **kwargs)`         | Runs it, or [waits](kernels.md#calls-that-wait) if it only returns one array. In another kernel, it becomes a part of this one. |
+| `f(..., out=y)`              | Computes the result to the array `y`, or to a tuple of them for several, and returns it.                                        |
+| `f.compile(*args, **kwargs)` | Compiles for some arguments without running, and returns the `Compiled` form.                                                   |
+| `f.clear()`                  | Forgets all compiled forms, so that the next call runs the body again.                                                          |
+| `f.__wrapped__`              | The function of Python.                                                                                                         |
 
 ### `Compiled`
 
@@ -72,7 +72,7 @@ Both decorators return a `Function`:
 | `c.text`       | The kernel as MLIR.                                                                                                  |
 | `c.save()`     | Bytes for `Device.load`.                                                                                             |
 
-More in [Kernels and functions](kernels.md) and [Parameters](params.md).
+More in [Kernels](kernels.md) and [Parameters](params.md).
 
 ## In a kernel
 

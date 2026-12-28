@@ -46,6 +46,144 @@ get_cost (linalg::LinalgOp op)
     return cost;
 }
 
+/* More operands than this do not fit into the registers.  */
+constexpr int64_t most_operands = 12;
+
+/* Return the one operation that reads MAKER, at the same positions wherever it
+   does, or null.  */
+linalg::GenericOp
+get_reader (linalg::GenericOp maker)
+{
+    if (!maker.hasPureTensorSemantics () || maker.getNumReductionLoops ()
+        || maker.getNumResults () != 1 || maker->use_empty ()
+        || !maker.getIndexingMapsArray ().back ().isIdentity ()
+        || maker.hasIndexSemantics ()
+        || !maker.getRegionOutputArgs ()[0].use_empty ())
+        return {};
+
+    auto reader = dyn_cast<linalg::GenericOp> (*maker->user_begin ());
+    AffineMap map;
+
+    if (!reader || !reader.hasPureTensorSemantics ()
+        || reader.getNumReductionLoops ()
+        || reader.getNumLoops () != maker.getNumLoops ())
+        return {};
+
+    for (OpOperand &use : maker->getUses ())
+    {
+        if (use.getOwner () != reader || !reader.isDpsInput (&use))
+            return {};
+
+        AffineMap next = reader.getMatchingIndexingMap (&use);
+
+        if (!next.isPermutation () || (map && map != next))
+            return {};
+
+        map = next;
+    }
+
+    return reader;
+}
+
+/* Move MAKER into the only operation that reads it, even if this does so more
+   than once.  The other patterns would compute it again for each use.  */
+void
+join_reader (linalg::GenericOp maker, IRRewriter &b)
+{
+    linalg::GenericOp reader = get_reader (maker);
+
+    if (!reader)
+        return;
+
+    SmallVector<Value> in;
+    SmallVector<AffineMap> maps;
+    SmallVector<unsigned> from; /* The new input for each old one.  */
+    AffineMap at;
+
+    auto add = [&] (Value v, AffineMap map)
+    {
+        unsigned i = 0;
+
+        while (i < in.size () && (in[i] != v || maps[i] != map))
+            i++;
+
+        if (i == in.size ())
+        {
+            in.push_back (v);
+            maps.push_back (map);
+        }
+
+        from.push_back (i);
+    };
+
+    for (OpOperand *x : reader.getDpsInputOperands ())
+    {
+        AffineMap map = reader.getMatchingIndexingMap (x);
+
+        if (x->get () != maker.getResult (0))
+            add (x->get (), map);
+        else
+            at = map;
+    }
+
+    for (OpOperand *x : maker.getDpsInputOperands ())
+        add (x->get (), maker.getMatchingIndexingMap (x).compose (at));
+
+    int64_t count = in.size ();
+
+    if (count > most_operands && count > reader.getNumDpsInputs ())
+        return;
+
+    for (OpOperand &x : reader.getDpsInitsMutable ())
+        maps.push_back (reader.getMatchingIndexingMap (&x));
+
+    b.setInsertionPoint (reader);
+
+    auto fresh = linalg::GenericOp::create (
+        b, reader.getLoc (), reader.getResultTypes (), in,
+        reader.getDpsInits (), maps, reader.getIteratorTypesArray ());
+
+    Block *body = b.createBlock (&fresh.getRegion ());
+
+    for (Value v : fresh->getOperands ())
+        body->addArgument (getElementTypeOrSelf (v.getType ()), v.getLoc ());
+
+    /* First what the maker computes, and then what reads it.  */
+    IRMapping now;
+    unsigned next = 0;
+    SmallVector<BlockArgument> results;
+
+    for (OpOperand *x : reader.getDpsInputOperands ())
+        if (x->get () != maker.getResult (0))
+            now.map (reader.getMatchingBlockArgument (x),
+                     body->getArgument (from[next++]));
+        else
+            results.push_back (reader.getMatchingBlockArgument (x));
+
+    for (OpOperand *x : maker.getDpsInputOperands ())
+        now.map (maker.getMatchingBlockArgument (x),
+                 body->getArgument (from[next++]));
+
+    for (OpOperand &x : reader.getDpsInitsMutable ())
+        now.map (reader.getMatchingBlockArgument (&x),
+                 body->getArgument (count++));
+
+    for (Operation &op : maker.getBlock ()->without_terminator ())
+        b.clone (op, now);
+
+    Value made = now.lookupOrDefault (
+        maker.getBlock ()->getTerminator ()->getOperand (0));
+
+    for (BlockArgument x : results)
+        now.map (x, made);
+
+    for (Operation &op : *reader.getBlock ())
+        b.clone (op, now);
+
+    b.replaceOp (reader, fresh);
+    b.eraseOp (maker);
+}
+
 /* Return whether the producer of OPERAND should move into its reader.  */
 bool
 should_fuse (OpOperand *operand, bool is_gpu)
@@ -53,10 +191,8 @@ should_fuse (OpOperand *operand, bool is_gpu)
     auto maker = operand->get ().getDefiningOp<linalg::LinalgOp> ();
     auto reader = cast<linalg::LinalgOp> (operand->getOwner ());
 
-    /* More operands than this do not fit into the registers.  */
-    constexpr int64_t most = 12;
-
-    if (!maker || maker.getNumDpsInputs () + reader.getNumDpsInputs () > most)
+    if (!maker
+        || maker.getNumDpsInputs () + reader.getNumDpsInputs () > most_operands)
         return false;
 
     int64_t again = get_num_iterations (reader) / get_num_iterations (maker);
@@ -122,7 +258,8 @@ join_sums (linalg::GenericOp op, PatternRewriter &b)
 
 /* A producer that moves into a loop leaves its result there, even if
    nobody uses it.  Its tensor becomes an operand, which another rule
-   removes unless only it tells the length of a loop.  */
+   removes unless only it tells the length of a loop.  The passes after this
+   one do not end if such a result stays next to a sum.  */
 LogicalResult
 drop_result (linalg::GenericOp op, PatternRewriter &b)
 {
@@ -176,6 +313,14 @@ LogicalResult
 fuse_loops (func::FuncOp func, const yo_target_t &target)
 {
     MLIRContext *c = func.getContext ();
+    SmallVector<linalg::GenericOp> all;
+    IRRewriter b (c);
+
+    /* From the last one on, so that all readers of one are joined before it. */
+    func.walk ([&] (linalg::GenericOp op) { all.push_back (op); });
+
+    for (linalg::GenericOp op : llvm::reverse (all))
+        join_reader (op, b);
 
     RewritePatternSet join (c);
 

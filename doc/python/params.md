@@ -99,7 +99,7 @@ the code, and an annotated number for what changes often.
 A name in quotes is a length that may change. The same name is the same length everywhere:
 
 ```python
-@yo.func
+@yo.kernel
 def dot(x: yo.f32["n"], y: yo.f32["n"]):
     return yo.sum(x * y)
 

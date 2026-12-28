@@ -735,6 +735,21 @@ yo_return (yo_fn_t *f, yo_val_t v)
     }
 }
 
+/* Return a mistake in a call of the kernel F by another one, or NULL.  */
+static const char *
+findmistake (const yo_fn_t *f)
+{
+    if (f->ndyn)
+        return "a kernel with dynamic lengths is launched, not called";
+
+    for (int i = 0; i < f->nargs; i++)
+        if (f->args[i].isout != (i == f->nargs - 1))
+            return "only a kernel that stores into its last argument, and no "
+                   "other, can be called";
+
+    return f->nargs ? nullptr : "a kernel without arguments cannot be called";
+}
+
 yo_val_t
 yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
 {
@@ -752,7 +767,8 @@ yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
         return fail (f, "a function cannot call itself");
 
     if (g.iskernel)
-        return fail (f, "a kernel is launched, not called");
+        if (const char *mistake = findmistake (callee))
+            return fail (f, "%s", mistake);
 
     if (callee->c != f->c)
         return fail (f, "the function belongs to another context");
@@ -760,13 +776,39 @@ yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
     if (yo_fnclose (callee))
         return fail (f, "%s", g.fault.c_str ());
 
-    if (count != callee->nargs)
-        return fail (f, "the function takes %d arguments, not %d",
-                     callee->nargs, count);
+    int want = callee->nargs - g.iskernel;
+
+    if (count != want)
+        return fail (f, "the function takes %d arguments, not %d", want, count);
+
+    OpBuilder &b = f->body->b;
 
     for (int i = 0; i < count; i++)
-        if (in[i].getType () != g.block->getArgument (i).getType ())
+    {
+        Type type = g.block->getArgument (i).getType ();
+        auto whole = dyn_cast<RankedTensorType> (type);
+
+        /* Kernels have single elements in memory.  */
+        if (whole && !whole.getRank ()
+            && in[i].getType () == whole.getElementType ())
+            in[i] = StoreOp::create (b, f->body->loc, in[i],
+                                     EmptyOp::create (b, f->body->loc, whole),
+                                     ValueRange{});
+
+        if (in[i].getType () != type)
             return fail (f, "argument %d has the wrong type or shape", i);
+    }
+
+    yo_type_t type = g.result;
+
+    if (g.iskernel)
+    {
+        auto tensor
+            = cast<RankedTensorType> (g.block->getArgument (count).getType ());
+
+        in.push_back (EmptyOp::create (b, f->body->loc, tensor));
+        type = callee->args[count].type;
+    }
 
     /* The function becomes a part of this one.  */
     IRMapping now;
@@ -774,11 +816,11 @@ yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
     now.map (g.block->getArguments (), in);
 
     for (Operation &op : g.block->without_terminator ())
-        f->body->b.clone (op, now);
+        b.clone (op, now);
 
-    Value result = g.block->getTerminator ()->getOperand (0);
+    Value result = g.block->getTerminator ()->getOperands ().back ();
 
-    return add (f, g.result, now.lookupOrDefault (result));
+    return add (f, type, now.lookupOrDefault (result));
 }
 
 int

@@ -12,9 +12,9 @@
     y = dev.empty((256, 128))
     matmul(a, b, y)
 
-``yo.kernel`` stores into its arguments, and ``yo.func`` returns new arrays. Arrays also
-compute on their own, with the operators and methods of NumPy, when somebody needs the
-result. The same functions work on arrays and on the values of a kernel.
+A kernel stores into its arguments, or returns new arrays. Arrays also compute on their
+own, with the operators and methods of NumPy. Results are computed when somebody needs
+them, and what waits becomes one kernel. The same functions work on arrays and on the values of a kernel.
 """
 
 from yothon import _core
@@ -26,7 +26,6 @@ from yothon.fn import (
     axis,
     bind,
     constant,
-    func,
     kernel,
     loop,
     other,

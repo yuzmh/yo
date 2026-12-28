@@ -82,6 +82,13 @@ target_include_directories(YoObjects PRIVATE
 target_include_directories(YoObjects SYSTEM PRIVATE
   ${LLVM_INCLUDE_DIRS} ${YO_MLIR_INCLUDE_DIR})
 
+# Each source with the headers of MLIR takes about 1 GB to compile. A third of the
+# memory is for all of them at once, so that other programs keep the rest.
+cmake_host_system_information(RESULT YO_MEMORY QUERY TOTAL_PHYSICAL_MEMORY)
+math(EXPR YO_JOBS "${YO_MEMORY} / 3072 + 1")
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS yo=${YO_JOBS})
+set_target_properties(YoObjects PROPERTIES JOB_POOL_COMPILE yo)
+
 # Most of the time goes into the headers of MLIR.
 if(CMAKE_BUILD_TYPE STREQUAL "Quick")
   target_precompile_headers(YoObjects PRIVATE

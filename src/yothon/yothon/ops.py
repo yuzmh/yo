@@ -2,13 +2,11 @@
 
 import builtins
 import functools
-import math
 import operator
 
 from yothon import _core
-from yothon._core import Array, in_kernel
+from yothon._core import Array
 from yothon.arr import (
-    CODES,
     dtype,
     expand_dims,
     extend,
@@ -19,7 +17,7 @@ from yothon.arr import (
     where,
     widen,
 )
-from yothon.fn import axes, bind, func, kernel, loop, var
+from yothon.fn import axes, bind, kernel, loop, var
 
 _maximum, _minimum = _core.max, _core.min
 
@@ -42,11 +40,6 @@ def _plain(x, least):
     kind = "f" if x.dtype.is_float else "i" if x.dtype.is_signed else "u"
     least = max(x.dtype.bits, 32 if x.dtype.name == "bf16" else least)
     return x.astype(kind + str(next(n for n in (8, 16, 32, 64, least) if n >= least)))
-
-
-def _new(like, shape, dtype):
-    """Return new memory, which is a variable in a kernel."""
-    return var(shape, dtype) if in_kernel() else like.device.empty(shape, dtype)
 
 
 # Reductions. The axes are the numbers of those of an array, or axes of a kernel.
@@ -98,7 +91,7 @@ def std(x, *axes, axis=None, keepdims=False):
     return _core.sqrt(mean(d * d, axis=axes, keepdims=keepdims))
 
 
-@func
+@kernel
 def _find(op, x, axis, keepdims):
     """Return the first position of the least or the greatest element of an axis."""
     best = reduce(op, x, axis, True)
@@ -132,7 +125,7 @@ argmax = _finder("max", "Return the position of the greatest element, as i32.")
 # Products and joins
 
 
-@func
+@kernel
 def einsum(formula, *xs):
     """Return the sum of products that a formula such as "ik,kj->ij" describes."""
     left, arrow, right = formula.replace(" ", "").partition("->")
@@ -165,7 +158,7 @@ def _differs(name, x):
     return len(name) != x.ndim
 
 
-@func
+@kernel
 def _concat(axis, *xs):
     """Join arrays of one type."""
     n = builtins.sum(x.shape[axis] for x in xs)
@@ -210,7 +203,7 @@ _COMBINE = {
 }
 
 
-@func
+@kernel
 def _scan_blocks(op, x, carry):
     """Scan each block of the rows, after what comes before it."""
     n = x.shape[1]
@@ -225,7 +218,7 @@ def _scan_blocks(op, x, carry):
     return bind(out, m, i)
 
 
-@func
+@kernel
 def _reduce_blocks(op, x):
     """Combine the elements of each block but the last one."""
     m, k, t = axes(x.shape[0], (x.shape[1] - 1) // _BLOCK, _BLOCK)
@@ -292,8 +285,8 @@ def _decode(key, to):
 
 
 @kernel
-def _sort_rows(x, out, want_places):
-    """Store the sorted rows, or the positions that sort them."""
+def _sort_rows(x, want_places):
+    """Return the sorted rows, or the positions that sort them."""
     rows, n = x.shape
     blocks = -(-n // _KEYS)
     size = blocks * _KEYS
@@ -342,15 +335,13 @@ def _sort_rows(x, out, want_places):
         move(new, old, shift + 4)
 
     r, i = axes(rows, n)
-    out[r, i] = old[1][r, i] if want_places else _decode(old[0][r, i], x.dtype)
+    return old[1][r, i] if want_places else _decode(old[0][r, i], x.dtype)
 
 
 def _sort(x, want_places):
     """Return the sorted rows, or the positions that sort them."""
-    old, x = x.dtype, _plain(x, 16 if x.dtype.is_float else 8)
-    out = _new(x, x.shape, "i32" if want_places else x.dtype)
-    _sort_rows(x, out, want_places)
-    return out if want_places else out.astype(old)
+    out = _sort_rows(_plain(x, 16 if x.dtype.is_float else 8), want_places)
+    return out if want_places else out.astype(x.dtype)
 
 
 def sort(x, axis=-1, descending=False):

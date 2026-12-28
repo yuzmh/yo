@@ -53,6 +53,7 @@ newval (yo_val_t v)
 
     a->val = v;
     a->trace = now.id;
+    now.cost++;
 
     return &a->ob_base;
 }
@@ -371,6 +372,27 @@ toreal (PyObject *v)
     return isfloat (fact.type) ? v : cast (v, yo_f32);
 }
 
+/* Return whether OP of the values IN reads other elements than those at the
+   position of its result.  */
+static bool
+isfar (const op_t *op, const yo_val_t *in)
+{
+    bool far = op->kind == opreduce;
+
+    for (int i = 0; i < op->nitems; i++)
+    {
+        const item_t *item = &op->items[i];
+        yo_val_t v = in[item->in], axis = { 0 };
+
+        if (item->in)
+            far |= yo_axesof (now.fn, v, 1, &axis) != 1 || axis.id != v.id;
+        else
+            far |= item->step && (item->base || item->step != 1);
+    }
+
+    return far;
+}
+
 /* Return the result of OP for the COUNT arrays IN: a node that is computed
    later, or a value of the open kernel.  This takes all references, and fails
    if one of them is NULL.  */
@@ -400,6 +422,7 @@ apply (op_t *op, int count, PyObject **in)
             if (toval (in[i], &vals[i]))
                 goto end;
 
+        now.iswide |= isfar (op, vals);
         out = newval (emit (opened (), op, count, vals));
     }
     else

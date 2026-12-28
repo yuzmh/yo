@@ -81,25 +81,25 @@ assert abs(x[1].item() - 0.5) < 1e-3
 
 There are also conditions, scans, sorting, and functions for math and bits.
 
-## Functions
+## Kernels that return
 
-`@yo.func` returns new arrays. Functions can call others, which then become a part of the same
-kernel:
+A kernel can also return new arrays. Such a call waits until its result is needed, and joins what
+needs it. So small kernels cost no more than one large one:
 
 ```python
-@yo.func
+@yo.kernel
 def softmax(x):
     e = yo.exp(x - x.max(-1, keepdims=True))
     return e / e.sum(-1, keepdims=True)
 
 
-@yo.func
+@yo.kernel
 def attention(q, k, v):
     return softmax(q @ k.T / q.shape[-1] ** 0.5) @ v
 
 
 q = dev.ones((16, 32))
-assert attention(q, q, q).shape == (16, 32)
+assert attention(q * 2, q, q).shape == (16, 32)
 ```
 
 ## Any type, any length
@@ -108,7 +108,7 @@ Type parameters leave a type or a length open. A name in quotes is a _dynamic_ l
 kernel serves all of them.
 
 ```python
-@yo.func
+@yo.kernel
 def polynomial[T: yo.Float, N](x: yo.Array[T, "n"], c: yo.Array[T, N]):
     out = T(0)
     for i in range(N):

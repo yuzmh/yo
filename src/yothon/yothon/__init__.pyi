@@ -251,8 +251,8 @@ class Array(Generic[_T, *_Dims]):
 # Kernels
 
 class Function:
-    """What ``kernel`` and ``func`` return. There is one compiled form for each
-    combination of types, shapes and constants."""
+    """What ``kernel`` returns. There is one form for each combination of types, shapes
+    and constants."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
     def compile(self, *args: Any, **kwargs: Any) -> Compiled:
@@ -276,10 +276,10 @@ class Compiled:
     def __call__(self, *args: Any) -> Any: ...
 
 def kernel(f: Callable[..., Any]) -> Function:
-    """Turn a function that stores into its arguments into a kernel."""
-
-def func(f: Callable[..., Any]) -> Function:
-    """Turn a function that returns values into one that returns new arrays."""
+    """Turn a function into a kernel, which stores into its arguments, returns new
+    arrays, or both. A single result is computed when it is needed, like those of
+    operators, so that kernels become a part of each other. ``out=`` in a call is an
+    array for the result."""
 
 def in_kernel() -> bool: ...
 def axis(length: int | Array) -> Array:

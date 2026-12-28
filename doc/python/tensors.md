@@ -14,7 +14,7 @@ c = a * b + 1
 assert c.tolist() == [[2.0, 3.0, 4.0], [5.0, 6.0, 7.0]]
 ```
 
-The same operations work inside of `@yo.kernel` and `@yo.func`.
+The same operations work inside of `@yo.kernel`.
 
 ## Lazy expressions
 
@@ -22,8 +22,10 @@ An operation does not run when you write it. `a * b + 1` is an array that _knows
 elements. The work starts when somebody needs them:
 
 - reading them: `numpy()`, `tolist()`, `item()`, `print` and `bool()`;
-- passing the array to a kernel;
+- passing the array to a kernel that stores, or that has to run now;
 - calling `eval()`, which computes it and returns the array.
+
+A call of a kernel that [returns an array](kernels.md#calls-that-wait) is such an operation too.
 
 Then the whole expression becomes one kernel, so `a * b + 1` reads `a` and `b` once and writes one
 result. The kernel is kept, and used again for the same expression with other arrays. The numbers of

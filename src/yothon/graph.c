@@ -132,6 +132,13 @@ newnode (const op_t *op, int count, PyObject *const *in)
     return n;
 }
 
+/* Return whether only one array uses the memory of N.  */
+bool
+issole (const node_t *n)
+{
+    return n->refs == 1 && (!n->count || n->in[0]->refs == 1);
+}
+
 /* Make sure that no other array sees what is written to A, with a copy if
    needed.  */
 int
@@ -139,7 +146,7 @@ makeown (arr_t *a)
 {
     node_t *n = a->node;
 
-    if (n->refs == 1 && (!n->count || n->in[0]->refs == 1))
+    if (issole (n))
         return 0;
 
     node_t *copy = newmem (n->dev, &n->op.out);
@@ -271,21 +278,43 @@ gather (prog_t *p, node_t *n)
         push (p, n->in[i]->place);
 }
 
-/* Return the value of N in the kernel F.  */
+/* Return the COUNT elements of BITS from START on.  */
 static yo_val_t
-compute (yo_fn_t *f, node_t *n, uint64_t visit)
+takebits (yo_fn_t *f, yo_val_t bits, int64_t start, int64_t count)
 {
-    yo_val_t in[yo_maxrank + 1];
+    yo_val_t i = yo_axis (f, count);
+    yo_val_t at = yo_add (f, i, yo_int (f, yo_index, start));
+
+    return yo_bind (f, yo_load (f, bits, at), i);
+}
+
+/* Return the value of N in the kernel F, which gets the numbers BITS.  */
+static yo_val_t
+compute (yo_fn_t *f, node_t *n, uint64_t visit, yo_val_t bits)
+{
+    form_t *form = n->op.kind == opcall ? asform (n->owner) : NULL;
+    int count = n->count - (form ? form->nnums : 0);
+    yo_val_t in[count + 1];
 
     if (n->visit == visit)
         return n->val;
 
-    for (int i = 0; i < n->count; i++)
-        in[i] = compute (f, n->in[i], visit);
+    for (int i = 0; i < count; i++)
+        in[i] = compute (f, n->in[i], visit, bits);
 
     n->visit = visit;
 
-    return n->val = emit (f, &n->op, n->count, in);
+    if (!form)
+        return n->val = emit (f, &n->op, count, in);
+
+    /* The numbers of a call follow each other.  */
+    if (form->nnums)
+    {
+        in[count] = takebits (f, bits, n->in[count]->place, form->nnums);
+        count++;
+    }
+
+    return n->val = yo_callv (f, form->fn, count, in);
 }
 
 /* Return the kernel for V, or for the store of V to a part of the array IN[0].
@@ -294,10 +323,12 @@ static PyObject *
 build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
        PyObject *const *in)
 {
-    yo_fn_t *f = yo_kernel (c, NULL);
+    bool iscall = v->op.kind == opcall;
+    yo_fn_t *f
+        = yo_kernel (c, iscall ? yo_fnname (asform (v->owner)->fn) : NULL);
     const fact_t *out = &v->op.out;
     uint64_t visit = ++lastvisit;
-    yo_val_t bits, to, at[yo_maxrank + 1];
+    yo_val_t bits = { 0 }, to, at[yo_maxrank + 1];
     int64_t i = 0, nnums = p->nnums;
 
     if (!f)
@@ -319,7 +350,10 @@ build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
 
     for (node_t *n = p->nums; n; n = n->next)
     {
-        yo_val_t x = yo_load (f, bits, yo_int (f, yo_index, i++));
+        yo_val_t x = yo_load (f, bits, yo_int (f, yo_index, i));
+
+        /* The key is done, so this can be the number of the argument.  */
+        n->place = i++;
 
         if (n->op.code == numreal)
             x = yo_bitcast (f, x, yo_f64);
@@ -329,9 +363,9 @@ build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
     }
 
     for (int j = 0; j < count; j++)
-        at[j] = compute (f, asarr (in[j])->node, visit);
+        at[j] = compute (f, asarr (in[j])->node, visit, bits);
 
-    yo_val_t x = compute (f, v, visit);
+    yo_val_t x = compute (f, v, visit, bits);
 
     if (part)
         emitstore (f, part, at, -1, x, (yo_val_t){ 0 });
@@ -341,7 +375,12 @@ build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
     if (yo_compile (f))
         return yo_fnfree (f), yofail ();
 
-    return newform (f, 0);
+    PyObject *form = newform (f, 0);
+
+    if (form)
+        asform (form)->nnums = p->nnums;
+
+    return form;
 }
 
 /* Return the kernel for a program, which its device keeps.  */
@@ -413,17 +452,38 @@ launch (PyObject *dev, node_t *v, yo_buf_t *to, const op_t *part, int count,
     for (node_t *x = p.nums; x; x = x->next)
         bits[nbits++] = x->op.num;
 
-    int failed = putbits (form, nbits, bits, bufs, &n);
-
-    if (!part)
-        bufs[n++] = to;
-
-    if (!failed && yo_launchv (form->fn, n, bufs))
-        failed = -1, yofail ();
+    int failed = launchform (form, n, bufs, bits, !part, &to);
 
     Py_DECREF (form);
 
     return failed;
+}
+
+/* Compute N to the buffer TO.  */
+int
+computeto (node_t *n, yo_buf_t *to)
+{
+    form_t *form = n->op.kind == opcall ? asform (n->owner) : NULL;
+    int count = form ? n->count - form->nnums : 0;
+    bool isready = form;
+
+    for (int i = 0; i < count && isready; i++)
+        isready = n->in[i]->buf;
+
+    if (!isready)
+        return launch (n->dev, n, to, NULL, 0, NULL);
+
+    /* The kernel of the call is all that is needed.  */
+    yo_buf_t *bufs[count + 2];
+    int64_t bits[form->nnums + 1];
+
+    for (int i = 0; i < count; i++)
+        bufs[i] = n->in[i]->buf;
+
+    for (int i = 0; i < form->nnums; i++)
+        bits[i] = n->in[count + i]->op.num;
+
+    return launchform (form, count, bufs, bits, 1, &to);
 }
 
 /* Compute N, so that it is in memory.  */
@@ -444,7 +504,7 @@ evaluate (node_t *n)
     if (!buf)
         return yofail (), -1;
 
-    if (launch (n->dev, n, buf, NULL, 0, NULL))
+    if (computeto (n, buf))
         return yo_buffree (buf), -1;
 
     for (int i = 0; i < n->count; i++)
@@ -457,6 +517,7 @@ evaluate (node_t *n)
     n->op.nitems = 0;
     free (n->op.items);
     n->op.items = NULL;
+    Py_CLEAR (n->owner);
 
     return 0;
 }

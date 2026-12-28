@@ -1,14 +1,14 @@
 # Python guide
 
 `yothon` is the module of Yo for Python. A kernel is a Python function with the decorator
-`@yo.kernel` or `@yo.func`. Python runs its body once for each combination of types, shapes and
-constants. Yo records the operations, and compiles them. The [quick start](../start.md) shows the
-main parts on one page, and this guide explains each of them. Every page begins with its own import
-and can be read alone.
+`@yo.kernel`. Python runs its body once for each combination of types, shapes and constants. Yo
+records the operations, and compiles them. The [quick start](../start.md) shows the main parts on
+one page, and this guide explains each of them. Every page begins with its own import and can be
+read alone.
 
 **Kernels**
 
-- [Kernels and functions](kernels.md): the decorators, axes, compiled forms and compiling ahead.
+- [Kernels](kernels.md): the decorator, axes, results, compiled forms and compiling ahead.
 - [Parameters](params.md): arrays, numbers, constants, and lengths that change.
 - [Type parameters](generics.md): kernels for several types and lengths.
 - [Memory access](memory.md): positions, stores, updates and variables.

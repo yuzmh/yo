@@ -67,7 +67,7 @@ nav:
   - Python:
       - python/index.md
       - Kernels:
-          - Kernels and functions: python/kernels.md
+          - Kernels: python/kernels.md
           - Parameters: python/params.md
           - Type parameters: python/generics.md
           - Memory access: python/memory.md

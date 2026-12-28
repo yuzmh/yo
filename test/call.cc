@@ -251,5 +251,51 @@ shared ()
     }
 }
 
+/* A kernel that only stores into its last argument is a function too.  */
+static void
+kernels ()
+{
+    constexpr int n = 20;
+    yo_fn_t *add = yo_kernel (ctx, "add"), *f = yo_kernel (ctx, nullptr);
+    val_t a = arg (add, yo_f32, { n }), by = arg (add, yo_f32);
+    val_t old = arg (add, yo_f32, { n });
+
+    /* It has a variable, a loop and a single number in memory.  */
+    val_t sum = var (add, yo_f32, { n });
+
+    store (sum, a);
+    CHECK (loop (add, 3));
+    store (sum, sum + by);
+    yo_endloop (add);
+    store (old, sum);
+
+    val_t x = arg (f, yo_f32, { n }), y = arg (f, yo_f32, { n });
+    val_t two = x.num (2);
+
+    store (y, call (add, { call (add, { x * two, two }), x.num (1) }) + x);
+
+    float *in = some (yo_f32, n), want[n];
+
+    for (int e = 0; e < n; e++)
+        want[e] = in[e] * 2 + 6 + 3 + in[e];
+
+    yo_buf_t *c = newbuf (yo_f32, { n });
+
+    if (RUN (f, newbuf (yo_f32, { n }, in), c))
+        EXPECT (c, yo_f32, n, want);
+
+    /* Others are not.  */
+    yo_fn_t *both = yo_kernel (ctx, nullptr), *g = yo_kernel (ctx, nullptr);
+    val_t p = arg (both, yo_f32, { n }), q = arg (both, yo_f32, { n });
+
+    store (p, q);
+    store (q, p);
+
+    val_t z = arg (g, yo_f32, { n });
+
+    CHECK (!yo_callv (g, both, 1, &z.v).id);
+    CHECK (yo_compile (g) < 0);
+}
+
 MAIN (TEST (scalars), TEST (tensors), TEST (nested), TEST (capture),
-      TEST (deep), TEST (shared))
+      TEST (deep), TEST (shared), TEST (kernels))

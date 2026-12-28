@@ -15,7 +15,7 @@ A Python `if` or `while` on a value of the kernel raises `TypeError`.
 import yothon as yo
 
 
-@yo.func
+@yo.kernel
 def power(x, n):
     out = 1.0
     for _ in range(n):

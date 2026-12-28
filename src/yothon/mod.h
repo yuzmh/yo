@@ -63,7 +63,8 @@ enum opkind
     opcast,
     opbits,
     opreduce, /* NUM has a bit for each axis that goes away.  */
-    opview    /* Has an item for each dimension of the source.  */
+    opview,   /* Has an item for each dimension of the source.  */
+    opcall    /* Runs the compiled kernel OWNER, whose number is NUM.  */
 };
 
 /* A position is likely to change from one run to the next, so it is never a
@@ -72,7 +73,7 @@ enum numkind
 {
     numint,
     numreal,
-    numpos
+    numpos /* A position, or the bits of a number for a call.  */
 };
 
 /* An operation, and what it gives.  */
@@ -101,8 +102,11 @@ struct node
 
     yo_buf_t *buf;
     PyObject *dev;   /* NULL if only numbers are used.  */
-    PyObject *owner; /* Has the memory, if this is not of Yo.  */
-    node_t *in[];    /* For a leaf, the one whose memory it shares.  */
+    PyObject *owner; /* Has the memory, if this is not of Yo, or the kernel.  */
+
+    /* For a leaf, the one whose memory it shares.  For a call, what the kernel
+       gets: arrays, and then numbers.  */
+    node_t *in[];
 };
 
 /* The bits of a number.  */
@@ -145,8 +149,13 @@ struct form
     yo_buf_t *bits; /* The numbers.  */
     PyObject *dev;  /* NULL if the device owns the kernel.  */
     PyObject *caps; /* Arrays that the body used though they are no arguments.*/
+    int64_t id;     /* No other kernel has this number.  */
     int nouts;      /* How many new arrays it returns.  */
+    int nnums;      /* How many of the arguments are numbers.  */
+    unsigned cost;  /* About how many operations it has.  */
     bool isone;     /* Whether it returns one instead of a tuple.  */
+    bool canwait;   /* Whether it can become a part of another kernel.  */
+    bool iswide;    /* Whether it may read an element more than once.  */
     yo_type_t types[];
 };
 
@@ -156,8 +165,10 @@ struct trace
     yo_fn_t *fn; /* NULL if there is none.  */
     PyObject *dev, *caps;
     unsigned id;
-    bool hasvars; /* No arguments can follow.  */
-    bool isleft;  /* A condition has ended that may get another block.  */
+    unsigned cost; /* How many values it has.  */
+    bool iswide;   /* As in a form.  */
+    bool hasvars;  /* No arguments can follow.  */
+    bool isleft;   /* A condition has ended that may get another block.  */
 };
 
 extern trace_t now;
@@ -230,6 +241,8 @@ node_t *newmem (PyObject *dev, const fact_t *fact);
 node_t *newnode (const op_t *op, int count, PyObject *const *in);
 void nodefree (node_t *n);
 int evaluate (node_t *n);
+int computeto (node_t *n, yo_buf_t *to);
+bool issole (const node_t *n);
 int assign (const op_t *part, int count, PyObject *const *in, PyObject *v);
 int makeown (arr_t *a);
 
@@ -246,7 +259,7 @@ yo_fn_t *opened (void);
 int toval (PyObject *o, yo_val_t *v);
 PyObject *newform (yo_fn_t *fn, int count);
 form_t *asform (void *o);
-int putbits (form_t *form, int count, const int64_t *bits, yo_buf_t **bufs,
-             int *n);
+int launchform (form_t *form, int n, yo_buf_t **bufs, const int64_t *bits,
+                int nouts, yo_buf_t *const *outs);
 
 #endif /* YOTHON_MOD_H */

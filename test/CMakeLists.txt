@@ -1,3 +1,23 @@
+# A mistake in the compiler should end its test, and not take the memory of all
+# other programs. The checks of a debug build reserve far more than they use.
+set(YO_LIMIT sh -c "ulimit -d 3000000 && exec \"$@\"" sh)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(YO_LIMIT)
+endif()
+
+# Add a test for a device, with variables of the environment and a command.
+function(yo_add_test TEST DEVICE)
+  cmake_parse_arguments(PARSE_ARGV 2 ARG "" "" "ENVIRONMENT;COMMAND")
+  add_test(NAME "${TEST}" COMMAND ${YO_LIMIT} ${ARG_COMMAND}
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
+    "YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache;${ARG_ENVIRONMENT}")
+  # The driver of ROCm loses copies if many processes share a GPU.
+  if(NOT DEVICE STREQUAL "cpu")
+    set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
+  endif()
+endfunction()
+
 file(GLOB YO_TESTS CONFIGURE_DEPENDS *.cc *.c)
 
 foreach(SOURCE ${YO_TESTS})
@@ -29,14 +49,9 @@ foreach(SOURCE ${YO_TESTS})
         set(TEST "${DEVICE}.${NAME}")
         set(ONLY)
       endif()
-      add_test(NAME "${TEST}" COMMAND test-${NAME} "${DEVICE}" ${ONLY})
-      # The driver of ROCm loses copies if many processes share a GPU.
-      if(NOT DEVICE STREQUAL "cpu")
-        set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
-      endif()
-      # The passes of the compiler are checked. Each test has its own cache.
-      set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
-        "YO_VERIFY=1;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache")
+      # The passes of the compiler are checked.
+      yo_add_test("${TEST}" ${DEVICE} ENVIRONMENT "YO_VERIFY=1"
+        COMMAND $<TARGET_FILE:test-${NAME}> ${DEVICE} ${ONLY})
     endforeach()
   endforeach()
 endforeach()
@@ -52,14 +67,9 @@ if(TARGET yothon)
     foreach(DEVICE ${YO_DEVICES})
       foreach(LINE IN LISTS LINES)
         string(REGEX REPLACE "def ([a-z]+).*" "\\1" NAME "${LINE}")
-        set(TEST "${DEVICE}.Python.${NAME}")
-        add_test(NAME "${TEST}"
-                 COMMAND "${Python_EXECUTABLE}" "${SOURCE}" "${DEVICE}" ${NAME})
-        set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
-          "PYTHONPATH=${PROJECT_BINARY_DIR}/python;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache")
-        if(NOT DEVICE STREQUAL "cpu")
-          set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
-        endif()
+        yo_add_test("${DEVICE}.Python.${NAME}" ${DEVICE}
+          ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python"
+          COMMAND "${Python_EXECUTABLE}" "${SOURCE}" ${DEVICE} ${NAME})
       endforeach()
     endforeach()
   endif()
@@ -78,16 +88,12 @@ if(TARGET yothon AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
       if(NOT DEVICE STREQUAL "cpu" AND NAME MATCHES "^doc/(c|how)/")
         continue()
       endif()
-      set(TEST "${DEVICE}.${NAME}")
-      add_test(NAME "${TEST}"
+      yo_add_test("${DEVICE}.${NAME}" ${DEVICE}
+        ENVIRONMENT "PYTHONPATH=${PROJECT_BINARY_DIR}/python"
+          "YO_LIB=${PROJECT_BINARY_DIR}" "CC=${CMAKE_C_COMPILER}"
+          "CXX=${CMAKE_CXX_COMPILER}"
         COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/doc.py"
-                "${DEVICE}" "${NAME}"
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-      set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
-        "PYTHONPATH=${PROJECT_BINARY_DIR}/python;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache;YO_LIB=${PROJECT_BINARY_DIR};CC=${CMAKE_C_COMPILER};CXX=${CMAKE_CXX_COMPILER}")
-      if(NOT DEVICE STREQUAL "cpu")
-        set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
-      endif()
+                ${DEVICE} "${NAME}")
     endforeach()
   endforeach()
 endif()
