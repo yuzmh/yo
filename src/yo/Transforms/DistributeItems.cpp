@@ -225,6 +225,8 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     // need more to follow. Tall tiles are best, since the items of a wave share
     // what they read for each row.
     constexpr int64_t ItemsPerCore = 512, Large = 128, MostWidth = 8;
+    // Lengths that are not known may turn out to be short.
+    const int64_t Most = hasKnownLoops(Core) ? Large : 32;
     int64_t Results = 1;
     for (unsigned Dim : Parallel)
       Results *= getLoopSizes(Core)[Dim];
@@ -233,7 +235,7 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     for (;;) {
       int64_t Sums = 2 * Tile.Width * Tile.Height;
       bool IsLarge = Sums * Size >= Large;
-      if (Sums * Size > Large ||
+      if (Sums * Size > Most ||
           Results / Sums < ItemsPerCore * Cores * (IsLarge ? 2 : 1))
         break;
       if (2 * Tile.Width <= Tile.Height && Tile.Width < MostWidth)

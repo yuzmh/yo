@@ -28,15 +28,15 @@ microseconds:
 
 | Kernel                               | Processor, known | Processor, dynamic | GPU, known | GPU, dynamic |
 | ------------------------------------ | ---------------- | ------------------ | ---------- | ------------ |
-| product of 64 x 64, `F32`            | 1.4              | 4.2                | 18         | 26           |
-| product of 256 x 256                 | 64               | 65                 | 33         | 53           |
-| product of 1024 x 1024               | 3420             | 4530               | 617        | 589          |
-| matrix of 1024 x 1024 times vector   | 9.0              | 9.4                | 28         | 34           |
-| sum of products of 4 million         | 630              | 612                | 71         | 79           |
-| transposition of 2048 x 2048         | 612              | 1510               | 67         | 67           |
-| `tanh` of 1024 x 1024                | 202              | 185                | 32         | 42           |
+| product of 64 x 64, `F32`            | 1.3              | 4.1                | 17         | 24           |
+| product of 256 x 256                 | 64               | 65                 | 31         | 47           |
+| product of 1024 x 1024               | 3470             | 4840               | 367        | 529          |
+| matrix of 1024 x 1024 times vector   | 9.4              | 9.4                | 25         | 30           |
+| sum of products of 4 million         | 653              | 630                | 68         | 78           |
+| transposition of 2048 x 2048         | 677              | 744                | 66         | 66           |
+| `tanh` of 1024 x 1024                | 202              | 186                | 31         | 42           |
 
-- Most large kernels take about the same time. Small products and transpositions take longer.
+- Most kernels take about the same time. Products take longer, most of all small ones.
 - Only leave those lengths open that change. `N` rows of 64 known columns are better than `N` rows of
   `M` columns.
 - Elements of less than a byte run on one thread if their length is dynamic.

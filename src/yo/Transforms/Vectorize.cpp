@@ -180,8 +180,9 @@ void unrollSums(func::FuncOp Func) {
     unsigned Bits = 32;
     Loop.walk([&](Operation *Op) {
       if (isa<memref::LoadOp, vector::TransferReadOp>(Op))
-        Bits = std::min(Bits, getElementTypeOrSelf(Op->getOperand(0))
-                                  .getIntOrFloatBitWidth());
+        Bits = std::min(
+            Bits,
+            getElementTypeOrSelf(Op->getOperand(0)).getIntOrFloatBitWidth());
     });
     uint64_t Factor = 64 / std::max(Bits, 8u);
     auto Count = Loop.getStaticTripCount();

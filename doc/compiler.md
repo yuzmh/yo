@@ -34,7 +34,7 @@ compare come from the registers and caches of the device.
 
 - **Fusion.** If a tensor is only read once, or costs less than memory would, its computation moves
   into its reader. Something expensive that a long reduction and others need, like the `exp` of a
-  softmax, is kept instead. So is all that a product would compute again and again in its innermost
+  softmax on a processor, is kept instead. So is all that a product would compute again and again in its innermost
   loop.
 - **Shared reductions.** A long reduction with few results is cut into pieces, so that threads can
   share it. On a GPU, 32 items add every 32nd element of a row, and read whole cache lines together.
@@ -66,6 +66,23 @@ body is already large.
 
 If the operands of a step are much larger than the last cache, and the step never reads its result
 again, the result is written past the caches. This saves reading the old contents of the memory.
+
+With dynamic lengths, the module has both versions, and the launch takes the one that fits.
+
+## Work items
+
+A GPU runs 32 or 64 items as a *wave*, which read and compute at the same time. The compiler gives
+them neighboring units, and tells LLVM which numbers all of them have in common. Then an address or
+an element that a whole wave needs is computed or read once.
+
+- **Products** give each item a block of up to 128 results, which stay in its registers. Large blocks
+  read the operands less often. Short products get smaller blocks, so that all units have work.
+- **Small elements** are read as whole words. For `I8`, LLVM then finds the instructions that add
+  four products at once.
+- **Cheap results are computed again**, up to about the cost of `Exp`. The memory of a GPU is slower
+  than its arithmetic, so this takes less time than to store and to read them.
+- **Many updates of few elements**, like those of a histogram, go to a copy in memory of the group
+  first. Then the group adds this copy to the result once.
 
 ## Dynamic sizes
 

@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/Pipeline.h"
@@ -23,6 +24,19 @@ namespace yo {
 
 namespace {
 
+/// Return whether \p Op counts bits in long sums. These are as fast along the
+/// operands, which then need no copy.
+bool isLongCount(linalg::GenericOp Op) {
+  constexpr int64_t LongSum = 8;
+  if (Op.getBlock()->getOps<math::CtPopOp>().empty())
+    return false;
+  SmallVector<unsigned> Reduced;
+  Op.getReductionDims(Reduced);
+  SmallVector<int64_t> Sizes = getLoopSizes(Op);
+  return llvm::any_of(Reduced,
+                      [&](unsigned Dim) { return Sizes[Dim] > LongSum; });
+}
+
 /// A product reads its operands many times. So those that are packed get whole
 /// bytes first, and those that are not contiguous for vectors are turned.
 struct PrepareOperand : OpRewritePattern<linalg::GenericOp> {
@@ -31,7 +45,7 @@ struct PrepareOperand : OpRewritePattern<linalg::GenericOp> {
   LogicalResult matchAndRewrite(linalg::GenericOp Op,
                                 PatternRewriter &B) const final {
     if (!Op.getNumReductionLoops() || Op.getNumDpsInits() != 1 ||
-        !Op.hasPureTensorSemantics() || !hasPlainBody(Op))
+        !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op))
       return failure();
 
     AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
@@ -70,7 +84,8 @@ LogicalResult MakePanels::matchAndRewrite(linalg::GenericOp Op,
                                           PatternRewriter &B) const {
   if (Op.getNumReductionLoops() != 1 || Op.getNumParallelLoops() < 2 ||
       Op.getNumDpsInits() != 1 || Op.getNumDpsInputs() != 2 ||
-      !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || !hasKnownLoops(Op))
+      !Op.hasPureTensorSemantics() || !hasPlainBody(Op) || isLongCount(Op) ||
+      !hasKnownLoops(Op))
     return failure();
   AffineMap Out = Op.getMatchingIndexingMap(Op.getDpsInitOperand(0));
   if (!Out.isProjectedPermutation() ||

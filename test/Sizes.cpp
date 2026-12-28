@@ -249,6 +249,23 @@ static void turns() {
   }
 }
 
+/// Results that are too large for the caches, in rows of whole lines or not.
+static void large() {
+  compare("large transposition",
+          [](Builder &B, int64_t N, int64_t M, int64_t) {
+            Tensor X = B.add(F32, {M, N}), Y = B.add(F32, {N, M});
+            Tensor I = B.K.createAxis(N), J = B.K.createAxis(M);
+            store(Y(I, J), X(J, I));
+          },
+          {{2064, 2048, 1}, {2048, 2057, 1}, {4500, 1008, 1}, {100, 96, 1}});
+  compare("large sum",
+          [](Builder &B, int64_t N, int64_t M, int64_t) {
+            Tensor X = B.add(U8, {N, M}), Y = B.add(I32, {N, M});
+            store(Y, cast(X, I32) * 3 + 1);
+          },
+          {{3001, 4096, 1}, {3000, 4099, 1}, {7, 64, 1}});
+}
+
 static void updates() {
   compare(
       "histogram",
@@ -367,4 +384,4 @@ static void mistakes() {
 }
 
 MAIN(TEST(elements), TEST(parts), TEST(reductions), TEST(products), TEST(turns),
-     TEST(updates), TEST(loops), TEST(bits), TEST(mistakes))
+     TEST(large), TEST(updates), TEST(loops), TEST(bits), TEST(mistakes))
