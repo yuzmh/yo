@@ -145,6 +145,40 @@ replace_index (linalg::GenericOp fresh, unsigned dim, unsigned first,
     }
 }
 
+/* Return the part HOW of the dimension AT of V, with dimensions of the lengths
+   SHAPE in its place.  */
+Value
+cut_input (OpBuilder &b, Location loc, Value v, unsigned at, const cut_t &how,
+           ArrayRef<OpFoldResult> shape)
+{
+    SmallVector<OpFoldResult> sizes = find_lengths (v), whole;
+
+    SmallVector<OpFoldResult> offsets (sizes.size (), b.getIndexAttr (0));
+
+    offsets[at] = how.offset;
+    sizes[at] = how.size;
+    v = get_part (b, loc, v, offsets, sizes);
+
+    if (shape.size () == 1)
+        return v;
+
+    SmallVector<ReassociationIndices> groups (sizes.size ());
+
+    for (unsigned i = 0; i < sizes.size (); i++)
+    {
+        for (OpFoldResult n : i == at ? shape : ArrayRef (sizes[i]))
+        {
+            groups[i].push_back (int64_t (whole.size ()));
+            whole.push_back (n);
+        }
+    }
+
+    auto ty = RankedTensorType::get (decomposeMixedValues (whole).first,
+                                     getElementTypeOrSelf (v.getType ()));
+
+    return tensor::ExpandShapeOp::create (b, loc, ty, v, groups, whole);
+}
+
 /* Add the sum of SUM over the part HOW of the dimension DIM, on top of INIT.
    The result has one element for each piece, which is its first dimension, and
    each lane, which is its last one.  */
@@ -184,46 +218,15 @@ add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
     for (OpOperand *x : sum.getDpsInputOperands ())
     {
         AffineMap map = sum.getMatchingIndexingMap (x);
-        auto at = map.getResultPosition (b.getAffineDimExpr (dim));
 
         SmallVector<AffineExpr> dims (map.shiftDims (first).getResults ());
         Value in = x->get ();
 
-        if (at)
+        if (auto at = map.getResultPosition (b.getAffineDimExpr (dim)))
         {
-            SmallVector<OpFoldResult> sizes = find_lengths (in);
-
-            SmallVector<OpFoldResult> offsets (sizes.size (),
-                                               b.getIndexAttr (0));
-
-            offsets[*at] = how.offset;
-            sizes[*at] = how.size;
-            in = get_part (b, loc, in, offsets, sizes);
-
-            sizes.erase (sizes.begin () + *at);
-            sizes.insert (sizes.begin () + *at, shape.begin (), shape.end ());
+            in = cut_input (b, loc, in, *at, how, shape);
             dims.erase (dims.begin () + *at);
             dims.insert (dims.begin () + *at, exprs.begin (), exprs.end ());
-
-            auto ty
-                = RankedTensorType::get (decomposeMixedValues (sizes).first,
-                                         getElementTypeOrSelf (in.getType ()));
-
-            SmallVector<ReassociationIndices> groups (offsets.size ());
-
-            for (unsigned i = 0; i < sizes.size (); i++)
-            {
-                unsigned from = i <= *at ? i
-                                : i < *at + shape.size ()
-                                    ? *at
-                                    : i + 1 - unsigned (shape.size ());
-
-                groups[from].push_back (i);
-            }
-
-            if (shape.size () > 1)
-                in = tensor::ExpandShapeOp::create (b, loc, ty, in, groups,
-                                                    sizes);
         }
 
         inputs.push_back (in);
@@ -333,16 +336,16 @@ add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
     return parts;
 }
 
-/* Splits sums into pieces for the threads if they have few results, and
-   into lanes for the items of a GPU.  The number of the pieces may be
-   dynamic.  */
-void
-split_sum (linalg::GenericOp sum, bool is_gpu,
-           SmallVectorImpl<linalg::GenericOp> &open)
+/* Decide how to cut SUM.  Return the loop to cut, and set LENGTH to the
+   elements of a piece and LANES to those that a row has, or to 0 without them.
+ */
+unsigned
+choose_cut (linalg::GenericOp sum, bool is_gpu, int64_t &length, int64_t &lanes)
 {
-    if (sum.getNumDpsInits () != 1 || !sum.getNumReductionLoops ()
-        || !sum.hasPureTensorSemantics ())
-        return;
+    /* The items of a wave read at the same time.  So if a sum goes along a
+       row, each of them adds every 32nd element, and together they read
+       whole cache lines.  */
+    constexpr int64_t width = 32, least = 512;
 
     auto [parallel, reduced] = get_dims (sum);
     SmallVector<int64_t> loops = get_loop_sizes (sum);
@@ -353,6 +356,9 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
     for (unsigned dim : parallel)
         results *= loops[dim];
 
+    /* Enough independent results keep all threads busy.  */
+    const bool is_few = results < (is_gpu && is_known ? 4096 : 16);
+
     auto is_dynamic = [&] (unsigned dim)
     {
         auto v = dyn_cast<Value> (lengths[dim]);
@@ -360,60 +366,72 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
         return v && get_length_of (v);
     };
 
-    /* Enough independent results keep all threads busy.  */
-    const bool is_few = results < (is_gpu && is_known ? 4096 : 16);
+    auto row = is_gpu ? find_row_sum (sum) : std::nullopt;
 
-    /* The items of a wave read at the same time.  So if a sum goes along a
-       row, each of them adds every 32nd element, and together they read
-       whole cache lines.  */
-    constexpr int64_t width = 32, least = 512;
-    std::optional<unsigned> dim = is_gpu ? find_row_sum (sum) : std::nullopt;
-
-    if (dim && !is_dynamic (*dim) && (!is_known || loops[*dim] < least))
-        dim = {};
-
-    int64_t lanes = dim ? width : 0, length = 0;
-
-    if (dim)
+    if (row && (is_dynamic (*row) || (is_known && loops[*row] >= least)))
     {
+        lanes = width;
+
         /* One thread for each sum is enough for a wave of them.  */
-        if (is_known ? loops[*dim] >= 512 * width : is_few)
+        if (is_known ? loops[*row] >= 512 * width : is_few)
             length = 256 * width;
-    }
-    else if (is_few && is_known)
-    {
-        dim = *llvm::max_element (reduced, [&] (unsigned x, unsigned y)
-                                  { return loops[x] < loops[y]; });
 
-        int64_t n = loops[*dim];
-
-        if (is_gpu)
-            length = n >= least ? 256 : 0;
-        else if (get_num_iterations (sum) >= 1 << 17 && n >= 32)
-            length = n >= 64 * 4096 ? n / 64 / 256 * 256 : (n + 31) / 32;
+        return *row;
     }
-    else if (is_few)
+
+    if (!is_few)
+        return 0;
+
+    if (!is_known)
     {
-        auto at = llvm::find_if (reduced, is_dynamic);
+        auto *at = llvm::find_if (reduced, is_dynamic);
 
         if (at == reduced.end ())
-            return;
+            return 0;
 
-        dim = *at;
         lanes = is_gpu ? width : 0;
         length = is_gpu ? 256 * width : 16384;
+
+        return *at;
     }
+
+    unsigned dim = *llvm::max_element (reduced, [&] (unsigned x, unsigned y)
+                                       { return loops[x] < loops[y]; });
+
+    int64_t n = loops[dim];
+
+    if (is_gpu)
+        length = n >= least ? 256 : 0;
+    else if (get_num_iterations (sum) >= 1 << 17 && n >= 32)
+        length = n >= 64 * 4096 ? n / 64 / 256 * 256 : (n + 31) / 32;
+
+    return dim;
+}
+
+/* Replace SUM by the sum of its pieces and lanes, if this pays.  Sums that may
+   still be too long go to OPEN.  */
+void
+split_sum (linalg::GenericOp sum, bool is_gpu,
+           SmallVectorImpl<linalg::GenericOp> &open)
+{
+    if (sum.getNumDpsInits () != 1 || !sum.getNumReductionLoops ()
+        || !sum.hasPureTensorSemantics ())
+        return;
+
+    int64_t length = 0, lanes = 0;
+    unsigned dim = choose_cut (sum, is_gpu, length, lanes);
 
     SmallVector<Operation *, 4> combiners;
 
-    if ((!length && !lanes) || !has_plain_dim (sum, *dim)
+    if ((!length && !lanes) || !has_plain_dim (sum, dim)
         || !matchReduction (sum.getRegionOutputArgs (), 0, combiners)
         || combiners.size () != 1 || !arith::getNeutralElement (combiners[0]))
         return;
 
     OpBuilder b (sum);
     Value all = sum.getDpsInits ()[0];
-    OpFoldResult offset = b.getIndexAttr (0), rest = lengths[*dim];
+    OpFoldResult total = find_loop_lengths (sum)[dim];
+    OpFoldResult offset = b.getIndexAttr (0), rest = total;
 
     if (length)
     {
@@ -422,7 +440,7 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
         int64_t rows = lanes ? length / lanes : length;
 
         all = add_parts (
-            b, sum, *dim,
+            b, sum, dim,
             { offset, whole, pieces, b.getIndexAttr (rows), lanes },
             combiners[0], all, open);
 
@@ -431,20 +449,20 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
     }
 
     /* What is left over is still long for one item.  */
-    if (lanes && getConstantIntValue (rest).value_or (least) >= least)
+    if (lanes && getConstantIntValue (rest).value_or (512) >= 512)
     {
-        OpFoldResult rows = derive (sum, rest, width, 1, 0);
-        OpFoldResult whole = derive (sum, rest, width, width, 0);
+        OpFoldResult rows = derive (sum, rest, lanes, 1, 0);
+        OpFoldResult whole = derive (sum, rest, lanes, lanes, 0);
 
-        all = add_parts (b, sum, *dim, { offset, whole, {}, rows, lanes },
+        all = add_parts (b, sum, dim, { offset, whole, {}, rows, lanes },
                          combiners[0], all, open);
 
-        offset = derive (sum, lengths[*dim], width, width, 0);
-        rest = derive (sum, rest, width, -width, 1);
+        offset = derive (sum, total, lanes, lanes, 0);
+        rest = derive (sum, rest, lanes, -lanes, 1);
     }
 
     if (!isConstantIntValue (rest, 0))
-        all = add_part (b, sum, *dim, { offset, rest, {}, rest, 0 }, all);
+        all = add_part (b, sum, dim, { offset, rest, {}, rest, 0 }, all);
 
     sum.getResult (0).replaceAllUsesWith (all);
     sum.erase ();
