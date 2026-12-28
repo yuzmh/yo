@@ -5,35 +5,34 @@
 
    A kernel passes through these stages, each of which is a file:
 
-     CheckTypes.cpp       refuses types that the device cannot compute with
-     LowerToLinalg.cpp    axes become loops of linalg.generic on tensors
-     Fuse.cpp             joins computations
-     CountBits.cpp        counts bits in words
-     PackOperands.cpp     copies what products read often
-     SplitSums.cpp        cuts long sums into pieces
-     Shapes.cpp           finds the lengths of tensors that a launch knows
-     CutSteps.cpp         cuts the kernel into steps, each a function of its own
-     Bufferize.cpp        gives tensors memory
-     TileLoops.cpp        cuts the loops of a step for a processor, with
-                          TileProducts.cpp, TileOpenProducts.cpp and
-                          TileSums.cpp
-     DistributeItems.cpp  cuts them for the work items of a GPU
-     Vectorize.cpp        turns the innermost loops into vectors
-     WriteCommands.cpp    writes the commands, and places memory in the arena
-     Flatten.cpp          turns what is left of linalg into loops
-     Prefetch.cpp         loads the next rows early
-     LowerMath.cpp        computes functions like exp in place
-     PackBits.cpp         packs elements that are smaller than a byte
-     PairProducts.cpp     adds products of small integers in pairs
-     EmitObject.cpp       translates the steps to LLVM and to object files
-     WrapSteps.cpp        adds the functions that the device calls
-     Pipeline.cpp         runs all of them, with the caches around
+     types.cc     refuses types that the device cannot compute with
+     lower.cc     axes become loops of linalg.generic on tensors
+     fuse.cc      joins computations
+     count.cc     counts bits in words
+     pack.cc      copies what products read often
+     split.cc     cuts long sums into pieces
+     cut.cc       cuts the kernel into steps, each a function of its own
+     memory.cc    gives tensors memory
+     items.cc     cuts the loops of a step for the work items of a GPU
+     tile.cc      cuts them for a processor, with products.cc, open.cc and
+                  sums.cc
+     plan.cc      writes the commands, and places memory in the arena
+     vectors.cc   turns the innermost loops into vectors
+     flat.cc      turns what is left of linalg into loops
+     math.cc      computes functions like exp in place
+     fetch.cc     loads the next rows early
+     bits.cc      packs elements that are smaller than a byte
+     pairs.cc     adds products of small integers in pairs
 
-   After TileLoops.cpp or DistributeItems.cpp, a step has two more arguments,
-   the first unit of work to do and the one after the last.  */
+   Then emit/emit.cc translates the steps to LLVM and to object files, and
+   emit/wrap.cc adds the functions that the device calls.  comp.cc has the order
+   of all stages.  shapes.cc finds the lengths that a launch knows.
 
-#ifndef YO_PIPELINE_H
-#define YO_PIPELINE_H
+   After tile.cc or items.cc, a step has two more arguments: the first unit of
+   work to do, and the one after the last.  */
+
+#ifndef YO_PASS_H
+#define YO_PASS_H
 
 #include "core.h"
 #include "llvm/IR/Function.h"
@@ -146,8 +145,6 @@ llvm::LogicalResult pack_operands (mlir::func::FuncOp func,
                                    const yo_target_t &target);
 llvm::LogicalResult split_sums (mlir::func::FuncOp func,
                                 const yo_target_t &target);
-llvm::LogicalResult widen_sums (mlir::func::FuncOp func,
-                                const yo_target_t &target);
 llvm::LogicalResult cut_steps (mlir::ModuleOp mod, const yo_target_t &target);
 llvm::LogicalResult bufferize_kernels (mlir::ModuleOp mod,
                                        const yo_target_t &target);
@@ -209,4 +206,4 @@ bool should_dump (llvm::StringRef stage);
 
 }
 
-#endif /* YO_PIPELINE_H */
+#endif /* YO_PASS_H */

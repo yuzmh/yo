@@ -152,19 +152,12 @@ hoist ()
 
 /* From the operations of the user to loops on tensors.  */
 constexpr stage highstages[] = {
-    { .make = simplify },
-    { .make = join },
-    { .mod = check_types },
-    { .mod = lower_to_linalg },
-    { .make = simplify },
-    { .make = join },
-    { .func = fuse_loops },
-    { .func = count_bits, .devices = oncpu },
-    { .func = pack_operands },
-    { .func = split_sums },
-    { .func = widen_sums, .devices = oncpu },
-    { .make = simplify },
-    { .make = join },
+    { .make = simplify },      { .make = join },
+    { .mod = check_types },    { .mod = lower_to_linalg },
+    { .make = simplify },      { .make = join },
+    { .func = fuse_loops },    { .func = count_bits, .devices = oncpu },
+    { .func = pack_operands }, { .func = split_sums },
+    { .make = simplify },      { .make = join },
 };
 
 /* From there to steps, whose loops are cut for the device.  */
@@ -193,8 +186,8 @@ constexpr stage loopstages[] = {
     { .make = hoist, .isnested = true },
     { .func = prefetch_rows, .devices = oncpu },
     { .func = pack_bits },
-    { .func = pair_products, .devices = oncpu },
     { .func = split_vectors },
+    { .func = pair_products, .devices = oncpu },
 };
 
 /* A change as a pass of MLIR.  */

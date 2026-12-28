@@ -214,12 +214,3 @@ count_bits (func::FuncOp func, const yo_target_t &)
 
     return success ();
 }
-
-/* Do nothing: the counts of FUNC are already as wide as they should be.  */
-LogicalResult
-widen_sums (func::FuncOp, const yo_target_t &)
-{
-    return success ();
-}
-
-}
