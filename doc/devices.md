@@ -69,7 +69,7 @@ have instructions for. `YoContextSupportsType` tells which:
 | integers of 1 to 128 bits               | yes                      | yes                                         |
 | `F16`, `BF16`, `F32`                    | yes                      | yes                                         |
 | `F64`                                   | yes                      | yes, but not functions like `exp` and `sin` |
-| `F80`                                   | x86, but not on Windows  | no                                          |
+| `F80`                                   | x86                      | no                                          |
 | `F128`                                  | few, such as IBM Z       | no                                          |
 | `F8E5M2`, `F8E4M3FN`                    | no                       | casts, on `gfx95` chips                     |
 | `F8E5M2FNUZ`, `F8E4M3FNUZ`              | no                       | casts, on `gfx94` chips                     |

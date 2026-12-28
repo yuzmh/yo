@@ -42,7 +42,6 @@ find_package(LLVM REQUIRED CONFIG HINTS
   /opt/homebrew/opt/llvm
   /usr/local/opt/llvm@${YO_LLVM_VERSION}
   /usr/local/opt/llvm
-  $ENV{MINGW_PREFIX}
   /usr)
 
 if(NOT LLVM_VERSION_MAJOR EQUAL YO_LLVM_VERSION)
@@ -76,7 +75,7 @@ file(GLOB_RECURSE YO_HEADERS CONFIGURE_DEPENDS
 # Both libraries consist of the same objects.
 add_library(YoObjects OBJECT ${YO_SOURCES} ${YO_GENERATED})
 target_compile_options(YoObjects PRIVATE ${YO_LIBRARY_FLAGS})
-target_compile_definitions(YoObjects PRIVATE $<$<NOT:$<PLATFORM_ID:Windows>>:_GNU_SOURCE>)
+target_compile_definitions(YoObjects PRIVATE _GNU_SOURCE)
 target_include_directories(YoObjects PRIVATE
   "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
   "${YO_GENERATED_DIR}")

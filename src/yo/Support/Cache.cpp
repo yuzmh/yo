@@ -54,11 +54,7 @@ uint64_t checksum(llvm::ArrayRef<char> Data) {
 /// Return the folder of the cache, and create it if it is missing. The path is
 /// empty if there is none.
 fs::path folder() {
-#ifdef _WIN32
-  const char *Home = getenv("USERPROFILE");
-#else
   const char *Home = getenv("HOME");
-#endif
   const char *Off = getenv("YO_CACHE");
   const char *Own = getenv("YO_HOME");
   fs::path Path;

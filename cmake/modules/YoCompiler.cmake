@@ -93,9 +93,6 @@ function(yo_link_library TARGET)
   target_link_options(${TARGET} PRIVATE "$<$<CONFIG:Release>:-s>"
     "$<$<CONFIG:Release>:-Wl,--gc-sections,--as-needed,-O2,--build-id=none>"
     $<$<AND:$<CONFIG:Release>,$<BOOL:${YO_LLD}>>:-Wl,--icf=all>)
-  if(WIN32)
-    return()
-  endif()
 
   # The templates of the C++ library are visible without this.
   set(EXPORTS "${PROJECT_SOURCE_DIR}/cmake/yo.exports")

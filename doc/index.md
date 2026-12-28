@@ -85,7 +85,7 @@ ctest --test-dir build -j4
 sudo cmake --install build
 ```
 
-[Install](install.md) has the details, also for macOS, Windows and the BSD family.
+[Install](install.md) has the details, also for macOS and the BSD family.
 
 ## Compile a program
 

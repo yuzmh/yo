@@ -1,16 +1,9 @@
 file(GLOB YO_TESTS CONFIGURE_DEPENDS *.cpp *.c)
-if(NOT UNIX)
-  # This one is about folders and processes of Unix.
-  list(FILTER YO_TESTS EXCLUDE REGEX "/Cache\\.cpp$")
-endif()
 
 foreach(SOURCE ${YO_TESTS})
   get_filename_component(NAME "${SOURCE}" NAME_WE)
   add_executable(test-${NAME} "${SOURCE}")
-  target_link_libraries(test-${NAME} PRIVATE Yo::Yo)
-  if(NOT WIN32)
-    target_link_libraries(test-${NAME} PRIVATE m)
-  endif()
+  target_link_libraries(test-${NAME} PRIVATE Yo::Yo m)
 
   # The parts of the longest programs run at the same time.
   set(PARTS "")

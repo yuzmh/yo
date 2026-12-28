@@ -78,35 +78,6 @@ jobs:
       - run: cmake --build build -j4
       - run: ctest --test-dir build -j4 --output-on-failure
 
-  windows:
-    name: Windows (MSYS2)
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANG64
-          update: true
-          path-type: minimal
-          pacboy: ccache:p clang:p cmake:p lld:p llvm:p llvm-tools:p mlir:p ninja:p
-      - uses: actions/cache@v6
-        with:
-          path: .ccache
-          key: ccache-windows-${{ github.sha }}
-          restore-keys: ccache-windows-
-      - run: |
-          export CCACHE_DIR="$PWD/.ccache"
-          export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --preset release -G Ninja
-          cmake --build build
-      - run: PATH="$PWD/build:$PATH" ctest --test-dir build -j4 --output-on-failure
-
   # The packages of FreeBSD may lack MLIR 23. Then this only says so.
   freebsd:
     name: FreeBSD

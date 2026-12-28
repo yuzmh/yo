@@ -25,10 +25,8 @@
 #include <optional>
 #include <thread>
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__)
 #include <immintrin.h>
-#elif defined(_M_ARM64)
-#include <intrin.h>
 #endif
 
 namespace yo {
@@ -41,7 +39,7 @@ constexpr uint64_t Patience = 100;
 /// Return a time in ticks, of which TicksPerMicrosecond is about the number in
 /// a microsecond. The clocks of some systems take longer to read than a small
 /// step runs, so this is the counter of the processor.
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__)
 constexpr uint64_t TicksPerMicrosecond = 3000;
 uint64_t getTicks() { return __rdtsc(); }
 #else
@@ -114,10 +112,8 @@ private:
 
 /// Tell the processor that this thread only waits.
 void relax() {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__)
   _mm_pause();
-#elif defined(_M_ARM64)
-  __yield();
 #elif defined(__aarch64__)
   __asm__ volatile("yield");
 #endif

@@ -80,13 +80,7 @@ bool OpenedRuntime::start(int Code) {
 }
 
 OpenedRuntime::OpenedRuntime() {
-  ROCmLibrary Library({
-#ifdef _WIN32
-      "amdhip64_7.dll", "amdhip64_6.dll"
-#else
-      "libamdhip64.so.7", "libamdhip64.so.6"
-#endif
-  });
+  ROCmLibrary Library({"libamdhip64.so.7", "libamdhip64.so.6"});
 
   if (Library.Error.empty())
     find(Library);

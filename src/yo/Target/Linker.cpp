@@ -88,13 +88,7 @@ void Comgr::find(ROCmLibrary &L) {
 }
 
 Comgr::Comgr() {
-  ROCmLibrary Library({
-#ifdef _WIN32
-      "amd_comgr_3.dll", "amd_comgr.dll"
-#else
-      "libamd_comgr.so.3"
-#endif
-  });
+  ROCmLibrary Library({"libamd_comgr.so.3"});
 
   if (Library.Error.empty())
     find(Library);

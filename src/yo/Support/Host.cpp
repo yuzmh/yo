@@ -12,12 +12,7 @@
 #include <cstdlib>
 #include <new>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
 
@@ -27,10 +22,8 @@
 #include <cpuid.h>
 #endif
 
-#if !defined(_WIN32)
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace yo {
 
@@ -84,18 +77,7 @@ unsigned getNumCores() {
 }
 
 size_t getCacheSize(int Level) {
-#if defined(_WIN32)
-  SYSTEM_LOGICAL_PROCESSOR_INFORMATION All[512];
-  DWORD Bytes = sizeof(All);
-  if (!GetLogicalProcessorInformation(All, &Bytes))
-    return 0;
-  for (size_t I = 0; I < Bytes / sizeof(All[0]); ++I) {
-    if (All[I].Relationship == RelationCache && All[I].Cache.Level == Level &&
-        All[I].Cache.Type != CacheInstruction)
-      return All[I].Cache.Size;
-  }
-  return 0;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   // The first names are those of the fast cores, if there are two kinds.
   const char *Names[3][2] = {{"hw.perflevel0.l1dcachesize", "hw.l1dcachesize"},
                              {"hw.perflevel0.l2cachesize", "hw.l2cachesize"},
@@ -134,11 +116,7 @@ size_t getCacheSize(int Level) {
 }
 
 size_t getMemorySize() {
-#if defined(_WIN32)
-  MEMORYSTATUSEX Status;
-  Status.dwLength = sizeof(Status);
-  return GlobalMemoryStatusEx(&Status) ? size_t(Status.ullTotalPhys) : 0;
-#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
   long Pages = sysconf(_SC_PHYS_PAGES), Size = sysconf(_SC_PAGESIZE);
   return Pages > 0 && Size > 0 ? size_t(Pages) * size_t(Size) : 0;
 #else
@@ -147,17 +125,10 @@ size_t getMemorySize() {
 }
 
 bool isPrivate(const std::filesystem::path &Path) {
-#ifdef _WIN32
-  // Folders of a user are private there, and there are no such bits.
-  std::error_code Bad;
-
-  return std::filesystem::is_directory(Path, Bad);
-#else
   struct stat Info;
 
   return !stat(Path.c_str(), &Info) && S_ISDIR(Info.st_mode) &&
          Info.st_uid == geteuid() && !(Info.st_mode & (S_IWGRP | S_IWOTH));
-#endif
 }
 
 Heap::~Heap() { shrink(0); }

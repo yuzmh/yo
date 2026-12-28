@@ -1,8 +1,3 @@
-# The programs use fork and dlopen.
-if(NOT UNIX)
-  return()
-endif()
-
 cmake_host_system_information(RESULT YO_CORES QUERY NUMBER_OF_PHYSICAL_CORES)
 find_program(YO_GXX NAMES g++)
 find_program(YO_CLANGXX NAMES clang++ clang++-${YO_LLVM_VERSION}

@@ -22,10 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include "num.h"
 #include "yo/Yo.h"
@@ -234,12 +232,6 @@ static inline bool runHere(const TestCase *T) {
 /// Run T in a new process where the system can copy this one, and return
 /// whether it failed.
 static inline bool runAlone(const TestCase *T) {
-#ifdef _WIN32
-  bool Failed = runHere(T);
-  if (Failed)
-    printf("%s: failed\n", T->Name);
-  return Failed;
-#else
   int Status = 0;
   pid_t Child = fork();
 
@@ -259,7 +251,6 @@ static inline bool runAlone(const TestCase *T) {
     printf("%s: failed\n", T->Name);
 
   return Status;
-#endif
 }
 
 static inline int runAll(int Argc, char **Argv, const TestCase *All, size_t N) {

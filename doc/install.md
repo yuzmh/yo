@@ -18,11 +18,9 @@ Nothing of ROCm is needed to build Yo. It is looked up when a program opens the 
 | Debian, Ubuntu      | from apt.llvm.org: `clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools`         |
 | macOS               | `brew install cmake llvm`                                                             |
 | FreeBSD             | LLVM 23 with its option for MLIR, and `cmake`                                         |
-| Windows             | MSYS2, in the environment CLANG64: `clang cmake lld llvm llvm-tools mlir ninja`       |
 
 Linux is tested on the processor and on GPUs. For the other systems, the code has what they need,
-but fewer people have tried it. The tests that start processes, and the measurements, do not run on
-Windows.
+but fewer people have tried it. Windows is not supported.
 
 ## Build
 
@@ -55,7 +53,7 @@ What is installed:
 | `lib/libyo.so`, `lib/libyo.a`                 | the shared and the static library                          |
 | `lib/cmake/yo`, `lib/pkgconfig/yo.pc`         | what CMake and pkg-config need                             |
 
-The names of the libraries differ on macOS and Windows, and some systems use `lib64`.
+The names of the libraries differ on macOS, and some systems use `lib64`.
 
 ## Use it in your project
 

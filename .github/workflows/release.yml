@@ -13,7 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
-  unix:
+  build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -42,39 +42,8 @@ jobs:
           path: ${{ env.NAME }}.tar.gz
           if-no-files-found: error
 
-  windows:
-    name: windows-x86_64
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: msys2 {0}
-    env:
-      NAME: yo-${{ github.ref_name }}-windows-x86_64
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANG64
-          update: true
-          install: zip
-          pacboy: clang:p cmake:p lld:p llvm:p llvm-tools:p mlir:p ninja:p
-      - run: cmake --preset release -G Ninja -DYO_INCLUDE_TESTS=OFF
-      - run: cmake --build build
-      - run: |
-          cmake --install build --prefix "$PWD/dist/$NAME"
-          cp LICENSE README.md "dist/$NAME"
-          cd dist && zip -r "../$NAME.zip" "$NAME"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.NAME }}
-          path: ${{ env.NAME }}.zip
-          if-no-files-found: error
-
   release:
-    needs: [unix, windows]
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

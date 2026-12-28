@@ -41,7 +41,7 @@ bool computes(const TargetInfo &Target, Type T) {
   llvm::Triple Triple(Target.Triple);
 
   if (T.isF80())
-    return !Target.IsGPU && Triple.isX86() && !Triple.isOSWindows();
+    return !Target.IsGPU && Triple.isX86();
   if (T.isF128())
     return Triple.isSystemZ() ||
            (Triple.isPPC64() &&
