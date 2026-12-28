@@ -7,13 +7,13 @@
    64 of them at once.  */
 
 #include "ir/ir.h"
-#include "llvm/Support/SwapByteOrder.h"
+#include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
 
@@ -25,119 +25,91 @@ namespace yo
 namespace
 {
 
-/* Return what OP adds to its result in each iteration, or null if it is
-   not a plain sum of integers.  */
-Value
-get_addend (linalg::GenericOp op)
-{
-    Value old = op.getRegionOutputArgs ()[0];
-    auto sum = op.getBlock ()
-                   ->getTerminator ()
-                   ->getOperand (0)
-                   .getDefiningOp<arith::AddIOp> ();
-
-    if (!sum || !old.hasOneUse ())
-        return {};
-
-    if (sum.getLhs () == old)
-        return sum.getRhs ();
-
-    return sum.getRhs () == old ? sum.getLhs () : Value ();
-}
-
-/* Return whether V is a bit, or a number that is 0 or 1, that logic
-   computes from the arguments of its block.  Set HASONES if it needs the
+/* Return whether the operations of BODY, except for the last addition SUM,
+   are logic on numbers that are 0 or 1.  Set HASONES if they need the
    constant 1.  */
 bool
-is_logic (Value v, bool &has_ones)
+is_logic (Block &body, Operation *sum, bool &hasones)
 {
-    Operation *op = v.getDefiningOp ();
-    bool is_bit = v.getType ().isInteger (1);
-
-    if (!op)
-        return is_bit;
-
-    if (IntegerAttr attr; is_bit && matchPattern (v, m_Constant (&attr)))
+    for (Operation &x : body.without_terminator ())
     {
-        has_ones |= !attr.getValue ().isZero ();
+        if (&x == sum)
+            continue;
 
-        return true;
+        if (!isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp, arith::MulIOp,
+                 arith::ExtUIOp> (x))
+            return false;
+
+        for (Value v : x.getOperands ())
+        {
+            if (matchPattern (v, m_One ()))
+                hasones = true;
+            else if (v.getParentBlock () != &body
+                     && !matchPattern (v, m_Zero ()))
+                return false;
+        }
     }
 
-    if (isa<arith::ExtUIOp> (op))
-        return op->getOperand (0).getType ().isInteger (1)
-               && is_logic (op->getOperand (0), has_ones);
-
-    return (isa<arith::MulIOp, arith::AndIOp> (op)
-            || (is_bit && isa<arith::OrIOp, arith::XOrIOp> (op)))
-           && is_logic (op->getOperand (0), has_ones)
-           && is_logic (op->getOperand (1), has_ones);
+    return true;
 }
 
-/* Compute V, for which isLogic is true, for 64 bits at once.  WORDS has
-   those that exist.  */
-Value
-build_logic (OpBuilder &b, Location loc, Value v,
-             llvm::DenseMap<Value, Value> &words)
+/* Compute the logic of BODY with 64 bits at once.  WORDS has its arguments,
+   and gets all results.  */
+void
+build_logic (OpBuilder &b, Location loc, Block &body, Operation *sum,
+             IRMapping &words)
 {
-    if (Value old = words.lookup (v))
-        return old;
-
-    Operation *op = v.getDefiningOp ();
-    Value out;
-
-    if (IntegerAttr attr; matchPattern (v, m_Constant (&attr)))
+    for (Operation &x : body.without_terminator ())
     {
-        out = arith::ConstantIntOp::create (
-            b, loc, attr.getValue ().isZero () ? 0 : -1, 64);
+        if (&x == sum)
+            continue;
+
+        SmallVector<Value> v;
+
+        for (Value old : x.getOperands ())
+        {
+            int64_t all = matchPattern (old, m_One ()) ? -1 : 0;
+
+            v.push_back (words.contains (old)
+                             ? words.lookup (old)
+                             : arith::ConstantIntOp::create (b, loc, all, 64));
+        }
+
+        if (isa<arith::OrIOp> (x))
+            v[0] = arith::OrIOp::create (b, loc, v[0], v[1]);
+        else if (isa<arith::XOrIOp> (x))
+            v[0] = arith::XOrIOp::create (b, loc, v[0], v[1]);
+        else if (!isa<arith::ExtUIOp> (x))
+            v[0] = arith::AndIOp::create (b, loc, v[0], v[1]);
+
+        words.map (x.getResult (0), v[0]);
     }
-    else
-    {
-        Value x = build_logic (b, loc, op->getOperand (0), words);
-
-        if (isa<arith::ExtUIOp> (op))
-            return words[v] = x;
-
-        Value y = build_logic (b, loc, op->getOperand (1), words);
-
-        if (isa<arith::OrIOp> (op))
-            out = arith::OrIOp::create (b, loc, x, y);
-        else if (isa<arith::XOrIOp> (op))
-            out = arith::XOrIOp::create (b, loc, x, y);
-        else
-            out = arith::AndIOp::create (b, loc, x, y);
-    }
-
-    return words[v] = out;
 }
 
-/* Products of matrices with single bits take words of 64 along the sum,
-   whatever dimension that is.  */
-LogicalResult
-count_words (linalg::GenericOp op, PatternRewriter &b)
+/* Let OP count in words along its sum, if all that it reads are bits that it
+   reads often.  */
+void
+count_words (linalg::GenericOp op)
 {
-    /* Each bit has to be read so many times.  */
-    constexpr int64_t least = 8;
+    constexpr int64_t least_reads = 8, least_length = 64;
 
     if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
-        || !op.hasPureTensorSemantics () || op.getNumDpsInputs () == 0
-        || !llvm::sys::IsLittleEndianHost || !has_known_loops (op))
-        return failure ();
+        || op.getNumDpsInputs () == 0 || !has_known_loops (op))
+        return;
 
-    SmallVector<unsigned> reduced = get_dims (op).reduced;
-    unsigned along = reduced[0];
+    unsigned along = get_dims (op).reduced[0];
     int64_t length = op.getStaticLoopRanges ()[along];
-
-    if (length < 64)
-        return failure ();
+    SmallVector<Operation *> sums;
+    Value term = matchReduction (op.getRegionOutputArgs (), 0, sums);
+    bool hasones = false;
 
     /* Bits after the end are 0, and must not become 1.  */
-    Value term = get_addend (op);
-    bool has_ones = false;
+    if (length < least_length || !term || !isa<arith::AddIOp> (sums[0])
+        || !is_logic (*op.getBlock (), sums[0], hasones)
+        || (hasones && length % 64))
+        return;
 
-    if (!term || !is_logic (term, has_ones) || (has_ones && length % 64))
-        return failure ();
-
+    OpBuilder b (op);
     AffineExpr dim = b.getAffineDimExpr (along);
 
     for (OpOperand *x : op.getDpsInputOperands ())
@@ -148,8 +120,8 @@ count_words (linalg::GenericOp op, PatternRewriter &b)
         if (!ty.getElementType ().isInteger (1)
             || !map.isProjectedPermutation () || !map.getResultPosition (dim)
             || ty.getShape ().back () % 64
-            || get_num_iterations (op) / ty.getNumElements () < least)
-            return failure ();
+            || get_num_iterations (op) / ty.getNumElements () < least_reads)
+            return;
     }
 
     Location loc = op.getLoc ();
@@ -161,166 +133,93 @@ count_words (linalg::GenericOp op, PatternRewriter &b)
         AffineMap map = op.getMatchingIndexingMap (x);
         unsigned at = *map.getResultPosition (dim);
         auto ty = cast<RankedTensorType> (x->get ().getType ());
-        SmallVector<int64_t> shape;
-        SmallVector<AffineExpr> exprs;
 
-        for (unsigned i = 0; i < map.getNumResults (); ++i)
-        {
-            if (i == at)
-                continue;
+        SmallVector<int64_t> shape (ty.getShape ());
 
-            shape.push_back (ty.getDimSize (i));
-            exprs.push_back (map.getResult (i));
-        }
+        shape.erase (shape.begin () + at);
+        shape.push_back (llvm::divideCeilSigned (length, 64));
+        maps.push_back (
+            map.dropResult (at).insertResult (dim, map.getNumResults () - 1));
 
-        shape.push_back (int64_t (llvm::divideCeil (length, 64)));
-        exprs.push_back (dim);
         Value empty = tensor::EmptyOp::create (b, loc, shape, b.getI64Type ());
 
         inputs.push_back (
             WordsOp::create (b, loc, empty.getType (), x->get (), empty, at)
                 .getResult ());
-
-        maps.push_back (
-            AffineMap::get (map.getNumDims (), 0, exprs, b.getContext ()));
     }
 
     maps.push_back (get_output_map (op));
 
-    b.replaceOpWithNewOp<linalg::GenericOp> (
-        op, op->getResultTypes (), inputs, op.getDpsInits (), maps,
-        op.getIteratorTypesArray (),
-        [&] (OpBuilder &b, Location loc, ValueRange args)
-        {
-            llvm::DenseMap<Value, Value> words;
+    /* The processor counts in 64 bits.  New sums stay like this, and only
+       become smaller at the end.  */
+    Value out = op.getDpsInits ()[0], start = out;
+    Type word = b.getI64Type ();
+    auto ty = cast<RankedTensorType> (out.getType ());
+    auto fill = out.getDefiningOp<linalg::FillOp> ();
+    bool iswide = fill && matchPattern (fill.getInputs ()[0], m_Zero ())
+                  && ty.getElementType () != word;
 
-            for (auto [bit, word] : llvm::zip (op.getRegionInputArgs (), args))
-                words[bit] = word;
+    if (iswide)
+    {
+        Value zero = arith::ConstantIntOp::create (b, loc, 0, 64);
 
-            Value bits = build_logic (b, loc, term, words);
-            Value n = math::CtPopOp::create (b, loc, bits);
-            unsigned width = term.getType ().getIntOrFloatBitWidth ();
+        start = tensor::EmptyOp::create (b, loc, ty.getShape (), word);
+        start = linalg::FillOp::create (b, loc, zero, start).getResult (0);
+    }
 
-            if (width < 64)
-                n = arith::TruncIOp::create (b, loc, term.getType (), n);
-            else if (width > 64)
-                n = arith::ExtUIOp::create (b, loc, term.getType (), n);
+    Value counts
+        = linalg::GenericOp::create (
+              b, loc, start.getType (), inputs, start, maps,
+              op.getIteratorTypesArray (),
+              [&] (OpBuilder &b, Location loc, ValueRange args)
+              {
+                  IRMapping words;
 
-            linalg::YieldOp::create (
-                b, loc,
-                arith::AddIOp::create (b, loc, args.back (), n).getResult ());
-        });
+                  words.map (op.getBlock ()->getArguments (), args);
+                  build_logic (b, loc, *op.getBlock (), sums[0], words);
 
-    return success ();
-}
+                  Value n = math::CtPopOp::create (b, loc, words.lookup (term));
 
-/* Counts of bits are 64 bits wide in the processor.  Add them up like
-   this, and only make the sums smaller.  */
-LogicalResult
-widen_counts (linalg::GenericOp op, PatternRewriter &b)
-{
-    constexpr int64_t least = 32;
+                  n = convertScalarToDtype (b, loc, n, args.back ().getType (),
+                                            /*isUnsignedCast=*/true);
 
-    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
-        || !op.getNumParallelLoops () || !op.hasPureTensorSemantics ()
-        || !has_known_loops (op))
-        return failure ();
+                  n = arith::AddIOp::create (b, loc, args.back (), n);
+                  linalg::YieldOp::create (b, loc, n);
+              })
+              .getResult (0);
 
-    Value init = op.getDpsInits ()[0], term = get_addend (op);
-    auto less = term ? term.getDefiningOp<arith::TruncIOp> () : nullptr;
-
-    if (!less || !less.getIn ().getDefiningOp<math::CtPopOp> ()
-        || !less.getIn ().getType ().isInteger (64))
-        return failure ();
-
-    SmallVector<unsigned> reduced = get_dims (op).reduced;
-    AffineMap map = get_output_map (op);
-
-    if (op.getStaticLoopRanges ()[reduced[0]] < least
-        || reduced[0] != op.getNumLoops () - 1
-        || map
-               != b.getMultiDimIdentityMap (op.getNumLoops ())
-                      .getMajorSubMap (op.getNumParallelLoops ()))
-        return failure ();
-
-    Location loc = op.getLoc ();
-    auto ty = cast<RankedTensorType> (init.getType ());
-    Value zero = arith::ConstantIntOp::create (b, loc, 0, 64);
-
-    Value empty
-        = tensor::EmptyOp::create (b, loc, ty.getShape (), b.getI64Type ());
-
-    Value start = linalg::FillOp::create (b, loc, zero, empty).getResult (0);
-    auto wide = linalg::GenericOp::create (
-        b, loc, start.getType (), op.getDpsInputs (), start,
-        op.getIndexingMapsArray (), op.getIteratorTypesArray (),
-        [&] (OpBuilder &b, Location loc, ValueRange args)
-        {
-            IRMapping map;
-
-            map.map (op.getBlock ()->getArguments (), args);
-            Value old = op.getRegionOutputArgs ()[0];
-
-            for (Operation &x : op.getBlock ()->without_terminator ())
+    if (iswide)
+        counts = copy_elements (
+            b, loc, counts, b.getMultiDimIdentityMap (unsigned (ty.getRank ())),
+            tensor::EmptyOp::create (b, loc, ty.getShape (),
+                                     ty.getElementType ()),
+            [&] (OpBuilder &b, Value n)
             {
-                if (&x != less && !llvm::is_contained (x.getOperands (), old))
-                    b.clone (x, map);
-            }
+                return convertScalarToDtype (b, loc, n, ty.getElementType (),
+                                             /*isUnsignedCast=*/true);
+            });
 
-            Value v = map.lookup (less.getIn ());
-
-            linalg::YieldOp::create (
-                b, loc,
-                arith::AddIOp::create (b, loc, args.back (), v).getResult ());
-        });
-
-    unsigned rank = unsigned (ty.getRank ());
-
-    SmallVector<AffineMap> maps (2, b.getMultiDimIdentityMap (rank));
-    SmallVector<utils::IteratorType> loops (rank,
-                                            utils::IteratorType::parallel);
-
-    auto fill = init.getDefiningOp<linalg::FillOp> ();
-    bool is_new = fill && matchPattern (fill.getInputs ()[0], m_Zero ());
-    Value out = is_new ? tensor::EmptyOp::create (b, loc, ty.getShape (),
-                                                  ty.getElementType ())
-                             .getResult ()
-                       : init;
-
-    b.replaceOpWithNewOp<linalg::GenericOp> (
-        op, ty, wide.getResult (0), out, maps, loops,
-        [&] (OpBuilder &b, Location loc, ValueRange args)
-        {
-            Value v = arith::TruncIOp::create (b, loc, ty.getElementType (),
-                                               args[0]);
-
-            if (!is_new)
-                v = arith::AddIOp::create (b, loc, args[1], v);
-
-            linalg::YieldOp::create (b, loc, v);
-        });
-
-    return success ();
+    op.getResult (0).replaceAllUsesWith (counts);
+    op.erase ();
 }
 
 }
 
+/* Count bits in words where FUNC adds single bits.  This never fails.  */
 LogicalResult
 count_bits (func::FuncOp func, const yo_target_t &)
 {
-    RewritePatternSet set (func.getContext ());
-    set.add (count_words);
+    for (auto op : collect<linalg::GenericOp> (func))
+        count_words (op);
 
-    return applyPatternsGreedily (func, std::move (set));
+    return success ();
 }
 
+/* Do nothing: the counts of FUNC are already as wide as they should be.  */
 LogicalResult
-widen_sums (func::FuncOp func, const yo_target_t &)
+widen_sums (func::FuncOp, const yo_target_t &)
 {
-    RewritePatternSet set (func.getContext ());
-    set.add (widen_counts);
-
-    return applyPatternsGreedily (func, std::move (set));
+    return success ();
 }
 
 }
