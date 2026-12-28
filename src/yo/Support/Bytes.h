@@ -27,13 +27,25 @@ struct ByteWriter {
 
   void number(uint64_t N) { append(&N, sizeof N); }
 
-  template <typename T> void list(const T *From, size_t Count) {
+  template <typename T> void value(const T &From) {
     static_assert(std::is_trivially_copyable_v<T>);
-    number(Count);
-    append(From, Count * sizeof(T));
+    append(&From, sizeof From);
   }
 
-  void text(llvm::StringRef Text) { list(Text.data(), Text.size()); }
+  template <typename List> void list(const List &From) {
+    static_assert(std::is_trivially_copyable_v<typename List::value_type>);
+    number(From.size());
+    append(From.data(), From.size() * sizeof(*From.data()));
+  }
+
+  /// Append a list, of which \p Visit appends each element.
+  template <typename List, typename Fn> void each(const List &From, Fn Visit) {
+    number(From.size());
+    for (const auto &X : From)
+      Visit(X);
+  }
+
+  void text(llvm::StringRef Text) { list(Text); }
 };
 
 /// Takes them again. After the first problem, all results are empty.
@@ -57,6 +69,8 @@ struct ByteReader {
       memcpy(&To, Part.data(), sizeof To);
   }
 
+  void value(bool &To) { To = take(1) == llvm::ArrayRef<char>{1}; }
+
   uint64_t number() {
     uint64_t N = 0;
     value(N);
@@ -72,6 +86,11 @@ struct ByteReader {
     To.resize(Part.size() / sizeof(T));
     if (!Part.empty())
       memcpy(To.data(), Part.data(), Part.size());
+  }
+
+  template <typename List, typename Fn> void each(List &To, Fn Visit) {
+    for (uint64_t Left = number(); Left && Good; --Left)
+      Visit(To.emplace_back());
   }
 
   llvm::StringRef text() {

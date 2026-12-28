@@ -60,18 +60,12 @@ std::vector<char> Kernel::save() {
 
 Kernel Context::loadKernel(ListRef<char> Bytes) {
   ByteReader R{{Bytes.data(), Bytes.size()}};
-  if (R.text() != Magic) {
-    (void)reportError("this is not a kernel that this version of Yo saved");
-    return {};
-  }
-  if (R.number() != checksum(R.Bytes) || !R.Good) {
-    (void)reportError("the saved kernel is damaged");
-    return {};
-  }
-  if (R.text() != getTargetName(Impl->Dev->Target)) {
-    (void)reportError("the kernel was saved for another kind of device");
-    return {};
-  }
+  if (R.text() != Magic)
+    return reportError("this is not a kernel that this version of Yo saved");
+  if (R.number() != checksum(R.Bytes) || !R.Good)
+    return reportError("the saved kernel is damaged");
+  if (R.text() != getTargetName(Impl->Dev->Target))
+    return reportError("the kernel was saved for another kind of device");
 
   Kernel K = createKernel();
   K.getImpl()->NumSizes =
@@ -89,10 +83,8 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
     K.getImpl()->Limits.push_back({Last, int64_t(R.number())});
   }
   auto Program = R.Good ? unpack(R.Bytes) : nullptr;
-  if (!Program) {
-    (void)reportError("the saved kernel is damaged");
-    return {};
-  }
+  if (!Program)
+    return reportError("the saved kernel is damaged");
 
   // The body is not known, so nothing can be added.
   FunctionImpl &F = *K.getImpl();

@@ -528,13 +528,11 @@ std::unique_ptr<Device> openROCm(int Idx) {
   if (!HIP)
     return nullptr;
 
-  if (Idx < 0 || Idx >= HIP->Count) {
-    (void)reportError(
+  if (Idx < 0 || Idx >= HIP->Count)
+    return reportError(
         "there is no GPU number %d; this computer has %d, counted "
         "from 0",
         Idx, HIP->Count);
-    return nullptr;
-  }
 
   auto Dev = std::make_unique<ROCmDevice>(*HIP, Idx);
   if (failed(Dev->open()))

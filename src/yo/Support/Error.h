@@ -14,10 +14,17 @@
 
 namespace yo {
 
-/// Set the text that getLastError returns, and return failure.
-llvm::LogicalResult reportError(const char *Format, ...) LLVM_ATTRIBUTE_NOINLINE
+/// What a function returns after a mistake: failure, false, or an empty value,
+/// whatever its type needs.
+struct Failure {
+  template <typename T> operator T() const { return T(); }
+  operator llvm::LogicalResult() const { return llvm::failure(); }
+};
+
+/// Set the text that getLastError returns.
+Failure reportError(const char *Format, ...) LLVM_ATTRIBUTE_NOINLINE
     __attribute__((cold, format(printf, 1, 2)));
-llvm::LogicalResult reportErrorV(const char *Format, va_list Args);
+Failure reportErrorV(const char *Format, va_list Args);
 
 /// Return whether the environment variable \p Name is set to anything but "0".
 bool isFlagSet(const char *Name);

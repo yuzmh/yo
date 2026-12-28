@@ -251,10 +251,8 @@ createTargetMachine(const TargetInfo &Target) {
   std::string Error;
   llvm::Triple Triple(Target.Triple);
   const auto *Found = llvm::TargetRegistry::lookupTarget(Triple, Error);
-  if (!Found) {
-    (void)reportError("%s", Error.c_str());
-    return nullptr;
-  }
+  if (!Found)
+    return reportError("%s", Error.c_str());
 
   llvm::TargetOptions Options;
   Options.AllowFPOpFusion = llvm::FPOpFusion::Fast;
@@ -263,7 +261,7 @@ createTargetMachine(const TargetInfo &Target) {
       Triple, Target.CPU, Target.Features, Options, llvm::Reloc::PIC_,
       std::nullopt, llvm::CodeGenOptLevel::Aggressive));
   if (!Machine)
-    (void)reportError("LLVM has no compiler for %s", Target.CPU.c_str());
+    reportError("LLVM has no compiler for %s", Target.CPU.c_str());
 
   return Machine;
 }

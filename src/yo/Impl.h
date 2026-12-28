@@ -13,6 +13,7 @@
 #include "yo/IR/YoDialect.h"
 #include "yo/Runtime/CompiledKernel.h"
 #include "yo/Runtime/Device.h"
+#include "yo/Support/Error.h"
 #include <deque>
 #include <memory>
 #include <string>
@@ -120,8 +121,11 @@ struct FunctionImpl {
 
   mlir::Location getLoc() { return Func.getLoc(); }
 
-  /// Record a mistake, and return a null value.
-  Tensor setFault(const char *Format, ...)
+  /// Return a builder at the start, whose operations can be used everywhere.
+  mlir::OpBuilder getStart() { return mlir::OpBuilder::atBlockBegin(Body); }
+
+  /// Record a mistake.
+  Failure setFault(const char *Format, ...)
       __attribute__((cold, format(printf, 2, 3)));
 
   /// Return a new value.
@@ -198,6 +202,9 @@ size_t getNumBytes(ElementType Ty, llvm::ArrayRef<int64_t> Shape);
 /// Return the function that the values \p In belong to, or null if one of them
 /// is null or cannot be used now.
 detail::FunctionImpl *getCommonFunction(ListRef<Tensor> In);
+
+/// Return the condition \p Cond as a scalar of \p F, or null after a mistake.
+mlir::Value getCondition(detail::FunctionImpl &F, Tensor Cond);
 
 } // namespace yo
 

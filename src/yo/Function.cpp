@@ -40,10 +40,10 @@ FunctionImpl::FunctionImpl(ContextImpl &Ctx, bool IsKernel)
   Builder.setInsertionPointToEnd(Body);
 }
 
-Tensor FunctionImpl::setFault(const char *Format, ...) {
+Failure FunctionImpl::setFault(const char *Format, ...) {
   va_list Args;
   va_start(Args, Format);
-  (void)reportErrorV(Format, Args);
+  reportErrorV(Format, Args);
   va_end(Args);
 
   // Later mistakes often follow from the first.
@@ -145,19 +145,14 @@ static bool isValidSize(FunctionImpl &F, int64_t Size) {
 /// Check the type and the shape of a tensor for \p F.
 static bool isValidShape(FunctionImpl &F, ElementType Ty,
                          ListRef<int64_t> Shape) {
-  if (!getStorageBits(Ty)) {
-    F.setFault("0x%x is not a type of elements", Ty.getRaw());
-    return false;
-  }
-  if (Shape.size() > MaxRank) {
-    F.setFault("a tensor cannot have %zu dimensions", Shape.size());
-    return false;
-  }
+  if (!getStorageBits(Ty))
+    return F.setFault("0x%x is not a type of elements", Ty.getRaw());
+  if (Shape.size() > MaxRank)
+    return F.setFault("a tensor cannot have %zu dimensions", Shape.size());
   if (llvm::any_of(Shape, [&](int64_t N) { return !isValidSize(F, N); }) ||
-      !getNumBytes(Ty, {Shape.data(), Shape.size()})) {
-    F.setFault("a dimension is not positive, or the tensor is too large");
-    return false;
-  }
+      !getNumBytes(Ty, {Shape.data(), Shape.size()}))
+    return F.setFault(
+        "a dimension is not positive, or the tensor is too large");
   return true;
 }
 
@@ -249,7 +244,7 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
   if (hasDynamicSize({Shape.data(), Shape.size()}))
     return Impl->setFault("a constant needs known lengths");
 
-  OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
+  OpBuilder B = Impl->getStart();
   return Impl->createTensor(
       Ty, ConstOp::create(B, Impl->getLoc(),
                           getElements(createTensorType(*Impl, Ty, Shape),
@@ -271,8 +266,7 @@ Tensor Function::createAxis(int64_t Size) {
   if (!isValidSize(*Impl, Size))
     return Impl->setFault("an axis needs a positive length");
 
-  // At the start, an axis can be used everywhere.
-  OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
+  OpBuilder B = Impl->getStart();
   return Impl->createTensor(
       Index,
       AxisOp::create(B, Impl->getLoc(), Impl->Ctx.NumAxes++, uint64_t(Size)));
@@ -281,24 +275,18 @@ Tensor Function::createAxis(int64_t Size) {
 void Function::setResult(Tensor V) {
   if (!Impl || !Impl->isOpen() || !V)
     return;
-  if (Impl->IsKernel) {
-    Impl->setFault("a kernel has no result; store into its arguments");
-    return;
-  }
-  if (Impl->ResultTy != ElementType()) {
-    Impl->setFault("a function has only one result");
-    return;
-  }
-  if (V.getImpl()->Fn != Impl) {
-    Impl->setFault("the result belongs to another function");
-    return;
-  }
+  if (Impl->IsKernel)
+    return void(
+        Impl->setFault("a kernel has no result; store into its arguments"));
+  if (Impl->ResultTy != ElementType())
+    return void(Impl->setFault("a function has only one result"));
+  if (V.getImpl()->Fn != Impl)
+    return void(Impl->setFault("the result belongs to another function"));
 
   Value Result = V.getImpl()->getValue();
-  if (!getAxes(Result).empty()) {
-    Impl->setFault("the result depends on an axis; bind the axis first");
-    return;
-  }
+  if (!getAxes(Result).empty())
+    return void(
+        Impl->setFault("the result depends on an axis; bind the axis first"));
 
   Impl->finish(Result);
   Impl->ResultTy = V.getType();
@@ -307,37 +295,27 @@ void Function::setResult(Tensor V) {
 /// Check the arguments of a call of \p F in \p Caller.
 static bool isValidCall(FunctionImpl &Caller, FunctionImpl &F,
                         ListRef<Tensor> Args) {
-  if (F.IsKernel) {
-    Caller.setFault("a kernel is launched, not called");
-    return false;
-  }
-  if (&Caller.Ctx != &F.Ctx) {
-    Caller.setFault("the function belongs to another context");
-    return false;
-  }
-  if (Args.size() != F.ArgTys.size()) {
-    Caller.setFault("the function takes %zu arguments, not %zu",
-                    F.ArgTys.size(), Args.size());
-    return false;
-  }
+  if (F.IsKernel)
+    return Caller.setFault("a kernel is launched, not called");
+  if (&Caller.Ctx != &F.Ctx)
+    return Caller.setFault("the function belongs to another context");
+  if (Args.size() != F.ArgTys.size())
+    return Caller.setFault("the function takes %zu arguments, not %zu",
+                           F.ArgTys.size(), Args.size());
 
   for (size_t I = 0; I < Args.size(); ++I) {
     TensorImpl &Arg = *Args[I].getImpl();
     if (Arg.Ty != F.ArgTys[I] ||
-        Arg.getValue().getType() !=
-            F.Body->getArgument(unsigned(I)).getType()) {
-      Caller.setFault("argument %zu has the wrong type or shape", I);
-      return false;
-    }
+        Arg.getValue().getType() != F.Body->getArgument(unsigned(I)).getType())
+      return Caller.setFault("argument %zu has the wrong type or shape", I);
   }
   return true;
 }
 
 Tensor Function::call(ListRef<Tensor> Args) {
-  if (Args.empty()) {
-    (void)reportError("a call needs an argument, which tells where it belongs");
-    return {};
-  }
+  if (Args.empty())
+    return reportError(
+        "a call needs an argument, which tells where it belongs");
 
   FunctionImpl *Caller = getCommonFunction(Args);
   if (!Caller)
@@ -384,14 +362,10 @@ Tensor Kernel::createVariable(ElementType Ty, ListRef<int64_t> Shape) {
 int64_t Kernel::createDynamicSize() {
   if (!Impl || !Impl->isOpen())
     return 0;
-  if (!Impl->IsKernel) {
-    Impl->setFault("only a kernel has dynamic lengths");
-    return 0;
-  }
-  if (Impl->NumSizes == MaxDynamicSizes) {
-    Impl->setFault("a kernel cannot have more dynamic lengths");
-    return 0;
-  }
+  if (!Impl->IsKernel)
+    return Impl->setFault("only a kernel has dynamic lengths");
+  if (Impl->NumSizes == MaxDynamicSizes)
+    return Impl->setFault("a kernel cannot have more dynamic lengths");
   return getDynamicSize(Impl->NumSizes++);
 }
 
@@ -402,7 +376,7 @@ Tensor Kernel::getSizeValue(int64_t Size) {
     return Impl->setFault("this is not a length of the kernel");
   if (!isDynamicSize(Size))
     return getInt(Index, Size);
-  OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
+  OpBuilder B = Impl->getStart();
   return Impl->createTensor(Index, SizeOp::create(B, Impl->getLoc(), Size));
 }
 
@@ -417,20 +391,11 @@ static void setPlaces(FunctionImpl &F, ValueRange Now) {
     Place.Now = V;
 }
 
-/// Return the condition \p Cond of a block of \p F as a scalar, or null after a
-/// mistake.
-static Value getCondition(FunctionImpl &F, Tensor Cond) {
-  if (!Cond || getCommonFunction({Cond}) != &F) {
-    if (F.Fault.empty())
-      F.setFault("a condition is null, or belongs to another function");
-    return {};
-  }
-  Value V = Cond.getImpl()->getValue();
-  if (Cond.getType() != Bool || isa<ShapedType>(V.getType()) ||
-      !getAxes(V).empty()) {
-    F.setFault("the condition of a block needs to be a single Bool");
-    return {};
-  }
+/// The same as getCondition, for a block, which is the same for all axes.
+static Value getBlockCondition(FunctionImpl &F, Tensor Cond) {
+  Value V = getCondition(F, Cond);
+  if (V && !getAxes(V).empty())
+    return F.setFault("the condition of a block needs to be a single Bool");
   return V;
 }
 
@@ -498,7 +463,7 @@ Tensor Kernel::beginWhile(Tensor Condition, int64_t MaxCount) {
     return {};
   if (MaxCount < 0)
     return Impl->setFault("a loop cannot run %lld times", (long long)MaxCount);
-  Value First = getCondition(*Impl, Condition);
+  Value First = getBlockCondition(*Impl, Condition);
   if (!First)
     return {};
 
@@ -547,9 +512,8 @@ static bool isInBlock(FunctionImpl *K, bool IsLoop) {
     return false;
   if (!K->Blocks.empty() && isa<ForOp>(K->Blocks.back().Op) == IsLoop)
     return true;
-  K->setFault(IsLoop ? "there is no loop to end"
-                     : "there is no condition to end or to continue");
-  return false;
+  return K->setFault(IsLoop ? "there is no loop to end"
+                            : "there is no condition to end or to continue");
 }
 
 void Kernel::endLoop() {
@@ -560,18 +524,16 @@ void Kernel::endLoop() {
 void Kernel::endLoopWhile(Tensor Condition) {
   if (!isInBlock(Impl, /*IsLoop=*/true))
     return;
-  if (Impl->Blocks.back().Condition) {
-    Impl->setFault("the loop has a condition at its beginning");
-    return;
-  }
-  if (Value Next = getCondition(*Impl, Condition))
+  if (Impl->Blocks.back().Condition)
+    return void(Impl->setFault("the loop has a condition at its beginning"));
+  if (Value Next = getBlockCondition(*Impl, Condition))
     finishLoop(*Impl, Next);
 }
 
 void Kernel::beginIf(Tensor Condition) {
   if (!isOpenKernel(Impl))
     return;
-  Value Cond = getCondition(*Impl, Condition);
+  Value Cond = getBlockCondition(*Impl, Condition);
   if (!Cond)
     return;
 
@@ -586,10 +548,8 @@ void Kernel::beginElse() {
   if (!isInBlock(Impl, /*IsLoop=*/false))
     return;
   OpenBlock &Open = Impl->Blocks.back();
-  if (Open.HasElse) {
-    Impl->setFault("a condition has only one other block");
-    return;
-  }
+  if (Open.HasElse)
+    return void(Impl->setFault("a condition has only one other block"));
   Open.HasElse = true;
   Open.Then = getPlaces(*Impl);
   setPlaces(*Impl, Open.Before);

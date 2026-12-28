@@ -18,6 +18,8 @@ namespace {
 /// Return whether all numbers of \p P point to something that exists.
 bool isValid(const CompiledKernel &P, size_t Depth = 0) {
   size_t Slots = P.Slots.size();
+  if (P.Objects.size() != P.Names.size())
+    return false;
 
   // The loops around a command that skips others have to be those around the
   // one after them.
@@ -101,94 +103,54 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
   return Depth == 0;
 }
 
+/// Let \p A write or read all of \p P that does not depend on the process.
+template <typename Archive, typename Kernel>
+void transfer(Archive &A, Kernel &P) {
+  A.value(P.ArenaSize);
+  A.value(P.HasDynamic);
+  A.value(P.NumFlags);
+  A.list(P.Derived);
+  A.each(P.Ranges, [&](auto &Range) {
+    A.value(Range.Size);
+    A.value(Range.First);
+    A.value(Range.Last);
+    A.list(Range.Lengths);
+  });
+  A.list(P.Slots);
+  A.each(P.Commands, [&](auto &C) {
+    A.value(C.Kind);
+    A.value(C.A);
+    A.value(C.B);
+    A.value(C.Size);
+    A.value(C.Extent);
+    A.list(C.Slots);
+    A.list(C.Numbers);
+    A.list(C.Lengths);
+    A.list(C.WorkTerms);
+    A.list(C.UnitTerms);
+    A.value(C.MostUnits);
+    A.list(C.Pieces);
+  });
+  A.each(P.Names, [&](auto &Name) { A.list(Name); });
+  A.each(P.Objects, [&](auto &Object) { A.list(Object); });
+  A.list(P.Constants);
+}
+
 } // namespace
 
 std::vector<char> pack(const CompiledKernel &P) {
   ByteWriter W;
-
-  W.number(P.ArenaSize);
-  W.number(P.HasDynamic);
-  W.list(P.Derived.data(), P.Derived.size());
-  W.number(P.Ranges.size());
-  for (const LiveRange &Range : P.Ranges) {
-    W.number(Range.Size);
-    W.number(Range.First);
-    W.number(Range.Last);
-    W.list(Range.Lengths.data(), Range.Lengths.size());
-  }
-  W.number(P.NumFlags);
-  W.list(P.Slots.data(), P.Slots.size());
-
-  W.number(P.Commands.size());
-  for (const Command &C : P.Commands) {
-    W.number(uint64_t(C.Kind));
-    W.number(C.A);
-    W.number(C.B);
-    W.number(C.Size);
-    W.append(&C.Extent, sizeof C.Extent);
-    W.list(C.Slots.data(), C.Slots.size());
-    W.list(C.Numbers.data(), C.Numbers.size());
-    W.list(C.Lengths.data(), C.Lengths.size());
-    W.list(C.WorkTerms.data(), C.WorkTerms.size());
-    W.list(C.UnitTerms.data(), C.UnitTerms.size());
-    W.number(uint64_t(C.MostUnits));
-    W.list(C.Pieces.data(), C.Pieces.size());
-  }
-
-  W.number(P.Names.size());
-  for (const std::string &Name : P.Names)
-    W.list(Name.data(), Name.size());
-  for (const std::vector<char> &Object : P.Objects)
-    W.list(Object.data(), Object.size());
-
-  W.list(P.Constants.data(), P.Constants.size());
-
+  transfer(W, P);
   return std::move(W.Bytes);
 }
 
 std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   auto P = std::make_unique<CompiledKernel>();
   ByteReader R{Bytes};
-
-  P->ArenaSize = R.number();
-  P->HasDynamic = R.number();
-  R.list(P->Derived);
-  for (uint64_t Left = R.number(); Left && R.Good; Left--) {
-    LiveRange Range;
-    Range.Size = R.number();
-    Range.First = size_t(R.number());
-    Range.Last = size_t(R.number());
-    R.list(Range.Lengths);
-    P->Ranges.push_back(std::move(Range));
-  }
-  P->NumFlags = uint32_t(R.number());
-  R.list(P->Slots);
-
-  for (uint64_t Left = R.number(); Left && R.Good; Left--) {
-    Command C;
-    C.Kind = CommandKind(R.number());
-    C.A = uint32_t(R.number());
-    C.B = uint32_t(R.number());
-    C.Size = R.number();
-    R.value(C.Extent);
-    R.list(C.Slots);
-    R.list(C.Numbers);
-    R.list(C.Lengths);
-    R.list(C.WorkTerms);
-    R.list(C.UnitTerms);
-    C.MostUnits = int64_t(R.number());
-    R.list(C.Pieces);
-    P->Commands.push_back(std::move(C));
-  }
-
-  for (uint64_t Left = R.number(); Left && R.Good; Left--)
-    R.list(P->Names.emplace_back());
-  for (size_t I = 0; I < P->Names.size() && R.Good; ++I)
-    R.list(P->Objects.emplace_back());
-
-  R.list(P->Constants);
-
-  return R.Good && R.Bytes.empty() && isValid(*P) ? std::move(P) : nullptr;
+  transfer(R, *P);
+  if (!R.Good || !R.Bytes.empty() || !isValid(*P))
+    return nullptr;
+  return P;
 }
 
 /// Give each range an offset. Large ranges come first, and each takes the

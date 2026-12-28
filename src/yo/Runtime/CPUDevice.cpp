@@ -25,8 +25,8 @@ using llvm::orc::LLJIT;
 
 /// Report \p Error as the last error.
 void reportLLVMError(Error Error) {
-  (void)reportError("LLVM cannot load a kernel: %s",
-                    toString(std::move(Error)).c_str());
+  reportError("LLVM cannot load a kernel: %s",
+              toString(std::move(Error)).c_str());
 }
 
 struct CPUCode : LoadedCode {

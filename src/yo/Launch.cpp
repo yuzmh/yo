@@ -253,13 +253,13 @@ static LogicalResult checkShared(const CompiledKernel &Program,
 
 bool Kernel::compile() {
   if (!Impl || !Impl->IsKernel)
-    return succeeded(reportError("only a kernel can be compiled"));
+    return reportError("only a kernel can be compiled");
   if (compileKernel(*Impl))
     return true;
   // The name comes first, if the mistake does not tell it yet.
   std::string Text = getLastError();
   if (!Impl->Name.empty() && !StringRef(Text).starts_with(Impl->Name + ": "))
-    (void)reportError("%s: %s", Impl->Name.c_str(), Text.c_str());
+    reportError("%s: %s", Impl->Name.c_str(), Text.c_str());
   return false;
 }
 

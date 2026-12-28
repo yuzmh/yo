@@ -49,9 +49,8 @@ static std::unique_ptr<Device> openDevice(StringRef Name,
       Idx < 1024)
     return openROCm(int(Idx));
 
-  (void)reportError("there is no device \"%s\"; use \"cpu\" or \"rocm:0\"",
-                    Name.str().c_str());
-  return nullptr;
+  return reportError("there is no device \"%s\"; use \"cpu\" or \"rocm:0\"",
+                     Name.str().c_str());
 }
 
 unsigned yo::getNumDevices(const char *Kind) {
@@ -63,10 +62,8 @@ unsigned yo::getNumDevices(const char *Kind) {
 
 std::unique_ptr<Context> Context::create(const char *Name,
                                          const ContextOptions &Options) {
-  if (!Name) {
-    (void)reportError("a context needs the name of a device");
-    return nullptr;
-  }
+  if (!Name)
+    return reportError("a context needs the name of a device");
 
   auto Dev = openDevice(Name, Options);
   if (!Dev)
@@ -120,23 +117,17 @@ static constexpr size_t Alignment = 64;
 
 /// Return the bytes of a buffer, or 0 after an error.
 static size_t getBufferBytes(ElementType Ty, ListRef<int64_t> Shape) {
-  if (Shape.size() > MaxRank) {
-    (void)reportError("a buffer has 0 to %u dimensions", MaxRank);
-    return 0;
-  }
-  if (!getStorageBits(Ty)) {
-    (void)reportError("a buffer needs a valid type");
-    return 0;
-  }
+  if (Shape.size() > MaxRank)
+    return reportError("a buffer has 0 to %u dimensions", MaxRank);
+  if (!getStorageBits(Ty))
+    return reportError("a buffer needs a valid type");
   for (size_t I = 0; I < Shape.size(); ++I) {
-    if (Shape[I] < 1) {
-      (void)reportError("dimension %zu of a buffer is less than 1", I);
-      return 0;
-    }
+    if (Shape[I] < 1)
+      return reportError("dimension %zu of a buffer is less than 1", I);
   }
   size_t Size = getNumBytes(Ty, {Shape.data(), Shape.size()});
   if (!Size)
-    (void)reportError("the buffer is too large");
+    reportError("the buffer is too large");
   return Size;
 }
 
@@ -155,10 +146,8 @@ Buffer Context::createBuffer(ElementType Ty, ListRef<int64_t> Shape) {
     return {};
 
   void *Memory = Impl->Dev->allocate(Size);
-  if (!Memory) {
-    (void)reportError("there is no memory for a buffer of %zu bytes", Size);
-    return {};
-  }
+  if (!Memory)
+    return reportError("there is no memory for a buffer of %zu bytes", Size);
   return addBuffer(*Impl, Ty, {Shape.data(), Shape.size()}, Size, Memory,
                    /*IsOwner=*/true);
 }
@@ -168,37 +157,29 @@ Buffer Context::wrapMemory(ElementType Ty, ListRef<int64_t> Shape,
   size_t Size = getBufferBytes(Ty, Shape);
   if (!Size)
     return {};
-  if (!Memory || reinterpret_cast<uintptr_t>(Memory) % Alignment) {
-    (void)reportError("the memory of a buffer has to be aligned to %zu bytes",
-                      Alignment);
-    return {};
-  }
+  if (!Memory || reinterpret_cast<uintptr_t>(Memory) % Alignment)
+    return reportError("the memory of a buffer has to be aligned to %zu bytes",
+                       Alignment);
   return addBuffer(*Impl, Ty, {Shape.data(), Shape.size()}, Size, Memory,
                    /*IsOwner=*/false);
 }
 
 Buffer Buffer::slice(int64_t First, int64_t Count) const {
-  if (!Impl || Impl->Shape.empty()) {
-    (void)reportError("a slice needs a buffer with a dimension");
-    return {};
-  }
+  if (!Impl || Impl->Shape.empty())
+    return reportError("a slice needs a buffer with a dimension");
   int64_t Length = Impl->Shape[0];
-  if (First < 0 || Count < 1 || First > Length || Count > Length - First) {
-    (void)reportError("the slice reaches out of the %lld elements",
-                      (long long)Length);
-    return {};
-  }
+  if (First < 0 || Count < 1 || First > Length || Count > Length - First)
+    return reportError("the slice reaches out of the %lld elements",
+                       (long long)Length);
 
   // Neither product overflows, as the whole buffer has more bits.
   uint64_t Bits = getStorageBits(Impl->Ty);
   for (int64_t Dim : ArrayRef(Impl->Shape).drop_front())
     Bits *= uint64_t(Dim);
   uint64_t Offset = Bits * uint64_t(First);
-  if (Offset % (8 * Alignment)) {
-    (void)reportError("a slice has to begin at a multiple of %zu bytes",
-                      Alignment);
-    return {};
-  }
+  if (Offset % (8 * Alignment))
+    return reportError("a slice has to begin at a multiple of %zu bytes",
+                       Alignment);
 
   SmallVector<int64_t, 4> Shape(Impl->Shape);
   Shape[0] = Count;
@@ -241,7 +222,7 @@ bool Buffer::write(const void *Source, size_t Offset, size_t Size) {
   if (failed(checkPart(Impl, Offset, Size)))
     return false;
   if (!Source)
-    return succeeded(reportError("a write needs memory to read from"));
+    return reportError("a write needs memory to read from");
   return succeeded(Impl->Ctx.Dev->write(
       static_cast<char *>(Impl->Memory) + Offset, Source, Size));
 }
@@ -252,14 +233,14 @@ bool Buffer::read(void *Target, size_t Offset, size_t Size) const {
   if (failed(checkPart(Impl, Offset, Size)))
     return false;
   if (!Target)
-    return succeeded(reportError("a read needs memory to write to"));
+    return reportError("a read needs memory to write to");
   return succeeded(Impl->Ctx.Dev->read(
       Target, static_cast<char *>(Impl->Memory) + Offset, Size));
 }
 
 bool Buffer::copy(Buffer Source) {
   if (Source.getSize() != getSize())
-    return succeeded(reportError("a copy needs buffers of the same size"));
+    return reportError("a copy needs buffers of the same size");
   return copy(Source, 0, 0, getSize());
 }
 
@@ -269,12 +250,12 @@ bool Buffer::copy(Buffer Source, size_t SourceOffset, size_t Offset,
       failed(checkPart(Impl, Offset, Size)))
     return false;
   if (&Source.Impl->Ctx != &Impl->Ctx)
-    return succeeded(reportError("a copy needs buffers of one context"));
+    return reportError("a copy needs buffers of one context");
 
   char *To = static_cast<char *>(Impl->Memory) + Offset;
   char *From = static_cast<char *>(Source.Impl->Memory) + SourceOffset;
   if (To < From + Size && From < To + Size)
-    return !Size || succeeded(reportError("the parts of a copy overlap"));
+    return !Size || reportError("the parts of a copy overlap");
   return succeeded(Impl->Ctx.Dev->copy(To, From, Size));
 }
 

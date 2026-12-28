@@ -189,9 +189,7 @@ const HIPRuntime *openHIP() {
   if (Opened.Error.empty())
     return &Opened.HIP;
 
-  (void)reportError("%s", Opened.Error.c_str());
-
-  return nullptr;
+  return reportError("%s", Opened.Error.c_str());
 }
 
 } // namespace yo

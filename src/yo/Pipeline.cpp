@@ -257,10 +257,9 @@ std::unique_ptr<CompiledKernel> compileNew(ModuleOp Mod,
   if (succeeded(compile(Mod, Target, *P)))
     return P;
   if (!Text.empty())
-    (void)reportError("the kernel cannot be compiled: %s", Text.c_str());
+    reportError("the kernel cannot be compiled: %s", Text.c_str());
   else if (Before == getLastError())
-    (void)reportError("internal: the compiler failed without a reason");
-
+    reportError("internal: the compiler failed without a reason");
   return nullptr;
 }
 
