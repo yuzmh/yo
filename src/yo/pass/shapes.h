@@ -3,8 +3,8 @@
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT  */
 
-#ifndef YO_TRANSFORMS_SHAPES_H
-#define YO_TRANSFORMS_SHAPES_H
+#ifndef YO_SHAPES_H
+#define YO_SHAPES_H
 
 #include "core.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -17,6 +17,7 @@ namespace yo
 /* What decisions about loops take for a length that is not known.  */
 constexpr int64_t likely_size = 1024;
 
+/* Return the length SIZE, or what is likely if it is dynamic.  */
 inline int64_t
 get_likely_size (int64_t size)
 {
@@ -34,7 +35,7 @@ get_index (mlir::OpBuilder &b, mlir::Location loc, int64_t n)
 /* Return the iterations of the loops of OP, or what is likely.  */
 llvm::SmallVector<int64_t> get_loop_sizes (mlir::linalg::LinalgOp op);
 
-/* Return all operations OpT in ROOT for which KEEP is true, so that these
+/* Return all operations op_t in ROOT for which KEEP is true, so that these
    can be replaced.  Inner ones come first.  */
 template <typename op_t>
 llvm::SmallVector<op_t>
@@ -70,7 +71,10 @@ struct loop_dims
     llvm::SmallVector<unsigned> parallel, reduced;
 };
 
-loop_dims get_dims (mlir::linalg::LinalgOp op);
+typedef struct loop_dims loop_dims_t;
+
+/* Return which loops of OP are parallel and which reduce.  */
+loop_dims_t get_dims (mlir::linalg::LinalgOp op);
 
 /* Return where OP has its first result.  */
 inline mlir::AffineMap
@@ -107,8 +111,8 @@ find_loop_lengths (mlir::linalg::LinalgOp op);
    if it is none.  */
 int64_t get_length_of (mlir::Value arg);
 
-/* Add an argument to the kernel FUNC for the length that follows from
-   LENGTH as DerivedSize describes.  */
+/* Add an argument to the kernel FUNC for the dynamic length
+   LENGTH / DIVISOR * FACTOR + LENGTH * KEEP, and return it.  */
 mlir::Value add_derived_length (mlir::func::FuncOp func, int64_t length,
                                 int64_t divisor, int64_t factor, int64_t keep);
 
@@ -128,4 +132,4 @@ mlir::Value copy_elements (
 
 }
 
-#endif /* YO_TRANSFORMS_SHAPES_H */
+#endif /* YO_SHAPES_H */

@@ -60,7 +60,7 @@ get_place (Value v)
 SmallVector<Value>
 yo::get_layout (Value v)
 {
-    axis_list axes = get_axes (v);
+    SmallVector<AxisOp> axes = get_axes (v);
     SmallVector<Value> out;
 
     for (Value idx : get_place (v))

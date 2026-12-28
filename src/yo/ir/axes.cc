@@ -34,14 +34,14 @@ get_lengths (Type t)
     return lengths ? lengths.asArrayRef () : ty.getShape ();
 }
 
-using axis_set = llvm::SmallSetVector<Operation *, 4>;
+typedef llvm::SmallSetVector<Operation *, 4> axis_set_t;
 
 /* Return the axes of V.  MEMO has the answers for shared parts.  */
-static axis_set
-find_axes (Value v, llvm::DenseMap<Value, axis_set> &memo)
+static axis_set_t
+find_axes (Value v, llvm::DenseMap<Value, axis_set_t> &memo)
 {
     Operation *op = v.getDefiningOp ();
-    axis_set all;
+    axis_set_t all;
 
     if (!op || isa<ShapedType> (v.getType ()))
         return all;
@@ -54,7 +54,7 @@ find_axes (Value v, llvm::DenseMap<Value, axis_set> &memo)
 
     for (Value operand : op->getOperands ())
     {
-        axis_set part = find_axes (operand, memo);
+        axis_set_t part = find_axes (operand, memo);
 
         all.insert (part.begin (), part.end ());
     }
@@ -68,11 +68,11 @@ find_axes (Value v, llvm::DenseMap<Value, axis_set> &memo)
     return memo[v] = all;
 }
 
-axis_list
+SmallVector<AxisOp>
 get_axes (Value v)
 {
-    llvm::DenseMap<Value, axis_set> memo;
-    axis_list axes;
+    llvm::DenseMap<Value, axis_set_t> memo;
+    SmallVector<AxisOp> axes;
 
     for (Operation *op : find_axes (v, memo))
         axes.push_back (cast<AxisOp> (op));
@@ -83,11 +83,11 @@ get_axes (Value v)
     return axes;
 }
 
-std::optional<index_range>
+std::optional<index_range_t>
 get_index_range (Value v)
 {
     if (auto number = getConstantIntValue (v))
-        return index_range{ *number, *number };
+        return index_range_t{ *number, *number };
 
     Operation *op = v.getDefiningOp ();
 
@@ -95,7 +95,7 @@ get_index_range (Value v)
         return std::nullopt;
 
     if (auto axis = dyn_cast<AxisOp> (op))
-        return index_range{ 0, int64_t (axis.getSize ()) - 1 };
+        return index_range_t{ 0, int64_t (axis.getSize ()) - 1 };
 
     if (!isa<AddOp, SubOp, MulOp> (op))
         return std::nullopt;
@@ -113,24 +113,24 @@ get_index_range (Value v)
         return std::nullopt;
 
     if (isa<AddOp> (op))
-        return index_range{ a->lo + b->lo, a->hi + b->hi };
+        return index_range_t{ a->lo + b->lo, a->hi + b->hi };
 
     if (isa<SubOp> (op))
-        return index_range{ a->lo - b->hi, a->hi - b->lo };
+        return index_range_t{ a->lo - b->hi, a->hi - b->lo };
 
     auto ends = { a->lo * b->lo, a->lo * b->hi, a->hi * b->lo, a->hi * b->hi };
 
-    return index_range{ std::min (ends), std::max (ends) };
+    return index_range_t{ std::min (ends), std::max (ends) };
 }
 
-std::optional<axis_offset>
+std::optional<axis_offset_t>
 get_axis_offset (Value v)
 {
     if (auto number = getConstantIntValue (v))
-        return axis_offset{ nullptr, *number };
+        return axis_offset_t{ nullptr, *number };
 
     if (auto axis = v.getDefiningOp<AxisOp> ())
-        return axis_offset{ axis, 0 };
+        return axis_offset_t{ axis, 0 };
 
     Operation *op = v.getDefiningOp ();
 
@@ -148,9 +148,9 @@ get_axis_offset (Value v)
         return std::nullopt;
 
     if (isa<SubOp> (op))
-        return axis_offset{ a->axis, a->shift - b->shift };
+        return axis_offset_t{ a->axis, a->shift - b->shift };
 
-    return axis_offset{ a->axis ? a->axis : b->axis, a->shift + b->shift };
+    return axis_offset_t{ a->axis ? a->axis : b->axis, a->shift + b->shift };
 }
 
 bool
@@ -170,7 +170,7 @@ is_distinct (ValueRange indices)
 
 /* Add the cycles of V to COUNT.  Return false once they are too many.  */
 static bool
-counted (Value v, int &count)
+add_cost (Value v, int &count)
 {
     /* About what a store and a load from the second cache take.  */
     constexpr int most = 8;
@@ -194,7 +194,7 @@ counted (Value v, int &count)
                          [&] (Value operand)
                          {
                              return isa<ShapedType> (operand.getType ())
-                                    || counted (operand, count);
+                                    || add_cost (operand, count);
                          });
 }
 
@@ -203,7 +203,7 @@ is_cheap (Value v)
 {
     int count = 0;
 
-    return counted (v, count);
+    return add_cost (v, count);
 }
 
 }

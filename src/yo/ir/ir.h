@@ -3,8 +3,8 @@
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT  */
 
-#ifndef YO_IR_YODIALECT_H
-#define YO_IR_YODIALECT_H
+#ifndef YO_IR_H
+#define YO_IR_H
 
 #include "core.h"
 #include "mlir/Bytecode/BytecodeOpInterface.h"
@@ -46,11 +46,9 @@ mlir::RankedTensorType get_tensor_type (llvm::ArrayRef<int64_t> shape,
 /* Return the lengths of the type T of a tensor of the dialect.  */
 llvm::ArrayRef<int64_t> get_lengths (mlir::Type t);
 
-/* The axes that a scalar depends on, in the order of their creation.  */
-using axis_list = llvm::SmallVector<AxisOp>;
-
-/* Return the axes that V depends on.  Tensors depend on none.  */
-axis_list get_axes (mlir::Value v);
+/* Return the axes that the scalar V depends on, in the order of their creation.
+   Tensors depend on none.  */
+llvm::SmallVector<AxisOp> get_axes (mlir::Value v);
 
 /* The smallest and the largest value that a position can have.  The
    largest may be a dynamic length plus a constant.  */
@@ -59,8 +57,10 @@ struct index_range
     int64_t lo, hi;
 };
 
-/* Return the span of the position V, if all that it is made of is known.  */
-std::optional<index_range> get_index_range (mlir::Value v);
+typedef struct index_range index_range_t;
+
+/* Return the range of the position V, if all that it is made of is known.  */
+std::optional<index_range_t> get_index_range (mlir::Value v);
 
 /* A position of the form "axis + shift".  Axis is null for constants.  */
 struct axis_offset
@@ -69,8 +69,10 @@ struct axis_offset
     int64_t shift;
 };
 
-/* Return V as a spot, or nothing if it has another form.  */
-std::optional<axis_offset> get_axis_offset (mlir::Value v);
+typedef struct axis_offset axis_offset_t;
+
+/* Return the position V in this form, or nothing if it has another form.  */
+std::optional<axis_offset_t> get_axis_offset (mlir::Value v);
 
 /* Return whether each index leads to a place of its own.  */
 bool is_distinct (mlir::ValueRange indices);
@@ -137,4 +139,4 @@ bufferize_operands (mlir::RewriterBase &b, mlir::DestinationStyleOpInterface op,
 
 }
 
-#endif /* YO_IR_YODIALECT_H */
+#endif /* YO_IR_H */

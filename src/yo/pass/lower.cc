@@ -142,7 +142,7 @@ lower_op (OpBuilder &b, lowering_t &l, StoreOp op)
 
     for (Value idx : op.getIndices ())
     {
-        axis_offset spot = *get_axis_offset (idx);
+        axis_offset_t spot = *get_axis_offset (idx);
 
         offsets.push_back (b.getIndexAttr (spot.shift));
 
@@ -536,7 +536,7 @@ share_expensive (func::FuncOp kern)
 
     for (Value v : shared)
     {
-        axis_list loops = get_axes (v);
+        SmallVector<AxisOp> loops = get_axes (v);
 
         SmallVector<Value> axes (loops.begin (), loops.end ());
         Type ty = get_tensor_type (get_axis_lengths (loops), v.getType ());

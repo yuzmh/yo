@@ -1,21 +1,17 @@
-//===- ops.td - The dialect of Yo --------------------------*- tablegen -*-===//
-//
-// Part of the Yo project, under the MIT License.
-// SPDX-License-Identifier: MIT
-//
-//===----------------------------------------------------------------------===//
-//
-// The dialect says all that the interface can say, and nothing about how it
-// is computed. Its values are immutable: a store returns a new tensor.
-//
-// A scalar may depend on axes. It then stands for one value for each of their
-// indices. yo.bind and yo.reduce take axes away, and yo.store and yo.update
-// write a value for all indices of the axes that are left.
-//
-// Integers have a sign or not, as in si32 and ui8, so that one yo.div is
-// enough. The other dialects only know integers without this difference.
-//
-//===----------------------------------------------------------------------===//
+/* ops.td - The dialect of Yo.
+
+   Part of the Yo project, under the MIT License.
+   SPDX-License-Identifier: MIT
+
+   The dialect says all that the interface can say, and nothing about how it
+   is computed.  Its values are immutable: a store returns a new tensor.
+
+   A scalar may depend on axes.  It then stands for one value for each of their
+   indices.  yo.bind and yo.reduce take axes away, and yo.store and yo.update
+   write a value for all indices of the axes that are left.
+
+   Integers have a sign or not, as in si32 and ui8, so that one yo.div is
+   enough.  The other dialects only know integers without this difference.  */
 
 include "mlir/Dialect/Bufferization/IR/BufferizableOpInterface.td"
 include "mlir/IR/BuiltinAttributeInterfaces.td"
@@ -41,7 +37,7 @@ def Yo_Tensor : RankedTensorOf<[Yo_Scalar]>;
 
 class Yo_Any<Type type> : AnyTypeOf<[type, RankedTensorOf<[type]>]>;
 
-// The operations of yo.reduce and yo.update.
+/* The operations of yo.reduce and yo.update.  */
 def Yo_KindAttr : I32EnumAttr<"ReductionKind", "how to combine numbers", [
   I32EnumAttrCase<"Add", 0, "add">, I32EnumAttrCase<"Mul", 1, "mul">,
   I32EnumAttrCase<"Min", 2, "min">, I32EnumAttrCase<"Max", 3, "max">,
@@ -57,25 +53,23 @@ class Yo_Op<string name, list<Trait> traits = []>
       "operands attr-dict `:` functional-type(operands, results)";
 }
 
-//===----------------------------------------------------------------------===//
-// Operations on elements
-//===----------------------------------------------------------------------===//
+/* Operations on elements.  */
 
 def Yo_Elementwise : OpInterface<"Elementwise"> {
   let cppNamespace = "::yo";
 
   let methods = [
-    // Compute one element from the operands IN without signs.
+    /* Compute one element from the operands IN without signs.  */
     InterfaceMethod<"", "::mlir::Value", "emit",
                     (ins "::mlir::OpBuilder &":$b, "::mlir::ValueRange":$in)>,
 
-    // About how many cycles an element takes.
+    /* About how many cycles an element takes.  */
     InterfaceMethod<"", "int", "cost", (ins), "", "return 1;">
   ];
 }
 
-// Operands are scalars, or tensors of one shape. Scalars that do not depend on
-// axes go with tensors, and count for each element.
+/* Operands are scalars, or tensors of one shape.  Scalars that do not depend
+   on axes go with tensors, and count for each element.  */
 class Yo_Each<string name, dag args, int cycles, list<Trait> traits = []>
     : Yo_Op<name, traits # [Pure, DeclareOpInterfaceMethods<Yo_Elementwise>]> {
   let arguments = args;
@@ -83,8 +77,8 @@ class Yo_Each<string name, dag args, int cycles, list<Trait> traits = []>
   let extraClassDeclaration = "static int cost () { return " # cycles # "; }";
 }
 
-// The same operation in another dialect, for floats and for integers with and
-// without a sign.
+/* The same operation in another dialect, for floats and for integers with and
+   without a sign.  */
 class Yo_Same<string name, dag args, int cycles, string real, string sign = real,
               string nosign = sign> : Yo_Each<name, args, cycles> {
   let extraClassDefinition = [{
@@ -104,7 +98,7 @@ defvar two = (ins Yo_Any<Yo_Scalar>:$a, Yo_Any<Yo_Scalar>:$b);
 defvar twoints = (ins Yo_Any<Yo_Int>:$a, Yo_Any<Yo_Int>:$b);
 defvar twofloats = (ins Yo_Any<AnyFloat>:$a, Yo_Any<AnyFloat>:$b);
 
-// A comparison with the predicates of arith, in the same order.
+/* A comparison with the predicates of arith, in the same order.  */
 class Yo_Compare<string name, string real, string sign, string nosign = sign>
     : Yo_Each<name, two, 1> {
   let extraClassDefinition = [{
@@ -176,19 +170,17 @@ def Yo_NeOp : Yo_Compare<"ne", "UNE", "ne">;
 def Yo_LtOp : Yo_Compare<"lt", "OLT", "slt", "ult">;
 def Yo_LeOp : Yo_Compare<"le", "OLE", "sle", "ule">;
 
-// A where the condition is 1, else B.
+/* A where the condition is 1, else B.  */
 def Yo_SelectOp : Yo_Same<"select", (ins Yo_Any<Yo_Int>:$cond,
                                          Yo_Any<Yo_Scalar>:$a,
                                          Yo_Any<Yo_Scalar>:$b), 1,
                           "arith.select">;
 
-// A * B + C with one rounding.
+/* A * B + C with one rounding.  */
 def Yo_FmaOp : Yo_Same<"fma", (ins Yo_Any<AnyFloat>:$a, Yo_Any<AnyFloat>:$b,
                                    Yo_Any<AnyFloat>:$c), 1, "math.fma">;
 
-//===----------------------------------------------------------------------===//
-// Axes and memory
-//===----------------------------------------------------------------------===//
+/* Axes and memory.  */
 
 def Yo_ConstOp : Yo_Op<"const", [Pure, ConstantLike,
                                  AllTypesMatch<["value", "result"]>]> {
@@ -198,25 +190,26 @@ def Yo_ConstOp : Yo_Op<"const", [Pure, ConstantLike,
   let hasFolder = 1;
 }
 
-// All indices from 0 to SIZE - 1. Two axes are the same if their ID is.
+/* All indices from 0 to SIZE - 1.  Two axes are the same if their ID is.  */
 def Yo_AxisOp : Yo_Op<"axis", [Pure]> {
   let arguments = (ins I64Attr:$id, I64Attr:$size);
   let results = (outs Index:$result);
   let assemblyFormat = "$id `:` $size attr-dict";
 }
 
-// A length that only the launch knows.
+/* A length that only the launch knows.  */
 def Yo_SizeOp : Yo_Op<"size", [Pure]> {
   let arguments = (ins I64Attr:$size);
   let results = (outs Index:$result);
 }
 
-// A tensor whose elements have no certain value.
+/* A tensor whose elements have no certain value.  */
 def Yo_EmptyOp : Yo_Op<"empty", [Pure]> {
   let results = (outs Yo_Tensor:$result);
 }
 
-// The same tensor. While a kernel grows, each place has a value of its own.
+/* The same tensor.  While a kernel grows, each place has a value of its
+   own.  */
 def Yo_CopyOp : Yo_Op<"copy", [Pure, AllTypesMatch<["source", "result"]>]> {
   let arguments = (ins Yo_Tensor:$source);
   let results = (outs Yo_Tensor:$result);
@@ -232,14 +225,14 @@ def Yo_LoadOp : Yo_Op<"load", [
   let hasVerifier = 1;
 }
 
-// The tensor of a scalar, with one dimension for each of the axes.
+/* The tensor of a scalar, with one dimension for each of the axes.  */
 def Yo_BindOp : Yo_Op<"bind", [Pure]> {
   let arguments = (ins Yo_Scalar:$value, Variadic<Index>:$axes);
   let results = (outs Yo_Tensor:$result);
   let hasVerifier = 1;
 }
 
-// A scalar combined over all indices of axes, in any order.
+/* A scalar combined over all indices of axes, in any order.  */
 def Yo_ReduceOp : Yo_Op<"reduce", [Pure, AllTypesMatch<["value", "result"]>]> {
   let arguments = (ins Yo_KindAttr:$kind, Yo_Scalar:$value,
                        Variadic<Index>:$axes);
@@ -247,16 +240,16 @@ def Yo_ReduceOp : Yo_Op<"reduce", [Pure, AllTypesMatch<["value", "result"]>]> {
   let hasVerifier = 1;
 }
 
-// A tensor with some elements replaced, each of them once.
+/* A tensor with some elements replaced, each of them once.  */
 def Yo_StoreOp : Yo_Op<"store", [Pure, AllTypesMatch<["dest", "result"]>]> {
   let arguments = (ins Yo_Scalar:$value, Yo_Tensor:$dest,
                        Variadic<Index>:$indices);
   let results = (outs Yo_Tensor:$result);
 }
 
-// A tensor with scalars combined into its elements. Without KIND, one of the
-// scalars replaces the element. Indices for which MASK is 0 change nothing, and
-// their position may be outside of the tensor.
+/* A tensor with scalars combined into its elements.  Without KIND, one of the
+   scalars replaces the element.  Indices for which MASK is 0 change nothing,
+   and their position may be outside of the tensor.  */
 def Yo_UpdateOp : Yo_Op<"update", [
     Pure, AttrSizedOperandSegments, AllTypesMatch<["dest", "result"]>]> {
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, Yo_Scalar:$value,
@@ -265,17 +258,15 @@ def Yo_UpdateOp : Yo_Op<"update", [
   let results = (outs Yo_Tensor:$result);
 }
 
-//===----------------------------------------------------------------------===//
-// Loops and conditions
-//===----------------------------------------------------------------------===//
+/* Loops and conditions.  */
 
 defvar withblocks =
     "operands attr-dict `:` functional-type(operands, results) regions";
 
-// The body gets the number of the iteration and the values that the one before
-// yielded, or STARTS. There is no iteration if FIRST is 0. If TESTED is set,
-// the body yields one more value, and the loop ends after an iteration where it
-// is 0.
+/* The body gets the number of the iteration and the values that the one before
+   yielded, or STARTS.  There is no iteration if FIRST is 0.  If TESTED is set,
+   the body yields one more value, and the loop ends after an iteration where
+   it is 0.  */
 def Yo_ForOp : Yo_Op<"for", [
     AttrSizedOperandSegments, RecursiveMemoryEffects]> {
   let arguments = (ins I64Attr:$count, Variadic<Yo_Tensor>:$starts,
@@ -300,12 +291,11 @@ def Yo_YieldOp : Yo_Op<"yield", [Pure, Terminator]> {
   let arguments = (ins Variadic<AnyType>:$values);
 }
 
-//===----------------------------------------------------------------------===//
-// Operations between tensors and buffers
-//===----------------------------------------------------------------------===//
+/* Operations between tensors and buffers.  */
 
-// An operation that changes DEST, which are tensors, or buffers if there are no
-// results. READS tells whether it needs the old elements of an operand.
+/* An operation that changes DEST, which are tensors, or buffers if there are
+   no results.  READS tells whether it needs the old elements of an
+   operand.  */
 class Yo_Changes<string name, string dest, string reads,
                  list<Trait> traits = []>
     : Yo_Op<name, traits # [DestinationStyleOpInterface,
@@ -364,11 +354,11 @@ class Yo_Changes<string name, string dest, string reads,
   }];
 }
 
-// What yo.update becomes. The body runs for all indices below SIZES, in any
-// order, and yields the positions in DEST and the value for this place, as it
-// is in memory. The elements are of TYPE, which may have fewer bits than their
-// memory. If MASKED is set, it also yields whether to change the place. DYNAMIC
-// has the sizes that are dynamic.
+/* What yo.update becomes.  The body runs for all indices below SIZES, in any
+   order, and yields the positions in DEST and the value for this place, as it
+   is in memory.  The elements are of TYPE, which may have fewer bits than
+   their memory.  If MASKED is set, it also yields whether to change the place.
+   DYNAMIC has the sizes that are dynamic.  */
 def Yo_ScatterOp : Yo_Changes<"scatter", "getDest", "true",
                               [RecursiveMemoryEffects]> {
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, TypeAttr:$type,
@@ -392,10 +382,10 @@ def Yo_ScatterOp : Yo_Changes<"scatter", "getDest", "true",
   }];
 }
 
-// Bits as words. The last dimension of DEST has the bits of the dimension DIM of
-// SOURCE, 64 in each word and the first one in the lowest bit. The other
-// dimensions keep their order. Bits after the end are 0. The last dimension of
-// SOURCE divides by 64.
+/* Bits as words.  The last dimension of DEST has the bits of the dimension DIM
+   of SOURCE, 64 in each word and the first one in the lowest bit.  The other
+   dimensions keep their order.  Bits after the end are 0.  The last dimension
+   of SOURCE divides by 64.  */
 def Yo_WordsOp : Yo_Changes<"words", "getDest", "!isDpsInit (&operand)"> {
   let arguments = (ins AnyShaped:$source, AnyShaped:$dest, I64Attr:$dim);
   let results = (outs Optional<AnyRankedTensor>:$result);
@@ -406,10 +396,10 @@ def Yo_WordsOp : Yo_Changes<"words", "getDest", "!isDpsInit (&operand)"> {
   }];
 }
 
-// A launch of the compiled function CALLEE. KEEPS lists the outputs whose old
-// elements it needs. ALIGNED lists the inputs of which it reads only the
-// elements at the position that it writes, so that an output may take the
-// memory of the input.
+/* A launch of the compiled function CALLEE.  KEEPS lists the outputs whose old
+   elements it needs.  ALIGNED lists the inputs of which it reads only the
+   elements at the position that it writes, so that an output may take the
+   memory of the input.  */
 def Yo_StepOp : Yo_Changes<"step", "getOutputs",
     "!isDpsInit (&operand)"
     " || getKeeps ()[operand.getOperandNumber () - getInputs ().size ()]",
@@ -434,7 +424,7 @@ def Yo_StepOp : Yo_Changes<"step", "getOutputs",
   }];
 }
 
-// The only element of a tensor, for the program that launches.
+/* The only element of a tensor, for the program that launches.  */
 def Yo_TestOp : Yo_Op<"test", [
     DeclareOpInterfaceMethods<BufferizableOpInterface, ["bufferize"]>]> {
   let arguments = (ins Arg<AnyShaped, "", [MemRead]>:$source);
@@ -464,8 +454,8 @@ def Yo_TestOp : Yo_Op<"test", [
   }];
 }
 
-// The loop around it does not run if FIRST is 0, and it ends after an iteration
-// where NEXT is 0.
+/* The loop around it does not run if FIRST is 0, and it ends after an
+   iteration where NEXT is 0.  */
 def Yo_WhileOp : Yo_Op<"while", [
     AttrSizedOperandSegments, MemoryEffects<[MemWrite]>]> {
   let arguments = (ins Optional<I1>:$first, Optional<I1>:$next);

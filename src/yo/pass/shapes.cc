@@ -21,10 +21,10 @@ yo::get_loop_sizes (linalg::LinalgOp op)
     return llvm::map_to_vector (op.getStaticLoopRanges (), get_likely_size);
 }
 
-loop_dims
+loop_dims_t
 yo::get_dims (linalg::LinalgOp op)
 {
-    loop_dims dims;
+    loop_dims_t dims;
 
     op.getParallelDims (dims.parallel);
     op.getReductionDims (dims.reduced);
