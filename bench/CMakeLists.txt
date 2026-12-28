@@ -1,6 +1,6 @@
 cmake_host_system_information(RESULT YO_CORES QUERY NUMBER_OF_PHYSICAL_CORES)
-find_program(YO_GXX NAMES g++)
-find_program(YO_CLANGXX NAMES clang++ clang++-${YO_LLVM_VERSION}
+find_program(YO_GCC NAMES gcc)
+find_program(YO_CLANG NAMES clang clang-${YO_LLVM_VERSION}
              HINTS "${LLVM_TOOLS_BINARY_DIR}")
 
 # Clang needs an OpenMP library of its own. Without one, its loops only use one
@@ -13,10 +13,10 @@ foreach(FOLDER IN ITEMS "" LISTS INTEL_FOLDERS)
   if(FOLDER)
     set(FLAGS -fopenmp=libiomp5 "-L${FOLDER}" "-Wl,-rpath,${FOLDER}")
   endif()
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/openmp.cpp"
-       "int main() {\n#pragma omp parallel\n  ;\n}\n")
-  if(YO_CLANGXX AND NOT CLANG_HAS_THREADS)
-    execute_process(COMMAND "${YO_CLANGXX}" ${FLAGS} openmp.cpp -o openmp
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/openmp.c"
+       "int main(void) {\n#pragma omp parallel\n  ;\n}\n")
+  if(YO_CLANG AND NOT CLANG_HAS_THREADS)
+    execute_process(COMMAND "${YO_CLANG}" ${FLAGS} openmp.c -o openmp
                     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
                     RESULT_VARIABLE BAD OUTPUT_QUIET ERROR_QUIET)
     if(NOT BAD)
@@ -31,7 +31,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Both compilers translate the same loops, whatever builds Yo.
-set(LOOPS "${CMAKE_CURRENT_SOURCE_DIR}/loops.cc")
+set(LOOPS "${CMAKE_CURRENT_SOURCE_DIR}/loops.c")
 set(LIBRARIES)
 function(yo_add_loops NAME COMPILER)
   if(NOT COMPILER)
@@ -39,26 +39,27 @@ function(yo_add_loops NAME COMPILER)
   endif()
   set(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/loops-${NAME}.so")
   add_custom_command(OUTPUT "${OUTPUT}"
-    COMMAND "${COMPILER}" -std=c++20 -O3 -march=native -ffast-math -shared
-      -fPIC "${LOOPS}" -o "${OUTPUT}" ${ARGN} -lm -ldl
-    DEPENDS "${LOOPS}" memory.h VERBATIM)
+    COMMAND "${COMPILER}" -std=gnu17 -O3 -march=native -ffast-math -Wall
+      -Wextra -shared -fPIC "${LOOPS}" -o "${OUTPUT}" ${ARGN} -lm -ldl
+    DEPENDS "${LOOPS}" VERBATIM)
   set(LIBRARIES ${LIBRARIES} "${OUTPUT}" PARENT_SCOPE)
 endfunction()
-yo_add_loops(gcc "${YO_GXX}" -fopenmp)
-yo_add_loops(clang "${YO_CLANGXX}" ${CLANG_OPENMP} ${CLANG_MATH})
-add_custom_target(YoLoops DEPENDS ${LIBRARIES})
+yo_add_loops(gcc "${YO_GCC}" -fopenmp)
+yo_add_loops(clang "${YO_CLANG}" ${CLANG_OPENMP} ${CLANG_MATH})
+add_custom_target(loops DEPENDS ${LIBRARIES})
 
 add_custom_target(bench)
-set(LAST "")
 foreach(NAME matrix vector bits grid network launch)
-  add_executable(bench-${NAME} ${NAME}.cc)
-  add_dependencies(bench-${NAME} YoLoops)
-  target_link_libraries(bench-${NAME} PRIVATE Yo::Yo ${CMAKE_DL_LIBS})
+  add_executable(bench-${NAME} ${NAME}.c)
+  add_dependencies(bench-${NAME} loops)
+  set_target_properties(bench-${NAME} PROPERTIES C_STANDARD 17
+    C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
+  target_link_libraries(bench-${NAME} PRIVATE Yo::Yo ${CMAKE_DL_LIBS} m)
   target_compile_definitions(bench-${NAME} PRIVATE
-    "YO_BENCH_GCC=\"${CMAKE_CURRENT_BINARY_DIR}/loops-gcc.so\""
-    "YO_BENCH_CLANG=\"${CMAKE_CURRENT_BINARY_DIR}/loops-clang.so\""
-    YO_BENCH_CLANG_HAS_THREADS=${CLANG_HAS_THREADS}
-    YO_BENCH_CORES=${YO_CORES})
+    "GCCLOOPS=\"${CMAKE_CURRENT_BINARY_DIR}/loops-gcc.so\""
+    "CLANGLOOPS=\"${CMAKE_CURRENT_BINARY_DIR}/loops-clang.so\""
+    CLANGTHREADS=${CLANG_HAS_THREADS}
+    CORES=${YO_CORES})
 
   # One after the other, as they need the whole machine.
   foreach(DEVICE ${YO_DEVICES})
