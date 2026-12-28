@@ -3,12 +3,11 @@
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT  */
 
-#ifndef YO_TRANSFORMS_NUM_H
-#define YO_TRANSFORMS_NUM_H
+#ifndef YO_PASS_NUM_H
+#define YO_PASS_NUM_H
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/TypeUtilities.h"
 #include <concepts>
 
@@ -20,23 +19,27 @@ namespace yo
    positions, and may be vectors.  The operators create operations at the
    place of the builder.  Positions never overflow, and are not negative in
    divisions.  */
-class Num
+struct num_t
 {
-  public:
-    Num (mlir::OpBuilder &b, mlir::Value v) : b (&b), v (v)
+    mlir::OpBuilder *b = nullptr;
+    mlir::Value v;
+    double real = 0;
+    int64_t whole = 0;
+
+    num_t (mlir::OpBuilder &b, mlir::Value v) : b (&b), v (v)
     {
     }
 
-    Num (mlir::OpBuilder &b, mlir::Location loc, mlir::OpFoldResult n)
+    num_t (mlir::OpBuilder &b, mlir::Location loc, mlir::OpFoldResult n)
         : b (&b), v (mlir::getValueOrCreateConstantIndexOp (b, loc, n))
     {
     }
 
-    Num (double x) : literal (x)
+    num_t (double x) : real (x)
     {
     }
 
-    Num (std::integral auto x) : literal (double (x)), integer (int64_t (x))
+    num_t (std::integral auto x) : real (double (x)), whole (int64_t (x))
     {
     }
 
@@ -44,228 +47,140 @@ class Num
     {
         return v;
     }
-
-    bool
-    is_float () const
-    {
-        return mlir::isa<mlir::FloatType> (mlir::getElementTypeOrSelf (v));
-    }
-
-    bool
-    is_wide () const
-    {
-        return mlir::getElementTypeOrSelf (v).getIntOrFloatBitWidth () == 64;
-    }
-
-    /* Return this number as a value of the type of LIKE.  */
-    Num
-    as (Num like) const
-    {
-        if (v)
-            return *this;
-
-        mlir::Type element = mlir::getElementTypeOrSelf (like.v);
-
-        mlir::TypedAttr one
-            = like.is_float ()
-                  ? mlir::TypedAttr (like.b->getFloatAttr (element, literal))
-                  : mlir::TypedAttr (like.b->getIntegerAttr (element, integer));
-
-        if (auto shaped = mlir::dyn_cast<mlir::ShapedType> (like.v.getType ()))
-            one = mlir::DenseElementsAttr::get (shaped, mlir::Attribute (one));
-
-        return { *like.b, mlir::arith::ConstantOp::create (
-                              *like.b, like.v.getLoc (), one) };
-    }
-
-    /* Return the result of OpT, which has this type.  */
-    template <typename op_t>
-    Num
-    apply () const
-    {
-        return { *b, op_t::create (*b, v.getLoc (), v) };
-    }
-
-    /* Return the result of the conversion OpT to elements of type ELEMENT.  */
-    template <typename op_t>
-    Num
-    convert (mlir::Type element) const
-    {
-        auto shaped = mlir::dyn_cast<mlir::ShapedType> (v.getType ());
-
-        return { *b, op_t::create (*b, v.getLoc (),
-                                   shaped ? mlir::Type (shaped.clone (element))
-                                          : element,
-                                   v) };
-    }
-
-    /* Return the integer with the same bits, and the float.  */
-    Num
-    bits () const
-    {
-        return convert<mlir::arith::BitcastOp> (
-            b->getIntegerType (is_wide () ? 64 : 32));
-    }
-
-    Num
-    real () const
-    {
-        return convert<mlir::arith::BitcastOp> (
-            is_wide () ? mlir::Type (b->getF64Type ()) : b->getF32Type ());
-    }
-
-    /* Return the result of OpT for X, Y, and more.  */
-    template <typename op_t, typename... rest>
-    static Num
-    join (Num x, Num y, rest... more)
-    {
-        x = x.as (y);
-
-        return { *x.b,
-                 op_t::create (*x.b, x.v.getLoc (), x.v, y.as (x).v, more...) };
-    }
-
-    friend Num
-    operator+ (Num x, Num y)
-    {
-        return combine<mlir::arith::AddFOp, mlir::arith::AddIOp> (x, y);
-    }
-
-    friend Num
-    operator- (Num x, Num y)
-    {
-        return combine<mlir::arith::SubFOp, mlir::arith::SubIOp> (x, y);
-    }
-
-    friend Num
-    operator* (Num x, Num y)
-    {
-        return combine<mlir::arith::MulFOp, mlir::arith::MulIOp> (x, y);
-    }
-
-    friend Num
-    operator/ (Num x, Num y)
-    {
-        x = x.as (y);
-
-        return x.is_float () ? join<mlir::arith::DivFOp> (x, y)
-                             : join<mlir::arith::DivUIOp> (x, y);
-    }
-
-    friend Num
-    operator% (Num x, Num y)
-    {
-        return join<mlir::arith::RemUIOp> (x, y);
-    }
-
-    friend Num
-    operator& (Num x, Num y)
-    {
-        return join<mlir::arith::AndIOp> (x, y);
-    }
-
-    friend Num
-    operator| (Num x, Num y)
-    {
-        return join<mlir::arith::OrIOp> (x, y);
-    }
-
-    friend Num
-    operator^ (Num x, Num y)
-    {
-        return join<mlir::arith::XOrIOp> (x, y);
-    }
-
-    friend Num
-    operator<< (Num x, Num y)
-    {
-        return join<mlir::arith::ShLIOp> (x, y);
-    }
-
-    friend Num
-    operator>> (Num x, Num y)
-    {
-        return join<mlir::arith::ShRSIOp> (x, y);
-    }
-
-    /* Shift X to the right, with zeros on the left.  */
-    friend Num
-    shift_zeros (Num x, Num y)
-    {
-        return join<mlir::arith::ShRUIOp> (x, y);
-    }
-
-    friend Num
-    min (Num x, Num y)
-    {
-        return join<mlir::arith::MinSIOp> (x, y);
-    }
-
-    friend Num
-    max (Num x, Num y)
-    {
-        return join<mlir::arith::MaxSIOp> (x, y);
-    }
-
-    friend Num
-    select (mlir::Value cond, Num x, Num y)
-    {
-        x = x.as (y);
-
-        return { *x.b, mlir::arith::SelectOp::create (*x.b, x.v.getLoc (), cond,
-                                                      x.v, y.as (x).v) };
-    }
-
-#define YO_COMPARE(Operator, Float, Int)                                       \
-    friend Num operator Operator (Num X, Num Y)                                \
-    {                                                                          \
-        return compare (mlir::arith::CmpFPredicate::Float,                     \
-                        mlir::arith::CmpIPredicate::Int, X, Y);                \
-    }
-    YO_COMPARE (<, OLT, slt)
-    YO_COMPARE (>, OGT, sgt)
-    YO_COMPARE (>=, OGE, sge)
-    YO_COMPARE (==, OEQ, eq)
-    YO_COMPARE (!=, UNE, ne)
-#undef YO_COMPARE
-
-  private:
-    mlir::OpBuilder *b = nullptr;
-    mlir::Value v;
-    double literal = 0;
-    int64_t integer = 0;
-
-    template <typename float_op, typename int_op>
-    static Num
-    combine (Num x, Num y)
-    {
-        x = x.as (y);
-
-        if (x.is_float ())
-            return join<float_op> (x, y, mlir::arith::FastMathFlags::contract);
-
-        return join<int_op> (x, y,
-                             x.v.getType ().isIndex ()
-                                 ? mlir::arith::IntegerOverflowFlags::nsw
-                                 : mlir::arith::IntegerOverflowFlags::none);
-    }
-
-    static Num
-    compare (mlir::arith::CmpFPredicate p, mlir::arith::CmpIPredicate q, Num x,
-             Num y)
-    {
-        x = x.as (y);
-        y = y.as (x);
-
-        if (x.is_float ())
-            return { *x.b, mlir::arith::CmpFOp::create (*x.b, x.v.getLoc (), p,
-                                                        x.v, y.v) };
-
-        return { *x.b, mlir::arith::CmpIOp::create (*x.b, x.v.getLoc (), q, x.v,
-                                                    y.v) };
-    }
 };
+
+using Num = num_t;
+
+/* Return whether the elements of the value X are floats.  */
+inline bool
+is_float (num_t x)
+{
+    return mlir::isa<mlir::FloatType> (mlir::getElementTypeOrSelf (x.v));
+}
+
+/* Return X as a value of the type of LIKE.  */
+inline num_t
+match (num_t x, num_t like)
+{
+    if (x.v)
+        return x;
+
+    mlir::Type t = mlir::getElementTypeOrSelf (like.v);
+    mlir::TypedAttr one;
+
+    if (is_float (like))
+        one = like.b->getFloatAttr (t, x.real);
+    else
+        one = like.b->getIntegerAttr (t, x.whole);
+
+    if (auto shaped = mlir::dyn_cast<mlir::ShapedType> (like.v.getType ()))
+        one = mlir::DenseElementsAttr::get (shaped, mlir::Attribute (one));
+
+    return { *like.b,
+             mlir::arith::ConstantOp::create (*like.b, like.v.getLoc (), one) };
+}
+
+/* Return the result of the operation OP_T for X, Y, and MORE.  */
+template <typename op_t, typename... rest>
+num_t
+join (num_t x, num_t y, rest... more)
+{
+    x = match (x, y);
+    y = match (y, x);
+
+    return { *x.b, op_t::create (*x.b, x.v.getLoc (), x.v, y.v, more...) };
+}
+
+/* Return the result of FLOAT_OP or INT_OP for X and Y, as their type wants.  */
+template <typename float_op, typename int_op>
+num_t
+calculate (num_t x, num_t y)
+{
+    using flags = mlir::arith::IntegerOverflowFlags;
+
+    x = match (x, y);
+
+    if (is_float (x))
+        return join<float_op> (x, y, mlir::arith::FastMathFlags::contract);
+
+    return join<int_op> (x, y,
+                         x.v.getType ().isIndex () ? flags::nsw : flags::none);
+}
+
+/* Return whether P holds for the floats X and Y, or Q for the integers.  */
+inline num_t
+compare (mlir::arith::CmpFPredicate p, mlir::arith::CmpIPredicate q, num_t x,
+         num_t y)
+{
+    x = match (x, y);
+    y = match (y, x);
+    mlir::Location loc = x.v.getLoc ();
+
+    if (is_float (x))
+        return { *x.b, mlir::arith::CmpFOp::create (*x.b, loc, p, x.v, y.v) };
+
+    return { *x.b, mlir::arith::CmpIOp::create (*x.b, loc, q, x.v, y.v) };
+}
+
+/* Return X where COND is true, and else Y.  */
+inline num_t
+select (mlir::Value cond, num_t x, num_t y)
+{
+    x = match (x, y);
+    y = match (y, x);
+
+    return { *x.b, mlir::arith::SelectOp::create (*x.b, x.v.getLoc (), cond,
+                                                  x.v, y.v) };
+}
+
+/* Return X / Y.  Integers have no sign here.  */
+inline num_t
+operator/ (num_t x, num_t y)
+{
+    return is_float (x.v ? x : y) ? join<mlir::arith::DivFOp> (x, y)
+                                  : join<mlir::arith::DivUIOp> (x, y);
+}
+
+#define YO_CALCULATE(name, float_op, int_op)                                   \
+    inline num_t name (num_t x, num_t y)                                       \
+    {                                                                          \
+        return calculate<mlir::arith::float_op, mlir::arith::int_op> (x, y);   \
+    }
+YO_CALCULATE (operator+, AddFOp, AddIOp)
+YO_CALCULATE (operator-, SubFOp, SubIOp)
+YO_CALCULATE (operator*, MulFOp, MulIOp)
+#undef YO_CALCULATE
+
+/* The shift to the right keeps the sign, and shift_zeros does not.  */
+#define YO_JOIN(name, op)                                                      \
+    inline num_t name (num_t x, num_t y)                                       \
+    {                                                                          \
+        return join<mlir::arith::op> (x, y);                                   \
+    }
+YO_JOIN (operator%, RemUIOp)
+YO_JOIN (operator&, AndIOp)
+YO_JOIN (operator|, OrIOp)
+YO_JOIN (operator^, XOrIOp)
+YO_JOIN (operator<<, ShLIOp)
+YO_JOIN (operator>>, ShRSIOp)
+YO_JOIN (shift_zeros, ShRUIOp)
+YO_JOIN (min, MinSIOp)
+YO_JOIN (max, MaxSIOp)
+#undef YO_JOIN
+
+#define YO_COMPARE(name, float_kind, int_kind)                                 \
+    inline num_t name (num_t x, num_t y)                                       \
+    {                                                                          \
+        return compare (mlir::arith::CmpFPredicate::float_kind,                \
+                        mlir::arith::CmpIPredicate::int_kind, x, y);           \
+    }
+YO_COMPARE (operator<, OLT, slt)
+YO_COMPARE (operator>, OGT, sgt)
+YO_COMPARE (operator>=, OGE, sge)
+YO_COMPARE (operator==, OEQ, eq)
+YO_COMPARE (operator!=, UNE, ne)
+#undef YO_COMPARE
 
 }
 
-#endif /* YO_TRANSFORMS_NUM_H */
+#endif /* YO_PASS_NUM_H */
