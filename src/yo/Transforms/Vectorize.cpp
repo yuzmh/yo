@@ -168,19 +168,28 @@ struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
   }
 };
 
-/// Do two iterations of the innermost sums of dynamic length at once, so that
-/// one instruction reads neighbors of both. LLVM does so for known lengths.
+/// Do a few iterations of the innermost sums at once, so that one instruction
+/// reads neighbors of all of them, and at least 64 bits.
 void unrollSums(func::FuncOp Func) {
-  SmallVector<scf::ForOp> All;
+  SmallVector<std::pair<scf::ForOp, uint64_t>> All;
   Func.walk([&](scf::ForOp Loop) {
-    if (Loop.getNumRegionIterArgs() && !Loop.getStaticTripCount() &&
-        getConstantIntValue(Loop.getStep()) &&
-        llvm::none_of(*Loop.getBody(),
-                      [](Operation &Op) { return Op.getNumRegions() != 0; }))
-      All.push_back(Loop);
+    if (!Loop.getNumRegionIterArgs() || !getConstantIntValue(Loop.getStep()) ||
+        llvm::any_of(*Loop.getBody(),
+                     [](Operation &Op) { return Op.getNumRegions() != 0; }))
+      return;
+    unsigned Bits = 32;
+    Loop.walk([&](Operation *Op) {
+      if (isa<memref::LoadOp, vector::TransferReadOp>(Op))
+        Bits = std::min(Bits, getElementTypeOrSelf(Op->getOperand(0))
+                                  .getIntOrFloatBitWidth());
+    });
+    uint64_t Factor = 64 / std::max(Bits, 8u);
+    auto Count = Loop.getStaticTripCount();
+    if (!Count || Count->getZExtValue() >= Factor)
+      All.push_back({Loop, Factor});
   });
-  for (scf::ForOp Loop : All)
-    (void)loopUnrollByFactor(Loop, 2);
+  for (auto [Loop, Factor] : All)
+    (void)loopUnrollByFactor(Loop, Factor);
 }
 
 struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {

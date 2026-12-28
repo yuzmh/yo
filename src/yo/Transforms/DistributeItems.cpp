@@ -40,8 +40,7 @@ void setUnits(func::FuncOp Func, int64_t Units) {
 /// Name of the attribute of the operation that reduces.
 constexpr llvm::StringLiteral IsCore = "yo.core";
 
-/// The most items in a group, and those that run in step at least.
-constexpr int64_t GroupSize = 256;
+/// The items that run in step at least.
 constexpr int64_t WaveSize = 32;
 
 /// Return whether units may write so many \p Elements each without sharing a
@@ -204,19 +203,24 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
     if (Tile.Tall < 0)
       return None;
 
-    // The sums stay in registers, of which each item has 256. Larger tiles
-    // read less, as long as enough items are left to fill the units.
-    constexpr int64_t ItemsPerCore = 256, MostSums = 32;
+    // The sums stay in registers of 32 bits, of which each item has 256.
+    // Larger tiles read less, as long as enough items are left to fill the
+    // units. The largest ones only leave room for few items at once, and so
+    // need more to follow. Tall tiles are best, since the items of a wave share
+    // what they read for each row.
+    constexpr int64_t ItemsPerCore = 512, Large = 128, MostWidth = 8;
     int64_t Results = 1;
     for (unsigned Dim : Parallel)
       Results *= getLoopSizes(Core)[Dim];
-    unsigned Bits = 1;
-    for (Value V : Core.getDpsInputs())
-      Bits = std::max(Bits, getBitWidth(V));
-    int64_t MostWidth = Bits <= 16 ? 8 : 4;
-    int64_t Sums = std::min(Results / (ItemsPerCore * Cores), MostSums);
-    while (2 * Tile.Width * Tile.Height <= Sums) {
-      if (Tile.Width <= Tile.Height && Tile.Width < MostWidth)
+    int64_t Size =
+        std::max(int64_t(getBitWidth(Core.getDpsInits()[0])) / 32, int64_t(1));
+    for (;;) {
+      int64_t Sums = 2 * Tile.Width * Tile.Height;
+      bool IsLarge = Sums * Size >= Large;
+      if (Sums * Size > Large ||
+          Results / Sums < ItemsPerCore * Cores * (IsLarge ? 2 : 1))
+        break;
+      if (2 * Tile.Width <= Tile.Height && Tile.Width < MostWidth)
         Tile.Width *= 2;
       else
         Tile.Height *= 2;
@@ -239,7 +243,7 @@ ItemTile findTile(func::FuncOp Func, LinalgOp Root, int64_t Cores) {
 /// other in a group. It is a power of two that leaves few items without work.
 int64_t getItemsInRow(int64_t Count, int64_t Most) {
   int64_t N = Most;
-  while (N > 1 && (int64_t(llvm::alignTo(Count, N)) - Count) * 8 > Count)
+  while (N > 1 && (int64_t(llvm::alignTo(Count, N)) - Count) * 4 > Count)
     N /= 2;
   return N;
 }

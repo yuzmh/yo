@@ -28,9 +28,6 @@ namespace yo {
 
 namespace {
 
-/// The most work items of a group. Kernels count on it.
-constexpr int64_t GroupSize = 256;
-
 /// Makes a GPU the current one of this thread, as HIP needs for most calls. The
 /// old one comes back at the end, since other parts of the process may use HIP
 /// too.

@@ -20,6 +20,9 @@
 
 namespace yo {
 
+/// The work items of a group on a GPU. Only the last group has less.
+constexpr int64_t GroupSize = 256;
+
 /// What the compiler has to know about a device.
 struct TargetInfo {
   bool IsGPU = false;

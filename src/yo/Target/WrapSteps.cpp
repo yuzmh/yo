@@ -20,9 +20,6 @@ using llvm::SmallVector;
 
 namespace yo {
 
-/// The most work items in a group.
-static constexpr unsigned GroupSize = 256;
-
 /// Create the function that a processor calls for \p Body.
 void wrapForCPU(llvm::Function &Body, const std::string &Name) {
   llvm::LLVMContext &C = Body.getContext();
@@ -81,13 +78,24 @@ void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units) {
   auto *End = llvm::BasicBlock::Create(C, "", Func);
   llvm::IRBuilder<> B(Start);
 
+  // The items of a wave run in step and have consecutive numbers. So the unit
+  // is written as a number that all of them share, and one of the lane. LLVM
+  // can then do everything once for the wave that does not depend on the lane.
   llvm::Value *Group =
       B.CreateIntrinsic(llvm::Intrinsic::amdgcn_workgroup_id_x, {});
   llvm::Value *Item =
       B.CreateIntrinsic(llvm::Intrinsic::amdgcn_workitem_id_x, {});
-  llvm::Value *Unit = B.CreateNUWAdd(
+  llvm::Value *LaneMask =
+      B.CreateSub(B.CreateIntrinsic(llvm::Intrinsic::amdgcn_wavefrontsize, {}),
+                  B.getInt32(1));
+  llvm::Value *Lane = B.CreateAnd(Item, LaneMask);
+  llvm::Value *Wave =
+      B.CreateIntrinsic(llvm::Intrinsic::amdgcn_readfirstlane, {B.getInt32Ty()},
+                        {B.CreateAnd(Item, B.CreateNot(LaneMask))});
+  llvm::Value *First = B.CreateNUWAdd(
       B.CreateNUWMul(B.CreateZExt(Group, I64), B.getInt64(GroupSize)),
-      B.CreateZExt(Item, I64));
+      B.CreateZExt(Wave, I64));
+  llvm::Value *Unit = B.CreateDisjointOr(First, B.CreateZExt(Lane, I64));
   llvm::Value *Last =
       Units ? static_cast<llvm::Value *>(B.getInt64(uint64_t(Units)))
             : Func->getArg(Count - 3);
