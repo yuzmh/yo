@@ -5,13 +5,13 @@
 | For             | What                                                                                      |
 | --------------- | ----------------------------------------------------------------------------------------- |
 | building        | CMake 3.25, and LLVM 23 with MLIR: headers, shared libraries and `mlir-tblgen`            |
-| building        | GCC or Clang with C++20: the one that built MLIR                                          |
+| building        | GCC or Clang with C17 and C++20: the one that built MLIR                                          |
 | Python          | Python 3.13 with its headers, Highway and OpenMP; NumPy only for the tests                |
 | kernels on GPUs | a GPU of AMD, and the libraries `amdhip64` 6 or 7 and `amd_comgr` 3 of ROCm               |
 
 Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first in
-`$ROCM_PATH`, then where the system has its libraries, and then in `/opt/rocm`. Without it,
-`YoContextCreate("rocm")` fails, and `YoGetLastError()` says what is missing.
+`$ROCM_PATH`, then in `/opt/rocm`, and then where the system has its libraries. Without it,
+`yo_open ("rocm")` fails, and `yo_error ()` says what is missing.
 
 | System              | Packages                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------- |
@@ -52,7 +52,7 @@ What is installed:
 
 | File                                          | Use                                                        |
 | --------------------------------------------- | ---------------------------------------------------------- |
-| `include/yo-c/Core.h`, `include/yo/Yo.h`      | the headers for C and for C++                              |
+| `include/yo.h`                                | the header                                                 |
 | `lib/libyo.so`, `lib/libyo.a`                 | the shared and the static library                          |
 | `lib/cmake/yo`, `lib/pkgconfig/yo.pc`         | what CMake and pkg-config need                             |
 | `lib/python3.N/site-packages/yothon`          | the module for [Python](python.md)                         |
@@ -61,9 +61,8 @@ The names of the libraries differ on macOS, and some systems use `lib64`.
 
 ## Use it in your project
 
-A program for C needs C99, and one for C++ needs C++20. Programs may have any compiler for C, and
-for C++ one that is compatible with that of Yo. They do not need the headers of LLVM and MLIR, but
-the libraries have to be there when they run.
+A program needs a compiler for C99 or later, or for C++. Any GCC or Clang will do, and the headers
+of LLVM and MLIR are not needed, but the libraries have to be there when the program runs.
 
 ### C with pkg-config
 
@@ -77,20 +76,21 @@ cc program.c $(pkg-config --cflags --libs yo) -o program
 cmake_minimum_required(VERSION 3.25)
 project(Example LANGUAGES C)
 
-find_package(Yo 0.2 REQUIRED)
+find_package(Yo 0.3 REQUIRED)
 add_executable(program program.c)
 target_link_libraries(program PRIVATE Yo::Yo)
 ```
 
 ### C++
 
-The library is the same. With pkg-config:
+The library and the header are the same; see [Using yo.h from C++](guide.md#using-yoh-from-c). With
+pkg-config:
 
 ```sh
-c++ -std=c++20 program.cpp $(pkg-config --cflags --libs yo) -o program
+c++ program.cpp $(pkg-config --cflags --libs yo) -o program
 ```
 
-With CMake, only the language is another one, since `Yo::Yo` asks for C++20 itself:
+With CMake, only the language of the project is another one:
 
 ```cmake
 project(Example LANGUAGES CXX)
@@ -104,7 +104,7 @@ C++, so a project for C has to turn both languages on:
 ```cmake
 project(Example LANGUAGES C CXX)
 
-find_package(Yo 0.2 REQUIRED)
+find_package(Yo 0.3 REQUIRED)
 add_executable(program program.c)
 target_link_libraries(program PRIVATE Yo::YoStatic)
 ```

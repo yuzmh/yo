@@ -1,7 +1,7 @@
 # The compiler
 
 ```text
-calls of the interface
+calls of yo.h
   -> dialect yo        values over axes
   -> linalg, tensor    loops without an order
   -> steps             functions that the device runs at once
@@ -12,8 +12,9 @@ calls of the interface
 
 ## The stages
 
-1. **Values.** Each call adds an operation to a function in the dialect `yo` of MLIR. All values are
-   immutable, also memory: a store returns a new tensor. Functions are put into their callers here.
+1. **Values.** Each call of the interface adds an operation to a function in the dialect `yo` of
+   MLIR. All values are immutable, also memory: a store returns a new tensor. Functions are put into
+   their callers here.
 2. **Loops.** Each bound tensor, reduction and store becomes a `linalg.generic`, a loop nest without
    an order. Then the nests are joined and changed, as the next section tells.
 3. **Steps.** The kernel is cut into functions that write one tensor each. Operations on the same
@@ -83,9 +84,9 @@ an element that a whole wave needs is computed or read once.
   read the operands less often. Short products get smaller blocks, so that all units have work.
 - **The last block moves back** if it would not be whole. It computes some results of its neighbor
   again, which is faster than loops for the rest. Steps that add to their result cannot do this.
-- **Small elements** are read as whole words. For `I8`, LLVM then finds the instructions that add
+- **Small elements** are read as whole words. For `yo_i8`, LLVM then finds the instructions that add
   four products at once.
-- **Cheap results are computed again**, up to about the cost of `Exp`. The memory of a GPU is slower
+- **Cheap results are computed again**, up to about the cost of `exp`. The memory of a GPU is slower
   than its arithmetic, so this takes less time than to store and to read them.
 - **Many updates of few elements**, like those of a histogram, go to a copy in memory of the group
   first. Then the group adds this copy to the result once.
@@ -110,10 +111,19 @@ not check them again.
 
 ## The source
 
-The folders follow the stages: `src/yo/IR` has the dialect, `Transforms` one file for each pass,
-`Target` the way to machine code, and `Runtime` the devices. `src/yo/Pipeline.h` lists the passes in
-their order. Each is a function that gets the kernel and the device, and `Pipeline.cpp` runs them as
-passes of MLIR. `src/yo-c` is the C interface, which only calls that of C++.
+The interface is `include/yo.h`, and the rest is in `src/yo`:
+
+| Files                                                            | Language          | What                                                    |
+| ---------------------------------------------------------------- | ----------------- | ------------------------------------------------------- |
+| `core.c`, `pool.c`, `buf.c`, `run.c`, `disk.c`, `cpu.c`, `rocm.c` | C17               | contexts, buffers, threads, launches, cache and devices |
+| `fn.cc`, `comp.cc`, `jit.cc`                                     | C++20 with MLIR   | build kernels, run the passes, load code                |
+| `ir/`                                                            | C++20 with MLIR   | the dialect `yo`                                        |
+| `pass/`                                                          | C++20 with MLIR   | one file for each pass                                  |
+| `emit/`                                                          | C++20 with LLVM   | the way to machine code                                 |
+
+The parts in C know nothing of the compiler. A compiled kernel is one block of bytes that has all
+that a launch needs, without pointers, so to save a kernel is to write this block. The passes are
+listed at the top of `pass/pass.h`, and run in the order that `comp.cc` gives them.
 
 ## The cache
 
