@@ -64,3 +64,30 @@ if(TARGET yothon)
     endforeach()
   endif()
 endif()
+
+# The examples of the documentation. Those in C use memory of the processor.
+if(TARGET yothon AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  file(GLOB_RECURSE PAGES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/doc/*.md")
+  foreach(PAGE "${PROJECT_SOURCE_DIR}/README.md" ${PAGES})
+    file(STRINGS "${PAGE}" BLOCKS REGEX "^```(python|c|cpp)$")
+    if(NOT BLOCKS)
+      continue()
+    endif()
+    file(RELATIVE_PATH NAME "${PROJECT_SOURCE_DIR}" "${PAGE}")
+    foreach(DEVICE ${YO_DEVICES})
+      if(NOT DEVICE STREQUAL "cpu" AND NAME MATCHES "^doc/c/")
+        continue()
+      endif()
+      set(TEST "${DEVICE}.${NAME}")
+      add_test(NAME "${TEST}"
+        COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/doc.py"
+                "${DEVICE}" "${NAME}"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+      set_tests_properties("${TEST}" PROPERTIES TIMEOUT 600 ENVIRONMENT
+        "PYTHONPATH=${PROJECT_BINARY_DIR}/python;YO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cache;YO_LIB=${PROJECT_BINARY_DIR};CC=${CMAKE_C_COMPILER};CXX=${CMAKE_CXX_COMPILER}")
+      if(NOT DEVICE STREQUAL "cpu")
+        set_tests_properties("${TEST}" PROPERTIES RESOURCE_LOCK gpu)
+      endif()
+    endforeach()
+  endforeach()
+endif()

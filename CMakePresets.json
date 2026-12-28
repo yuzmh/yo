@@ -1,23 +1,78 @@
 {
   "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25 },
   "configurePresets": [
     {
       "name": "release",
       "displayName": "Optimized and without symbols",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
       "name": "debug",
       "displayName": "With checks of memory and undefined behavior",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
       "name": "quick",
       "displayName": "Without optimization, to build faster",
+      "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/quick",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Quick" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "quick", "configurePreset": "quick" }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4, "noTestsAction": "error" }
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4, "noTestsAction": "error" }
+    },
+    {
+      "name": "quick",
+      "configurePreset": "quick",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4, "noTestsAction": "error" }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "release",
+      "steps": [
+        { "type": "configure", "name": "release" },
+        { "type": "build", "name": "release" },
+        { "type": "test", "name": "release" }
+      ]
+    },
+    {
+      "name": "debug",
+      "steps": [
+        { "type": "configure", "name": "debug" },
+        { "type": "build", "name": "debug" },
+        { "type": "test", "name": "debug" }
+      ]
+    },
+    {
+      "name": "quick",
+      "steps": [
+        { "type": "configure", "name": "quick" },
+        { "type": "build", "name": "quick" },
+        { "type": "test", "name": "quick" }
+      ]
     }
   ]
 }

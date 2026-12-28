@@ -3,9 +3,11 @@
 # Part of the Yo project, under the MIT License.
 # SPDX-License-Identifier: MIT
 #
+#   cmake --workflow --preset release    configure, build and test
+#
 #   cmake --preset release            also: debug, quick
-#   cmake --build build               the shared and the static library
-#   ctest --test-dir build -j4        all tests on the processor
+#   cmake --build --preset release    the libraries and the module for Python
+#   ctest --preset release            all tests on the processor
 #   cmake --build build -t bench      measurements
 #   cmake --build build -t format     the style of the code; also: lint, doc
 #   cmake --install build
@@ -20,6 +22,7 @@ option(YO_NATIVE "Only build for processors like this one" OFF)
 option(YO_INCLUDE_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(YO_INCLUDE_BENCHMARKS "Build the measurements" ${PROJECT_IS_TOP_LEVEL})
 option(YO_PYTHON "Build the module yothon for Python" ${PROJECT_IS_TOP_LEVEL})
+option(YO_WHEEL "Build the module for a wheel, with Yo as a part of it" OFF)
 set(YO_DEVICES "cpu" CACHE STRING
     "The devices of the tests and measurements, such as \"cpu;rocm:0\"")
 
@@ -121,8 +124,11 @@ if(YO_PYTHON)
   if(Python_FOUND AND OpenMP_FOUND AND YOTHON_HWY)
     add_subdirectory(src/yothon)
   else()
-    message(STATUS "Python 3.13 with its headers, Highway or OpenMP was not "
-                   "found, so there is no yothon")
+    set(MISSING "Python 3.13 with its headers, Highway or OpenMP was not found")
+    if(YO_WHEEL)
+      message(FATAL_ERROR "${MISSING}")
+    endif()
+    message(STATUS "${MISSING}, so there is no yothon")
   endif()
 endif()
 

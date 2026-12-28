@@ -6,9 +6,9 @@ body:
     id: why
     attributes:
       label: What do you want to compute, and what is in the way?
-    validations:
-      required: true
+    validations: { required: true }
   - type: textarea
     id: how
     attributes:
-      label: How could it look in C or Python?
+      label: How could it look in Python or C?
+      render: python

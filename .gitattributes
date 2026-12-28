@@ -1,3 +1,8 @@
 * text=auto eol=lf
 *.h linguist-language=C
 *.td linguist-language=TableGen
+*.svg text
+*.png binary
+
+# What an archive of the sources does not need
+/.github export-ignore

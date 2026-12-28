@@ -4,16 +4,23 @@ file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.c *.cc)
 file(GLOB YOTHON_FILES CONFIGURE_DEPENDS yothon/*)
 list(FILTER YOTHON_FILES EXCLUDE REGEX __pycache__)
 
+# A wheel has one library, so Yo is a part of it there.
+set(YOTHON_YO Yo::Yo)
+if(YO_WHEEL)
+  set(YOTHON_YO Yo::YoStatic)
+endif()
+
 Python_add_library(yothon MODULE WITH_SOABI ${YOTHON_SOURCES})
 target_link_libraries(yothon PRIVATE
-  Yo::Yo OpenMP::OpenMP_C OpenMP::OpenMP_CXX ${YOTHON_HWY})
+  ${YOTHON_YO} OpenMP::OpenMP_C OpenMP::OpenMP_CXX ${YOTHON_HWY})
 # Python passes more to functions than some of them need.
 target_compile_options(yothon PRIVATE -Wno-unused-parameter)
 # Integers of a scan wrap around.
 set_source_files_properties(scan.c PROPERTIES COMPILE_OPTIONS -fwrapv)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(yothon PRIVATE
-    "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>")
+    "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>"
+    "-Wl,--version-script=${PROJECT_SOURCE_DIR}/cmake/yothon.exports")
 endif()
 set_target_properties(yothon PROPERTIES
   OUTPUT_NAME _core LIBRARY_OUTPUT_DIRECTORY "${YOTHON_DIR}")
@@ -26,6 +33,12 @@ foreach(FILE ${YOTHON_FILES})
   list(APPEND YOTHON_COPIES "${YOTHON_DIR}/${NAME}")
 endforeach()
 add_custom_target(yothon-files ALL DEPENDS ${YOTHON_COPIES})
+
+if(YO_WHEEL)
+  install(TARGETS yothon LIBRARY DESTINATION yothon COMPONENT wheel)
+  install(FILES ${YOTHON_FILES} DESTINATION yothon COMPONENT wheel)
+  return()
+endif()
 
 set(YOTHON_INSTALL_DIR
   "${CMAKE_INSTALL_LIBDIR}/python${Python_VERSION_MAJOR}.${Python_VERSION_MINOR}/site-packages/yothon"

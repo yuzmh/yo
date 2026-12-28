@@ -1,5 +1,10 @@
-name: LLVM
-description: Installs LLVM and MLIR 23, Clang and ccache on Linux and macOS
+name: Set up
+description: Installs LLVM and MLIR 23, the compiler that built them, Ninja, ccache and Python
+
+inputs:
+  python:
+    description: The version of Python
+    default: "3.13"
 
 runs:
   using: composite
@@ -17,9 +22,10 @@ runs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools \
-          libhwy-dev libomp-23-dev ccache
+          libhwy-dev libomp-23-dev ninja-build ccache
         echo "CC=clang-23" >> "$GITHUB_ENV"
         echo "CXX=clang++-23" >> "$GITHUB_ENV"
+
     # The name has no version while 23 is the newest one.
     - if: runner.os == 'macOS'
       shell: bash
@@ -27,11 +33,19 @@ runs:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: |
-        brew install llvm@23 ccache || brew install llvm ccache
-        brew install highway libomp
+        brew install llvm@23 || brew install llvm
+        brew install highway libomp ninja ccache
         bin=$(brew --prefix llvm@23 || brew --prefix llvm)/bin
         echo "CC=$bin/clang" >> "$GITHUB_ENV"
         echo "CXX=$bin/clang++" >> "$GITHUB_ENV"
+
+    # Without NumPy, there would be no tests of the module for Python.
+    - uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python }}
+    - shell: bash
+      run: python -m pip install --disable-pip-version-check numpy
+
     # Releases do not set CCACHE, and so compile everything.
     - if: env.CCACHE
       uses: actions/cache@v6
@@ -39,5 +53,5 @@ runs:
         path: |
           ~/.cache/ccache
           ~/Library/Caches/ccache
-        key: ccache-${{ runner.os }}-${{ github.job }}-${{ env.MODE }}-${{ github.sha }}
-        restore-keys: ccache-${{ runner.os }}-${{ github.job }}-${{ env.MODE }}-
+        key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.PRESET }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.PRESET }}-

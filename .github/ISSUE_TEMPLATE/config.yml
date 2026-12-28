@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Limits and FAQ
+    url: https://yuzmh.github.io/yopi/faq/
+    about: What Yo cannot do, and answers to frequent questions

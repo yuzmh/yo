@@ -1,14 +1,12 @@
-# Builds Yo and runs its tests on the processor.  Only the compiler that built
-# MLIR can be used: Clang for the packages of apt.llvm.org and Homebrew,
-# and GCC for those of Arch Linux.
+# Checks the style, builds Yo, and runs its tests and the examples of the
+# documentation on the processor. Only the compiler that built MLIR can be used:
+# Clang for the packages of apt.llvm.org and Homebrew, and GCC for Arch Linux.
 name: CI
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["doc/**", "**.md", "mkdocs.yml"]
   pull_request:
-    paths-ignore: ["doc/**", "**.md", "mkdocs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -26,74 +24,52 @@ env:
 
 jobs:
   style:
+    name: Style
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+        with: { persist-credentials: false }
       - run: >
-          git ls-files '*.cc' '*.c' '*.h' '*.td' |
+          git ls-files '*.c' '*.cc' '*.h' '*.td' |
           xargs pipx run clang-format==23.1.* --dry-run -Werror
 
-  clang:
-    name: ${{ matrix.os }} (${{ matrix.mode }})
+  test:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, mode: release, build: build }
-          - { os: ubuntu-24.04, mode: debug, build: build/debug }
-          - { os: macos-15, mode: release, build: build }
+          - { name: Linux, os: ubuntu-24.04, preset: release }
+          - { name: Linux with checks, os: ubuntu-24.04, preset: debug }
+          - { name: Linux on ARM, os: ubuntu-24.04-arm, preset: release }
+          - { name: macOS, os: macos-15, preset: release }
     env:
-      MODE: ${{ matrix.mode }}
+      PRESET: ${{ matrix.preset }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/llvm
-      - run: cmake --preset ${{ matrix.mode }} -DYO_INCLUDE_BENCHMARKS=OFF
-      - run: cmake --build ${{ matrix.build }} -j4
-      - run: ctest --test-dir ${{ matrix.build }} -j4 --output-on-failure
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+      - run: cmake --workflow --preset ${{ matrix.preset }}
 
   gcc:
-    name: Arch Linux (GCC)
+    name: Linux with GCC
     runs-on: ubuntu-24.04
     container: archlinux:latest
     timeout-minutes: 60
+    env:
+      CCACHE_DIR: /ccache
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel ccache cmake git highway lld llvm mlir python
+      - run: >
+          pacman -Syu --noconfirm --needed
+          ccache cmake gcc git highway lld llvm mlir ninja openmp python python-numpy
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
+        with: { persist-credentials: false }
       - uses: actions/cache@v6
         with:
-          path: .ccache
-          key: ccache-arch-${{ github.sha }}
-          restore-keys: ccache-arch-
-      - run: cmake --preset release
-      - run: cmake --build build -j4
-      - run: ctest --test-dir build -j4 --output-on-failure
-
-  # The packages of FreeBSD may lack MLIR 23. Then this only says so.
-  freebsd:
-    name: FreeBSD
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: pkg install -y cmake ninja llvm23
-          run: |
-            cmake --preset release -G Ninja -DYO_INCLUDE_BENCHMARKS=OFF \
-              -DCMAKE_C_COMPILER=clang23 -DCMAKE_CXX_COMPILER=clang++23
-            cmake --build build
-            ctest --test-dir build -j4 --output-on-failure
+          path: /ccache
+          key: ccache-gcc-${{ github.sha }}
+          restore-keys: ccache-gcc-
+      - run: cmake --workflow --preset release

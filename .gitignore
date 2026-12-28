@@ -1,11 +1,17 @@
-# What CMake writes, and the settings of one person for it.
+# What CMake writes, and the settings of one person for it
 /build/
 /CMakeUserPresets.json
+
+# Python
+__pycache__/
+/.venv/
+/dist/
+/wheels/
 
 # Editors
 /.cache/
 /.idea/
 /.vscode/
 
-# Dumps of a GPU.
+# Dumps of a GPU
 /gpucore.*

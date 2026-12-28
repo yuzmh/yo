@@ -1,10 +1,11 @@
-# A tag such as `v0.1.0` makes a release, with an archive for each system.  The
-# libraries in it need the packages of LLVM and MLIR 23 that they are built with.
+# Builds the wheels for Python and an archive of the library for C. A tag such as
+# v0.3.0 also makes a release of them. Started by hand, this only builds.
 name: Release
 
 on:
   push:
     tags: ["v[0-9]*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,28 +14,56 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
+  # A wheel contains Yo, LLVM and MLIR, and works on any Linux with glibc 2.39.
+  wheel:
+    name: Wheel for Python ${{ matrix.python }} on ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        python: ["3.13", "3.14"]
+        arch: [x86_64, aarch64]
+    env:
+      WHEELS: wheel-${{ matrix.python }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { python: "${{ matrix.python }}" }
+      - run: python -m pip install build "auditwheel>=6.8" patchelf
+      - run: python -m build --wheel --outdir dist
+      - run: auditwheel repair --plat manylinux_2_39_${{ matrix.arch }} --wheel-dir wheels dist/*.whl
+      - name: Test the wheel
+        run: |
+          python -m pip install wheels/*.whl
+          python test/python/check.py cpu
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.WHEELS }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  # The library in it needs the packages of LLVM and MLIR 23.
+  library:
+    name: Library for ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64 }
-          - { os: macos-15, name: macos-arm64 }
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
     env:
-      NAME: yo-${{ github.ref_name }}-${{ matrix.name }}
+      NAME: yo-${{ github.ref_type == 'tag' && github.ref_name || 'main' }}-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/llvm
-      - run: cmake --preset release -DYO_INCLUDE_BENCHMARKS=OFF
-      - run: cmake --build build -j4
-      - run: ctest --test-dir build -j4 --output-on-failure
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+      - run: cmake --workflow --preset release
       - run: |
-          cmake --install build --prefix "$PWD/dist/$NAME"
-          cp LICENSE README.md "dist/$NAME"
+          cmake --install build --prefix "dist/$NAME"
+          cp LICENSE README.md CHANGELOG.md "dist/$NAME"
           tar -C dist -czf "$NAME.tar.gz" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
@@ -42,16 +71,17 @@ jobs:
           path: ${{ env.NAME }}.tar.gz
           if-no-files-found: error
 
-  release:
-    needs: build
+  publish:
+    name: Publish
+    needs: [wheel, library]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+        with: { persist-credentials: false }
       - name: Compare the tag with the version
         run: grep -q "^project(Yo VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
       - uses: actions/download-artifact@v8

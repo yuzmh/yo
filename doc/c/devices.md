@@ -231,6 +231,8 @@ is done when a function returns. A GPU may still work, and
 - `yo_sync` waits for all work so far, and fails if some of it failed;
 - `yo_idle` returns at once: 1 if all work is done, and 0 if not.
 
+<!-- skip -->
+
 ```c
 /* Do something else while a GPU works.  */
 while (!yo_idle (c))

@@ -6,28 +6,25 @@ body:
     id: what
     attributes:
       label: What happens, and what should happen?
-      description: Include the text of `yo_error()`, if there is one.
-    validations:
-      required: true
+      description: Include the whole text of the error, if there is one.
+    validations: { required: true }
   - type: textarea
     id: code
     attributes:
-      label: A small program that shows it
-      render: c
-    validations:
-      required: true
+      label: A small program that shows it, in Python or C
+      render: python
+    validations: { required: true }
   - type: input
-    id: system
+    id: device
     attributes:
-      label: System
-      description: Operating system, processor or GPU, and compiler
-      placeholder: Arch Linux, Ryzen 5 7600, GCC 16.2
-    validations:
-      required: true
+      label: Processor or GPU
+      description: What `print(yo.device("cpu"))` or `print(yo.device("rocm"))` shows
+      placeholder: "<device cpu: znver3>"
+    validations: { required: true }
   - type: input
     id: version
     attributes:
-      label: Version of Yo and of LLVM
-      placeholder: 0.3.0, LLVM 23.1.7
-    validations:
-      required: true
+      label: Versions
+      description: Of Yo, of the operating system, and of LLVM if you built Yo
+      placeholder: Yo 0.3.0 from a wheel, Ubuntu 24.04
+    validations: { required: true }
