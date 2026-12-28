@@ -17,11 +17,13 @@ tests = {}
 
 
 def test(f):
+    """Add a function to the tests."""
     tests[f.__name__] = f
     return f
 
 
 def same(have, want, tolerance=0.0):
+    """Check that an array is equal to that of NumPy, or close to it."""
     have = np.asarray(have)
     want = np.asarray(want)
     assert have.shape == want.shape, f"{have.shape} is not {want.shape}"
@@ -32,6 +34,7 @@ def same(have, want, tolerance=0.0):
 
 
 def fails(kind, f, *args):
+    """Check that a call raises an error of a kind, and return its text."""
     try:
         f(*args)
     except kind as error:
@@ -40,6 +43,7 @@ def fails(kind, f, *args):
 
 
 def reals(*shape, dtype="f4"):
+    """Return random numbers with a fraction."""
     return rng.standard_normal(shape).astype(dtype)
 
 
@@ -48,6 +52,7 @@ def reals(*shape, dtype="f4"):
 
 @test
 def data():
+    """Arrays from buffers, lists and numbers."""
     for kind in "?bBhHiIqQefd":
         n = rng.integers(0, 2 if kind == "?" else 100, (3, 5)).astype(kind)
         same(dev.array(n), n)
@@ -76,6 +81,7 @@ def data():
 
 @test
 def operators():
+    """Operators, with the shapes and the rounding of NumPy."""
     a, b = reals(4, 1, 5), reals(3, 5)
     x, y = dev.array(a), dev.array(b)
     for f in (
@@ -110,6 +116,7 @@ def operators():
 
 @test
 def types():
+    """The types of results, and conversions."""
     i8, u8, i32, f16, f32, f64 = (
         dev.ones(2, t) for t in (yo.i8, yo.u8, yo.i32, yo.f16, yo.f32, yo.f64)
     )
@@ -129,6 +136,7 @@ def types():
 
 @test
 def functions():
+    """Functions of elements."""
     a = reals(300)
     x = dev.array(a)
     for name in "exp sin cos tanh floor ceil cbrt expm1 sinh cosh arctan".split():
@@ -144,6 +152,7 @@ def functions():
 
 @test
 def reductions():
+    """Reductions over some axes."""
     a = reals(4, 5, 6)
     x = dev.array(a)
     for name in "sum prod min max mean".split():
@@ -162,6 +171,7 @@ def reductions():
 
 @test
 def products():
+    """The matrix product for few and many axes."""
     for p, q in (
         ((4, 5), (5, 6)), ((5,), (5, 6)), ((4, 5), (5,)), ((5,), (5,)),
         ((3, 4, 5), (5, 6)), ((2, 1, 4, 5), (3, 5, 2)), ((70, 90), (90, 33)),
@@ -174,6 +184,7 @@ def products():
 
 @test
 def indexing():
+    """Reads and writes of parts."""
     a = reals(5, 6, 7)
     x = dev.array(a)
     i = np.array([3, 0, 4, 0])
@@ -212,6 +223,7 @@ def indexing():
 
 @test
 def shapes():
+    """Other shapes with the same elements."""
     a = reals(4, 6)
     x = dev.array(a)
     same(x.T, a.T)
@@ -264,6 +276,9 @@ def memory():
     fails(yo.Error, y.write, a)
     dev.sync()
     assert dev.is_idle and bool(dev.queue) == dev.is_gpu
+    before = dev.memused
+    z = dev.empty(1 << 20)
+    assert dev.memused >= before + z.nbytes
 
     if dev.is_gpu:
         z = dev.wrap(x.ptr, x.shape, x.dtype)
@@ -288,6 +303,7 @@ def memory():
 
 @test
 def scans():
+    """Sums and the like up to each element."""
     for n in (1, 7, 16, 17, 256, 1000, 5000):
         a = rng.integers(-9, 9, n).astype("i4")
         x = dev.array(a)
@@ -308,6 +324,7 @@ def scans():
 
 @test
 def sorts():
+    """Sorting of all types."""
     for kind in "bBhHiIqQefd":
         for n in (1, 2, 100, 3000):
             a = rng.integers(0, 100, n).astype(kind)
@@ -358,6 +375,7 @@ def large():
 
 @test
 def kernels():
+    """Kernels that store and update."""
     @yo.kernel
     def matmul(a, b, y):
         i, j, k = yo.axes(*y.shape, b.shape[0])
@@ -407,6 +425,7 @@ def kernels():
 
 @test
 def flow():
+    """Loops and conditions."""
     @yo.kernel
     def run(x, c, steps):
         for t in yo.loop(steps):
@@ -437,11 +456,28 @@ def flow():
             break
 
     fails(yo.Error, left, x)
+
+    @yo.func
+    def nested(x):
+        out = yo.var((), "i32")
+        out[...] = 0
+        with yo.when(x[0] > 0):
+            with yo.when(x[1] > 0):
+                out += 1
+            with yo.other():
+                out += 2
+        with yo.other():
+            out += 4
+        return out
+
+    for n, want in ([1, 1], 1), ([1, -1], 2), ([-1, 1], 4):
+        assert nested(dev.array(n)).item() == want
     run(x, dev.zeros((), "i32"), 5)
 
 
 @test
 def numbers():
+    """Numbers that change, and constants."""
     seen = []
 
     @yo.kernel
@@ -463,6 +499,7 @@ def numbers():
 
 @test
 def generics():
+    """Parameters of types and lengths."""
     @yo.kernel
     def fill[T: yo.Float, N](x: yo.Array[T, "n", N], y: yo.Array[T, "n"], b: T):
         assert isinstance(N, int) and isinstance(T, yo.DType)
@@ -495,6 +532,21 @@ def generics():
         n = x.shape[0]
         return x[1 : n - 1], x[-1], yo.mean(x)
 
+    @yo.func
+    def inner(x: yo.f32["n"], y: yo.f32["n"]):
+        return x * y + x.shape[0]
+
+    @yo.func
+    def outer(x: yo.f32["n"], y: yo.f32["n"]):
+        n = x.shape[0]
+        return inner(x, y).reshape(n, 1), x[None] @ y[:, None], x * (n * 2)
+
+    for n in (3, 9):
+        a, b, c = outer(dev.arange(n, dtype="f32"), dev.ones(n))
+        same(a, (np.arange(n) + n)[:, None])
+        same(b, [[n * (n - 1) / 2]])
+        same(c, np.arange(n) * n * 2)
+
     for n in (5, 9):
         a, b, c = middle(dev.arange(n, dtype="f32"))
         same(a, np.arange(1, n - 1))
@@ -503,6 +555,7 @@ def generics():
 
 @test
 def results():
+    """Functions that return arrays."""
     weights = dev.array([1.0, 2.0, 3.0])
 
     @yo.func
@@ -541,6 +594,7 @@ def results():
 
 @test
 def saved():
+    """Compiled kernels as bytes, and what is known about them."""
     @yo.func
     def f(x: yo.f32["n"], by: yo.f32, plus):
         return x * by + plus
@@ -549,12 +603,16 @@ def saved():
     g = dev.load(c.save())
     assert g(dev.ones(7), 3.0).tolist() == [4.0] * 7
     assert c.steps == 1 and "yo." in c.text
+    assert c.args == [
+        (yo.f32, (None,), False), (yo.i64, (1,), False), (yo.f32, (None,), True)
+    ]  # fmt: skip
     fails(ValueError, dev.load, b"nothing")
     assert f.__name__ == "f"
 
 
 @test
 def mistakes():
+    """Errors, after which all still works."""
     leaked = []
 
     @yo.kernel

@@ -75,6 +75,9 @@ class Device:
     def queue(self) -> int:
         """The address of the hipStream_t of a GPU, or 0."""
     @property
+    def memused(self) -> int:
+        """The bytes that arrays, kernels and the memory kept for later take now."""
+    @property
     def info(self) -> dict[str, Any]:
         """The name, chip, cores, vector bits, and bytes of the caches and memory."""
     def array(self, data: Any, dtype: _Type | None = None) -> Array:
@@ -112,7 +115,8 @@ def device(
 ) -> Device:
     """Open "cpu", or "rocm" or "rocm:N" for a GPU of AMD."""
 
-def device_count(kind: str) -> int: ...
+def device_count(kind: str) -> int:
+    """Return the number of devices of a kind, "cpu" or "rocm"."""
 
 # Arrays
 
@@ -131,6 +135,7 @@ class Array(Generic[_T, *_Dims]):
     def device(self) -> Device: ...
     @property
     def T(self) -> Array: ...
+    @property
     def ptr(self) -> int:
         """The address of the elements on the device."""
     @property
@@ -236,6 +241,10 @@ class Compiled:
     def steps(self) -> int: ...
     @property
     def temp_bytes(self) -> int: ...
+    @property
+    def args(self) -> list[tuple[DType, tuple[int | None, ...], bool]]:
+        """The type and the shape of each buffer that a launch gets, and whether the kernel
+        writes to it. A dynamic length is None."""
     def save(self) -> bytes: ...
     def __call__(self, *args: Any) -> Any: ...
 
@@ -316,6 +325,7 @@ def mulhi(x: _Like, y: _Like) -> Array: ...
 def power(x: _Like, y: _Like) -> Array: ...
 def quot(x: _Like, y: _Like) -> Array: ...
 def rem(x: _Like, y: _Like) -> Array: ...
+
 # Reductions, scans and sorting
 
 def reduce(

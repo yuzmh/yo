@@ -7,13 +7,17 @@ from types import CellType, FunctionType, GenericAlias
 from typing import TypeVar
 
 from yothon import _core
-from yothon._core import Array, DType, in_kernel
-from yothon.arr import CODES, _code, is_known
+from yothon._core import Array, in_kernel
+from yothon.arr import DType, code_of, dtype, is_known, is_same
+
+# The parameter of var() hides this name.
+_dtype = dtype
 
 # What bodies use
 
 
 def _need_kernel(name):
+    """Raise ``RuntimeError`` if no kernel is open."""
     if not in_kernel():
         raise RuntimeError(f"{name}() only works in a kernel or a function")
 
@@ -25,7 +29,12 @@ def axes(*lengths):
 
 def var(shape, dtype="f32"):
     """Return memory for one launch."""
-    return _core._var(shape, dtype)
+    return _core._var(_dtype(dtype).code, shape)
+
+
+def bind(x, *axes):
+    """Return the tensor with the element ``x`` for each position of the axes."""
+    return _core._over(-1, x, *axes)
 
 
 def constant(data):
@@ -36,7 +45,7 @@ def constant(data):
 
 def update(op, place, value, where=None):
     """Combine elements of memory with values, also if positions repeat."""
-    _core._update(_code(op), place, value, where)
+    _core._update(code_of(op), place, value, where)
 
 
 def store(place, value, where=None):
@@ -51,10 +60,10 @@ def loop(count=None, when=None):
     if count is None and when is None:
         raise TypeError("a loop needs a count, a condition or both")
 
-    # The body runs once in Python.
     def run():
-        yield _core._begin_loop(count, when)
-        _core._end_loop()
+        """Run the body once in Python."""
+        yield _core._loop(count, when)
+        _core._endloop()
 
     return run()
 
@@ -62,17 +71,17 @@ def loop(count=None, when=None):
 @contextmanager
 def when(condition):
     """Run a block of the kernel only if a condition is true."""
-    _core._begin_if(condition)
+    _core._if(condition)
     yield
-    _core._leave_if()
+    _core._endif()
 
 
 @contextmanager
 def other():
     """Run a block if the condition of the ``when()`` before it is false."""
-    _core._begin_else()
+    _core._else()
     yield
-    _core._end_else()
+    _core._endif()
 
 
 # Parameters
@@ -82,6 +91,7 @@ class _Parameter:
     """A parameter, and what its annotation says about the type and the lengths."""
 
     def __init__(self, parameter):
+        """Read a parameter of ``inspect``."""
         note = parameter.annotation
         self.name = parameter.name
         self.type = self.dims = None
@@ -91,14 +101,15 @@ class _Parameter:
         elif isinstance(note, GenericAlias) and note.__origin__ is Array:
             self.type, *dims = note.__args__
             if not isinstance(self.type, TypeVar):
-                self.type = _core.dtype(self.type)
+                self.type = dtype(self.type)
             if ... not in dims:
                 self.dims = dims
             elif len(dims) > 1:
                 raise TypeError("... stands for all axes, so it is alone")
 
     def get_facts(self):
-        """Return what the core needs to find a compiled form."""
+        """Return what the core needs to find a compiled form: whether this is a number,
+        whether its type is a parameter, and a bit for each dynamic length."""
         dynamic = sum(1 << i for i, n in enumerate(self.dims or ()) if type(n) is str)
         return self.is_number, isinstance(self.type, TypeVar), dynamic
 
@@ -107,6 +118,8 @@ class _Match:
     """What the type parameters and the names of lengths stand for in a call."""
 
     def __init__(self, get_size):
+        """Use a function that gets what a name stands for, or None, and a length, and
+        returns the length to use."""
         self.get_size = get_size
         self.types = {}
         self.sizes = {}
@@ -114,7 +127,7 @@ class _Match:
     def bind(self, parameter, value):
         """Let a type parameter stand for a type or a length, or check that it does."""
         old = self.types.setdefault(parameter, value)
-        if old is not value and not (is_known(old) and is_known(value) and old == value):
+        if old is not value and (DType in (type(old), type(value)) or not is_same(old, value)):
             raise TypeError(f"{parameter} stands for both {old} and {value}")
         limits = parameter.__bound__ or parameter.__constraints__
         if isinstance(value, DType) and limits:
@@ -156,33 +169,32 @@ class _Match:
             return body
 
         def replace(x):
+            """Return the value of a type parameter, and anything else as it is."""
             return self.types.get(x, x) if isinstance(x, TypeVar) else x
 
-        cells = []
-        for cell in body.__closure__ or ():
+        def copy(cell):
+            """Return a cell with the value of the type parameter in it."""
             try:
-                old = cell.cell_contents
+                new = replace(cell.cell_contents)
             except ValueError:
-                old = None
-            new = replace(old)
-            cells.append(cell if new is old else CellType(new))
-        names = {n: replace(x) for n, x in body.__globals__.items()}
-        changed = any(names[n] is not x for n, x in body.__globals__.items())
-        return FunctionType(
-            body.__code__,
-            names if changed else body.__globals__,
-            body.__name__,
-            None,
-            tuple(cells),
-        )
+                return cell
+            return cell if new is cell.cell_contents else CellType(new)
+
+        names = body.__globals__
+        if any(replace(x) is not x for x in names.values()):
+            names = {name: replace(x) for name, x in names.items()}
+        cells = tuple(map(copy, body.__closure__ or ()))
+        return FunctionType(body.__code__, names, body.__name__, None, cells)
 
 
 def _new_size(old, n):
-    return old if old is not None else _core._size()
+    """Return a new dynamic length for each name."""
+    return old if old is not None else _core._length()
 
 
 def _same_size(old, n):
-    if old is not None and old is not n and not (is_known(old) and old == n):
+    """Check that a name always stands for the same length."""
+    if old is not None and not is_same(old, n):
         raise ValueError(f"a length is both {old} and {n}")
     return n
 
@@ -195,11 +207,13 @@ class Function(_core._Function):
     combination of types, shapes and constants."""
 
     def __init__(self, body, is_kernel):
+        """Wrap a function of Python, which runs at the first call."""
         functools.update_wrapper(self, body)
         self._is_kernel = is_kernel
         self._signature = None
 
     def __repr__(self):
+        """Return the kind and the name."""
         return f"<{'kernel' if self._is_kernel else 'function'} {self.__name__}>"
 
     def compile(self, *args, **kwargs):
@@ -215,8 +229,8 @@ class Function(_core._Function):
             if any(p.kind in (p.KEYWORD_ONLY, p.VAR_KEYWORD) for p in known):
                 raise TypeError(f"{self.__name__}: only *args may come last")
             self._parameters = list(map(_Parameter, known))
-            facts = [x for p in self._parameters for x in p.get_facts()]
-            self._set_parameters(bool(known and known[-1].kind == 2), *facts)
+            facts = tuple(p.get_facts() for p in self._parameters)
+            self._setparams(bool(known and known[-1].kind == 2), facts)
             self._signature = signature
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()
@@ -259,16 +273,16 @@ class Function(_core._Function):
         # as arguments come first.
         captures, results = [], []
         for _ in range(100):
-            _core._begin(device, self.__name__)
+            _core._begin(device, self.__name__, captures)
             try:
-                return self._trace(args, types, shapes, captures, results)
+                return self._trace(args, types, shapes, results)
             except _core._Retry as retry:
                 captures += retry.args
             finally:
                 _core._end()
         raise RuntimeError(f"{self.__name__}() uses other arrays each time that it runs")
 
-    def _trace(self, args, types, shapes, captures, results):
+    def _trace(self, args, types, shapes, results):
         """Run the body once, and compile what it added to the open kernel."""
         match = _Match(_new_size)
         pairs = self._pair(args)
@@ -276,18 +290,18 @@ class Function(_core._Function):
         for i, (p, x) in enumerate(pairs):
             if shapes[i] is not None:
                 shape = match.array(p, types[i], shapes[i])
-                values[i] = slots[i] = _core._argument(types[i], shape)
+                values[i] = _core._argument(types[i].code, shape)
+                slots[i] = 0
             elif p.is_number:
                 numbers.append(i)
-        for x in captures:
-            _core._capture(x)
         if numbers:
-            bits = _core._argument("i64", len(numbers))
+            bits = _core._argument(dtype("i64").code, len(numbers))
             for n, i in enumerate(numbers):
                 p, x = pairs[i]
                 if not isinstance(x, (int, float)):
                     raise TypeError(f"'{p.name}' is a number, not {type(x).__name__}")
-                kind = slots[i] = match.number(p, x)
+                kind = match.number(p, x)
+                slots[i] = kind.code
                 values[i] = kind(bits[n].bitcast("f64") if kind.is_float else bits[n])
         places = [_core._argument(*facts) for facts in results]
 
@@ -299,12 +313,12 @@ class Function(_core._Function):
         is_one = not isinstance(out, tuple)
         out = [_core._value(x) for x in ((out,) if is_one else out) if x is not None]
         if not places:
-            results += [(x.dtype, x.shape) for x in out]
+            results += [(x.dtype.code, x.shape) for x in out]
             places = [_core._argument(*facts) for facts in results]
         for place, x in zip(places, out):
             place[...] = x
         slots = tuple(x for x in slots if x is not None)
-        return _core._compile(slots, tuple(places), is_one)
+        return _core._compile(slots, len(places), is_one)
 
 
 def kernel(body):

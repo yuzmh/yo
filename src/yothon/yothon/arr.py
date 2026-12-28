@@ -1,28 +1,93 @@
-"""Arrays: their methods, and devices.
+"""Types, arrays and devices: all methods that need not be fast.
 
 Everything here also works on the values of a kernel, if it makes sense there.
 """
 
+import marshal
 import math
 from array import array
 from itertools import chain
 from types import GenericAlias
 
 from yothon import _core
-from yothon._core import Array, Device, DType, dtype, in_kernel
+from yothon._core import Array, Compiled, Device, axis, in_kernel
 
-# The kinds of _core._apply, in the order of OpKind.
-_COUNT, _UNARY, _BINARY, _SELECT, _FMA = range(2, 7)
-_REDUCE, _PRODUCT, _INDEX, _PERMUTE, _BROADCAST = range(9, 14)
+# The kinds of _core._apply, in the order of opkind in mod.h.
+_COUNT = 2
+_SELECT, _FMA, _CAST, _BITS, _REDUCE = range(5, 10)
 
 #: The operations that combine many elements, with their numbers.
 CODES = {"add": 0, "mul": 1, "min": 2, "max": 3, "and": 4, "or": 5, "xor": 6}
 
 
-def _code(op):
-    if op not in CODES:
-        raise ValueError(f"{op!r} is none of {', '.join(map(repr, CODES))}")
-    return CODES[op]
+def extend(kind, methods):
+    """Add methods, by their names, to a class of the core."""
+    for name, method in methods.items():
+        setattr(kind, name, method)
+
+
+# Types
+
+
+class DType:
+    """The type of an element. ``f32(x)`` converts, and ``f32["n", 8]`` is an array."""
+
+    __slots__ = ("code", "name", "bits", "is_float", "is_signed")
+
+    def __init__(self, code):
+        """Use the number of a type. Only ``_from_code`` calls this."""
+        kind = code >> 24
+        name = _core._typename(code)
+        self.code = code
+        self.name = "u1" if name == "bool" else name
+        self.bits = code & 0xFFFFFF
+        self.is_float = kind > 2 and name != "index"
+        self.is_signed = kind != 1
+
+    def __repr__(self):
+        """Return the name."""
+        return self.name
+
+    def __call__(self, x):
+        """Convert a number or an array."""
+        return _core._value(x, self.code)
+
+    def __getitem__(self, dims):
+        """Return the annotation for an array of this type."""
+        return GenericAlias(Array, (self, *(dims if isinstance(dims, tuple) else (dims,))))
+
+
+_types = {}
+
+
+def _from_code(code):
+    """Return the type with a number. There is one object for each."""
+    if code not in _types:
+        _types[code] = DType(code)
+    return _types[code]
+
+
+def dtype(name):
+    """Return the type with a name, such as "f32". Raise ``TypeError`` if there is none."""
+    if isinstance(name, DType):
+        return name
+    code = isinstance(name, str) and _core._typeby("bool" if name == "u1" else name)
+    if not code:
+        raise TypeError(f"{name!r} is not a type of elements")
+    return _from_code(code)
+
+
+def astype(x, to):
+    """Convert the elements to a type."""
+    return _core._apply(_CAST, 0, dtype(to).code, x)
+
+
+def bitcast(x, to):
+    """Return the same bits as another type of the same width."""
+    return _core._apply(_BITS, 0, dtype(to).code, x)
+
+
+# Shapes
 
 
 def is_known(n):
@@ -30,15 +95,23 @@ def is_known(n):
     return isinstance(n, int)
 
 
-# Shapes
+def is_same(a, b):
+    """Return whether two lengths are equal, also if both are dynamic."""
+    if is_known(a) or is_known(b):
+        return is_known(a) and is_known(b) and a == b
+    return a._len == b._len
 
 
-def _axis(x, axis):
+def _is_one(n):
+    """Return whether a length is 1."""
+    return is_known(n) and n == 1
+
+
+def find_axis(x, i):
     """Return the number of an axis, which counts from the end if it is negative."""
-    n = x.ndim
-    if not -n <= axis < n:
-        raise ValueError(f"an array with {n} axes has no axis {axis}")
-    return axis % n
+    if not -x.ndim <= i < x.ndim:
+        raise ValueError(f"an array with {x.ndim} axes has no axis {i}")
+    return i % x.ndim
 
 
 def _list(args):
@@ -48,26 +121,32 @@ def _list(args):
     return args
 
 
+def _reshape_open(x, shape):
+    """Reshape an array with dynamic lengths, where only axes of length 1 come and go."""
+    old = [n for n in x.shape if not _is_one(n)]
+    new = [n for n in shape if not _is_one(n)]
+    if len(old) != len(new) or not all(map(is_same, old, new)):
+        raise ValueError("axes of a dynamic length cannot be joined or cut")
+    x = x[tuple(0 if _is_one(n) else slice(None) for n in x.shape)]
+    return x[tuple(None if _is_one(n) else slice(None) for n in shape)]
+
+
+def _reshape_value(x, shape):
+    """Reshape a value of a kernel. Each element computes where it comes from."""
+    to, place, at = list(map(axis, shape)), 0, []
+    for n, i in zip(shape, to):
+        place = place * n + i
+    for n in reversed(x.shape):
+        at.append(place % n if len(at) < x.ndim - 1 else place)
+        place = place // n
+    return _core._over(-1, x[tuple(reversed(at))], *to)
+
+
 def reshape(x, *shape):
     """Return the elements in another shape. One length may be -1."""
     shape, old = _list(shape), x.shape
     if not all(map(is_known, shape + old)):
-        # An axis of length 1 comes and goes. The others have to stay.
-        key = []
-        rest = iter(old)
-        for n in shape:
-            if is_known(n) and n == 1:
-                key.append(None)
-                continue
-            for m in rest:
-                key.append(0 if is_known(m) and m == 1 else slice(None))
-                if key[-1] != 0:
-                    break
-        key += [0] * sum(1 for _ in rest)
-        if len(shape) - shape.count(1) != sum(k == slice(None) for k in key):
-            raise ValueError("axes of a dynamic length cannot be joined or cut")
-        return x[tuple(key)]
-
+        return _reshape_open(x, shape)
     size = math.prod(old)
     if -1 in shape:
         i = shape.index(-1)
@@ -77,22 +156,21 @@ def reshape(x, *shape):
         raise ValueError(f"an array of {size} elements has no shape {shape}")
     if shape == old:
         return x
-    return x._reshape(shape)
+    return _reshape_value(x, shape) if in_kernel() else x._reshape(shape)
 
 
 def permute(x, *order):
     """Return the axes in another order."""
-    order = tuple(_axis(x, i) for i in _list(order))
+    order = [find_axis(x, i) for i in _list(order)]
     if sorted(order) != list(range(x.ndim)):
         raise ValueError("permute() needs each axis once")
-    if order == tuple(range(x.ndim)):
-        return x
-    return _core._apply(_PERMUTE, 0, order, x)
+    shape = [x.shape[i] for i in order]
+    return _core._view(x, shape, tuple(map(order.index, range(x.ndim))))
 
 
 def broadcast_to(x, shape):
     """Repeat axes of length 1."""
-    return _core._apply(_BROADCAST, 0, shape, x)
+    return _core._view(x, shape)
 
 
 def transpose(x, *axes):
@@ -100,7 +178,7 @@ def transpose(x, *axes):
     return permute(x, *(axes or reversed(range(x.ndim))))
 
 
-# Reductions
+# Elements
 
 
 def widen(x):
@@ -110,9 +188,16 @@ def widen(x):
     return x.astype("i32" if x.dtype.is_signed or x.dtype.bits == 1 else "u32")
 
 
+def code_of(op):
+    """Return the number of an operation. Raise ``ValueError`` if there is none."""
+    if op not in CODES:
+        raise ValueError(f"{op!r} is none of {', '.join(map(repr, CODES))}")
+    return CODES[op]
+
+
 def reduce(op, x, axis=None, keepdims=False):
     """Combine the elements along axes, or a value over axes of a kernel."""
-    code = _code(op)
+    code = code_of(op)
     if code < 2:
         x = widen(x)
     if axis is None:
@@ -120,14 +205,12 @@ def reduce(op, x, axis=None, keepdims=False):
     elif not isinstance(axis, (tuple, list)):
         axis = (axis,)
     if axis and isinstance(axis[0], Array):
-        return _core._reduce_axes(code, x, *axis)
-    mask = 0
-    for i in axis:
-        mask |= 1 << _axis(x, i)
-    return _core._apply(_REDUCE, code, (mask, bool(keepdims)), x) if mask else x
-
-
-# Elements
+        return _core._over(code, x, *axis)
+    axis = {find_axis(x, i) for i in axis}
+    key = tuple(None if i in axis else slice(None) for i in range(x.ndim))
+    if axis:
+        x = _core._apply(_REDUCE, code, sum(1 << i for i in axis), x)
+    return x[key] if axis and keepdims else x
 
 
 def where(condition, x, y):
@@ -135,23 +218,18 @@ def where(condition, x, y):
     condition = _core._value(condition)
     if condition.dtype.name != "u1":
         raise TypeError("a condition has the type u1; use a comparison")
-    return _core._apply(_SELECT, 0, (), condition, *_core._operands(x, y))
+    return _core._apply(_SELECT, 0, 0, condition, *_core._operands(x, y))
 
 
 def _reals(*args):
+    """Return the arguments as floats of one type."""
     args = _core._operands(*args)
     return args if args[0].dtype.is_float else [x.astype("f32") for x in args]
 
 
 def fma(a, b, c):
     """Return a * b + c, rounded once."""
-    return _core._apply(_FMA, 0, (), *_reals(a, b, c))
-
-
-def _log2(n):
-    """Return the k with n = 2**k, or None."""
-    is_power = type(n) is int and n > 0 and not n & (n - 1)
-    return n.bit_length() - 1 if is_power else None
+    return _core._apply(_FMA, 0, 0, *_reals(a, b, c))
 
 
 def _divide(a, b, want_rest):
@@ -160,9 +238,9 @@ def _divide(a, b, want_rest):
     if x.dtype.is_float and not want_rest:
         return _core.floor(x / y)
     signed = x.dtype.is_signed and x.dtype.name != "index"
-    log = _log2(b)
-    if signed and not x.dtype.is_float and log is not None:
-        return x & (b - 1) if want_rest else x >> log
+    if signed and type(b) is int and b > 0 and not b & (b - 1):
+        if not x.dtype.is_float:
+            return x & (b - 1) if want_rest else x >> b.bit_length() - 1
     out = _core.rem(x, y) if want_rest else _core.quot(x, y)
     if not signed:
         return out
@@ -174,7 +252,7 @@ def _divide(a, b, want_rest):
 def _power(x, y):
     """Return x**y, with products or a root for a few numbers."""
     size = abs(y) if isinstance(y, (int, float)) else math.inf
-    real = _core._value(x).dtype.is_float
+    real = x.dtype.is_float
     if size == 0.5 and (real or y > 0):
         return _core.sqrt(x) if y > 0 else _core.rsqrt(x)
     if size > 16 or size != int(size) or (y < 0 and not real):
@@ -191,14 +269,22 @@ def _power(x, y):
 
 
 def _product(x, y):
+    """Return the matrix product, with the rules of NumPy for one and many axes."""
     x, y = map(widen, _core._operands(x, y))
-    return _core._apply(_PRODUCT, 0, (), x, y)
+    n, m = x.ndim, y.ndim
+    if not n or not m or not is_same(x.shape[-1], y.shape[max(m - 2, 0)]):
+        raise ValueError("the inner axes of a matrix product have different lengths")
+    if m > 1:
+        y = permute(y, *range(m - 2), m - 1, m - 2)
+        x = x[..., None, :] if n > 1 else x
+        y = y[..., None, :, :] if n > 1 else y
+    return reduce("add", x * y, -1)
 
 
 # Python
 
 
-def _read_list(data):
+def _readlist(data):
     """Return the numbers of nested lists as a buffer. The core calls this."""
     shape, flat = [], [data]
     while isinstance(flat[0], (list, tuple)):
@@ -213,15 +299,14 @@ def _read_list(data):
         raise ValueError("the lists have different depths")
     if not all(isinstance(x, (int, float)) for x in flat):
         raise TypeError(f"{type(data).__name__} has something that is no number")
-    kinds = set(map(type, flat))
-    if kinds == {bool}:
+    if all(isinstance(x, bool) for x in flat):
         kind = "?"
     elif any(isinstance(x, float) for x in flat):
         kind = "f"
+    elif max(flat) >= 1 << 63:
+        kind = "Q"
     else:
         kind = "i" if -(1 << 31) <= min(flat) and max(flat) < 1 << 31 else "q"
-        if max(flat) >= 1 << 63:
-            flat = [(x + (1 << 63)) % (1 << 64) - (1 << 63) for x in flat]
     memory = memoryview(array("b" if kind == "?" else kind, flat)).cast("B")
     return memory.cast(kind, shape)
 
@@ -234,6 +319,7 @@ def _only(x):
 
 
 def _bool(x):
+    """Return the only element as a bool, or say what to use in a kernel."""
     if in_kernel():
         raise TypeError(
             "Python cannot decide with a value that only the kernel knows; use "
@@ -243,9 +329,10 @@ def _bool(x):
 
 
 def _repr(x):
+    """Return the elements as text, if there are not too many."""
     if in_kernel():
-        return f"<value of a kernel, {x.dtype}, {len(x.shape)} axes>"
-    if math.prod(x.shape) > 1000:
+        return f"<value of a kernel, {x.dtype}, {x.ndim} axes>"
+    if x.size > 1000:
         return f"<array of {x.dtype}, {x.shape}>"
     return f"array({x.tolist()}, {x.dtype})"
 
@@ -263,26 +350,21 @@ def _copy_from(x, source, source_offset=0, offset=0, size=None):
 
 
 def _length(x):
+    """Return the length of the first axis."""
     if not x.ndim:
         raise TypeError("an array without axes has no length")
     return x.shape[0]
 
 
-def extend(kind, methods):
-    """Add methods to a class of the core."""
-    for name, method in methods.items():
-        setattr(kind, name, method)
-
-
-extend(DType, {"__getitem__": lambda self, dims: GenericAlias(
-    Array, (self, *dims) if isinstance(dims, tuple) else (self, dims))})  # fmt: skip
-
 extend(
     Array,
     {
+        "dtype": property(lambda x: _from_code(x._type), doc="The type of the elements."),
         "ndim": property(lambda x: len(x.shape), doc="The number of axes."),
         "size": property(lambda x: math.prod(x.shape), doc="The number of elements."),
         "T": property(transpose, doc="The array with its axes in the opposite order."),
+        "astype": astype,
+        "bitcast": bitcast,
         "reshape": reshape,
         "permute": permute,
         "transpose": transpose,
@@ -317,6 +399,41 @@ extend(
 )
 
 
+# Compiled kernels
+
+# What a saved kernel begins with.
+_MAGIC = b"YOTHON03"
+
+
+def _load(device, data):
+    """Return the kernel that ``Compiled.save`` wrote."""
+    if not data.startswith(_MAGIC):
+        raise ValueError("these bytes are no saved kernel")
+    return _core._load(device, *marshal.loads(data[len(_MAGIC) :]))
+
+
+def _get_args(compiled):
+    """Return the type and the shape of each buffer that a launch gets, and whether the
+    kernel writes to it. A dynamic length is None."""
+    return [
+        (
+            _from_code(code),
+            tuple(n if n > 0 else None for n in memoryview(dims).cast("q")),
+            out,
+        )
+        for code, dims, out in compiled._args
+    ]
+
+
+extend(
+    Compiled,
+    {
+        "args": property(_get_args),
+        "save": lambda self: _MAGIC + marshal.dumps(self._save()),
+    },
+)
+
+
 # Devices
 
 _open_devices = {}
@@ -336,25 +453,24 @@ def _array(device, data, dtype=None):
     if isinstance(data, (int, float)):
         return full(device, (), data, dtype)
     x = data
-    if not isinstance(x, Array) or x.device is not device:
+    if not isinstance(x, Array):
         x = device._copy(x)
+    elif x.device is not device:
+        x = device._copy(x).astype(x.dtype)
     return x if dtype is None else x.astype(dtype)
+
+
+def _empty(device, shape, dtype="f32"):
+    """Return memory with any contents."""
+    return device._empty(_dtype(dtype).code, shape)
 
 
 def full(device, shape, value, dtype=None):
     """Return an array of one number."""
     if not isinstance(value, (int, float)):
         raise TypeError(f"{value!r} is not a number")
-    x = _core._value(value) if dtype is None else _core.dtype(dtype)(value)
+    x = _core._value(value) if dtype is None else _dtype(dtype)(value)
     return broadcast_to(device._adopt(x), shape)
-
-
-def count(device, n):
-    """Return the numbers from 0 to ``n`` as positions."""
-    if is_known(n) and n < 1:
-        raise ValueError("an array has at least one element")
-    x = _core._apply(_COUNT, 0, n)
-    return x if in_kernel() else device._adopt(x)
 
 
 def _arange(device, start, stop=None, step=1, dtype=None):
@@ -365,27 +481,37 @@ def _arange(device, start, stop=None, step=1, dtype=None):
         reals = isinstance(start + stop + step, float)
         small = max(abs(start), abs(stop)) < 1 << 31
         dtype = "f32" if reals else "i32" if small else "i64"
-    x = count(device, math.ceil((stop - start) / step)).astype(dtype)
-    return x * step + start
+    n = math.ceil((stop - start) / step)
+    if n < 1:
+        raise ValueError("an array has at least one element")
+    return device._adopt(_core._apply(_COUNT, 0, n)).astype(dtype) * step + start
 
 
 def _wrap(device, data, shape=None, dtype=None):
     """Use memory without a copy: a buffer such as an array of NumPy, or an address with
     a shape and a type. It has to be aligned to 64 bytes. A kernel that writes to the
     array writes to this memory."""
-    return device._wrap(data, shape, dtype)
+    if isinstance(data, int):
+        return device._wrapptr(data, _dtype(dtype).code, shape)
+    return device._wrapdata(data)
 
+
+# The parameters of the functions above hide this name.
+_dtype = dtype
 
 extend(
     Device,
     {
+        "is_gpu": property(lambda self: self.info["is_gpu"], doc="Whether it is a GPU."),
         "array": _array,
-        "empty": lambda self, shape, dtype="f32": self._empty(shape, dtype),
+        "empty": _empty,
         "full": full,
         "zeros": lambda self, shape, dtype="f32": full(self, shape, 0, dtype),
         "ones": lambda self, shape, dtype="f32": full(self, shape, 1, dtype),
         "arange": _arange,
         "wrap": _wrap,
-        "load": lambda self, data: _core._load(self, data),
+        "load": _load,
+        "supports": lambda self, dtype: self._supports(_dtype(dtype).code),
+        "__repr__": lambda self: f"<device {self.name}: {self.info['name']}>",
     },
 )

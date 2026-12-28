@@ -87,7 +87,7 @@ The library and the header are the same; see [Using yo.h from C++](guide.md#usin
 pkg-config:
 
 ```sh
-c++ program.cpp $(pkg-config --cflags --libs yo) -o program
+c++ program.cc $(pkg-config --cflags --libs yo) -o program
 ```
 
 With CMake, only the language of the project is another one:

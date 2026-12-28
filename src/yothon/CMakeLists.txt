@@ -1,12 +1,20 @@
 # The module is a folder in build/python, which PYTHONPATH can name.
 set(YOTHON_DIR "${PROJECT_BINARY_DIR}/python/yothon")
-file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.cpp)
+file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.c *.cc)
 file(GLOB YOTHON_FILES CONFIGURE_DEPENDS yothon/*)
+list(FILTER YOTHON_FILES EXCLUDE REGEX __pycache__)
 
 Python_add_library(yothon MODULE WITH_SOABI ${YOTHON_SOURCES})
-target_link_libraries(yothon PRIVATE Yo::Yo OpenMP::OpenMP_CXX ${YOTHON_HWY})
-target_compile_options(yothon PRIVATE -Wno-missing-field-initializers
-                       -Wno-cast-function-type)
+target_link_libraries(yothon PRIVATE
+  Yo::Yo OpenMP::OpenMP_C OpenMP::OpenMP_CXX ${YOTHON_HWY})
+# Python passes more to functions than some of them need.
+target_compile_options(yothon PRIVATE -Wno-unused-parameter)
+# Integers of a scan wrap around.
+set_source_files_properties(scan.c PROPERTIES COMPILE_OPTIONS -fwrapv)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(yothon PRIVATE
+    "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>")
+endif()
 set_target_properties(yothon PROPERTIES
   OUTPUT_NAME _core LIBRARY_OUTPUT_DIRECTORY "${YOTHON_DIR}")
 

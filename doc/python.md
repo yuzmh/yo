@@ -179,6 +179,7 @@ polynomial(dev.arange(9) / 8, dev.array([1.0, 2.0, 3.0]))
 ```python
 c = matmul.compile(a, b := dev.ones((4, 4)), dev.empty((4, 4)))
 c.steps, c.temp_bytes, c.text  # how it is cut, its own memory, and its MLIR
+c.args[2]                      # (f32, (4, 4), True): a buffer that it writes to
 data = c.save()
 dev.load(data)(a, b, dev.empty((4, 4)))
 ```
@@ -243,7 +244,8 @@ x.fill(0)                               # all bytes
 | `x.ptr`, `x.nbytes`            | the address on the device, and the size                               |
 | `dev.queue`                    | the `hipStream_t` that all work of a GPU goes through                 |
 | `dev.sync()`, `dev.is_idle`    | wait for all work, or only ask                                        |
-| `dev.trim()`                   | give memory that is not used back                                     |
+| `dev.trim()`                   | give memory that is not used back, and forget the kernels of formulas |
+| `dev.memused`                  | the bytes that arrays, kernels and the memory kept for later take now |
 | `dev.info`, `dev.supports(t)`  | cores, caches and memory, and whether it computes with a type         |
 | `yo.device(name, threads, cache)` | the most threads, and whether to keep compiled code on disk        |
 
@@ -253,8 +255,8 @@ as `y` above does, a write goes to a copy. `x.ptr` is right until the next write
 
 ## Speed
 
-- Call one `@yo.func` in place of many small operations. A launch takes about a microsecond on a
-  processor, and about 20 on a GPU.
+- Call one `@yo.func` in place of many small operations. A launch takes about 0.2 microseconds
+  on a processor, and from 3 on for a GPU.
 - Annotate a number that changes, as in `lr: yo.f32`. Otherwise each value is compiled.
 - A GPU works while Python goes on. `dev.sync()` waits, which is needed to measure.
 - On a processor, `sort` and the scans of arrays do not use a kernel, but code of their own, which
