@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -111,117 +112,9 @@ std::optional<unsigned> findRowSum(linalg::GenericOp Sum) {
   return Along;
 }
 
-/// Splits reductions that would leave threads without work.
-struct SplitLongReduction : RewritePattern {
-  const TargetInfo &Target;
-
-  SplitLongReduction(MLIRContext *C, const TargetInfo &Target)
-      : RewritePattern(MatchAnyOpTypeTag(), 1, C), Target(Target) {}
-
-  /// Return the length of the pieces of a loop with \p N iterations, or 0 if it
-  /// should stay as it is. \p Runs is how often the whole body runs.
-  int64_t piece(int64_t N, int64_t Runs) const {
-    if (Target.IsGPU)
-      return N >= 512 ? 256 : 0;
-
-    // Smaller sums finish before other threads wake up.
-    if (Runs < (1 << 17) || N < 32)
-      return 0;
-
-    return N >= 64 * 4096 ? N / 64 / 256 * 256 : (N + 31) / 32;
-  }
-
-  LogicalResult matchAndRewrite(Operation *Op, PatternRewriter &B) const final {
-    auto Sum = dyn_cast<linalg::GenericOp>(Op);
-    if (!Sum || Sum.getNumDpsInits() != 1 || Sum.getNumReductionLoops() == 0 ||
-        !Sum.hasPureTensorSemantics())
-      return failure();
-    if (Target.IsGPU && succeeded(splitLanes(B, Sum)))
-      return success();
-
-    SmallVector<int64_t> Loops = Sum.getStaticLoopRanges();
-    SmallVector<unsigned> Parallel;
-    SmallVector<unsigned> Reduced;
-    Sum.getParallelDims(Parallel);
-    Sum.getReductionDims(Reduced);
-
-    if (!hasKnownLoops(Sum))
-      return failure();
-    int64_t Threads = 1;
-    for (unsigned I : Parallel)
-      Threads *= Loops[I];
-
-    // Enough independent results keep all threads busy.
-    if (Threads >= (Target.IsGPU ? 4096 : 16))
-      return failure();
-
-    unsigned Dim = *llvm::max_element(
-        Reduced, [&](unsigned A, unsigned C) { return Loops[A] < Loops[C]; });
-    int64_t Length = piece(Loops[Dim], getNumIterations(Sum));
-    if (!Length)
-      return failure();
-
-    return split(B, Sum, Dim, Loops[Dim], Length, /*Lanes=*/false);
-  }
-
-  LogicalResult splitLanes(PatternRewriter &B, linalg::GenericOp Sum) const;
-
-  /// Split the dimension \p Dim of \p Sum with \p N elements. The pieces have
-  /// \p Length neighbors, or with \p Lanes, elements that are \p Length apart.
-  LogicalResult split(PatternRewriter &B, linalg::GenericOp Sum, unsigned Dim,
-                      int64_t N, int64_t Length, bool Lanes) const {
-    int64_t Whole = N / Length * Length;
-
-    // What is left over continues the result of the pieces.
-    if (Whole != N) {
-      auto Parts = linalg::splitOp(B, cast<TilingInterface>(Sum.getOperation()),
-                                   Dim, B.getIndexAttr(Whole));
-      Sum = dyn_cast_or_null<linalg::GenericOp>(Parts.first.getOperation());
-      if (!Sum)
-        return failure();
-      B.setInsertionPoint(Sum);
-    }
-
-    auto Control = [&](linalg::LinalgOp) {
-      // The new loop comes first, so that a piece is contiguous. Lanes are the
-      // last dimension, and so contiguous in the result too.
-      linalg::SplitReductionOptions Options;
-      Options.ratio = Lanes ? Length : Whole / Length;
-      Options.index = Lanes ? Sum.getNumParallelLoops() : 0;
-      Options.innerParallel = Lanes;
-
-      return Options;
-    };
-
-    // What is cut off stays so, even if MLIR cannot split this operation.
-    LogicalResult Done = linalg::splitReduction(B, Sum, Control);
-    return Whole != N ? success() : Done;
-  }
-};
-
-/// The items of a wave read at the same time. So if a sum goes along a row,
-/// each of them adds every 32nd element, and together they read whole cache
-/// lines.
-LogicalResult SplitLongReduction::splitLanes(PatternRewriter &B,
-                                             linalg::GenericOp Sum) const {
-  constexpr int64_t Lanes = 32, Least = 512;
-  // One thread for each sum is enough for a wave of them.
-  constexpr int64_t Piece = 256 * Lanes;
-
-  std::optional<unsigned> Along = findRowSum(Sum);
-  SmallVector<int64_t> Loops = Sum.getStaticLoopRanges();
-  if (!Along || Loops[*Along] < Least)
-    return failure();
-  // Pieces that waves can share come first.
-  if (Loops[*Along] >= 2 * Piece)
-    return split(B, Sum, *Along, Loops[*Along], Piece, /*Lanes=*/false);
-  return split(B, Sum, *Along, Loops[*Along], Lanes, /*Lanes=*/true);
-}
-
-/// Splits sums over an unknown length into pieces for the threads if they have
-/// few results, and into lanes for the items of a GPU. The number of the pieces
-/// is unknown too.
-struct UnknownSumSplitter {
+/// Splits sums into pieces for the threads if they have few results, and into
+/// lanes for the items of a GPU. The number of the pieces may be unknown.
+struct SumSplitter {
   /// How a dimension is cut: into Pieces, each with Rows of Lanes elements.
   /// Without pieces or lanes, these are null or 0.
   struct Cut {
@@ -231,9 +124,14 @@ struct UnknownSumSplitter {
 
   func::FuncOp Func;
   bool IsGPU;
+  SmallVector<linalg::GenericOp> Open;
 
   void run();
   void split(linalg::GenericOp Sum);
+  OpFoldResult derive(OpBuilder &B, OpFoldResult Length, int64_t Divisor,
+                      int64_t Factor, int64_t Keep);
+  Value combine(OpBuilder &B, Location Loc, Operation *Combiner, Value Parts,
+                unsigned Dim, Value Init);
   Value addPart(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
                 OpFoldResult Offset, OpFoldResult Size, const Cut &How,
                 Value Init);
@@ -242,32 +140,45 @@ struct UnknownSumSplitter {
                  Operation *Combiner, Value Init);
 };
 
+/// Return \p Length / \p Divisor * \p Factor + \p Length * \p Keep. If it is
+/// unknown, the launch computes it.
+OpFoldResult SumSplitter::derive(OpBuilder &B, OpFoldResult Length,
+                                 int64_t Divisor, int64_t Factor,
+                                 int64_t Keep) {
+  if (auto N = getConstantIntValue(Length))
+    return B.getIndexAttr(*N / Divisor * Factor + *N * Keep);
+  return addDerivedLength(Func, getLengthOf(cast<Value>(Length)), Divisor,
+                          Factor, Keep);
+}
+
 /// Return the results of \p Combiner along the dimension \p Dim of \p Parts, on
 /// top of \p Init.
-Value combine(OpBuilder &B, Location Loc, Operation *Combiner, Value Parts,
-              unsigned Dim, Value Init) {
+Value SumSplitter::combine(OpBuilder &B, Location Loc, Operation *Combiner,
+                           Value Parts, unsigned Dim, Value Init) {
   unsigned Rank = unsigned(cast<ShapedType>(Parts.getType()).getRank());
   AffineMap All = B.getMultiDimIdentityMap(Rank);
   SmallVector<utils::IteratorType> Kinds(Rank, utils::IteratorType::parallel);
   Kinds[Dim] = utils::IteratorType::reduction;
-  return linalg::GenericOp::create(
-             B, Loc, Init.getType(), Parts, Init,
-             ArrayRef<AffineMap>{All, All.dropResult(Dim)}, Kinds,
-             [&](OpBuilder &B, Location Loc, ValueRange Args) {
-               Operation *Add = B.clone(*Combiner);
-               Add->setOperands({Args[1], Args[0]});
-               linalg::YieldOp::create(B, Loc, Add->getResults());
-             })
-      .getResult(0);
+  auto Sum = linalg::GenericOp::create(
+      B, Loc, Init.getType(), Parts, Init,
+      ArrayRef<AffineMap>{All, All.dropResult(Dim)}, Kinds,
+      [&](OpBuilder &B, Location Loc, ValueRange Args) {
+        Operation *Add = B.clone(*Combiner);
+        Add->setOperands({Args[1], Args[0]});
+        linalg::YieldOp::create(B, Loc, Add->getResults());
+      });
+  // There may still be many pieces.
+  if (hasKnownLoops(Sum))
+    Open.push_back(Sum);
+  return Sum.getResult(0);
 }
 
 /// Add the sum of \p Sum over the \p Size elements after \p Offset of the
 /// dimension \p Dim, on top of \p Init. The result has one element for each
 /// piece, which is its first dimension, and each lane, which is its last one.
-Value UnknownSumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum,
-                                  unsigned Dim, OpFoldResult Offset,
-                                  OpFoldResult Size, const Cut &How,
-                                  Value Init) {
+Value SumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
+                           OpFoldResult Offset, OpFoldResult Size,
+                           const Cut &How, Value Init) {
   Location Loc = Sum.getLoc();
   const unsigned First = How.Pieces ? 1 : 0;
   const unsigned Lane = Sum.getNumLoops() + First;
@@ -345,14 +256,43 @@ Value UnknownSumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum,
                                        Maps, Kinds);
   IRMapping Map;
   Sum.getRegion().cloneInto(&New.getRegion(), Map);
+
+  // The body may compute with the number of the element.
+  OpBuilder Inner(B.getContext());
+  for (auto Index :
+       llvm::to_vector(New.getBlock()->getOps<linalg::IndexOp>())) {
+    unsigned Old = unsigned(Index.getDim());
+    Index.setDim(Old + First);
+    if (Old != Dim)
+      continue;
+    Inner.setInsertionPointAfter(Index);
+    AffineExpr Place = B.getAffineDimExpr(0) * std::max<int64_t>(How.Lanes, 1) +
+                       B.getAffineSymbolExpr(0);
+    SmallVector<OpFoldResult> Values = {Index.getResult()};
+    if (How.Lanes) {
+      Values.push_back(linalg::IndexOp::create(Inner, Loc, Lane).getResult());
+      Place = Place + B.getAffineDimExpr(1);
+    }
+    if (How.Pieces) {
+      Place = Place + B.getAffineDimExpr(unsigned(Values.size())) *
+                          (*getConstantIntValue(How.Rows) *
+                           std::max<int64_t>(How.Lanes, 1));
+      Values.push_back(linalg::IndexOp::create(Inner, Loc, 0).getResult());
+    }
+    AffineMap Whole = AffineMap::get(unsigned(Values.size()), 1, Place);
+    Values.push_back(Offset);
+    SmallVector<Value> Operands =
+        getValueOrCreateConstantIndexOp(Inner, Loc, Values);
+    Value V = affine::AffineApplyOp::create(Inner, Loc, Whole, Operands);
+    Index.getResult().replaceAllUsesExcept(V, V.getDefiningOp());
+  }
   return New.getResult(0);
 }
 
 /// Like addPart(), but combine the lanes and pieces again with \p Combiner.
-Value UnknownSumSplitter::addParts(OpBuilder &B, linalg::GenericOp Sum,
-                                   unsigned Dim, OpFoldResult Offset,
-                                   OpFoldResult Size, const Cut &How,
-                                   Operation *Combiner, Value Init) {
+Value SumSplitter::addParts(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
+                            OpFoldResult Offset, OpFoldResult Size,
+                            const Cut &How, Operation *Combiner, Value Init) {
   Location Loc = Sum.getLoc();
   Value Neutral =
       arith::ConstantOp::create(B, Loc, *arith::getNeutralElement(Combiner));
@@ -377,82 +317,103 @@ Value UnknownSumSplitter::addParts(OpBuilder &B, linalg::GenericOp Sum,
   return Parts;
 }
 
-void UnknownSumSplitter::split(linalg::GenericOp Sum) {
-  constexpr int64_t MostResults = 16;
+void SumSplitter::split(linalg::GenericOp Sum) {
   if (Sum.getNumDpsInits() != 1 || !Sum.getNumReductionLoops() ||
-      !Sum.hasPureTensorSemantics() || Sum.hasIndexSemantics() ||
-      !llvm::all_of(Sum.getIndexingMapsArray(),
-                    [](AffineMap Map) { return Map.isProjectedPermutation(); }))
+      !Sum.hasPureTensorSemantics())
     return;
   SmallVector<unsigned> Parallel, Reduced;
   Sum.getParallelDims(Parallel);
   Sum.getReductionDims(Reduced);
-  SmallVector<int64_t> Ranges = Sum.getStaticLoopRanges();
+  SmallVector<int64_t> Loops = getLoopSizes(Sum);
   int64_t Results = 1;
   for (unsigned Dim : Parallel)
-    Results *= getLikelySize(Ranges[Dim]);
+    Results *= Loops[Dim];
 
+  const bool IsKnown = hasKnownLoops(Sum);
   SmallVector<OpFoldResult> Lengths = findLoopLengths(Sum);
-  auto GetUnknown = [&](unsigned Loop) {
-    auto V = dyn_cast<Value>(Lengths[Loop]);
-    return V ? getLengthOf(V) : 0;
+  auto IsUnknown = [&](unsigned Dim) {
+    auto V = dyn_cast<Value>(Lengths[Dim]);
+    return V && getLengthOf(V);
   };
-  std::optional<unsigned> Dim;
-  bool IsFew = Results < MostResults;
-  if (IsFew) {
-    auto At = llvm::find_if(Reduced, GetUnknown);
-    if (At != Reduced.end())
-      Dim = *At;
-  } else if (IsGPU) {
-    // Many rows keep all threads busy, but still need lanes.
-    Dim = findRowSum(Sum);
-    if (Dim && !GetUnknown(*Dim))
+  // Enough independent results keep all threads busy.
+  const bool IsFew = Results < (IsGPU && IsKnown ? 4096 : 16);
+
+  // The items of a wave read at the same time. So if a sum goes along a row,
+  // each of them adds every 32nd element, and together they read whole cache
+  // lines.
+  constexpr int64_t Width = 32, Least = 512;
+  std::optional<unsigned> Dim = IsGPU ? findRowSum(Sum) : std::nullopt;
+  if (Dim && !IsUnknown(*Dim) && (!IsKnown || Loops[*Dim] < Least))
+    Dim = {};
+  int64_t Lanes = Dim ? Width : 0, Length = 0;
+  if (Dim) {
+    // One thread for each sum is enough for a wave of them.
+    if (IsKnown ? Loops[*Dim] >= 512 * Width : IsFew)
+      Length = 256 * Width;
+  } else if (IsFew && IsKnown) {
+    Dim = *llvm::max_element(
+        Reduced, [&](unsigned X, unsigned Y) { return Loops[X] < Loops[Y]; });
+    int64_t N = Loops[*Dim];
+    if (IsGPU)
+      Length = N >= Least ? 256 : 0;
+    else if (getNumIterations(Sum) >= 1 << 17 && N >= 32) // Else it is short.
+      Length = N >= 64 * 4096 ? N / 64 / 256 * 256 : (N + 31) / 32;
+  } else if (IsFew) {
+    auto At = llvm::find_if(Reduced, IsUnknown);
+    if (At == Reduced.end())
       return;
+    Dim = *At;
+    Lanes = IsGPU ? Width : 0;
+    Length = IsGPU ? 256 * Width : 16384;
   }
+
+  // Each operand has to have a dimension for the loop, or none that uses it.
   SmallVector<Operation *, 4> Combiners;
-  if (!Dim || !matchReduction(Sum.getRegionOutputArgs(), 0, Combiners) ||
+  if ((!Length && !Lanes) ||
+      llvm::any_of(Sum.getIndexingMapsArray(),
+                   [&](AffineMap Map) {
+                     return llvm::count_if(Map.getResults(),
+                                           [&](AffineExpr X) {
+                                             return X.isFunctionOfDim(*Dim);
+                                           }) !=
+                            (Map.getResultPosition(
+                                 getAffineDimExpr(*Dim, Sum.getContext()))
+                                 ? 1
+                                 : 0);
+                   }) ||
+      !matchReduction(Sum.getRegionOutputArgs(), 0, Combiners) ||
       Combiners.size() != 1 || !arith::getNeutralElement(Combiners[0]))
     return;
 
-  // A thread of a CPU needs more elements than an item of a GPU, of which 32
-  // read neighbors at the same time.
   OpBuilder B(Sum);
-  constexpr int64_t Lanes = 32;
-  const int64_t Length = IsGPU ? 256 * Lanes : 16384;
-  int64_t N = GetUnknown(*Dim);
   Value All = Sum.getDpsInits()[0];
   OpFoldResult Offset = B.getIndexAttr(0), Rest = Lengths[*Dim];
-  if (IsFew) {
-    Value Pieces = addDerivedLength(Func, N, Length, 1, 0);
-    Value Whole = addDerivedLength(Func, N, Length, Length, 0);
-    Cut How{Pieces, B.getIndexAttr(IsGPU ? Length / Lanes : Length),
-            IsGPU ? Lanes : 0};
+  if (Length) {
+    Cut How{derive(B, Rest, Length, 1, 0),
+            B.getIndexAttr(Length / std::max<int64_t>(Lanes, 1)), Lanes};
+    OpFoldResult Whole = derive(B, Rest, Length, Length, 0);
     All = addParts(B, Sum, *Dim, Offset, Whole, How, Combiners[0], All);
     Offset = Whole;
-    Rest = addDerivedLength(Func, N, Length, -Length, 1);
+    Rest = derive(B, Rest, Length, -Length, 1);
   }
-  if (IsGPU) {
-    // What is left over is still long for one item.
-    int64_t Left = getLengthOf(cast<Value>(Rest));
-    Value Rows = addDerivedLength(Func, Left, Lanes, 1, 0);
-    Value Size = addDerivedLength(Func, Left, Lanes, Lanes, 0);
-    All = addParts(B, Sum, *Dim, Offset, Size, {{}, Rows, Lanes}, Combiners[0],
-                   All);
-    Offset = addDerivedLength(Func, N, Lanes, Lanes, 0);
-    Rest = addDerivedLength(Func, N, Lanes, -Lanes, 1);
+  // What is left over is still long for one item.
+  if (Lanes && getConstantIntValue(Rest).value_or(Least) >= Least) {
+    Cut How{{}, derive(B, Rest, Width, 1, 0), Lanes};
+    All = addParts(B, Sum, *Dim, Offset, derive(B, Rest, Width, Width, 0), How,
+                   Combiners[0], All);
+    Offset = derive(B, Lengths[*Dim], Width, Width, 0);
+    Rest = derive(B, Rest, Width, -Width, 1);
   }
-  All = addPart(B, Sum, *Dim, Offset, Rest, {{}, Rest}, All);
+  if (!isConstantIntValue(Rest, 0))
+    All = addPart(B, Sum, *Dim, Offset, Rest, {{}, Rest}, All);
   Sum.getResult(0).replaceAllUsesWith(All);
   Sum.erase();
 }
 
-void UnknownSumSplitter::run() {
-  if (!Func->hasAttr(mark::Sizes))
-    return;
-  SmallVector<linalg::GenericOp> All;
-  Func.walk([&](linalg::GenericOp Op) { All.push_back(Op); });
-  for (linalg::GenericOp Op : All)
-    split(Op);
+void SumSplitter::run() {
+  Func.walk([&](linalg::GenericOp Op) { Open.push_back(Op); });
+  while (!Open.empty())
+    split(Open.pop_back_val());
 }
 
 /// Return whether MLIR can make vectors of the body of \p Op.
@@ -988,7 +949,7 @@ struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
   StringRef getDescription() const final { return "Join computations"; }
 
   void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<YoDialect, math::MathDialect>();
+    R.insert<YoDialect, affine::AffineDialect, math::MathDialect>();
   }
 
   void runOnOperation() final {
@@ -1005,20 +966,24 @@ struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
     if (failed(applyPatternsGreedily(getOperation(), std::move(Join))))
       return signalPassFailure();
 
-    resolveLengths(getOperation());
-    UnknownSumSplitter{getOperation(), Target.IsGPU}.run();
-
-    RewritePatternSet Split(C);
+    RewritePatternSet Prepare(C);
     if (!Target.IsGPU) {
-      Split.add<JoinSums>(C, /*benefit=*/5);
-      Split.add<CountWords>(C, /*benefit=*/4);
-      Split.add<MakePanels>(C, Target);
-      Split.add<WidenCounts>(C);
+      Prepare.add<JoinSums>(C, /*benefit=*/5);
+      Prepare.add<CountWords>(C, /*benefit=*/4);
+      Prepare.add<MakePanels>(C, Target);
     }
-    Split.add<PrepareOperand>(C);
-    Split.add<SplitLongReduction>(C, Target);
+    Prepare.add<PrepareOperand>(C);
+    if (failed(applyPatternsGreedily(getOperation(), std::move(Prepare))))
+      return signalPassFailure();
 
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Split))))
+    resolveLengths(getOperation());
+    SumSplitter{getOperation(), Target.IsGPU, {}}.run();
+    if (Target.IsGPU)
+      return;
+
+    RewritePatternSet Counts(C);
+    Counts.add<WidenCounts>(C);
+    if (failed(applyPatternsGreedily(getOperation(), std::move(Counts))))
       signalPassFailure();
   }
 };

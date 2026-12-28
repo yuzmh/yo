@@ -67,10 +67,6 @@ public:
     return V;
   }
 
-  Value getValue(int64_t Size) {
-    return getValueOrCreateConstantIndexOp(B, Func.getLoc(), get(Size));
-  }
-
   SmallVector<OpFoldResult> get(ArrayRef<int64_t> Shape) {
     return llvm::map_to_vector(Shape, [&](int64_t N) { return get(N); });
   }

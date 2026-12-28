@@ -55,10 +55,6 @@ struct StepGroup {
 
   /// How many outer loops all operations share, or 0 if the root has them all.
   unsigned Rows = 0;
-
-  bool has(Operation *Op) const {
-    return Op && (Members.contains(Op) || Op == Tail);
-  }
 };
 
 /// Return whether each iteration of \p Root reads its own element of \p

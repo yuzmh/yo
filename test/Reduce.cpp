@@ -236,5 +236,32 @@ static void argMax() {
     EXPECT(B, Index, 1, &Want);
 }
 
-MAIN(TEST(kinds), TEST(sizes), TEST(large), TEST(several), TEST(nested),
-     TEST(unused), TEST(nans), TEST(argMax))
+/// Sums of the position itself, which pieces and lanes have to keep.
+static void positions() {
+  for (bool IsOpen : {false, true}) {
+    for (int64_t N : {1, 40, 700, 9001, 300007}) {
+      constexpr int64_t Rows = 3;
+      Kernel K = Ctx->createKernel();
+      int64_t Size = IsOpen ? K.createSize() : N;
+      Tensor X = K.addArgument(I32, {Rows, Size});
+      Tensor Out = K.addArgument(I64, {Rows});
+      Tensor R = K.createAxis(Rows), I = K.createAxis(Size);
+      Tensor Weight = add(mul(I, I.getInt(5)), R);
+      store(Out(R), sum(mul(cast(X(R, I), I64), cast(Weight, I64)), {I}));
+
+      std::vector<int32_t> Data(size_t(Rows * N));
+      std::vector<int64_t> Want(Rows), Got(Rows);
+      for (int64_t J = 0; J < Rows * N; ++J) {
+        Data[size_t(J)] = int32_t(getRandom() % 2001) - 1000;
+        Want[size_t(J / N)] += Data[size_t(J)] * (J % N * 5 + J / N);
+      }
+      Buffer A = makeBuffer(I32, {Rows, N}, Data.data());
+      Buffer B = Ctx->createBuffer(I64, {Rows});
+      CHECK(K.launch({A, B}) && B.read(Got.data()));
+      CHECK(Got == Want);
+    }
+  }
+}
+
+MAIN(TEST(positions), TEST(kinds), TEST(sizes), TEST(large), TEST(several),
+     TEST(nested), TEST(unused), TEST(nans), TEST(argMax))

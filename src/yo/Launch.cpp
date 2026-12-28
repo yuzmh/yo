@@ -236,7 +236,7 @@ static LogicalResult checkShared(const CompiledKernel &Program,
   auto GetBegin = [&](size_t I) {
     return reinterpret_cast<uintptr_t>(Args[I].getImpl()->Memory);
   };
-  for (const MemorySlot &Slot : Program.Slots) {
+  for (const yo::MemorySlot &Slot : Program.Slots) {
     if (Slot.Origin != SlotOrigin::Argument || !Slot.Written)
       continue;
     size_t Out = size_t(Slot.Value);
@@ -294,7 +294,7 @@ static LogicalResult prepare(FunctionImpl &K, ListRef<Buffer> Args) {
     return failure();
 
   K.LastSlots.clear();
-  for (const MemorySlot &Slot : Plan.Slots) {
+  for (const yo::MemorySlot &Slot : Plan.Slots) {
     void *Memory = nullptr;
     switch (Slot.Origin) {
     case SlotOrigin::Argument:
