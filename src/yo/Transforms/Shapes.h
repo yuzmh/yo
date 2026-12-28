@@ -8,6 +8,7 @@
 #ifndef YO_TRANSFORMS_SHAPES_H
 #define YO_TRANSFORMS_SHAPES_H
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "yo/Support/Size.h"
@@ -20,6 +21,11 @@ constexpr int64_t LikelySize = 1024;
 inline int64_t getLikelySize(int64_t Size) {
   return isDynamicSize(Size) || mlir::ShapedType::isDynamic(Size) ? LikelySize
                                                                   : Size;
+}
+
+/// Return the constant position \p N.
+inline mlir::Value getIndex(mlir::OpBuilder &B, mlir::Location Loc, int64_t N) {
+  return mlir::arith::ConstantIndexOp::create(B, Loc, N);
 }
 
 /// Return the iterations of the loops of \p Op, or what is likely.

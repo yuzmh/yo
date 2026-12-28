@@ -26,10 +26,6 @@ using namespace mlir;
 using namespace yo;
 using linalg::LinalgOp;
 
-static Value getIndex(OpBuilder &B, Location Loc, int64_t N) {
-  return arith::ConstantIndexOp::create(B, Loc, N);
-}
-
 /// Return the part of \p V with the lengths \p Sizes at \p Offsets.
 static Value getPart(OpBuilder &B, Location Loc, Value V,
                      ArrayRef<OpFoldResult> Offsets,

@@ -112,7 +112,8 @@ not check them again.
 
 The folders follow the stages: `src/yo/IR` has the dialect, `Transforms` one file for each pass,
 `Target` the way to machine code, and `Runtime` the devices. `src/yo/Pipeline.h` lists the passes in
-their order. `src/yo-c` is the C interface, which only calls that of C++.
+their order. Each is a function that gets the kernel and the device, and `Pipeline.cpp` runs them as
+passes of MLIR. `src/yo-c` is the C interface, which only calls that of C++.
 
 ## The cache
 

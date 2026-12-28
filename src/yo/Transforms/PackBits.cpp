@@ -24,6 +24,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 #include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
@@ -91,9 +92,7 @@ void unroll(func::FuncOp Func) {
 
 /// Return where the element \p At of memory with \p Ty is, in bytes.
 BitPlace BitPacker::find(OpBuilder &B, Location Loc, ValueRange At) {
-  auto Number = [&](int64_t N) -> Value {
-    return arith::ConstantIndexOp::create(B, Loc, N);
-  };
+  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
   auto Flags =
       arith::IntegerOverflowFlags::nsw | arith::IntegerOverflowFlags::nuw;
   Value Sum = Number(0);
@@ -279,9 +278,7 @@ void BitPacker::words(WordsOp Op) {
   int64_t Dim = int64_t(Op.getDim()), Last = Ty.getRank() - 1;
   auto Args = Op->getParentOfType<func::FuncOp>().getArguments();
   Value First = Args.drop_back().back(), End = Args.back();
-  auto Number = [&](int64_t N) -> Value {
-    return arith::ConstantIndexOp::create(B, Loc, N);
-  };
+  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
   auto Add = [&](Value X, Value Y) -> Value {
     return arith::AddIOp::create(B, Loc, X, Y);
   };

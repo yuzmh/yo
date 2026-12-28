@@ -18,6 +18,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "yo/IR/YoDialect.h"
 #include "yo/Pipeline.h"
+#include "yo/Transforms/Shapes.h"
 
 using namespace mlir;
 
@@ -159,9 +160,7 @@ void run(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
 void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
               int64_t Batch) {
   Location Loc = Op.getLoc();
-  auto Number = [&](int64_t N) -> Value {
-    return arith::ConstantIndexOp::create(B, Loc, N);
-  };
+  auto Number = [&](int64_t N) { return getIndex(B, Loc, N); };
   auto Func = Op->getParentOfType<func::FuncOp>();
   Value Unit = Func.getArgument(Func.getNumArguments() - 2);
   Value All = Number(GroupSize), Zero = Number(0), One = Number(1);

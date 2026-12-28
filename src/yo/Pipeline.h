@@ -185,6 +185,17 @@ llvm::LogicalResult emitObjects(mlir::ModuleOp Mod, const TargetInfo &Target,
 void wrapForCPU(llvm::Function &Body, const std::string &Name);
 void wrapForGPU(llvm::Function &Body, const std::string &Name, int64_t Units);
 
+/// Whether results of dynamic length are too large for the caches is only known
+/// at the launch. So add a copy of \p Body, which comes from \p Func, that
+/// writes past them, and let its caller choose. The rows have to begin with a
+/// cache line, which the copy counts on.
+void addFarCopy(llvm::Function &Body, mlir::Operation *Func,
+                const TargetInfo &Target);
+
+/// Let the steps of \p Mod whose results are too large for the caches write
+/// past them.
+void writePastCaches(llvm::Module &Mod, const TargetInfo &Target);
+
 /// Return the compiled kernel \p D, or null on errors.
 CompiledKernel *compileKernel(detail::FunctionImpl &K);
 
