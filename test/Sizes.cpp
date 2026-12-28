@@ -44,8 +44,8 @@ static Memory numbers(ElementType Ty, int64_t Count) {
 static void compare(const char *What, const BuildFn &Build,
                     std::vector<Lengths> All) {
   Builder Open{Ctx->createKernel(), {}};
-  int64_t N = Open.K.createSize(), M = Open.K.createSize(),
-          L = Open.K.createSize();
+  int64_t N = Open.K.createDynamicSize(), M = Open.K.createDynamicSize(),
+          L = Open.K.createDynamicSize();
   // Every length needs a place, even if this kernel does not use it.
   Open.add(U8, {N, M, L});
   Build(Open, N, M, L);
@@ -150,8 +150,8 @@ static void parts() {
       [](Builder &B, int64_t N, int64_t M, int64_t) {
         Tensor X = B.add(F32, {N, M}), Y = B.add(F32, {N, M});
         Tensor I = B.K.createAxis(N), J = B.K.createAxis(M);
-        Tensor Last = sub(B.K.getSize(M), J.getInt(1));
-        store(Y(I, J), add(X(I, sub(Last, J)), cast(B.K.getSize(N), F32)));
+        Tensor Last = sub(B.K.getSizeValue(M), J.getInt(1));
+        store(Y(I, J), add(X(I, sub(Last, J)), cast(B.K.getSizeValue(N), F32)));
       },
       Usual);
 }
@@ -214,7 +214,7 @@ static void products() {
       },
       Usual);
   compare(
-      "one unknown length",
+      "one dynamic length",
       [](Builder &B, int64_t N, int64_t, int64_t) {
         Tensor X = B.add(F32, {N, 64}), Y = B.add(F32, {64, 96});
         Tensor Z = B.add(F32, {N, 96});
@@ -263,7 +263,7 @@ static void updates() {
       [](Builder &B, int64_t N, int64_t M, int64_t) {
         Tensor X = B.add(U32, {N}), Y = B.add(I32, {M});
         Tensor I = B.K.createAxis(N);
-        Tensor At = rem(cast(X(I), Index), B.K.getSize(M));
+        Tensor At = rem(cast(X(I), Index), B.K.getSizeValue(M));
         updateIf(BinaryOp::Add, ge(At, At.getInt(0)), Y(At), cast(X(I), I32));
       },
       Usual);
@@ -296,7 +296,8 @@ static void loops() {
         B.K.loopWhile(gt(Most(), X.getInt(3)),
                       [&](Tensor) { store(X, shr(X, X.getInt(1))); });
         B.K.when(eq(Most(), X.getInt(3)), [&] {
-          store(X(I), add(X(sub(sub(B.K.getSize(N), I.getInt(1)), I)), X(I)));
+          store(X(I),
+                add(X(sub(sub(B.K.getSizeValue(N), I.getInt(1)), I)), X(I)));
         });
       },
       Usual);
@@ -320,7 +321,7 @@ static void bits() {
 /// What the launch or the builder has to refuse.
 static void mistakes() {
   Kernel K = Ctx->createKernel();
-  int64_t N = K.createSize(), M = K.createSize();
+  int64_t N = K.createDynamicSize(), M = K.createDynamicSize();
   Tensor X = K.addArgument(I32, {N}), Y = K.addArgument(I32, {N + 1, M});
   Tensor I = K.createAxis(N), J = K.createAxis(M);
   CHECK(X.getNumElements() == -1 && X.getDim(0) == N && Y.getDim(1) == M);
@@ -348,7 +349,7 @@ static void mistakes() {
 
   auto Refused = [](const char *Text, auto &&Build) {
     Kernel K = Ctx->createKernel();
-    int64_t N = K.createSize();
+    int64_t N = K.createDynamicSize();
     Build(K, N, K.addArgument(I32, {N}));
     if (!CHECK(!K.compile() && strstr(getLastError(), Text)))
       printf("  %s\n", getLastError());
@@ -358,7 +359,8 @@ static void mistakes() {
     store(X(add(I, I.getInt(1))), X(I));
   });
   Refused("positive", [](Kernel K, int64_t N, Tensor) { K.createAxis(2 * N); });
-  Refused("no argument", [](Kernel K, int64_t, Tensor) { K.createSize(); });
+  Refused("no argument",
+          [](Kernel K, int64_t, Tensor) { K.createDynamicSize(); });
   Refused("different shapes", [](Kernel K, int64_t N, Tensor X) {
     store(X, add(X, K.createVariable(I32, {N + 1})));
   });

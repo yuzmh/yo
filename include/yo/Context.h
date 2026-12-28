@@ -12,6 +12,7 @@
 #include "yo/ElementType.h"
 #include "yo/ListRef.h"
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +29,12 @@ struct ContextImpl;
 
 /// The most dimensions of a tensor.
 inline constexpr unsigned MaxRank = 8;
+
+/// Return whether the length \p Size is one of Kernel::createDynamicSize, maybe
+/// with a constant added. All others are known.
+constexpr bool isDynamicSize(int64_t Size) {
+  return Size > INT64_MIN && Size < -(int64_t(1) << 61);
+}
 
 /// Return the text of the last error of this thread, or "" if there was none.
 /// The text is valid until the next error.

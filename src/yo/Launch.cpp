@@ -163,12 +163,12 @@ static LogicalResult reserveArena(ContextImpl &Ctx, size_t Size) {
   return success();
 }
 
-/// Return a length that may be unknown as text.
+/// Return a length that may be dynamic as text.
 static std::string getText(int64_t Size, ArrayRef<int64_t> Known) {
   return std::to_string(getActualSize(Size, Known));
 }
 
-/// Find the unknown lengths of \p K in the shape of argument \p I, or check
+/// Find the dynamic lengths of \p K in the shape of argument \p I, or check
 /// those that are \p Known already.
 static LogicalResult matchShape(FunctionImpl &K, size_t I,
                                 ArrayRef<int64_t> Shape,
@@ -177,13 +177,13 @@ static LogicalResult matchShape(FunctionImpl &K, size_t I,
   if (Shape.size() != Want.size())
     return reportError("buffer %zu has another shape than the argument", I);
   for (auto [Have, Size] : llvm::zip(Shape, Want)) {
-    if (!isUnknownSize(Size)) {
+    if (!isDynamicSize(Size)) {
       if (Have != Size)
         return reportError("buffer %zu has another shape than the argument", I);
       continue;
     }
-    int64_t &N = Known[getUnknownNumber(Size)];
-    int64_t Now = Have - getUnknownOffset(Size);
+    int64_t &N = Known[getDynamicNumber(Size)];
+    int64_t Now = Have - getDynamicOffset(Size);
     if (Now <= 0)
       return reportError("a dimension of buffer %zu is too short", I);
     if (N && N != Now)
@@ -208,7 +208,7 @@ static LogicalResult checkLengths(FunctionImpl &K, ArrayRef<int64_t> Known) {
 }
 
 /// Check that the buffers \p Args fit the arguments of \p K, and find the
-/// unknown lengths \p Known.
+/// dynamic lengths \p Known.
 static LogicalResult checkArguments(FunctionImpl &K, ListRef<Buffer> Args,
                                     SmallVectorImpl<int64_t> &Known) {
   Known.assign(K.NumSizes, 0);
@@ -284,12 +284,12 @@ static LogicalResult prepare(FunctionImpl &K, ListRef<Buffer> Args) {
   if (failed(checkArguments(K, Args, Known)) ||
       failed(checkShared(Program, Args)))
     return failure();
-  if (Program.HasUnknown && (!K.OwnPlan || K.LastSizes != Known)) {
+  if (Program.HasDynamic && (!K.OwnPlan || K.LastSizes != Known)) {
     K.OwnPlan = std::make_unique<LaunchPlan>(
         resolve(Program, Known, Ctx.Dev->Target.IsGPU));
     K.LastSizes = Known;
   }
-  const LaunchPlan &Plan = Program.HasUnknown ? *K.OwnPlan : Program;
+  const LaunchPlan &Plan = Program.HasDynamic ? *K.OwnPlan : Program;
   if (failed(reserveArena(Ctx, Plan.ArenaSize)))
     return failure();
 
@@ -337,7 +337,7 @@ bool Kernel::launch(ListRef<Buffer> Args) {
     return false;
 
   CompiledKernel &Program = *Impl->Program;
-  const LaunchPlan &Plan = Program.HasUnknown ? *Impl->OwnPlan : Program;
+  const LaunchPlan &Plan = Program.HasDynamic ? *Impl->OwnPlan : Program;
   Launcher L{*Impl->Ctx.Dev, Program, Plan, Impl->LastSlots, {}, {}};
   L.Flags.resize(Program.NumFlags);
   size_t At = 0;

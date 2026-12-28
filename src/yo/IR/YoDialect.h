@@ -35,7 +35,7 @@
 namespace yo {
 
 /// Return the tensor type with the lengths \p Shape, of which some may be
-/// unknown. The type keeps apart which is which.
+/// dynamic. The type keeps apart which is which.
 mlir::RankedTensorType getTensorType(llvm::ArrayRef<int64_t> Shape,
                                      mlir::Type Element);
 
@@ -49,7 +49,7 @@ using AxisList = llvm::SmallVector<AxisOp>;
 AxisList getAxes(mlir::Value V);
 
 /// The smallest and the largest value that a position can have. The largest may
-/// be an unknown length plus a constant.
+/// be a dynamic length plus a constant.
 struct IndexRange {
   int64_t Lo, Hi;
 };

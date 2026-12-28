@@ -112,12 +112,12 @@ LogicalResult FunctionImpl::close() {
   llvm::SmallBitVector Found(NumSizes);
   for (ArrayRef<int64_t> Shape : ArgShapes) {
     for (int64_t N : Shape) {
-      if (isUnknownSize(N))
-        Found.set(getUnknownNumber(N));
+      if (isDynamicSize(N))
+        Found.set(getDynamicNumber(N));
     }
   }
   if (!Found.all())
-    return reportError("no argument has the unknown length %d",
+    return reportError("no argument has the dynamic length %d",
                        Found.find_first_unset());
 
   IsClosed = true;
@@ -139,7 +139,7 @@ LogicalResult FunctionImpl::close() {
 /// Return whether \p Size is a length that \p F can use.
 static bool isValidSize(FunctionImpl &F, int64_t Size) {
   return Size > 0 ||
-         (isUnknownSize(Size) && getUnknownNumber(Size) < F.NumSizes);
+         (isDynamicSize(Size) && getDynamicNumber(Size) < F.NumSizes);
 }
 
 /// Check the type and the shape of a tensor for \p F.
@@ -246,7 +246,7 @@ Tensor Function::createConstant(ElementType Ty, ListRef<int64_t> Shape,
     return {};
   if (!Data)
     return Impl->setFault("a constant needs data");
-  if (hasUnknownSize({Shape.data(), Shape.size()}))
+  if (hasDynamicSize({Shape.data(), Shape.size()}))
     return Impl->setFault("a constant needs known lengths");
 
   OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
@@ -381,26 +381,26 @@ Tensor Kernel::createVariable(ElementType Ty, ListRef<int64_t> Shape) {
                                            createTensorType(*Impl, Ty, Shape)));
 }
 
-int64_t Kernel::createSize() {
+int64_t Kernel::createDynamicSize() {
   if (!Impl || !Impl->isOpen())
     return 0;
   if (!Impl->IsKernel) {
-    Impl->setFault("only a kernel has unknown lengths");
+    Impl->setFault("only a kernel has dynamic lengths");
     return 0;
   }
-  if (Impl->NumSizes == MaxUnknownSizes) {
-    Impl->setFault("a kernel cannot have more unknown lengths");
+  if (Impl->NumSizes == MaxDynamicSizes) {
+    Impl->setFault("a kernel cannot have more dynamic lengths");
     return 0;
   }
-  return getUnknownSize(Impl->NumSizes++);
+  return getDynamicSize(Impl->NumSizes++);
 }
 
-Tensor Kernel::getSize(int64_t Size) {
+Tensor Kernel::getSizeValue(int64_t Size) {
   if (!Impl || !Impl->isOpen())
     return {};
   if (!isValidSize(*Impl, Size))
     return Impl->setFault("this is not a length of the kernel");
-  if (!isUnknownSize(Size))
+  if (!isDynamicSize(Size))
     return getInt(Index, Size);
   OpBuilder B = OpBuilder::atBlockBegin(Impl->Body);
   return Impl->createTensor(Index, SizeOp::create(B, Impl->getLoc(), Size));

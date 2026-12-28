@@ -113,7 +113,7 @@ std::optional<unsigned> findRowSum(linalg::GenericOp Sum) {
 }
 
 /// Splits sums into pieces for the threads if they have few results, and into
-/// lanes for the items of a GPU. The number of the pieces may be unknown.
+/// lanes for the items of a GPU. The number of the pieces may be dynamic.
 struct SumSplitter {
   /// How a dimension is cut: into Pieces, each with Rows of Lanes elements.
   /// Without pieces or lanes, these are null or 0.
@@ -141,7 +141,7 @@ struct SumSplitter {
 };
 
 /// Return \p Length / \p Divisor * \p Factor + \p Length * \p Keep. If it is
-/// unknown, the launch computes it.
+/// dynamic, the launch computes it.
 OpFoldResult SumSplitter::derive(OpBuilder &B, OpFoldResult Length,
                                  int64_t Divisor, int64_t Factor,
                                  int64_t Keep) {
@@ -230,8 +230,8 @@ Value SumSplitter::addPart(OpBuilder &B, linalg::GenericOp Sum, unsigned Dim,
         Map = Map.insertResult(B.getAffineDimExpr(0), *At);
 
       SmallVector<int64_t> Known;
-      SmallVector<Value> Unknown;
-      dispatchIndexOpFoldResults(Sizes, Unknown, Known);
+      SmallVector<Value> Dynamic;
+      dispatchIndexOpFoldResults(Sizes, Dynamic, Known);
       Part = tensor::ExpandShapeOp::create(
           B, Loc,
           RankedTensorType::get(Known, getElementTypeOrSelf(Part.getType())),
@@ -331,7 +331,7 @@ void SumSplitter::split(linalg::GenericOp Sum) {
 
   const bool IsKnown = hasKnownLoops(Sum);
   SmallVector<OpFoldResult> Lengths = findLoopLengths(Sum);
-  auto IsUnknown = [&](unsigned Dim) {
+  auto IsDynamic = [&](unsigned Dim) {
     auto V = dyn_cast<Value>(Lengths[Dim]);
     return V && getLengthOf(V);
   };
@@ -343,7 +343,7 @@ void SumSplitter::split(linalg::GenericOp Sum) {
   // lines.
   constexpr int64_t Width = 32, Least = 512;
   std::optional<unsigned> Dim = IsGPU ? findRowSum(Sum) : std::nullopt;
-  if (Dim && !IsUnknown(*Dim) && (!IsKnown || Loops[*Dim] < Least))
+  if (Dim && !IsDynamic(*Dim) && (!IsKnown || Loops[*Dim] < Least))
     Dim = {};
   int64_t Lanes = Dim ? Width : 0, Length = 0;
   if (Dim) {
@@ -359,7 +359,7 @@ void SumSplitter::split(linalg::GenericOp Sum) {
     else if (getNumIterations(Sum) >= 1 << 17 && N >= 32) // Else it is short.
       Length = N >= 64 * 4096 ? N / 64 / 256 * 256 : (N + 31) / 32;
   } else if (IsFew) {
-    auto At = llvm::find_if(Reduced, IsUnknown);
+    auto At = llvm::find_if(Reduced, IsDynamic);
     if (At == Reduced.end())
       return;
     Dim = *At;

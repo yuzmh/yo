@@ -242,7 +242,7 @@ static void positions() {
     for (int64_t N : {1, 40, 700, 9001, 300007}) {
       constexpr int64_t Rows = 3;
       Kernel K = Ctx->createKernel();
-      int64_t Size = IsOpen ? K.createSize() : N;
+      int64_t Size = IsOpen ? K.createDynamicSize() : N;
       Tensor X = K.addArgument(I32, {Rows, Size});
       Tensor Out = K.addArgument(I64, {Rows});
       Tensor R = K.createAxis(Rows), I = K.createAxis(Size);

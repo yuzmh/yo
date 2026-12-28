@@ -405,7 +405,7 @@ LogicalResult PackBits::convert(Value Memory) {
   auto Ty = cast<MemRefType>(Memory.getType());
   Lengths = getAsIndexOpFoldResult(&getContext(), Ty.getShape());
 
-  // With unknown lengths, there is a cast of the start of the memory.
+  // With dynamic lengths, there is a cast of the start of the memory.
   for (Operation *User : llvm::to_vector(Memory.getUsers())) {
     auto Start = dyn_cast<memref::ReinterpretCastOp>(User);
     if (!Start)

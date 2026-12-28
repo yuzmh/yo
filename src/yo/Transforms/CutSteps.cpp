@@ -205,7 +205,7 @@ bool startsWithRows(AffineMap Map, unsigned Rows) {
 
 /// Return whether the length of the rows behind the first \p Rows dimensions is
 /// not known. They have no place on the stack then.
-bool hasUnknownRow(RankedTensorType Ty, unsigned Rows) {
+bool hasDynamicRow(RankedTensorType Ty, unsigned Rows) {
   return llvm::any_of(Ty.getShape().drop_front(Rows), ShapedType::isDynamic);
 }
 
@@ -251,7 +251,7 @@ bool StepCutter::findRows(StepGroup &Group) {
 
     auto Ty = cast<RankedTensorType>(Maker->getResult(0).getType());
     int64_t Bytes = Ty.getElementTypeBitWidth() / 8;
-    if (hasUnknownRow(Ty, Shared))
+    if (hasDynamicRow(Ty, Shared))
       continue;
     for (int64_t Size : Ty.getShape().drop_front(Shared))
       Bytes *= Size;
@@ -322,7 +322,7 @@ int64_t StepCutter::getLength(OpFoldResult Size) {
 }
 
 /// Note at \p Func about how many nanoseconds \p Group takes on one thread. If
-/// this depends on unknown lengths, there is a list of terms too: each has a
+/// this depends on dynamic lengths, there is a list of terms too: each has a
 /// factor, the number of its lengths, and these.
 void StepCutter::setWork(func::FuncOp Func, StepGroup &Group) {
   int64_t Work = 0;
@@ -345,21 +345,21 @@ void StepCutter::setWork(func::FuncOp Func, StepGroup &Group) {
       continue;
     }
 
-    SmallVector<int64_t> Unknown;
+    SmallVector<int64_t> Dynamic;
     for (OpFoldResult Size : Sizes) {
       int64_t Length = getLength(Size);
-      if (isUnknownSize(Length))
-        Unknown.push_back(Length);
+      if (isDynamicSize(Length))
+        Dynamic.push_back(Length);
       else
         Runs *= Length;
     }
     // Vectors of eight elements, two of them in a cycle.
-    if (Unknown.empty()) {
+    if (Dynamic.empty()) {
       Work += Runs * Cost / 32 + 1;
       continue;
     }
-    Terms.append({Runs * Cost, int64_t(Unknown.size())});
-    llvm::append_range(Terms, Unknown);
+    Terms.append({Runs * Cost, int64_t(Dynamic.size())});
+    llvm::append_range(Terms, Dynamic);
   }
 
   Builder B(Func.getContext());

@@ -36,15 +36,15 @@ bool yo::hasKnownLoops(linalg::LinalgOp Op) {
 void yo::setLengths(BlockArgument Arg, ArrayRef<OpFoldResult> Shape) {
   auto Func = cast<func::FuncOp>(Arg.getOwner()->getParentOp());
   SmallVector<int64_t> Lengths;
-  bool HasUnknown = false;
+  bool HasDynamic = false;
   for (OpFoldResult N : Shape) {
     std::optional<int64_t> Number = getConstantIntValue(N);
-    HasUnknown |= !Number;
+    HasDynamic |= !Number;
     Lengths.push_back(
         Number ? *Number
                : ~int64_t(cast<BlockArgument>(cast<Value>(N)).getArgNumber()));
   }
-  if (HasUnknown)
+  if (HasDynamic)
     Func.setArgAttr(Arg.getArgNumber(), mark::Shape,
                     DenseI64ArrayAttr::get(Func.getContext(), Lengths));
 }
@@ -169,8 +169,8 @@ Value yo::addDerivedLength(func::FuncOp Func, int64_t Length, int64_t Divisor,
   // The arguments have all lengths of the user, so the next number is free.
   unsigned Next = 0;
   for (int64_t Size : Sizes)
-    Next = std::max(Next, getUnknownNumber(Size) + 1);
-  Sizes.push_back(getUnknownSize(Next));
+    Next = std::max(Next, getDynamicNumber(Size) + 1);
+  Sizes.push_back(getDynamicSize(Next));
   Derived.append({Length, Divisor, Factor, Keep});
   Func->setAttr(mark::Sizes, B.getDenseI64ArrayAttr(Sizes));
   Func->setAttr(mark::Derived, B.getDenseI64ArrayAttr(Derived));
@@ -179,7 +179,7 @@ Value yo::addDerivedLength(func::FuncOp Func, int64_t Length, int64_t Divisor,
   return Func.getArgument(Count);
 }
 
-bool yo::hasUnknownLengths(func::FuncOp Func) {
+bool yo::hasDynamicLengths(func::FuncOp Func) {
   return llvm::any_of(llvm::seq(Func.getNumArguments()), [&](unsigned I) {
     return bool(Func.getArgAttr(I, mark::Shape));
   });

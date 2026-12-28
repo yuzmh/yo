@@ -111,7 +111,7 @@ Tensor Tensor::at(ListRef<Tensor> Positions) const {
 
   for (auto [V, Size] : llvm::zip(At, Impl->getShape())) {
     auto Range = getIndexRange(V);
-    if (Range && (isUnknownSize(Range->Hi) || isUnknownSize(Size)) &&
+    if (Range && (isDynamicSize(Range->Hi) || isDynamicSize(Size)) &&
         !llvm::is_contained(F->Limits, std::pair(Range->Hi, Size)))
       F->Limits.push_back({Range->Hi, Size});
   }

@@ -236,10 +236,14 @@ YoTensorRef YoBuildCall(YoFunctionRef F, const YoTensorRef *Args,
   return wrap(unwrap(F).call(unwrap<Tensor>(Args, NumArgs)));
 }
 
-int64_t YoCreateSize(YoFunctionRef K) { return unwrapKernel(K).createSize(); }
+int64_t YoCreateDynamicSize(YoFunctionRef K) {
+  return unwrapKernel(K).createDynamicSize();
+}
 
-YoTensorRef YoGetSize(YoFunctionRef K, int64_t Size) {
-  return wrap(unwrapKernel(K).getSize(Size));
+YoBool YoIsDynamicSize(int64_t Size) { return isDynamicSize(Size); }
+
+YoTensorRef YoGetSizeValue(YoFunctionRef K, int64_t Size) {
+  return wrap(unwrapKernel(K).getSizeValue(Size));
 }
 
 YoTensorRef YoCreateVariable(YoFunctionRef K, YoType Ty, const int64_t *Shape,

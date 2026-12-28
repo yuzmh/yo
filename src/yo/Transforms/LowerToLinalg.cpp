@@ -49,14 +49,14 @@ RankedTensorType getStoredTensor(Type T) {
                                getStoredType(Shaped.getElementType()));
 }
 
-/// The lengths that a kernel uses. Each unknown one is an argument of it.
+/// The lengths that a kernel uses. Each dynamic one is an argument of it.
 class LengthTable {
 public:
   LengthTable(func::FuncOp Func, OpBuilder &B) : Func(Func), B(B) {}
 
   /// Return the length \p Size as a number or as an argument.
   OpFoldResult get(int64_t Size) {
-    if (!isUnknownSize(Size))
+    if (!isDynamicSize(Size))
       return B.getIndexAttr(Size);
     Value &V = Values[Size];
     if (!V) {
@@ -564,7 +564,7 @@ int64_t KernelLowering::getParts(UpdateOp Op, ArrayRef<AxisOp> Axes,
                                  ShapedType Ty) {
   constexpr int64_t LeastUpdates = 1 << 16, MostBytes = 256 << 10;
   if (Target.IsGPU || !Op.getKind() || Axes.empty() || !Ty.hasStaticShape() ||
-      hasUnknownSize(getAxisLengths(Axes)) || Ty.getElementTypeBitWidth() < 8)
+      hasDynamicSize(getAxisLengths(Axes)) || Ty.getElementTypeBitWidth() < 8)
     return 1;
 
   int64_t Updates = 1, Elements = Ty.getNumElements();
@@ -593,10 +593,10 @@ Value KernelLowering::scatter(UpdateOp Op, ArrayRef<AxisOp> Axes, Value Dest,
   if (!Axes.empty())
     Sizes[Parts > 1] = Count;
   SmallVector<int64_t> Fixed;
-  SmallVector<Value> Unknown;
-  dispatchIndexOpFoldResults(Lengths.get(Sizes), Unknown, Fixed);
+  SmallVector<Value> Dynamic;
+  dispatchIndexOpFoldResults(Lengths.get(Sizes), Dynamic, Fixed);
   auto Scatter = ScatterOp::create(B, Loc, Dest.getType(), Op.getKindAttr(), Ty,
-                                   Fixed, bool(Op.getMask()), Dest, Unknown);
+                                   Fixed, bool(Op.getMask()), Dest, Dynamic);
 
   OpBuilder::InsertionGuard Guard(B);
   Block &Body = Scatter.getBody().emplaceBlock();

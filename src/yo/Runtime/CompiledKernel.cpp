@@ -93,7 +93,7 @@ bool isValid(const CompiledKernel &P, size_t Depth = 0) {
     if (Size.Divisor <= 0)
       return false;
   }
-  if (P.HasUnknown) {
+  if (P.HasDynamic) {
     for (const MemorySlot &Slot : P.Slots) {
       if (Slot.Origin == SlotOrigin::Arena && Slot.Value >= P.Ranges.size())
         return false;
@@ -109,7 +109,7 @@ std::vector<char> pack(const CompiledKernel &P) {
   ByteWriter W;
 
   W.number(P.ArenaSize);
-  W.number(P.HasUnknown);
+  W.number(P.HasDynamic);
   W.list(P.Derived.data(), P.Derived.size());
   W.number(P.Ranges.size());
   for (const LiveRange &Range : P.Ranges) {
@@ -152,7 +152,7 @@ std::unique_ptr<CompiledKernel> unpack(llvm::ArrayRef<char> Bytes) {
   ByteReader R{Bytes};
 
   P->ArenaSize = R.number();
-  P->HasUnknown = R.number();
+  P->HasDynamic = R.number();
   R.list(P->Derived);
   for (uint64_t Left = R.number(); Left && R.Good; Left--) {
     LiveRange Range;

@@ -91,17 +91,19 @@ public:
   Kernel() = default;
   explicit Kernel(detail::FunctionImpl *Impl) : Function(Impl) {}
 
-  /// Return a length that is not known yet, so that one compiled kernel runs
-  /// for buffers of any size. It can be used wherever a length can, also with a
-  /// constant added, as in N - 2, but in no other computation. Each launch
-  /// finds it in the shapes of the buffers, so at least one argument needs it.
+  /// Return a length that only the launch knows, so that one compiled kernel
+  /// runs for buffers of any size. All other lengths are known numbers, for
+  /// which the code is the fastest. So this is only for a length that changes
+  /// often.
   ///
-  /// Code for known lengths is faster in some cases, so only leave those open
-  /// that change.
-  int64_t createSize();
+  /// It can be used wherever a length can, also with a constant added, as in
+  /// N - 2, but in no other computation. Each launch finds it in the shapes of
+  /// the buffers, so at least one argument needs it.
+  int64_t createDynamicSize();
 
-  /// Return the length \p Size as a number that the kernel can compute with.
-  Tensor getSize(int64_t Size);
+  /// Return the length \p Size, known or dynamic, as a number that the kernel
+  /// can compute with.
+  Tensor getSizeValue(int64_t Size);
 
   /// Add memory that lives for one launch, outside of all loops. Its elements
   /// have no certain value before the first store.

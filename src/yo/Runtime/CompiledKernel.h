@@ -69,11 +69,11 @@ struct Command {
   std::vector<uint32_t> Slots;
   std::vector<StepNumber> Numbers;
 
-  /// For copies with unknown lengths: these. SIZE is the bits of an element
+  /// For copies with dynamic lengths: these. SIZE is the bits of an element
   /// then.
   std::vector<int64_t> Lengths;
 
-  /// For steps with unknown lengths: what comes on top of the work, as terms of
+  /// For steps with dynamic lengths: what comes on top of the work, as terms of
   /// a factor, the number of its lengths, and these, and what to multiply the
   /// units with, as pairs of a length and what a unit has of it.
   std::vector<int64_t> WorkTerms, UnitTerms;
@@ -88,14 +88,14 @@ struct LiveRange {
   size_t First, Last;
   uint64_t Offset = 0;
 
-  /// The unknown lengths, if there are any. SIZE is the bits of the rest then.
+  /// The dynamic lengths, if there are any. SIZE is the bits of the rest then.
   std::vector<int64_t> Lengths = {};
 };
 
 /// Give each range an offset, and return the bytes of all of them.
 uint64_t placeRanges(std::vector<LiveRange> &Ranges);
 
-/// An unknown length that the launch computes from another one, as
+/// A dynamic length that the launch computes from another one, as
 /// LENGTH / DIVISOR * FACTOR + LENGTH * KEEP.
 struct DerivedSize {
   int64_t Length, Divisor, Factor, Keep;
@@ -114,7 +114,7 @@ struct LaunchPlan {
 struct CompiledKernel : LaunchPlan {
   std::vector<LiveRange> Ranges;
   std::vector<DerivedSize> Derived;
-  bool HasUnknown = false;
+  bool HasDynamic = false;
   std::vector<std::string> Names;
   std::vector<char> Constants;
 
@@ -132,7 +132,7 @@ struct CompiledKernel : LaunchPlan {
   std::string Key;
 };
 
-/// Return the plan of \p P if the unknown lengths are \p Known.
+/// Return the plan of \p P if the dynamic lengths are \p Known.
 LaunchPlan resolve(const CompiledKernel &P, llvm::SmallVector<int64_t> Known,
                    bool IsGPU);
 

@@ -168,7 +168,7 @@ struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
   }
 };
 
-/// Do two iterations of the innermost sums of unknown length at once, so that
+/// Do two iterations of the innermost sums of dynamic length at once, so that
 /// one instruction reads neighbors of both. LLVM does so for known lengths.
 void unrollSums(func::FuncOp Func) {
   SmallVector<scf::ForOp> All;

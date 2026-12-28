@@ -15,10 +15,10 @@ using namespace mlir;
 namespace yo {
 
 RankedTensorType getTensorType(ArrayRef<int64_t> Shape, Type Element) {
-  if (!hasUnknownSize(Shape))
+  if (!hasDynamicSize(Shape))
     return RankedTensorType::get(Shape, Element);
   auto Dims = llvm::map_to_vector(Shape, [](int64_t N) {
-    return isUnknownSize(N) ? ShapedType::kDynamic : N;
+    return isDynamicSize(N) ? ShapedType::kDynamic : N;
   });
   return RankedTensorType::get(
       Dims, Element, DenseI64ArrayAttr::get(Element.getContext(), Shape));
@@ -101,8 +101,8 @@ std::optional<IndexRange> getIndexRange(Value V) {
   if (!A || !B)
     return std::nullopt;
 
-  // Only an unknown length plus a constant has a form.
-  bool X = isUnknownSize(A->Hi), Y = isUnknownSize(B->Hi);
+  // Only a dynamic length plus a constant has a form.
+  bool X = isDynamicSize(A->Hi), Y = isDynamicSize(B->Hi);
   if ((X && Y) || (X && isa<MulOp>(Op)) || (Y && !isa<AddOp>(Op)))
     return std::nullopt;
 

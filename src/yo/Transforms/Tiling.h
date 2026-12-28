@@ -41,7 +41,7 @@ llvm::LogicalResult cleanTiles(mlir::func::FuncOp Func);
 void markSmall(mlir::func::FuncOp Func);
 
 /// Give the last iteration of \p Loop a copy of its own if it is smaller, so
-/// that all others have a known size. Those sizes that stay unknown keep their
+/// that all others have a known size. Those sizes that stay dynamic keep their
 /// upper bound.
 void peelLoop(mlir::IRRewriter &B, mlir::scf::ForOp Loop);
 

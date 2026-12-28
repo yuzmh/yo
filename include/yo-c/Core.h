@@ -406,16 +406,22 @@ YO_ABI YoTensorRef YoBuildCall(YoFunctionRef F, const YoTensorRef *Args,
    with YoDisposeMemory. */
 YO_ABI char *YoPrintFunctionToString(YoFunctionRef F);
 
-/** Return a length that is not known yet, so that one compiled kernel runs for
-    buffers of any size. It can be used wherever a length can, also with a
-    constant added, as in N - 2, but in no other computation. Each launch finds
-    it in the shapes of the buffers, so at least one argument needs it. Code for
-    known lengths is faster in some cases, so only leave those open that
-    change. */
-YO_ABI int64_t YoCreateSize(YoFunctionRef K);
+/** Return a length that only the launch knows, so that one compiled kernel runs
+    for buffers of any size. All other lengths are known numbers, for which the
+    code is the fastest. So this is only for a length that changes often.
 
-/** Return the length Size as a number that the kernel can compute with. */
-YO_ABI YoTensorRef YoGetSize(YoFunctionRef K, int64_t Size);
+    It can be used wherever a length can, also with a constant added, as in
+    N - 2, but in no other computation. Each launch finds it in the shapes of
+   the buffers, so at least one argument needs it. */
+YO_ABI int64_t YoCreateDynamicSize(YoFunctionRef K);
+
+/** Return whether the length Size is one of YoCreateDynamicSize, maybe with a
+    constant added. */
+YO_ABI YoBool YoIsDynamicSize(int64_t Size);
+
+/** Return the length Size, known or dynamic, as a number that the kernel can
+    compute with. */
+YO_ABI YoTensorRef YoGetSizeValue(YoFunctionRef K, int64_t Size);
 
 /** Add memory to a kernel that lives for one launch, outside of all loops. Its
     elements have no certain value before the first store. */
@@ -435,8 +441,8 @@ YO_ABI void YoEndLoop(YoFunctionRef K);
 YO_ABI YoTensorRef YoBeginWhile(YoFunctionRef K, YoTensorRef Condition,
                                 int64_t MaxCount);
 
-/** End the innermost loop, which only goes on after an iteration if Condition is
-    true. The condition may use values of the loop. */
+/** End the innermost loop, which only goes on after an iteration if Condition
+   is true. The condition may use values of the loop. */
 YO_ABI void YoEndLoopWhile(YoFunctionRef K, YoTensorRef Condition);
 
 /** Begin a block that only runs if Condition, a single Bool, is true. After
@@ -527,9 +533,9 @@ YO_ABI void YoBuildStore(YoTensorRef Place, YoTensorRef V);
     all indices. Any number of them may lead to the same place. */
 YO_ABI void YoBuildUpdate(YoBinaryOp Op, YoTensorRef Place, YoTensorRef V);
 
-/** Do the same only for the indices where Condition is true. The position of the
-    others may be outside of the memory if several indices may lead to one place,
-    as with positions that come from memory. */
+/** Do the same only for the indices where Condition is true. The position of
+   the others may be outside of the memory if several indices may lead to one
+   place, as with positions that come from memory. */
 YO_ABI void YoBuildStoreIf(YoTensorRef Condition, YoTensorRef Place,
                            YoTensorRef V);
 YO_ABI void YoBuildUpdateIf(YoBinaryOp Op, YoTensorRef Condition,

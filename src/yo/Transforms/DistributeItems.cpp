@@ -374,7 +374,7 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     if (Before)
       V = arith::DivUIOp::create(B, Loc, V, Before);
 
-    // How many tiles or groups of them an unknown length has.
+    // How many tiles or groups of them a dynamic length has.
     Value Count;
     auto Length = dyn_cast<Value>(Loops[size_t(I)].Length);
     if (Position >= NumInner && Length) {
@@ -479,7 +479,7 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
   Type Idx = B.getIndexType();
   Location Loc = Func.getLoc();
 
-  if (hasUnknownLengths(Func)) {
+  if (hasDynamicLengths(Func)) {
     if (failed(Func.insertArgument(Count++, Idx, {}, Loc)))
       return failure();
     Func->setAttr(mark::UnitTerms, B.getDenseI64ArrayAttr({}));

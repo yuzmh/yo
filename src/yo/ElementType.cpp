@@ -110,7 +110,7 @@ std::string ElementType::getText() const {
 }
 
 int64_t yo::getNumElements(ArrayRef<int64_t> Shape) {
-  if (hasUnknownSize(Shape))
+  if (hasDynamicSize(Shape))
     return -1;
   int64_t Count = 1;
   for (int64_t N : Shape)
@@ -121,7 +121,7 @@ int64_t yo::getNumElements(ArrayRef<int64_t> Shape) {
 size_t yo::getNumBytes(ElementType Ty, ArrayRef<int64_t> Shape) {
   uint64_t Bits = getStorageBits(Ty);
   for (int64_t N : Shape) {
-    if (isUnknownSize(N))
+    if (isDynamicSize(N))
       continue;
     if (!Bits || N <= 0 || uint64_t(N) > 8 * MaxBytes / Bits)
       return 0;

@@ -18,7 +18,7 @@ namespace yo {
 constexpr int64_t LikelySize = 1024;
 
 inline int64_t getLikelySize(int64_t Size) {
-  return isUnknownSize(Size) || mlir::ShapedType::isDynamic(Size) ? LikelySize
+  return isDynamicSize(Size) || mlir::ShapedType::isDynamic(Size) ? LikelySize
                                                                   : Size;
 }
 
@@ -45,7 +45,7 @@ llvm::SmallVector<mlir::OpFoldResult> findLengths(mlir::Value V);
 llvm::SmallVector<mlir::OpFoldResult>
 findLoopLengths(mlir::linalg::LinalgOp Op);
 
-/// Return the unknown length that the argument \p Arg of the kernel is, or 0 if
+/// Return the dynamic length that the argument \p Arg of the kernel is, or 0 if
 /// it is none.
 int64_t getLengthOf(mlir::Value Arg);
 
@@ -54,8 +54,8 @@ int64_t getLengthOf(mlir::Value Arg);
 mlir::Value addDerivedLength(mlir::func::FuncOp Func, int64_t Length,
                              int64_t Divisor, int64_t Factor, int64_t Keep);
 
-/// Return whether a tensor of the step \p Func has an unknown length.
-bool hasUnknownLengths(mlir::func::FuncOp Func);
+/// Return whether a tensor of the step \p Func has a dynamic length.
+bool hasDynamicLengths(mlir::func::FuncOp Func);
 
 /// Replace the operations of \p Func that ask for the length of a tensor.
 void resolveLengths(mlir::func::FuncOp Func);

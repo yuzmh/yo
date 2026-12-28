@@ -25,7 +25,7 @@ namespace yo {
 
 namespace {
 
-/// The bytes of memory, or the bits without its unknown lengths, and these.
+/// The bytes of memory, or the bits without its dynamic lengths, and these.
 struct MemorySize {
   uint64_t Size;
   std::vector<int64_t> Lengths;
@@ -609,20 +609,20 @@ void Planner::findLiveRanges() {
 
 /// Place the blocks, or leave that to the launch if it has to find lengths.
 void Planner::assign() {
-  P.HasUnknown = Func->hasAttr(mark::Sizes);
+  P.HasDynamic = Func->hasAttr(mark::Sizes);
   if (auto Derived = Func->getAttrOfType<DenseI64ArrayAttr>(mark::Derived)) {
     for (ArrayRef<int64_t> X = Derived; !X.empty(); X = X.drop_front(4))
       P.Derived.push_back({X[0], X[1], X[2], X[3]});
   }
-  if (!P.HasUnknown)
+  if (!P.HasDynamic)
     P.ArenaSize = placeRanges(Spans);
 
   for (size_t I = 0; I < P.Slots.size(); I++) {
     if (P.Slots[I].Origin == SlotOrigin::Arena)
-      P.Slots[I].Value = P.HasUnknown ? uint64_t(RangeOf[I])
+      P.Slots[I].Value = P.HasDynamic ? uint64_t(RangeOf[I])
                                       : Spans[size_t(RangeOf[I])].Offset;
   }
-  if (P.HasUnknown)
+  if (P.HasDynamic)
     P.Ranges = std::move(Spans);
 }
 

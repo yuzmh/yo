@@ -112,7 +112,7 @@ struct FunctionImpl {
   llvm::SmallVector<void *, 16> LastSlots;
   uint64_t LastEpoch = 0;
 
-  /// With unknown lengths, what they were in the last launch, and its plan.
+  /// With dynamic lengths, what they were in the last launch, and its plan.
   llvm::SmallVector<int64_t> LastSizes;
   std::unique_ptr<LaunchPlan> OwnPlan;
 
@@ -185,7 +185,7 @@ struct ContextImpl {
 /// Return the type of the dialect for \p Ty, or null if it is not valid.
 mlir::Type convertType(mlir::MLIRContext *Ctx, ElementType Ty);
 
-/// Return the product of the lengths \p Shape, or -1 if one is unknown.
+/// Return the product of the lengths \p Shape, or -1 if one is dynamic.
 int64_t getNumElements(llvm::ArrayRef<int64_t> Shape);
 
 /// Return the bits that an element of type \p Ty takes in memory, or 0 if the

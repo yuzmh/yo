@@ -215,6 +215,47 @@ static void testDevice(const char *Name, YoContextRef Other) {
   YoContextDispose(C);
 }
 
+/** One kernel for any length: it doubles all small numbers until the first is
+    at least 100, and counts the others in the end. */
+static void testDynamic(YoContextRef C) {
+  YoFunctionRef K = YoCreateKernel(C);
+  int64_t N = YoCreateDynamicSize(K);
+  CHECK(YoIsDynamicSize(N) && YoIsDynamicSize(N - 2) && !YoIsDynamicSize(7));
+
+  YoTensorRef X = YO_ARGUMENT(K, YoI32Type(), N);
+  YoTensorRef Count = YoAddArgument(K, YoI32Type(), NULL, 0);
+  YoTensorRef I = YoCreateAxis(K, N);
+  YoTensorRef Zero = YoCreateInt(K, YoIndexType(), 0);
+  YoTensorRef Most = YoCreateInt(K, YoI32Type(), 100);
+  YoBeginWhile(K, YoBuildLt(YO_AT(X, Zero), Most), 1000);
+  YoBuildStoreIf(YoBuildLt(YO_AT(X, I), Most), YO_AT(X, I),
+                 YoBuildAdd(YO_AT(X, I), YO_AT(X, I)));
+  YoEndLoop(K);
+
+  YoBeginIf(K, YoBuildGe(YO_AT(X, Zero), Most));
+  YoBuildStore(Count, YoBuildCast(YoGetSizeValue(K, N), YoI32Type()));
+  YoBuildUpdateIf(YoAdd, YoBuildGe(YO_AT(X, I), Most), Count,
+                  YoCreateInt(K, YoI32Type(), -1));
+  YoBeginElse(K);
+  YoBuildStore(Count, YoCreateInt(K, YoI32Type(), -1));
+  YoEndIf(K);
+
+  YoBufferRef B = YoCreateBuffer(C, YoI32Type(), NULL, 0);
+  for (int Size = 1; Size < 3000; Size = Size * 3 + 1) {
+    int32_t Data[3000], Out = 0, Want = 0;
+    for (int E = 0; E < Size; ++E)
+      Data[E] = E % 7 == 3 ? -1 : E % 7 + 3;
+    YoBufferRef A = YO_BUFFER(C, YoI32Type(), Size);
+    CHECK(!YoWriteBuffer(A, Data) && !YO_LAUNCH(K, A, B));
+    CHECK(!YoReadBuffer(A, Data) && !YoReadBuffer(B, &Out));
+    for (int E = 0; E < Size; ++E)
+      Want += Data[E] < 100;
+    CHECK(Data[0] == 192 && Out == Want && (Size < 4 || Data[3] < 0));
+    YoDisposeBuffer(A);
+  }
+  YoDisposeBuffer(B);
+}
+
 int main(int Argc, char **Argv) {
   const char *Name = Argc > 1 ? Argv[1] : "cpu";
   YoContextRef C = YoContextCreate(Name);
@@ -222,6 +263,7 @@ int main(int Argc, char **Argv) {
   if (C) {
     testProduct(C);
     testBuilders(C);
+    testDynamic(C);
     testDevice(Name, C);
     YoContextDispose(C);
   }

@@ -95,7 +95,7 @@ struct MicroKernel {
 };
 
 /// Return whether the length of the loop \p Dim of \p Op is not known.
-bool isUnknown(LinalgOp Op, int Dim) {
+bool isDynamic(LinalgOp Op, int Dim) {
   return ShapedType::isDynamic(Op.getStaticLoopRanges()[size_t(Dim)]);
 }
 
@@ -131,7 +131,7 @@ private:
   IRRewriter B;
   Value Lo, Hi;
 
-  /// How many units run as one, if lengths are unknown.
+  /// How many units run as one, if lengths are dynamic.
   Value Together;
 
   /// The operation with the result, and the one that takes the time.
@@ -326,7 +326,7 @@ void Tiler::setDepth(MicroKernel &K) {
                                          : int64_t(Target.L1Bytes) * 3 / 4;
   int64_t Most = std::max<int64_t>(PanelBytes / Bytes / K.Width, 32);
 
-  if (isUnknown(Core, K.Deep)) {
+  if (isDynamic(Core, K.Deep)) {
     K.Depth = Most;
     K.Pieces = true;
     return;
@@ -362,7 +362,7 @@ void Tiler::setMany(MicroKernel &K) {
   K.Many = llvm::alignTo(llvm::divideCeil(Rows, Units), K.Height);
 
   // The launch joins small units.
-  if (isUnknown(Core, K.Tall))
+  if (isDynamic(Core, K.Tall))
     K.Many = std::min(K.Many, 8 * K.Height);
 }
 
@@ -441,7 +441,7 @@ void Tiler::setUnits(int64_t Units) {
   Func->setAttr(mark::Units, B.getI64IntegerAttr(Units));
 }
 
-/// Tell that a unit has Grain of the unknown \p Length. Return false if that is
+/// Tell that a unit has Grain of the dynamic \p Length. Return false if that is
 /// not an argument.
 bool Tiler::setOpenUnits(Value Length) {
   auto Arg = dyn_cast<BlockArgument>(Length);
@@ -532,7 +532,7 @@ void Tiler::chooseSpread(ArrayRef<int64_t> Sizes) {
   // more than their work.
   int64_t Size = Loops.Sizes[size_t(Spread)];
   int64_t Want = std::clamp<int64_t>(Work / 500, 1, 96);
-  bool IsOpen = isUnknown(Root, Spread);
+  bool IsOpen = isDynamic(Root, Spread);
   Grain = (IsOpen ? 1 : llvm::divideCeil(Most, Want)) * Sizes[size_t(Spread)];
 
   for (int I = 0; I < 3 && !isWholeBytes(Grain * getOutputGap(Spread)); I++)
@@ -868,7 +868,7 @@ LogicalResult Tiler::runSquares(int Row, int Column) {
 int64_t Tiler::findBits() {
   auto Op = dyn_cast<linalg::GenericOp>(Root.getOperation());
   if (!Op || Core || Op.getNumDpsInits() != 1 || !Op.getNumLoops() ||
-      hasUnknownLengths(Func))
+      hasDynamicLengths(Func))
     return 0;
   for (Operation &X : *Op.getBlock()) {
     if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
@@ -1044,7 +1044,7 @@ LogicalResult Tiler::runSums(unsigned Row) {
   for (LinalgOp Op : All) {
     // The sums of a part whose size is not known would have no place.
     if (llvm::any_of(Loops.Parallel,
-                     [&](unsigned Dim) { return isUnknown(Op, int(Dim)); }))
+                     [&](unsigned Dim) { return isDynamic(Op, int(Dim)); }))
       continue;
     B.setInsertionPoint(Op);
     auto Done =
@@ -1080,7 +1080,7 @@ LogicalResult Tiler::run() {
   unsigned Count = Func.getNumArguments();
   Type Idx = B.getIndexType();
 
-  if (hasUnknownLengths(Func)) {
+  if (hasDynamicLengths(Func)) {
     if (failed(Func.insertArgument(Count, Idx, {}, Loc)))
       return failure();
     Together = Func.getArgument(Count++);
@@ -1105,7 +1105,7 @@ LogicalResult Tiler::run() {
       if (Op.hasOwnRows())
         Units = Op.getSizes()[0];
       if (ShapedType::isDynamic(Units))
-        setOpenUnits(Op.getUnknown()[0]);
+        setOpenUnits(Op.getDynamic()[0]);
     });
     Func.walk([&](WordsOp Op) { Units = Op.getNumParts(); });
     if (!ShapedType::isDynamic(Units))

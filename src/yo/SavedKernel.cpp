@@ -75,7 +75,7 @@ Kernel Context::loadKernel(ListRef<char> Bytes) {
 
   Kernel K = createKernel();
   K.getImpl()->NumSizes =
-      unsigned(std::min<uint64_t>(R.number(), MaxUnknownSizes));
+      unsigned(std::min<uint64_t>(R.number(), MaxDynamicSizes));
   for (uint64_t Left = R.number(); Left && R.Good; --Left) {
     auto Ty = ElementType::getFromRaw(uint32_t(R.number()));
     SmallVector<int64_t, MaxRank> Shape;

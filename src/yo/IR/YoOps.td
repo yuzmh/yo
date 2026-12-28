@@ -462,17 +462,17 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
     The body runs for all indices below `sizes`, in any order, and yields the
     positions in `dest` and the value for this place, as it is in memory. The
     elements are of `type`, which may have fewer bits than their memory. If
-    `masked` is set, it also yields whether to change the place. `unknown` has
+    `masked` is set, it also yields whether to change the place. `dynamic` has
     the sizes that are dynamic. With buffers, there is no result.
   }];
 
   let arguments = (ins OptionalAttr<Yo_KindAttr>:$kind, TypeAttr:$type,
                        DenseI64ArrayAttr:$sizes, UnitAttr:$masked,
-                       AnyShaped:$dest, Variadic<Index>:$unknown);
+                       AnyShaped:$dest, Variadic<Index>:$dynamic);
   let results = (outs Optional<AnyRankedTensor>:$result);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = "($kind^)? (`masked` $masked^)? $sizes "
-                       "(`with` $unknown^)? `of` $type `into` $dest attr-dict "
+                       "(`with` $dynamic^)? `of` $type `into` $dest attr-dict "
                        "`:` "
                        "type($dest) (`->` type($result)^)? $body";
 
@@ -481,7 +481,7 @@ def Yo_ScatterOp : Yo_Op<"scatter", [
                         ::mlir::MemoryEffects::Effect>> &effects);
 
     ::llvm::SmallVector<::mlir::OpFoldResult> getMixedSizes() {
-      return ::mlir::getMixedValues(getSizes(), getUnknown(), getContext());
+      return ::mlir::getMixedValues(getSizes(), getDynamic(), getContext());
     }
 
     /// Return whether each iteration of the outer loop writes a row of its own,

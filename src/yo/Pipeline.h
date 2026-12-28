@@ -70,23 +70,23 @@ constexpr llvm::StringLiteral Box = "yo.box";
 /// share.
 constexpr llvm::StringLiteral Rows = "yo.rows";
 
-/// On functions with unknown lengths: the length that each of the last
+/// On functions with dynamic lengths: the length that each of the last
 /// arguments of a kernel is.
 constexpr llvm::StringLiteral Sizes = "yo.sizes";
 
 /// On kernels: the lengths that follow from others, with four numbers for each
-/// as in DerivedSize. They have the next numbers of unknown lengths.
+/// as in DerivedSize. They have the next numbers of dynamic lengths.
 constexpr llvm::StringLiteral Derived = "yo.derived";
 
 /// On arguments: the lengths of the tensor. A negative number ~I stands for
 /// argument I of the function.
 constexpr llvm::StringLiteral Shape = "yo.shape";
 
-/// On steps with unknown lengths: what comes on top of Work, as terms of a
+/// On steps with dynamic lengths: what comes on top of Work, as terms of a
 /// factor, the number of its lengths, and these.
 constexpr llvm::StringLiteral WorkTerms = "yo.workterms";
 
-/// On steps with unknown lengths: what to multiply Units with, as pairs of the
+/// On steps with dynamic lengths: what to multiply Units with, as pairs of the
 /// argument that is a length and of what a unit has of it. Such a step has one
 /// more argument, before the units: for a processor, how many units make one,
 /// and for a GPU, how many there are.

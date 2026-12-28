@@ -128,22 +128,22 @@ static LogicalResult checkAxes(Operation *Op, ValueRange Axes) {
 
 /// Return whether the order of the lengths \p A and \p B is known.
 static bool canCompare(int64_t A, int64_t B) {
-  return isUnknownSize(A) == isUnknownSize(B) &&
-         (!isUnknownSize(A) || getUnknownNumber(A) == getUnknownNumber(B));
+  return isDynamicSize(A) == isDynamicSize(B) &&
+         (!isDynamicSize(A) || getDynamicNumber(A) == getDynamicNumber(B));
 }
 
 static std::string getLengthText(int64_t Size) {
-  if (!isUnknownSize(Size))
+  if (!isDynamicSize(Size))
     return std::to_string(Size);
-  int64_t Offset = getUnknownOffset(Size);
-  std::string Text = "N" + std::to_string(getUnknownNumber(Size));
+  int64_t Offset = getDynamicOffset(Size);
+  std::string Text = "N" + std::to_string(getDynamicNumber(Size));
   return Offset ? Text + (Offset > 0 ? "+" : "") + std::to_string(Offset)
                 : Text;
 }
 
 LogicalResult AxisOp::verify() {
   int64_t Size = int64_t(getSize());
-  if (Size <= 0 && !isUnknownSize(Size))
+  if (Size <= 0 && !isDynamicSize(Size))
     return emitOpError("needs a positive length");
   return success();
 }
@@ -158,7 +158,7 @@ static LogicalResult checkPlace(Operation *Op, Type Val, ShapedType Shape,
   for (auto [Idx, Size] : llvm::zip(Indices, getLengths(Shape))) {
     auto Span = getIndexRange(Idx);
 
-    // The launch checks what depends on two unknown lengths.
+    // The launch checks what depends on two dynamic lengths.
     if (Span && Span->Lo >= 0 && !canCompare(Span->Hi, Size))
       continue;
 
@@ -438,7 +438,7 @@ ScatterOp::bufferize(RewriterBase &B,
 
   auto Op =
       ScatterOp::create(B, getLoc(), TypeRange{}, getKindAttr(), getType(),
-                        getSizes(), getMasked(), *Memory, getUnknown());
+                        getSizes(), getMasked(), *Memory, getDynamic());
   Op.getBody().takeBody(getBody());
   bufferization::replaceOpWithBufferizedValues(B, *this, *Memory);
 

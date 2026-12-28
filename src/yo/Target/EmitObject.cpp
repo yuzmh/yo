@@ -309,7 +309,7 @@ void adviseLoops(llvm::Module &Mod) {
         setProperty(*Loop, "llvm.loop.interleave.count", Sums);
 
       // Copies of a loop around a long one only make the code longer. Those
-      // with an unknown length are distributed, and long.
+      // with a dynamic length are distributed, and long.
       llvm::Loop *Outer = Loop->getParentLoop();
       if ((!Count || Count >= Long) && Outer)
         setProperty(*Outer, "llvm.loop.unroll.disable");
