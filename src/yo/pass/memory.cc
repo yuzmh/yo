@@ -229,11 +229,28 @@ take_step (func::FuncOp func)
     return out;
 }
 
+/* Give each use of an empty tensor in FUNC one of its own.  As nobody reads
+   these, MLIR would let several uses write into the same memory.  */
+void
+split_empty_tensors (func::FuncOp func)
+{
+    for (auto op : collect<tensor::EmptyOp> (func))
+    {
+        OpBuilder b (op);
+
+        for (OpOperand &use :
+             llvm::make_early_inc_range (llvm::drop_begin (op->getUses ())))
+            use.set (b.clone (*op)->getResult (0));
+    }
+}
+
 /* Replace all tensors of FUNC by memory.  */
 LogicalResult
 bufferize (func::FuncOp func)
 {
     IRRewriter b (func.getContext ());
+
+    split_empty_tensors (func);
 
     /* This analyzes all of FUNC, and few steps have such tensors.  */
     if (!collect<tensor::EmptyOp> (func).empty ()

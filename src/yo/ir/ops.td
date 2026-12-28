@@ -373,9 +373,9 @@ def Yo_ScatterOp
                                            getContext ());
         }
 
-        /* Return whether each iteration of the outer loop writes a row of its own,
-           so that they can run at the same time.  */
-        bool hasOwnRows ();
+        /* Return whether the iterations of the outer loop can run at the same
+           time.  */
+        bool canSplit ();
     }];
 }
 

@@ -19,7 +19,7 @@ from yothon.arr import (
     where,
     widen,
 )
-from yothon.fn import axes, bind, func, kernel, var
+from yothon.fn import axes, bind, func, kernel, loop, var
 
 _maximum, _minimum = _core.max, _core.min
 
@@ -239,13 +239,6 @@ def _scan(op, x):
     return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x)))
 
 
-def _scan_host(op, x, axis):
-    """Scan an axis on a processor, which has code for numbers of 32 and 64 bits."""
-    axis, rows = find_axis(x, axis), _plain(x, 32)
-    rows = rows.reshape(-1, x.shape[axis], math.prod(x.shape[axis + 1 :]))
-    return _core._scan(rows, CODES[op]).reshape(x.shape).astype(x.dtype)
-
-
 def scan(op, x, axis=None):
     """Combine each element with all before it, with "add", "mul", "min" or "max"."""
     if op not in _COMBINE:
@@ -254,8 +247,6 @@ def scan(op, x, axis=None):
         x = widen(x)
     if axis is None:
         x, axis = x.reshape(-1), 0
-    if not in_kernel() and not x.device.is_gpu and x.dtype.bits <= 64:
-        return _scan_host(op, x, axis)
     rows, back = _last(x, axis)
     return back(_scan(op, rows))
 
@@ -270,69 +261,96 @@ def cumsum(x, axis=None):
     return scan("add", x, axis)
 
 
-# Sorting. A processor has code for this. Otherwise, sorted blocks are merged in pairs.
-# Each element looks in the other block of its pair for the number of those before it.
+# Sorting. The numbers become integers without a sign in the same order. Each round sorts
+# them by four bits, from the lowest on, and keeps the order of equal ones.
+
+_KEYS = 32
 
 
-def _is_before(a, b, or_equal):
-    """Return whether ``a`` comes before ``b``. NaN comes last."""
-    out = (a < b) | (or_equal & (a == b))
-    if a.dtype.is_float:
-        out |= (a == a) & (b != b) | or_equal & (a != a) & (b != b)
-    return out
+def _sign(key):
+    """Return the highest bit of the integers of a key."""
+    return key.dtype(1) << key.dtype.bits - 1
+
+
+def _encode(x):
+    """Return integers without a sign in the order of the numbers. NaN comes last."""
+    key = x.bitcast(f"u{x.dtype.bits}")
+    sign = _sign(key)
+    if x.dtype.is_float:
+        return where(x != x, ~key.dtype(0), where(key >= sign, ~key, key | sign))
+    return key ^ sign if x.dtype.is_signed else key
+
+
+def _decode(key, to):
+    """Return the numbers of a type for what ``_encode`` returned."""
+    sign = _sign(key)
+    if to.is_float:
+        key = where(key >= sign, key ^ sign, ~key)
+    elif to.is_signed:
+        key = key ^ sign
+    return key.bitcast(to)
 
 
 @kernel
-def _sort_blocks(rows, out, places, size):
-    """Sort each block of the rows, where each element counts those before it."""
-    r, i, t = axes(*rows.shape, size)
-    n = rows.shape[1]
-    other = i // size * size + t
-    x = rows[r, i]
-    before = _is_before(rows[r, _minimum(other, n - 1)], x, other < i) & (other < n)
-    to = i // size * size + sum(before, t).astype("index")
-    out[r, to] = x
-    if places is not None:
-        places[r, to] = i.astype("i32")
+def _sort_rows(x, out, want_places):
+    """Store the sorted rows, or the positions that sort them."""
+    rows, n = x.shape
+    blocks = -(-n // _KEYS)
+    size = blocks * _KEYS
+    r, i = axes(rows, n)
+    key = _encode(x[r, i])
+    if want_places and x.dtype.is_float:
+        key = where(x[r, i] == 0, _sign(key), key)
 
+    # What fills the last block comes after all others.
+    old = var((rows, size), key.dtype), var((rows, size), "i32") if want_places else None
+    new = tuple(y if y is None else var(y.shape, y.dtype) for y in old)
+    old[0][...] = ~key.dtype(0)
+    old[0][r, i] = key
+    if want_places:
+        r, i = axes(rows, size)
+        old[1][r, i] = i.astype("i32")
 
-@kernel
-def _merge(rows, out, places, out_places, size):
-    """Merge pairs of blocks, where each element looks for its place by halves."""
-    r, i = axes(*rows.shape)
-    n = rows.shape[1]
-    x = rows[r, i]
-    i32 = i.astype("i32")
-    is_right = (i32 & size) != 0
-    other = (i32 ^ size) & -size
-    before = i32 * 0
-    for step in (*(size >> k for k in range(1, size.bit_length())), 1):
-        at = other + before + step - 1
-        y = rows[r, _minimum(at, n - 1).astype("index")]
-        before += where((at < n) & _is_before(y, x, is_right), step, 0)
-    to = ((i32 & -2 * size) + (i32 & size - 1) + before).astype("index")
-    out[r, to] = x
-    if places is not None:
-        out_places[r, to] = places[r, i]
+    digits = var((rows, size), "u8")
+    counts, ends = var((rows, 16 * blocks), "i32"), var((rows, 16 * blocks), "i32")
+
+    def move(old, new, shift):
+        """Sort by the four bits after ``shift``."""
+        r, i = axes(rows, size)
+        digits[r, i] = (old[0][r, i] >> shift & 15).astype("u8")
+
+        r, digit, block, t = axes(rows, 16, blocks, _KEYS)
+        is_equal = digits[r, block * _KEYS + t] == digit.astype("u8")
+        count = reduce("add", is_equal.astype("u8"), t)
+        counts[r, digit * blocks + block] = count.astype("i32")
+        ends[...] = _scan("add", counts)
+
+        # An element goes after lower digits and those of the blocks before its own.
+        r, block, i, t = axes(rows, blocks, _KEYS, _KEYS)
+        digit = digits[r, block * _KEYS + i]
+        is_before = (digits[r, block * _KEYS + t] == digit) & (t < i)
+        before = reduce("add", is_before.astype("u8"), t).astype("i32")
+        at = digit.astype("index") * blocks + block
+        to = (ends[r, at] - counts[r, at] + before).astype("index")
+        for y, z in zip(old, new):
+            if y is not None:
+                z[r, to] = y[r, block * _KEYS + i]
+
+    for n_round in loop(key.dtype.bits // 8):
+        shift = n_round.astype(key.dtype) * 8
+        move(old, new, shift)
+        move(new, old, shift + 4)
+
+    r, i = axes(rows, n)
+    out[r, i] = old[1][r, i] if want_places else _decode(old[0][r, i], x.dtype)
 
 
 def _sort(x, want_places):
     """Return the sorted rows, or the positions that sort them."""
-    old, on_host = x.dtype, not in_kernel() and not x.device.is_gpu and x.dtype.bits <= 64
-    x = _plain(x, 16 if on_host or old.is_float else 8)
-    if on_host:
-        out = _core._sort(x, want_places)
-        return out if want_places else out.astype(old)
-    size, n = 32, x.shape[1]
-    out = _new(x, x.shape, x.dtype), _new(x, x.shape, "i32") if want_places else None
-    _sort_blocks(x, *out, size)
-    if size < n:
-        other = tuple(y if y is None else _new(x, x.shape, y.dtype) for y in out)
-    while size < n:
-        _merge(out[0], other[0], out[1], other[1], size)
-        out, other = other, out
-        size *= 2
-    return out[1] if want_places else out[0].astype(old)
+    old, x = x.dtype, _plain(x, 16 if x.dtype.is_float else 8)
+    out = _new(x, x.shape, "i32" if want_places else x.dtype)
+    _sort_rows(x, out, want_places)
+    return out if want_places else out.astype(old)
 
 
 def sort(x, axis=-1, descending=False):

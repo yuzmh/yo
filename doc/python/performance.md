@@ -106,7 +106,7 @@ assert (many @ many).shape == (1000, 4, 4)
 
 ## Arrays
 
-- `sort` and the scans of arrays on a processor do not use a kernel, but code of their own with
-  vectors and all threads.
+- `sort`, `argsort` and the scans are kernels, so the first one for a shape is compiled. On a
+  processor, `numpy.sort` is faster; sorting pays off on a GPU, or for data that is there already.
 - Call `eval()` on a result that several expressions use, and in each iteration of a loop.
 - Use arrays again instead of making new ones: kernels that store into arguments need no new memory.

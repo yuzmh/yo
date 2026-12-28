@@ -71,7 +71,10 @@ match (num_t x, num_t like)
     if (is_float (like))
         one = like.b->getFloatAttr (t, x.real);
     else
-        one = like.b->getIntegerAttr (t, x.whole);
+        one = like.b->getIntegerAttr (
+            t,
+            llvm::APInt (64, x.whole, true)
+                .sextOrTrunc (t.isIndex () ? 64 : t.getIntOrFloatBitWidth ()));
 
     if (auto shaped = mlir::dyn_cast<mlir::ShapedType> (like.v.getType ()))
         one = mlir::DenseElementsAttr::get (shaped, mlir::Attribute (one));

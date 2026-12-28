@@ -27,15 +27,15 @@ pip wheel . --no-deps
 | ----------------- | ---------------------------------------------------------------------------------- |
 | building          | CMake 3.25, Ninja, and LLVM 23 with MLIR: headers, shared libraries, `mlir-tblgen` |
 | building          | GCC or Clang with C17 and C++20: the one that built MLIR                           |
-| the Python module | Python 3.13 or newer with its headers, Highway and OpenMP                          |
+| the Python module | Python 3.13 or newer with its headers                                              |
 | kernels on GPUs   | an AMD card, and ROCm with `amdhip64` 6 or 7 and `amd_comgr` 3; optional           |
 | arrays from NumPy | `numpy`, optional: arrays can be made from lists without it                        |
 
-| System         | Packages                                                                                                                  |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Arch Linux     | `cmake ninja gcc lld llvm highway`, and `mlir` from the AUR                                                               |
-| Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools libomp-23-dev`, and `libhwy-dev` |
-| FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                                                             |
+| System         | Packages                                                                                  |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Arch Linux     | `cmake ninja gcc lld llvm`, and `mlir` from the AUR                                       |
+| Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools` |
+| FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                             |
 
 Linux is tested, on the processor and on GPUs. The code has what FreeBSD needs, but this is not
 tested. macOS and Windows are not supported.

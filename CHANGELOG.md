@@ -1,5 +1,16 @@
 # Changes
 
+## Not released
+
+- `sort`, `argsort` and the scans of arrays are kernels on all devices. The code for processors is
+  gone, and with it the need for Highway and OpenMP. Large sorts on a processor take longer.
+- Processors share stores to computed positions among all threads.
+
+**Corrections**
+
+- Two variables without contents that a loop changes no longer get the same memory.
+- `~` changes all bits of integers with more than 64 bits.
+
 ## 0.3.0
 
 The first version with one interface in C, `yo.h`, and the module `yothon` for Python on top of it.

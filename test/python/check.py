@@ -342,11 +342,16 @@ def sorts():
         same(dev.array(a).sort(axis), np.sort(a, axis))
         same(dev.array(a).sort(axis, True), np.flip(np.sort(a, axis), axis))
     assert dev.array([1, 3, 1, 3]).argsort(descending=True).tolist() == [1, 3, 0, 2]
+    assert dev.array([0.0, -1.0, -0.0]).argsort().tolist() == [1, 0, 2]
+    wide = dev.array([3, -1, 2]).astype("i128")
+    assert wide.argsort().tolist() == [1, 2, 0]
+    assert (~wide).astype("i64").tolist() == [-4, 0, -3]
+    assert ((~wide) >> 64).astype("i64").tolist() == [-1, 0, -1]
 
 
 @test
 def large():
-    """These are cut into parts, which many equal or very different numbers make hard."""
+    """Long rows, also with many equal or very different numbers."""
     n = 100000
     few = rng.integers(0, 3, n).astype("i4")
     far = reals(n)

@@ -231,8 +231,11 @@ RemOp::emit (OpBuilder &b, ValueRange in)
 static Value
 number (OpBuilder &b, Value v, int64_t x)
 {
+    Type ty = v.getType ();
+    APInt bits = APInt (64, x, true).sextOrTrunc (ty.getIntOrFloatBitWidth ());
+
     return arith::ConstantOp::create (b, v.getLoc (),
-                                      b.getIntegerAttr (v.getType (), x));
+                                      b.getIntegerAttr (ty, bits));
 }
 
 /* Change the sign.  Integers are subtracted from 0.  */

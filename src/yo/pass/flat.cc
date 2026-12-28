@@ -295,7 +295,7 @@ lower (OpBuilder &b, const yo_target_t &target, ScatterOp op)
 
     SmallVector<Value> step (sizes.size (), get_index (b, loc, 1));
 
-    if (op.hasOwnRows ())
+    if (op.canSplit ())
     {
         first[0] = args[args.size () - 2];
         last[0] = args.back ();

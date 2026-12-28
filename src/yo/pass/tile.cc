@@ -444,7 +444,7 @@ set_update_units (tiler_t &t)
     t.func.walk (
         [&] (ScatterOp op)
         {
-            if (!op.hasOwnRows ())
+            if (!op.canSplit ())
                 return;
 
             if (int64_t parts = op.getSizes ()[0];

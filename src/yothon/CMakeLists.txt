@@ -1,6 +1,6 @@
 # The module is a folder in build/python, which PYTHONPATH can name.
 set(YOTHON_DIR "${PROJECT_BINARY_DIR}/python/yothon")
-file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.c *.cc)
+file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.c)
 file(GLOB YOTHON_FILES CONFIGURE_DEPENDS yothon/*)
 list(FILTER YOTHON_FILES EXCLUDE REGEX __pycache__)
 
@@ -11,12 +11,9 @@ if(YO_WHEEL)
 endif()
 
 Python_add_library(yothon MODULE WITH_SOABI ${YOTHON_SOURCES})
-target_link_libraries(yothon PRIVATE
-  ${YOTHON_YO} OpenMP::OpenMP_C OpenMP::OpenMP_CXX ${YOTHON_HWY})
+target_link_libraries(yothon PRIVATE ${YOTHON_YO})
 # Python passes more to functions than some of them need.
 target_compile_options(yothon PRIVATE -Wno-unused-parameter)
-# Integers of a scan wrap around.
-set_source_files_properties(scan.c PROPERTIES COMPILE_OPTIONS -fwrapv)
 if(YO_LLD)
   target_link_options(yothon PRIVATE
     -fuse-ld=lld "$<$<CONFIG:Release>:-Wl,--icf=all>")
@@ -27,7 +24,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "-Wl,--version-script=${PROJECT_SOURCE_DIR}/cmake/yothon.exports")
 endif()
 set_target_properties(yothon PROPERTIES
-  OUTPUT_NAME _core LIBRARY_OUTPUT_DIRECTORY "${YOTHON_DIR}")
+  OUTPUT_NAME _core LINKER_LANGUAGE CXX LIBRARY_OUTPUT_DIRECTORY "${YOTHON_DIR}")
 
 foreach(FILE ${YOTHON_FILES})
   get_filename_component(NAME "${FILE}" NAME)

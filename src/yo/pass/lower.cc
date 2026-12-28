@@ -316,6 +316,17 @@ lower_op (OpBuilder &b, lowering_t &l, UpdateOp op)
     }
 
     SmallVector<int64_t> sizes = get_axis_lengths (axes);
+
+    /* The threads share the first axis, so it should not be a short one.  */
+    if (!op.getKind () && !axes.empty () && sizes[0] < 8 * l.target.cores
+        && !llvm::any_of (sizes, ShapedType::isDynamic))
+    {
+        size_t longest = llvm::max_element (sizes) - sizes.begin ();
+
+        std::swap (axes[0], axes[longest]);
+        std::swap (sizes[0], sizes[longest]);
+    }
+
     int64_t size = axes.empty () ? 1 : sizes[0];
     int64_t parts = get_num_parts (l.target, op, sizes, ty);
 

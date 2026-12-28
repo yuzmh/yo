@@ -213,17 +213,21 @@ TestOp::bufferize (RewriterBase &b,
     return success ();
 }
 
-/* Whether the first position is the outer loop itself.  Rows of less than a
-   byte can share one.  */
+/* They can if each one has a row of its own, or if it does not matter which of
+   several stores to an element is the last.  A processor cannot write less than
+   a byte at once, nor more than 64 bits.  */
 bool
-ScatterOp::hasOwnRows ()
+ScatterOp::canSplit ()
 {
     Block &body = getBody ().front ();
     auto ty = cast<ShapedType> (getDest ().getType ());
+    unsigned bits = ty.getElementTypeBitWidth ();
 
-    return body.getNumArguments () && ty.getRank ()
-           && ty.getElementTypeBitWidth () >= 8
-           && body.getTerminator ()->getOperand (0) == body.getArgument (0);
+    if (!body.getNumArguments () || !ty.getRank () || bits < 8)
+        return false;
+
+    return (!getKind () && bits <= 64)
+           || body.getTerminator ()->getOperand (0) == body.getArgument (0);
 }
 
 /* The outer dimension of the result, or the number of its words.  */

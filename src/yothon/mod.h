@@ -9,8 +9,6 @@
      graph.c   arrays that are computed when they are needed
      emit.c    operations as parts of a kernel
      fn.c      kernels, and what builds them
-     scan.c    scans on a processor
-     sort.cc   sorting on a processor
 
    Functions that return an int return -1 after they set an error of Python, and
    those that return a pointer NULL.  */
@@ -21,8 +19,8 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
-#include "sort.h"
 #include <stdbool.h>
+#include <yo.h>
 
 typedef struct fact fact_t;
 typedef struct item item_t;

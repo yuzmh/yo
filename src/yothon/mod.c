@@ -122,90 +122,15 @@ typeby (PyObject *self, PyObject *name)
     return text ? PyLong_FromUnsignedLong (yo_typeby (text)) : NULL;
 }
 
-/* Sorting and scans.  */
-
-/* Return the threads for work on the device of N.  */
-static int
-countthreads (const node_t *n)
-{
-    return yo_device (asdev (n->dev)->ctx)->cores;
-}
-
-/* Return new memory for a result like N, but with elements of a type.  */
-static node_t *
-newlike (const node_t *n, yo_type_t type)
-{
-    fact_t out = n->op.out;
-
-    out.type = type;
-
-    return newmem (n->dev, &out);
-}
-
-/* Sort the rows of an array, or return the positions that do.  */
-static PyObject *
-sortarray (PyObject *self, PyObject *args)
-{
-    PyObject *o;
-    int wantplaces;
-
-    if (!PyArg_ParseTuple (args, "Op", &o, &wantplaces))
-        return NULL;
-
-    node_t *in = tomemory (o);
-
-    if (!in)
-        return NULL;
-
-    const fact_t *fact = &in->op.out;
-    node_t *out = newlike (in, wantplaces ? yo_i32 : fact->type);
-
-    if (!out)
-        return NULL;
-
-    size_t rows = fact->dims[0], count = fact->dims[1];
-
-    if (sort (fact->type, yo_bufdata (in->buf), yo_bufdata (out->buf), rows,
-              count, wantplaces, countthreads (in)))
-        return nodefree (out), PyErr_NoMemory ();
-
-    return newarr (out);
-}
-
-/* Scan the second of three axes.  */
-static PyObject *
-scanarray (PyObject *self, PyObject *args)
-{
-    PyObject *o;
-    int code;
-
-    if (!PyArg_ParseTuple (args, "Oi", &o, &code))
-        return NULL;
-
-    node_t *in = tomemory (o);
-    node_t *out = in ? newlike (in, in->op.out.type) : NULL;
-
-    if (!out)
-        return NULL;
-
-    scan (in->op.out.type, code, yo_bufdata (in->buf), yo_bufdata (out->buf),
-          in->op.out.dims, countthreads (in));
-
-    return newarr (out);
-}
-
 /* The module.  */
 
 /* Fill MODULE.  Return -1 after an error.  */
 static int
 setup (PyObject *module)
 {
-    static PyMethodDef functions[]
-        = { { "_typename", typename, METH_O, NULL },
-            { "_typeby", typeby, METH_O, NULL },
-            { "_sort", sortarray, METH_VARARGS, NULL },
-            { "_scan", scanarray, METH_VARARGS, NULL },
-            { 0 } };
+    static PyMethodDef functions[] = { { "_typename", typename, METH_O, NULL },
+                                       { "_typeby", typeby, METH_O, NULL },
+                                       { 0 } };
 
     yoerror = PyErr_NewException ("yothon.Error", PyExc_RuntimeError, NULL);
 
