@@ -295,7 +295,7 @@ peek (const yo_fn_t *f, yo_val_t v)
 {
     uint32_t i = indexof (v);
 
-    return f->body && i < f->body->vals.size () ? f->body->vals[i]
+    return f && f->body && i < f->body->vals.size () ? f->body->vals[i]
                                                 : yo_value_t{};
 }
 
