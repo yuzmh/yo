@@ -18,6 +18,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
 #include <cstdio>
@@ -114,15 +115,14 @@ void clean(const fs::path &Home) {
 
 /// Note that the file \p Path is still in use.
 void touch(const fs::path &Path) {
-  auto File = llvm::sys::fs::openNativeFileForReadWrite(
-      Path.u8string(), llvm::sys::fs::CD_OpenExisting, llvm::sys::fs::OF_None);
-  if (!File) {
-    llvm::consumeError(File.takeError());
+  int Fd;
+  if (llvm::sys::fs::openFileForReadWrite(Path.u8string(), Fd,
+                                          llvm::sys::fs::CD_OpenExisting,
+                                          llvm::sys::fs::OF_None))
     return;
-  }
   (void)llvm::sys::fs::setLastAccessAndModificationTime(
-      *File, std::chrono::system_clock::now());
-  (void)llvm::sys::fs::closeFile(*File);
+      Fd, std::chrono::system_clock::now());
+  (void)llvm::sys::Process::SafelyCloseFileDescriptor(Fd);
 }
 
 /// Write \p Head and \p Data to the new file \p Fd, and close it. Return
