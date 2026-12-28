@@ -88,13 +88,13 @@ void yo::markSmall(func::FuncOp Func) {
   });
 }
 
-void yo::peelLoop(IRRewriter &B, scf::ForOp Loop) {
+scf::ForOp yo::peelLoop(IRRewriter &B, scf::ForOp Loop) {
   scf::ForOp Rest;
   auto Step = getConstantIntValue(Loop.getStep());
   B.setInsertionPoint(Loop);
   if (failed(scf::peelForLoopAndSimplifyBounds(B, Loop, Rest)) || !Rest ||
       !Step)
-    return;
+    return Rest;
 
   // What is left over is shorter than a step, which MLIR cannot see any more.
   Rest.walk([&](affine::AffineApplyOp Size) {
@@ -110,6 +110,7 @@ void yo::peelLoop(IRRewriter &B, scf::ForOp Loop) {
     B.replaceOpWithNewOp<affine::AffineMinOp>(
         Size, AffineMap::get(1, 1, Results, B.getContext()), Operands);
   });
+  return Rest;
 }
 
 RankedTensorType yo::findRoom(ArrayRef<OpFoldResult> Shape, Type Element) {

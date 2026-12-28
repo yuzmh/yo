@@ -266,6 +266,68 @@ static void large() {
           {{3001, 4096, 1}, {3000, 4099, 1}, {7, 64, 1}});
 }
 
+/// Products whose last blocks are not whole, against plain loops.
+static void edges() {
+  for (Lengths Now : std::vector<Lengths>{{13, 300, 200},
+                                          {100, 100, 100},
+                                          {131, 77, 301},
+                                          {3, 5, 700},
+                                          {200, 130, 129}}) {
+    for (ElementType Ty : {F32, I8}) {
+      ElementType To = Ty == I8 ? I32 : Ty;
+      auto [N, M, L] = Now;
+      auto *X = static_cast<char *>(numbers(Ty, N * L));
+      auto *Y = static_cast<char *>(numbers(Ty, L * M));
+      std::vector<int> Want(size_t(N * M));
+      auto Get = [&](const char *P, int64_t I) {
+        return Ty == I8 ? int(P[I])
+                        : int(reinterpret_cast<const float *>(P)[I]);
+      };
+      for (int64_t I = 0; I < N; ++I)
+        for (int64_t K = 0; K < L; ++K)
+          for (int64_t J = 0; J < M; ++J)
+            Want[size_t(I * M + J)] += Get(X, I * L + K) * Get(Y, K * M + J);
+
+      for (bool IsOpen : {false, true}) {
+        // The second kernel adds to its result.
+        for (bool Adds : {false, true}) {
+          Kernel K = Ctx->createKernel();
+          int64_t A = N, B = M, C = L;
+          if (IsOpen) {
+            A = K.createDynamicSize();
+            B = K.createDynamicSize();
+            C = K.createDynamicSize();
+          }
+          Tensor P = K.addArgument(Ty, {A, C}), Q = K.addArgument(Ty, {C, B});
+          Tensor Z = K.addArgument(To, {A, B});
+          Tensor I = K.createAxis(A), J = K.createAxis(B), H = K.createAxis(C);
+          Tensor V = sum(mul(cast(P(I, H), To), cast(Q(H, J), To)), {H});
+          store(Z(I, J), Adds ? add(Z(I, J), V) : V);
+
+          Buffer Bufs[] = {Ctx->createBuffer(Ty, {N, L}),
+                           Ctx->createBuffer(Ty, {L, M}),
+                           Ctx->createBuffer(To, {N, M})};
+          CHECK(Bufs[0].write(X) && Bufs[1].write(Y) && Bufs[2].fill(0));
+          for (int Run = 0; Run < 2; ++Run)
+            CHECK(K(Bufs[0], Bufs[1], Bufs[2]));
+          std::vector<char> Got(Bufs[2].getSize());
+          CHECK(Bufs[2].read(Got.data()));
+          bool Good = true;
+          for (size_t At = 0; At < Want.size(); ++At) {
+            int Now = To == I32
+                          ? reinterpret_cast<int *>(Got.data())[At]
+                          : int(reinterpret_cast<float *>(Got.data())[At]);
+            Good &= Now == Want[At] * (Adds ? 2 : 1);
+          }
+          if (!CHECK(Good))
+            printf("  %lld x %lld x %lld, dynamic %d, adds %d\n", (long long)N,
+                   (long long)M, (long long)L, IsOpen, Adds);
+        }
+      }
+    }
+  }
+}
+
 static void updates() {
   compare(
       "histogram",
@@ -384,4 +446,5 @@ static void mistakes() {
 }
 
 MAIN(TEST(elements), TEST(parts), TEST(reductions), TEST(products), TEST(turns),
-     TEST(large), TEST(updates), TEST(loops), TEST(bits), TEST(mistakes))
+     TEST(large), TEST(edges), TEST(updates), TEST(loops), TEST(bits),
+     TEST(mistakes))

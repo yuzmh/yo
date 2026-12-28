@@ -46,7 +46,7 @@ void markSmall(mlir::func::FuncOp Func);
 /// Give the last iteration of \p Loop a copy of its own if it is smaller, so
 /// that all others have a known size. Those sizes that stay dynamic keep their
 /// upper bound.
-void peelLoop(mlir::IRRewriter &B, mlir::scf::ForOp Loop);
+mlir::scf::ForOp peelLoop(mlir::IRRewriter &B, mlir::scf::ForOp Loop);
 
 /// Return the type of the smallest tensor of a known size that has room for the
 /// lengths \p Shape, or null if there is none.

@@ -276,10 +276,32 @@ struct TileLoop {
 
   /// Whether some items have no tile, or a smaller one.
   bool IsPartial;
+
+  /// Whether the last tile moves back to be whole, and so computes some results
+  /// of its neighbor again.
+  bool IsMoved;
 };
 
-/// Name of the attribute with the number of the tile loop that a loop is.
+/// Names of the attributes with the number of the tile loop that a loop is, and
+/// of loops for a length that is shorter than a tile.
 constexpr llvm::StringLiteral LoopNumber = "yo.loop";
+constexpr llvm::StringLiteral IsShort = "yo.short";
+
+/// Return whether two items may compute the same result. They may not if the
+/// step works in place, or adds to its result.
+bool canRepeat(func::FuncOp Func) {
+  bool Good = true;
+  Func.walk([&](LinalgOp Op) {
+    OpOperand *Out = Op.getDpsInitOperand(0);
+    AffineMap Map = Op.getMatchingIndexingMap(Out);
+    if (isa<BlockArgument>(Out->get()))
+      Good &= !Op.payloadUsesValueFromOperand(Out);
+    for (OpOperand *X : Op.getDpsInputOperands())
+      Good &=
+          !isa<BlockArgument>(X->get()) || Op.getMatchingIndexingMap(X) != Map;
+  });
+  return Good;
+}
 
 /// Cut the parallel loops of \p Root, so that each unit of work is one tile.
 /// \p Lo is the number of the unit, and \p Cores those of the GPU.
@@ -328,6 +350,7 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
   for (OpFoldResult Length : Lengths)
     Single |= getConstantIntValue(Length) == ShapedType::kDynamic;
 
+  const bool CanMove = Tile.Tall >= 0 && canRepeat(Func);
   if (failed(cut(B, Root, Sizes, Order)))
     return failure();
   resolveLengths(Func);
@@ -342,10 +365,11 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     if (!Size)
       continue;
     Numbers[size_t(Dim)] = int(Loops.size());
-    Loops.push_back(
-        {Size, int64_t(llvm::divideCeil(Length, Size)), Lengths[size_t(Dim)],
-         Value(),
-         Length % Size != 0 || !getConstantIntValue(Lengths[size_t(Dim)])});
+    bool IsPartial =
+        Length % Size != 0 || !getConstantIntValue(Lengths[size_t(Dim)]);
+    Loops.push_back({Size, int64_t(llvm::divideCeil(Length, Size)),
+                     Lengths[size_t(Dim)], Value(), IsPartial,
+                     CanMove && IsPartial && Size > 1});
   }
   size_t Next = 0;
   Func.walk<WalkOrder::PreOrder>([&](scf::ForOp Loop) {
@@ -430,8 +454,25 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     if (Loop->hasAttr(LoopNumber))
       Nest.push_back(Loop);
   });
-  for (scf::ForOp Loop : Nest)
-    peelLoop(B, Loop);
+  for (scf::ForOp Loop : Nest) {
+    const TileLoop &Tile =
+        Loops[size_t(Loop->getAttrOfType<IntegerAttr>(LoopNumber).getInt())];
+    scf::ForOp Rest = peelLoop(B, Loop);
+    if (!Rest || !Tile.IsMoved)
+      continue;
+    if (getConstantIntValue(Tile.Length)) {
+      B.replaceOp(Rest, Rest.getInitArgs());
+      continue;
+    }
+    // Only one of both runs. The one for short lengths comes first, so that it
+    // needs no registers while the other one runs.
+    Rest->setAttr(IsShort, B.getUnitAttr());
+    SmallVector<Value> Before(Loop.getInitArgs());
+    B.replaceAllUsesWith(Rest.getResults(), Loop.getResults());
+    Rest.getInitArgsMutable().assign(Before);
+    Rest->moveBefore(Loop);
+    Loop.getInitArgsMutable().assign(Rest.getResults());
+  }
 
   // Each loop now runs its part of the tile, which is at most one iteration.
   Func.walk([&](scf::ForOp Loop) {
@@ -442,7 +483,26 @@ LogicalResult cutLoops(IRRewriter &B, func::FuncOp Func, LinalgOp Root,
     B.setInsertionPoint(Loop);
     Value First = Tile.Start;
     Value Last = arith::AddIOp::create(B, Loc, First, Number(Tile.Size), Flags);
-    if (Tile.IsPartial) {
+    bool Short = bool(Loop->removeAttr(IsShort));
+    if (Tile.IsMoved) {
+      Value Length = getValueOrCreateConstantIndexOp(B, Loc, Tile.Length);
+      auto Compare = [&](arith::CmpIPredicate Is, Value X, Value Y) -> Value {
+        return arith::CmpIOp::create(B, Loc, Is, X, Y);
+      };
+      Value Fits =
+          Compare(arith::CmpIPredicate::sge, Length, Number(Tile.Size));
+      if (Short) {
+        Last = arith::SelectOp::create(B, Loc, Fits, First, Length);
+      } else {
+        Value Runs = arith::AndIOp::create(
+            B, Loc, Fits, Compare(arith::CmpIPredicate::slt, First, Length));
+        First = arith::MinSIOp::create(
+            B, Loc, First,
+            arith::SubIOp::create(B, Loc, Length, Number(Tile.Size), Flags));
+        Last = arith::AddIOp::create(B, Loc, First, Number(Tile.Size), Flags);
+        Last = arith::SelectOp::create(B, Loc, Runs, Last, First);
+      }
+    } else if (Tile.IsPartial) {
       auto Begin = getConstantIntValue(Loop.getLowerBound());
       auto End = getConstantIntValue(Loop.getUpperBound());
       if (Begin && End && *End - *Begin <= Tile.Size)
