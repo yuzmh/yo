@@ -7,9 +7,6 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/DialectImplementation.h"
-#include "mlir/IR/IRMapping.h"
-#include "mlir/IR/TypeUtilities.h"
-#include "mlir/Interfaces/FunctionImplementation.h"
 
 using namespace mlir;
 
@@ -23,6 +20,7 @@ using namespace mlir;
 namespace yo
 {
 
+/* Tell MLIR about the operations.  */
 void
 YoDialect::initialize ()
 {
@@ -32,73 +30,16 @@ YoDialect::initialize ()
         > ();
 }
 
+/* Return a constant with the number VAL, which a fold computed.  */
 Operation *
-YoDialect::materializeConstant (OpBuilder &b, Attribute val, Type ty,
-                                Location loc)
+YoDialect::materializeConstant (OpBuilder &b, Attribute val, Type, Location loc)
 {
-    auto typed = dyn_cast<TypedAttr> (val);
-
-    if (!typed || typed.getType () != ty)
-        return nullptr;
-
-    return ConstOp::create (b, loc, typed);
+    return ConstOp::create (b, loc, cast<TypedAttr> (val));
 }
 
-/* Elements.  */
+/* Checks of what the user can do wrong.  */
 
-LogicalResult
-infer_elementwise_type (std::optional<Location> loc, ValueRange operands,
-                        bool is_compare, SmallVectorImpl<Type> &out)
-{
-    Type element = getElementTypeOrSelf (operands[0].getType ());
-    RankedTensorType shape;
-
-    for (Value v : operands)
-    {
-        auto ty = dyn_cast<RankedTensorType> (v.getType ());
-
-        if (getElementTypeOrSelf (v.getType ()) != element)
-            return emitOptionalError (loc, "two operands have different types");
-
-        if (ty && shape && ty != shape)
-            return emitOptionalError (loc, "two tensors have different shapes");
-
-        if (ty)
-            shape = ty;
-    }
-
-    if (is_compare)
-        element = IntegerType::get (element.getContext (), 1,
-                                    IntegerType::Unsigned);
-
-    out.push_back (shape ? Type (shape.clone (element)) : element);
-
-    return success ();
-}
-
-LogicalResult
-SelectOp::verify ()
-{
-    auto cond = dyn_cast<IntegerType> (getElementTypeOrSelf (getCond ()));
-
-    if (!cond || cond.getWidth () != 1)
-        return emitOpError ("needs a condition of type ui1");
-
-    if (isa<ShapedType> (getCond ().getType ())
-        && failed (verifyCompatibleShape (getCond ().getType (), getType ())))
-        return emitOpError ("needs operands of one shape");
-
-    return success ();
-}
-
-/* Axes and memory.  */
-
-OpFoldResult
-CopyOp::fold (FoldAdaptor)
-{
-    return getSource ();
-}
-
+/* Fail with an error unless AXES, which OP uses, are different axes.  */
 static LogicalResult
 check_axes (Operation *op, ValueRange axes)
 {
@@ -118,200 +59,80 @@ check_axes (Operation *op, ValueRange axes)
     return success ();
 }
 
-/* Return whether the order of the lengths A and B is known.  */
-static bool
-can_compare (int64_t a, int64_t b)
-{
-    return yo_isdyn (a) == yo_isdyn (b)
-           && (!yo_isdyn (a) || yo_dynindex (a) == yo_dynindex (b));
-}
-
-static std::string
-get_length_text (int64_t size)
-{
-    if (!yo_isdyn (size))
-        return std::to_string (size);
-
-    int64_t offset = yo_dynrest (size);
-    std::string text = "N" + std::to_string (yo_dynindex (size));
-
-    return offset ? text + (offset > 0 ? "+" : "") + std::to_string (offset)
-                  : text;
-}
-
-LogicalResult
-AxisOp::verify ()
-{
-    int64_t size = int64_t (getSize ());
-
-    if (size <= 0 && !yo_isdyn (size))
-        return emitOpError ("needs a positive length");
-
-    return success ();
-}
-
-static LogicalResult
-check_place (Operation *op, Type val, ShapedType shape, ValueRange indices)
-{
-    if (int64_t (indices.size ()) != shape.getRank ())
-        return op->emitOpError ("needs one position for each dimension");
-
-    if (val != shape.getElementType ())
-        return op->emitOpError ("has a value of another type than its tensor");
-
-    for (auto [idx, size] : llvm::zip (indices, get_lengths (shape)))
-    {
-        auto span = get_index_range (idx);
-
-        /* The launch checks what depends on two dynamic lengths.  */
-        if (span && span->lo >= 0 && !can_compare (span->hi, size))
-            continue;
-
-        if (span && (span->lo < 0 || span->hi >= size))
-            return op->emitOpError ("reaches position ")
-                   << get_length_text (span->lo < 0 ? span->lo : span->hi)
-                   << " of a dimension of length " << get_length_text (size);
-    }
-
-    return success ();
-}
-
-LogicalResult
-LoadOp::verify ()
-{
-    return check_place (*this, getType (), getSource ().getType (),
-                        getIndices ());
-}
-
+/* A dimension can only have one axis.  */
 LogicalResult
 BindOp::verify ()
 {
-    if (failed (check_axes (*this, getAxes ())))
-        return failure ();
-
-    ShapedType ty = getResult ().getType ();
-
-    if (ty.getRank () != int64_t (getAxes ().size ())
-        || ty.getElementType () != getValue ().getType ())
-        return emitOpError ("has a result of the wrong type");
-
-    for (auto [axis, size] : llvm::zip (getAxes (), get_lengths (ty)))
-    {
-        if (int64_t (axis.getDefiningOp<AxisOp> ().getSize ()) != size)
-            return emitOpError ("has a result of the wrong shape");
-    }
-
-    return success ();
+    return check_axes (*this, getAxes ());
 }
 
+/* Only axes can be reduced, and each of them once.  */
 LogicalResult
 ReduceOp::verify ()
 {
     return check_axes (*this, getAxes ());
 }
 
-LogicalResult
-StoreOp::verify ()
+/* Return the length SIZE for the user, such as "8" or "N0+1".  */
+static std::string
+get_length_text (int64_t size)
 {
-    if (!is_distinct (getIndices ()))
-        return emitOpError ("needs a place of its own for each index");
+    if (!yo_isdyn (size))
+        return std::to_string (size);
 
-    return check_place (*this, getValue ().getType (), getDest ().getType (),
-                        getIndices ());
+    int64_t rest = yo_dynrest (size);
+    std::string text = "N" + std::to_string (yo_dynindex (size));
+
+    if (rest)
+        text += (rest > 0 ? "+" : "") + std::to_string (rest);
+
+    return text;
 }
 
+/* Fail if a position is outside of the tensor.  Those whose range is not known
+   are the business of the user.  */
 LogicalResult
-UpdateOp::verify ()
+LoadOp::verify ()
 {
-    if (Value mask = getMask ())
+    auto lengths = get_lengths (getSource ().getType ());
+
+    for (auto [idx, size] : llvm::zip (getIndices (), lengths))
     {
-        if (!mask.getType ().isInteger (1))
-            return emitOpError ("needs a condition of type ui1");
+        auto range = get_index_range (idx);
 
-        /* Only the program knows which positions the mask leaves out.  */
-        if (int64_t (getIndices ().size ()) != getDest ().getType ().getRank ()
-            || getValue ().getType ()
-                   != getDest ().getType ().getElementType ())
-            return emitOpError ("does not fit to its tensor");
+        if (!range)
+            continue;
 
-        return success ();
+        /* The launch checks what depends on two dynamic lengths.  */
+        bool is_dyn = yo_isdyn (size);
+
+        bool is_known
+            = yo_isdyn (range->hi) == is_dyn
+              && (!is_dyn || yo_dynindex (range->hi) == yo_dynindex (size));
+
+        if (range->lo >= 0 && (!is_known || range->hi < size))
+            continue;
+
+        return emitOpError ("reaches position ")
+               << get_length_text (range->lo < 0 ? range->lo : range->hi)
+               << " of a dimension of length " << get_length_text (size);
     }
 
-    return check_place (*this, getValue ().getType (), getDest ().getType (),
-                        getIndices ());
+    return success ();
 }
 
-/* Functions and loops.  */
+/* Loops and conditions.  */
 
-static ParseResult
-parseFunction (OpAsmParser &parser, OperationState &state, StringAttr ty,
-               StringAttr args, StringAttr res)
-{
-    auto make = [] (Builder &b, ArrayRef<Type> in, ArrayRef<Type> out,
-                    function_interface_impl::VariadicFlag, std::string &)
-    {
-        return b.getFunctionType (in, out);
-    };
-
-    return function_interface_impl::parseFunctionOp (parser, state, false, ty,
-                                                     make, args, res);
-}
-
-template <typename func>
-static void
-buildFunction (OpBuilder &b, OperationState &state, StringRef name)
-{
-    state.addAttribute (SymbolTable::getSymbolAttrName (),
-                        b.getStringAttr (name));
-
-    state.addAttribute (func::getFunctionTypeAttrName (state.name),
-                        TypeAttr::get (b.getFunctionType ({}, {})));
-
-    state.addRegion ()->emplaceBlock ();
-}
-
-#define YO_FUNC(Func)                                                          \
-    ParseResult Func::parse (OpAsmParser &parser, OperationState &state)       \
-    {                                                                          \
-        return parseFunction (parser, state,                                   \
-                              getFunctionTypeAttrName (state.name),            \
-                              getArgAttrsAttrName (state.name),                \
-                              getResAttrsAttrName (state.name));               \
-    }                                                                          \
-                                                                               \
-    void Func::print (OpAsmPrinter &p)                                         \
-    {                                                                          \
-        function_interface_impl::printFunctionOp (                             \
-            p, *this, false, getFunctionTypeAttrName (),                       \
-            getArgAttrsAttrName (), getResAttrsAttrName ());                   \
-    }                                                                          \
-                                                                               \
-    void Func::build (OpBuilder &b, OperationState &state, StringRef name)     \
-    {                                                                          \
-        buildFunction<Func> (b, state, name);                                  \
-    }
-
-YO_FUNC (DefOp)
-YO_FUNC (KernOp)
-
-#undef YO_FUNC
-
+/* Make a loop of COUNT iterations with an empty body, whose arguments are the
+   number of the iteration and the values that begin as STARTS.  FIRST decides
+   whether it runs at all, and may be null.  */
 void
 ForOp::build (OpBuilder &b, OperationState &state, int64_t count,
               ValueRange starts, Value first)
 {
-    auto &props = state.getOrAddProperties<Properties> ();
+    build (b, state, starts.getTypes (), count, starts, first, false);
 
-    props.count = b.getI64IntegerAttr (count);
-    props.operandSegmentSizes = { int32_t (starts.size ()), first ? 1 : 0 };
-    state.addOperands (starts);
-
-    if (first)
-        state.addOperands (first);
-
-    state.addTypes (starts.getTypes ());
-
-    Block &body = state.addRegion ()->emplaceBlock ();
+    Block &body = state.regions[0]->emplaceBlock ();
 
     body.addArgument (b.getIndexType (), state.location);
 
@@ -319,51 +140,34 @@ ForOp::build (OpBuilder &b, OperationState &state, int64_t count,
         body.addArgument (v.getType (), v.getLoc ());
 }
 
+/* Make a condition with two empty blocks, which yield values of the types
+   RESULTS.  */
 void
-IfOp::build (OpBuilder &, OperationState &state, Value cond, TypeRange results)
+IfOp::build (OpBuilder &b, OperationState &state, Value cond, TypeRange results)
 {
-    state.addOperands (cond);
-    state.addTypes (results);
-    state.addRegion ()->emplaceBlock ();
-    state.addRegion ()->emplaceBlock ();
+    build (b, state, results, cond);
+
+    for (auto &region : state.regions)
+        region->emplaceBlock ();
 }
 
-/* Interfaces of steps.  */
+/* Tensors and buffers.  */
+
+void
+add_effects (OpOperand &operand, bool reads, bool writes,
+             SmallVectorImpl<MemoryEffects::EffectInstance> &effects)
+{
+    if (reads)
+        effects.emplace_back (MemoryEffects::Read::get (), &operand);
+
+    if (writes)
+        effects.emplace_back (MemoryEffects::Write::get (), &operand);
+}
 
 LogicalResult
-StepOp::verifySymbolUses (SymbolTableCollection &table)
-{
-    if (!table.lookupNearestSymbolFrom (*this, getCalleeAttr ()))
-        return emitOpError ("launches an unknown function");
-
-    return success ();
-}
-
-/* Buffers are read or written, and tensors are values without effects.  */
-template <typename op_t>
-static void
-addEffects (
-    op_t op,
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &out)
-{
-    for (OpOperand &v : op->getOpOperands ())
-    {
-        if (!isa<MemRefType> (v.get ().getType ()))
-            continue;
-
-        if (op.reads (v))
-            out.emplace_back (MemoryEffects::Read::get (), &v);
-
-        if (op.isDpsInit (&v))
-            out.emplace_back (MemoryEffects::Write::get (), &v);
-    }
-}
-
-/* Replace OP by the same operation on buffers.  */
-static LogicalResult
-bufferizeOperands (RewriterBase &b, DestinationStyleOpInterface op,
-                   const bufferization::BufferizationOptions &options,
-                   bufferization::BufferizationState &state)
+bufferize_operands (RewriterBase &b, DestinationStyleOpInterface op,
+                    const bufferization::BufferizationOptions &options,
+                    bufferization::BufferizationState &state)
 {
     SmallVector<Value> operands;
 
@@ -394,46 +198,7 @@ bufferizeOperands (RewriterBase &b, DestinationStyleOpInterface op,
     return success ();
 }
 
-#define YO_DESTINATION(Op)                                                     \
-    void Op::getEffects (                                                      \
-        SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>    \
-            &Out)                                                              \
-    {                                                                          \
-        addEffects (*this, Out);                                               \
-    }                                                                          \
-                                                                               \
-    LogicalResult Op::bufferize (                                              \
-        RewriterBase &B, const bufferization::BufferizationOptions &Options,   \
-        bufferization::BufferizationState &State)                              \
-    {                                                                          \
-        return bufferizeOperands (B, *this, Options, State);                   \
-    }
-
-YO_DESTINATION (ScatterOp)
-YO_DESTINATION (WordsOp)
-YO_DESTINATION (StepOp)
-
-#undef YO_DESTINATION
-
-bool
-ScatterOp::hasOwnRows ()
-{
-    Block &body = getBody ().front ();
-    auto ty = cast<ShapedType> (getDest ().getType ());
-
-    return body.getNumArguments () && ty.getRank ()
-           && ty.getElementTypeBitWidth () >= 8
-           && body.getTerminator ()->getOperand (0) == body.getArgument (0);
-}
-
-void
-TestOp::getEffects (
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &out)
-{
-    if (isa<MemRefType> (getSource ().getType ()))
-        out.emplace_back (MemoryEffects::Read::get (), &getSourceMutable ());
-}
-
+/* Read the element from the buffer that the tensor becomes.  */
 LogicalResult
 TestOp::bufferize (RewriterBase &b,
                    const bufferization::BufferizationOptions &options,
@@ -450,6 +215,20 @@ TestOp::bufferize (RewriterBase &b,
     return success ();
 }
 
+/* Whether the first position is the outer loop itself.  Rows of less than a
+   byte can share one.  */
+bool
+ScatterOp::hasOwnRows ()
+{
+    Block &body = getBody ().front ();
+    auto ty = cast<ShapedType> (getDest ().getType ());
+
+    return body.getNumArguments () && ty.getRank ()
+           && ty.getElementTypeBitWidth () >= 8
+           && body.getTerminator ()->getOperand (0) == body.getArgument (0);
+}
+
+/* The outer dimension of the result, or the number of its words.  */
 int64_t
 WordsOp::getNumParts ()
 {

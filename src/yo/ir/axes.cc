@@ -5,7 +5,6 @@
 
 #include "ir/ir.h"
 #include "llvm/ADT/SetVector.h"
-#include "mlir/IR/Matchers.h"
 
 using namespace mlir;
 
@@ -48,11 +47,7 @@ find_axes (Value v, llvm::DenseMap<Value, axis_set> &memo)
         return all;
 
     if (isa<AxisOp> (op))
-    {
         all.insert (op);
-
-        return all;
-    }
 
     if (auto it = memo.find (v); it != memo.end ())
         return it->second;
@@ -88,22 +83,10 @@ get_axes (Value v)
     return axes;
 }
 
-/* Return the number V, if it is a constant.  */
-static std::optional<int64_t>
-get_number_of (Value v)
-{
-    IntegerAttr number;
-
-    if (!matchPattern (v, m_Constant (&number)))
-        return std::nullopt;
-
-    return number.getValue ().getSExtValue ();
-}
-
 std::optional<index_range>
 get_index_range (Value v)
 {
-    if (auto number = get_number_of (v))
+    if (auto number = getConstantIntValue (v))
         return index_range{ *number, *number };
 
     Operation *op = v.getDefiningOp ();
@@ -143,7 +126,7 @@ get_index_range (Value v)
 std::optional<axis_offset>
 get_axis_offset (Value v)
 {
-    if (auto number = get_number_of (v))
+    if (auto number = getConstantIntValue (v))
         return axis_offset{ nullptr, *number };
 
     if (auto axis = v.getDefiningOp<AxisOp> ())
@@ -160,16 +143,12 @@ get_axis_offset (Value v)
     if (!a || !b)
         return std::nullopt;
 
-    if (isa<SubOp> (op))
-    {
-        if (b->axis)
-            return std::nullopt;
-
-        return axis_offset{ a->axis, a->shift - b->shift };
-    }
-
-    if (a->axis && b->axis)
+    /* There is no form for two axes, or for one that is subtracted.  */
+    if (b->axis && (a->axis || isa<SubOp> (op)))
         return std::nullopt;
+
+    if (isa<SubOp> (op))
+        return axis_offset{ a->axis, a->shift - b->shift };
 
     return axis_offset{ a->axis ? a->axis : b->axis, a->shift + b->shift };
 }

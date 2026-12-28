@@ -308,12 +308,11 @@ addfn (yo_ctx_t *c, const char *name, bool iskernel)
     k.tag = uint8_t (ir.nfns++ % 255 + 1);
     k.b.setInsertionPointToEnd (ir.module->getBody ());
 
-    if (iskernel)
-        k.func = KernOp::create (k.b, loc, symbol);
-    else
-        k.func = DefOp::create (k.b, loc, symbol);
+    auto func
+        = func::FuncOp::create (k.b, loc, symbol, k.b.getFunctionType ({}, {}));
 
-    k.block = &k.func.getFunctionBody ().front ();
+    k.func = func;
+    k.block = func.addEntryBlock ();
     k.b.setInsertionPointToEnd (k.block);
     k.vals.push_back ({});
 
@@ -343,7 +342,7 @@ yo_bodyfree (yo_fn_t *f)
 static void
 finish (yo_body_t &k, ValueRange results)
 {
-    RetOp::create (k.b, k.func.getLoc (), results);
+    func::ReturnOp::create (k.b, k.func.getLoc (), results);
     k.func.setType (k.b.getFunctionType (k.block->getArgumentTypes (),
                                          results.getTypes ()));
 }
