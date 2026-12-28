@@ -6,10 +6,10 @@ every function.
 
 ## The idea
 
-A *kernel* is a small program that computes with arrays, such as a matrix product. With Yo, a program
-does not contain its kernels as code. It *describes* them by calls of functions, and Yo makes machine
-code from the description while the program runs. So the compiler knows the processor or GPU that is
-really there, and it knows all sizes.
+A *kernel* is a small program that computes with arrays, such as a matrix product. With Yo, a
+program does not contain its kernels as code. It *describes* them by calls of functions, and Yo
+makes machine code from the description while the program runs. So the compiler knows the processor
+or GPU that is really there, and it knows all sizes.
 
 There are always two moments:
 
@@ -20,13 +20,13 @@ There are always two moments:
 
 These are the types that a program meets:
 
-| Type        | What it is                                                                 |
-| ----------- | -------------------------------------------------------------------------- |
-| `yo_ctx_t`  | a device with everything that belongs to it                                |
-| `yo_fn_t`   | a kernel, or a function that kernels call                                  |
-| `yo_val_t`  | a value of a kernel: it says how elements will be computed when it runs    |
-| `yo_buf_t`  | memory of the device, with a type and a shape                              |
-| `yo_type_t` | the type of an element, such as `yo_f32`                                   |
+| Type        | What it is                                                              |
+| ----------- | ----------------------------------------------------------------------- |
+| `yo_ctx_t`  | a device with everything that belongs to it                             |
+| `yo_fn_t`   | a kernel, or a function that kernels call                               |
+| `yo_val_t`  | a value of a kernel: it says how elements will be computed when it runs |
+| `yo_buf_t`  | memory of the device, with a type and a shape                           |
+| `yo_type_t` | the type of an element, such as `yo_f32`                                |
 
 ## A first program
 
@@ -80,9 +80,9 @@ The rest of the guide uses an open context `c`.
 
 ## Contexts and buffers
 
-`yo_open` opens a device: `"cpu"` for the processor, `"rocm"` for the first GPU of AMD, or `"rocm:N"`
-for GPU number `N`. A context owns its kernels, buffers and compiled code, and `yo_close` frees all
-of it. [Devices and memory](devices.md) has the settings.
+`yo_open` opens a device: `"cpu"` for the processor, `"rocm"` for the first GPU of AMD, or
+`"rocm:N"` for GPU number `N`. A context owns its kernels, buffers and compiled code, and `yo_close`
+frees all of it. [Devices and memory](devices.md) has the settings.
 
 A *buffer* is memory of the device. It has a type, which is that of all its elements, and a *shape*,
 the length of each dimension. There are 0 to 8 dimensions, and a buffer without dimensions has one
@@ -105,9 +105,9 @@ whole buffer. `yo_buffree` frees a buffer early.
 ## Types
 
 Common types are `yo_i8` to `yo_i64`, `yo_u8` to `yo_u64`, `yo_f16`, `yo_bf16`, `yo_f32`, `yo_f64`
-and `yo_bool`. Integers can have any width from 1 to 128 bits, as `yo_sint (7)` or `yo_uint (3)`. The
-[reference](reference.md#element-types) has all types, and how they lie in memory. What a device has
-no instructions for is an error when the kernel is compiled; `yo_supports` tells this before.
+and `yo_bool`. Integers can have any width from 1 to 128 bits, as `yo_sint (7)` or `yo_uint (3)`.
+The [reference](reference.md#element-types) has all types, and how they lie in memory. What a device
+has no instructions for is an error when the kernel is compiled; `yo_supports` tells this before.
 
 **Types never change by themselves.** Both operands of an operation have the same type, and the
 result has it too. `yo_cast` converts numbers, and `yo_bitcast` keeps the bits:
@@ -151,8 +151,8 @@ operations.
 ## Axes
 
 An *axis* stands for all indices from 0 to its length - 1. `yo_load (f, x, i, j)` is the element of
-`x` at the positions `i` and `j`. What is computed from an axis *depends* on it: it has one value for
-each index.
+`x` at the positions `i` and `j`. What is computed from an axis *depends* on it: it has one value
+for each index.
 
 ```c
 yo_fn_t *f = yo_kernel (c, "shift");
@@ -165,10 +165,10 @@ yo_val_t v = yo_add (f, yo_load (f, x, i, j), yo_load (f, shift, j));
 yo_store (f, y, v, i, j);
 ```
 
-In C, this would be two loops around one line. But an axis is not a loop: it has no order. All indices
-are computed as if at once, and the compiler decides about the order, threads and vectors. Use the
-same axis for things that go together: with two different axes of the same length, all indices of the
-first meet all of the second.
+In C, this would be two loops around one line. But an axis is not a loop: it has no order. All
+indices are computed as if at once, and the compiler decides about the order, threads and vectors.
+Use the same axis for things that go together: with two different axes of the same length, all
+indices of the first meet all of the second.
 
 ## Positions
 
@@ -198,9 +198,9 @@ Positions are numbers too: `yo_cast (f, i, yo_f32)` is the index as a float.
 
 ## Reductions
 
-A *reduction* combines a value over all indices of some axes, and takes these axes away. `yo_sum
-(f, v, j)` is the most frequent one. The others are `yo_prod`, `yo_minof`, `yo_maxof`, `yo_allof`
-and `yo_anyof`, and `yo_reduce` takes the operation, such as `yo_op_xor`.
+A *reduction* combines a value over all indices of some axes, and takes these axes away.
+`yo_sum (f, v, j)` is the most frequent one. The others are `yo_prod`, `yo_minof`, `yo_maxof`,
+`yo_allof` and `yo_anyof`, and `yo_reduce` takes the operation, such as `yo_op_xor`.
 
 ```c
 yo_fn_t *f = yo_kernel (c, "most");
@@ -213,8 +213,8 @@ yo_store (f, most, yo_maxof (f, v, j), i); /* For each row. */
 yo_store (f, total, yo_sum (f, v, i, j));  /* For all. */
 ```
 
-The first result still depends on `i`, so it needs a place for each `i`. The second one depends on no
-axis, and `total` has no dimensions, so it needs no positions. A reduction is a value like all
+The first result still depends on `i`, so it needs a place for each `i`. The second one depends on
+no axis, and `total` has no dimensions, so it needs no positions. A reduction is a value like all
 others, and can be a part of a larger computation, as in the [softmax](cookbook.md#softmax).
 
 - The order is not defined, so a sum of floats may differ a little between devices and numbers of
@@ -261,8 +261,8 @@ yo_storeif (f, yo_lt (f, v, zero), x, zero, i);
 
 ## Updates
 
-`yo_update (f, op, a, v, i)` combines the value with what is there. Any number of indices may lead to
-the same element, and none of them gets lost:
+`yo_update (f, op, a, v, i)` combines the value with what is there. Any number of indices may lead
+to the same element, and none of them gets lost:
 
 ```c
 yo_fn_t *f = yo_kernel (c, "groups");
@@ -280,9 +280,9 @@ The operations are those of reductions. `yo_updateif` does the same where a cond
 
 ## Bound tensors
 
-`yo_bind (f, v, j, i)` is the opposite of `yo_load`: it is the tensor whose element at `j, i` is `v`.
-It has to name all axes that `v` depends on. This names an intermediate result, to read it at other
-positions:
+`yo_bind (f, v, j, i)` is the opposite of `yo_load`: it is the tensor whose element at `j, i` is
+`v`. It has to name all axes that `v` depends on. This names an intermediate result, to read it at
+other positions:
 
 ```c
 yo_fn_t *f = yo_kernel (c, "squares");
@@ -300,9 +300,9 @@ computes them where they are used.
 
 ## Variables and constants
 
-`yo_var` adds memory to a kernel that lives for one launch. Its elements have no certain value before
-the first store. Most kernels need no variables, as each value can be used more than once. They are
-for loops, and for memory that is changed step by step.
+`yo_var` adds memory to a kernel that lives for one launch. Its elements have no certain value
+before the first store. Most kernels need no variables, as each value can be used more than once.
+They are for loops, and for memory that is changed step by step.
 
 `yo_data` makes a tensor whose elements are known when the kernel is built. The data is copied.
 
@@ -330,8 +330,8 @@ Arguments come before variables, and neither can be added inside of a loop.
 
 ## Loops
 
-A loop runs its iterations one after another. Everything between `yo_loop` and `yo_endloop` belongs to
-it. Memory brings a value from one iteration to the next:
+A loop runs its iterations one after another. Everything between `yo_loop` and `yo_endloop` belongs
+to it. Memory brings a value from one iteration to the next:
 
 ```c
 yo_fn_t *f = yo_kernel (c, "heat");
@@ -352,8 +352,8 @@ yo_endloop (f);
 ```
 
 `yo_loop` returns the number of the iteration, which starts with 0 and is a position. Loops can be
-inside of others, and `yo_endloop` ends the innermost one. A value that was computed in a loop cannot
-be used after it: store it.
+inside of others, and `yo_endloop` ends the innermost one. A value that was computed in a loop
+cannot be used after it: store it.
 
 Each iteration launches its work again. So it should be a pass over much data, and not a loop over
 single elements. For those, use an axis.
@@ -390,14 +390,14 @@ The condition of `yo_while` is computed again before each iteration, from what t
 contains then. `yo_endwhile (f, cond)` ends a loop that began with `yo_loop` and tests at the end
 instead, with values of the iteration. `yo_else` starts the other case of a block.
 
-What does not run costs nothing. But each condition needs a result before the next step can start, so
-a launch on a GPU waits for it. To choose for single elements, take `yo_select` or `yo_storeif`.
+What does not run costs nothing. But each condition needs a result before the next step can start,
+so a launch on a GPU waits for it. To choose for single elements, take `yo_select` or `yo_storeif`.
 
 ## Dynamic sizes
 
-All lengths are known numbers unless you ask for something else, and the code for them is the fastest.
-If a length changes from launch to launch, `yo_dyn` leaves it open. Then one compiled kernel runs for
-buffers of any size:
+All lengths are known numbers unless you ask for something else, and the code for them is the
+fastest. If a length changes from launch to launch, `yo_dyn` leaves it open. Then one compiled
+kernel runs for buffers of any size:
 
 ```c
 yo_fn_t *f = yo_kernel (c, "columns");
@@ -418,8 +418,8 @@ yo_store (f, y, yo_div (f, sum, count), j);
   the same `n` need the same length, and the launch fails otherwise.
 - `yo_isdyn` tells which lengths are dynamic.
 
-Known and dynamic lengths can be mixed, as here. [Performance](performance.md#known-and-dynamic-sizes)
-tells what a dynamic length costs.
+Known and dynamic lengths can be mixed, as here.
+[Performance](performance.md#known-and-dynamic-sizes) tells what a dynamic length costs.
 
 ## Functions
 
@@ -442,19 +442,20 @@ yo_store (f, y, yo_call (f, mix, v, w, yo_num (f, v, 0.25)), i);
 
 The arguments of a function are values and not memory, so there is nothing to store to. They can be
 tensors with a shape, and so can the result: `yo_bind` makes one from axes of the function. A result
-must not depend on an axis that is not bound. The arguments of a call have exactly the type and shape
-of those of the function.
+must not depend on an axis that is not bound. The arguments of a call have exactly the type and
+shape of those of the function.
 
-A call costs nothing when the kernel runs, as the compiler optimizes both together. A function cannot
-call itself. After its first use, nothing can be added to it, and it may be freed with `yo_fnfree`.
+A call costs nothing when the kernel runs, as the compiler optimizes both together. A function
+cannot call itself. After its first use, nothing can be added to it, and it may be freed with
+`yo_fnfree`.
 
 ## Launches
 
 `yo_launch (f, in, out)` runs a kernel with one buffer for each argument, in the order in which the
 arguments were added. The types and shapes have to be the same.
 
-Launches, reads and writes of a context take effect in their order. The processor has finished when a
-launch returns. A GPU may still run, and `yo_bufread` and `yo_sync` wait for it. So a mistake that
+Launches, reads and writes of a context take effect in their order. The processor has finished when
+a launch returns. A GPU may still run, and `yo_bufread` and `yo_sync` wait for it. So a mistake that
 only the GPU finds may be the result of these functions.
 
 What a kernel stores into must not share memory with another argument of the same launch. Two
@@ -487,15 +488,15 @@ bad: 'yo.load' op reaches position 4 of a dimension of length 4
 
 Some frequent texts, and what to do:
 
-| Text                                                      | Reason                                  |
-| --------------------------------------------------------- | --------------------------------------- |
-| two operands have different types; cast one of them       | types never change by themselves         |
-| a value has another type than its memory; cast it         | the same for a store                    |
-| the value depends on an axis that the place does not have | a reduction or an update is missing     |
-| a position needs the type of an index; cast it            | `yo_cast (f, v, yo_index)` is missing   |
-| a scalar that depends on axes is used with a tensor       | use `yo_load` for the tensor too        |
-| a function cannot change after its first use              | it was called, compiled or launched     |
-| this device has no instructions for ...                   | cast to a type that the device has      |
+| Text                                                      | Reason                                |
+| --------------------------------------------------------- | ------------------------------------- |
+| two operands have different types; cast one of them       | types never change by themselves      |
+| a value has another type than its memory; cast it         | the same for a store                  |
+| the value depends on an axis that the place does not have | a reduction or an update is missing   |
+| a position needs the type of an index; cast it            | `yo_cast (f, v, yo_index)` is missing |
+| a scalar that depends on axes is used with a tensor       | use `yo_load` for the tensor too      |
+| a function cannot change after its first use              | it was called, compiled or launched   |
+| this device has no instructions for ...                   | cast to a type that the device has    |
 
 These mistakes are **not** found, and the result is not defined:
 

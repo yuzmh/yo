@@ -1,5 +1,5 @@
 site_name: Yo
-site_description: Build, compile and run compute kernels with MLIR and LLVM
+site_description: Kernels and arrays for Python and C, compiled with MLIR and LLVM
 docs_dir: doc
 site_dir: build/doc
 site_url: https://yuzmh.github.io/yopi/
@@ -63,10 +63,31 @@ plugins:
 nav:
   - Home: index.md
   - Install: install.md
-  - Guide: guide.md
-  - Cookbook: cookbook.md
-  - Devices and memory: devices.md
-  - Performance: performance.md
-  - Reference: reference.md
-  - Python: python.md
-  - The compiler: compiler.md
+  - Quick start: start.md
+  - Python:
+      - python/index.md
+      - Kernels:
+          - Kernels and functions: python/kernels.md
+          - Parameters: python/params.md
+          - Type parameters: python/generics.md
+          - Memory access: python/memory.md
+          - Reductions, scans and sorting: python/reductions.md
+          - Loops and conditions: python/flow.md
+          - Types and conversions: python/types.md
+          - Math and bits: python/math.md
+      - Arrays:
+          - Arrays and NumPy: python/arrays.md
+          - Tensors: python/tensors.md
+      - Running:
+          - Devices: python/devices.md
+          - Debugging: python/debug.md
+          - Performance: python/performance.md
+          - Cookbook: python/cookbook.md
+      - Reference: python/reference.md
+  - C:
+      - c/index.md
+NAVC
+  - How it works:
+      - how/pipeline.md
+      - how/devices.md
+  - Limits and FAQ: faq.md

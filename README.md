@@ -5,14 +5,119 @@
 # Yo
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![C17](https://img.shields.io/badge/C-17-blue)](doc/reference.md)
+[![Python 3.13](https://img.shields.io/badge/Python-3.13-blue)](doc/python/index.md)
+[![C17](https://img.shields.io/badge/C-17-blue)](doc/c/index.md)
 [![LLVM 23](https://img.shields.io/badge/LLVM-23-blue)](doc/install.md)
 
 </div>
 
-Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and
-Yo compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the
-hard part. The interface is one header for C and C++, `yo.h`.
+Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs, and to
+code for GPUs of AMD. It also has arrays with the operators of NumPy, whose expressions become
+kernels. The library is small, has an interface in C, and uses MLIR and LLVM.
+
+```python
+import yothon as yo
+
+
+@yo.kernel
+def matmul(a, b, y):
+    i, j, k = yo.axes(*y.shape, b.shape[0])
+    y[i, j] = yo.sum(a[i, k] * b[k, j], k)
+
+
+dev = yo.device("cpu")
+a = dev.ones((256, 512))
+b = dev.full((512, 128), 2.0)
+y = dev.empty((256, 128))
+
+matmul(a, b, y)
+assert y[0, 0].item() == 1024.0
+```
+
+An _axis_ stands for all positions below a length. The kernel only says what each element of `y` is.
+Yo decides about the order, threads, vectors, tiles and the memory between. It compiles the kernel
+at the first call, and later calls with the same types and shapes start the compiled code.
+
+Yo is young, and its interface still changes.
+
+[Installation](#installation) | [Quick start](doc/start.md) | [Python](doc/python/index.md) |
+[C](doc/c/index.md)
+
+## Kernels
+
+An element can be updated from many positions at once. Nothing gets lost between threads:
+
+```python
+@yo.kernel
+def histogram(x, counts):
+    i = yo.axis(x.shape[0])
+    counts[x[i]] += 1
+
+
+counts = dev.zeros(4, "i32")
+histogram(dev.array([0, 1, 1, 3, 1, 0]), counts)
+assert counts.tolist() == [2, 3, 0, 1]
+```
+
+There are also loops and conditions that run in the kernel, reductions, scans, sorting, and
+functions for math and bits.
+
+## Functions
+
+`@yo.func` returns new arrays. Functions can call others, which then become a part of the same
+kernel:
+
+```python
+@yo.func
+def softmax(x):
+    e = yo.exp(x - x.max(-1, keepdims=True))
+    return e / e.sum(-1, keepdims=True)
+
+
+@yo.func
+def attention(q, k, v):
+    return softmax(q @ k.T / q.shape[-1] ** 0.5) @ v
+
+
+q = dev.ones((16, 32))
+assert attention(q, q, q).shape == (16, 32)
+```
+
+## Any type, any length
+
+Type parameters leave a type or a length open. A name in quotes is a _dynamic_ length: one compiled
+kernel serves all of them.
+
+```python
+@yo.func
+def polynomial[T: yo.Float, N](x: yo.Array[T, "n"], c: yo.Array[T, N]):
+    out = T(0)
+    for i in range(N):
+        out = out * x + c[i]
+    return out
+
+
+for n in (2, 3, 4):
+    y = polynomial(dev.arange(n, dtype="f32"), dev.array([1.0, 2.0, 3.0]))
+    assert y.tolist() == [k * k + 2 * k + 3 for k in range(n)]
+```
+
+## Arrays
+
+Arrays compute without a kernel too. An expression runs when its result is needed, and Yo fuses its
+operations:
+
+```python
+x = dev.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+centered = x - x.mean(1, keepdims=True)
+assert centered.tolist() == [[-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]]
+```
+
+`dev.array` takes NumPy arrays, and `x.numpy()` returns one.
+
+## In C
+
+Python uses the same library that programs in C do. This is a complete one:
 
 ```c
 #include <stdio.h>
@@ -48,92 +153,31 @@ main (void)
 }
 ```
 
-A kernel is made of *axes*, which stand for all their indices at once, and of operations on single
-elements. The compiler decides about the order, threads, vectors and memory. This is a matrix
-product:
+## Platforms and types
 
-```c
-yo_val_t ab = yo_mul (f, yo_load (f, a, i, k), yo_load (f, b, k, j));
-yo_store (f, y, yo_sum (f, ab, k), i, j);
-```
+|          |                                                                                      |
+| -------- | ------------------------------------------------------------------------------------ |
+| Devices  | `cpu`, and `rocm` for GPUs of AMD on Linux                                           |
+| Systems  | Linux; the code also has what macOS and FreeBSD need, but this is not tested         |
+| Python   | 3.13 or newer                                                                        |
+| Integers | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory |
+| Floats   | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits    |
 
-## The same in Python
-
-The module `yothon` has kernels that look like formulas, and arrays like those of NumPy:
-
-```python
-import yothon as yo
-
-@yo.kernel
-def axpy(a, b):
-    i = yo.axis(a.shape[0])
-    b[i] = 2 * a[i] + b[i]
-
-dev = yo.device("cpu")
-x, y = dev.array([1.0, 2, 3, 4]), dev.array([10.0, 20, 30, 40])
-axpy(x, y)
-print(y.tolist(), (x * y).sum().item())  # [12.0, 24.0, 36.0, 48.0] 360.0
-```
-
-[Python](doc/python.md) has more.
-
-## Features
-
-|            |                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| Devices    | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                |
-| Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
-| Floats     | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits            |
-| Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
-| Structure  | loops, `while`, `if`, variables, constants, and functions that kernels call                  |
-| Sizes      | known for the fastest code, or dynamic for one kernel that takes any size                    |
-| Memory     | buffers, memory of the program without a copy, slices, partial copies                        |
-| Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
-| Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |
-
-What a device does not support is an error. The one exception is `bf16`: a processor without
+What a device cannot compute with is an error. The one exception is `bf16`: a processor without
 instructions for it computes with `f32` and rounds.
 
-## Build
+## Installation
 
-This takes CMake 3.25, LLVM 23 with MLIR, and the compiler that built them, GCC or Clang:
+Yo is built from its source. This takes CMake 3.25, LLVM 23 with MLIR, and the compiler that built
+them:
 
 ```sh
 cmake --preset release
 cmake --build build
-ctest --test-dir build -j4
-sudo cmake --install build
+export PYTHONPATH=$PWD/build/python
 ```
 
-[Install](doc/install.md) has the details, also for macOS and the BSD family.
-
-## Compile a program
-
-With pkg-config:
-
-```sh
-cc program.c $(pkg-config --cflags --libs yo) -o program
-```
-
-With CMake:
-
-```cmake
-find_package(Yo REQUIRED)
-target_link_libraries(program PRIVATE Yo::Yo)
-```
-
-## Documentation
-
-- [Guide](doc/guide.md): how to write kernels, from the start.
-- [Cookbook](doc/cookbook.md): complete kernels to copy, from `axpy` to attention.
-- [Devices and memory](doc/devices.md): choice of devices, threads, copies, slices and saved
-  kernels.
-- [Performance](doc/performance.md): what makes kernels fast.
-- [Reference](doc/reference.md): every type, function and macro.
-- [Python](doc/python.md): kernels, functions and arrays of the module `yothon`.
-- [The compiler](doc/compiler.md): what happens to a kernel, the cache, and how to look inside.
-
-Yo is young, and its interface still changes.
+See [Install](doc/install.md) for the packages, and for programs in C.
 
 ## License
 

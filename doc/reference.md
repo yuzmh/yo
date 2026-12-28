@@ -58,22 +58,22 @@ does not clear it. The next error overwrites the text, and it must not be freed.
 A `yo_type_t` has a kind in its upper 8 bits and a width in bits in the lower 24. Two types are
 equal if the numbers are. 0 is no type.
 
-| Macro or constant           | Elements                                                |
-| --------------------------- | ------------------------------------------------------- |
-| `yo_uint (bits)`            | integers without a sign, from 1 to 128 bits             |
-| `yo_sint (bits)`            | integers with a sign, from 1 to 128 bits                |
-| `yo_width (type)`           | the width of a type in bits                             |
-| `yo_bool`                   | 0 or 1; the same as `yo_uint (1)`                       |
-| `yo_u8` `yo_u16` `yo_u32` `yo_u64` | the common integers without a sign               |
-| `yo_i8` `yo_i16` `yo_i32` `yo_i64` | the common integers with a sign                  |
-| `yo_f16` `yo_f32` `yo_f64`  | floats of IEEE 754                                      |
-| `yo_bf16`                   | 16 bits with the exponent of `yo_f32`                   |
-| `yo_f80` `yo_f128`          | larger floats, which few devices compute with           |
-| `yo_index`                  | positions: 64 bits with a sign                          |
+| Macro or constant                  | Elements                                      |
+| ---------------------------------- | --------------------------------------------- |
+| `yo_uint (bits)`                   | integers without a sign, from 1 to 128 bits   |
+| `yo_sint (bits)`                   | integers with a sign, from 1 to 128 bits      |
+| `yo_width (type)`                  | the width of a type in bits                   |
+| `yo_bool`                          | 0 or 1; the same as `yo_uint (1)`             |
+| `yo_u8` `yo_u16` `yo_u32` `yo_u64` | the common integers without a sign            |
+| `yo_i8` `yo_i16` `yo_i32` `yo_i64` | the common integers with a sign               |
+| `yo_f16` `yo_f32` `yo_f64`         | floats of IEEE 754                            |
+| `yo_bf16`                          | 16 bits with the exponent of `yo_f32`         |
+| `yo_f80` `yo_f128`                 | larger floats, which few devices compute with |
+| `yo_index`                         | positions: 64 bits with a sign                |
 
 The small floats are `yo_f8e5m2`, `yo_f8e4m3`, `yo_f8e3m4`, `yo_f8e4m3fn`, `yo_f8e5m2fnuz`,
-`yo_f8e4m3fnuz`, `yo_f8e4m3b11fnuz`, `yo_f8e8m0fnu`, `yo_f6e3m2fn`, `yo_f6e2m3fn` and
-`yo_f4e2m1fn`. [Devices](devices.md#supported-types) tells which types a device can compute with.
+`yo_f8e4m3fnuz`, `yo_f8e4m3b11fnuz`, `yo_f8e8m0fnu`, `yo_f6e3m2fn`, `yo_f6e2m3fn` and `yo_f4e2m1fn`.
+[Devices](devices.md#supported-types) tells which types a device can compute with.
 
 ### Names and sizes
 
@@ -108,12 +108,12 @@ yo_ctx_t *yo_open (const char *name);
 void yo_close (yo_ctx_t *c);
 ```
 
-- `yo_count` returns the number of devices of the kind `"cpu"` or `"rocm"`. It is 0 for GPUs if
-  ROCm or its driver is missing.
+- `yo_count` returns the number of devices of the kind `"cpu"` or `"rocm"`. It is 0 for GPUs if ROCm
+  or its driver is missing.
 - `yo_openx` opens `"cpu"`, `"rocm"` (the first GPU of AMD) or `"rocm:N"` (GPU number `N`, from 0).
-  Kernels for a processor use at most `threads` threads, or one for each core if it is 0. `flags`
-  is 0 or `yo_nocache`, which means that compiled kernels are neither read from nor kept on disk.
-  It fails if there is no such device or it cannot be used.
+  Kernels for a processor use at most `threads` threads, or one for each core if it is 0. `flags` is
+  0 or `yo_nocache`, which means that compiled kernels are neither read from nor kept on disk. It
+  fails if there is no such device or it cannot be used.
 - `yo_open (name)` is `yo_openx (name, 0, 0)`.
 - `yo_close` waits for all launches and frees the context with all of its buffers and functions.
 
@@ -142,15 +142,15 @@ void *yo_queue (yo_ctx_t *c);
 
 The fields of `yo_info_t` are below. Sizes are in bytes and 0 if they are not known.
 
-| Field                | Meaning                                                             |
-| -------------------- | ------------------------------------------------------------------- |
-| `char name[256]`     | the product                                                         |
-| `char chip[64]`      | what compilers call it                                              |
-| `size_t l1, l2, l3`  | the caches, of which `l1` is the fastest                            |
-| `size_t memory`      | the memory of the device                                            |
-| `uint32_t cores`     | the cores that kernels use, or the compute units                    |
-| `uint32_t vector`    | the bits that one instruction computes at once                      |
-| `int isgpu`          | 1 for a GPU                                                         |
+| Field               | Meaning                                          |
+| ------------------- | ------------------------------------------------ |
+| `char name[256]`    | the product                                      |
+| `char chip[64]`     | what compilers call it                           |
+| `size_t l1, l2, l3` | the caches, of which `l1` is the fastest         |
+| `size_t memory`     | the memory of the device                         |
+| `uint32_t cores`    | the cores that kernels use, or the compute units |
+| `uint32_t vector`   | the bits that one instruction computes at once   |
+| `int isgpu`         | 1 for a GPU                                      |
 
 [Devices and memory](devices.md#what-is-known-about-a-device) tells what they are on each device.
 
@@ -195,8 +195,8 @@ yo_buf_t *wrapped = yo_bufwrap (c, memory, yo_f32, 16);
 yo_buf_t *yo_bufsub (yo_buf_t *b, int64_t first, int64_t count);
 ```
 
-A buffer for `count` rows of `b` from row `first` on, which shares its memory. It fails if `b` has no
-dimension, if the rows are not inside of `b`, or if they do not begin at a multiple of 64 bytes.
+A buffer for `count` rows of `b` from row `first` on, which shares its memory. It fails if `b` has
+no dimension, if the rows are not inside of `b`, or if they do not begin at a multiple of 64 bytes.
 Free it before `b`.
 
 ```c
@@ -347,12 +347,12 @@ yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
 yo_val_t yo_call (yo_fn_t *f, yo_fn_t *callee, ...);
 ```
 
-`yo_return` sets the result of a function and ends it. It fails for a kernel, for a second result and
-for a value that depends on an axis.
+`yo_return` sets the result of a function and ends it. It fails for a kernel, for a second result
+and for a value that depends on an axis.
 
-`yo_call` returns the result of `callee` for arguments that are values of `f`. Their types and shapes
-must be those of the arguments of `callee`, which must be a function of the same context and not `f`.
-`callee` cannot change after its first use, and may be freed after the call.
+`yo_call` returns the result of `callee` for arguments that are values of `f`. Their types and
+shapes must be those of the arguments of `callee`, which must be a function of the same context and
+not `f`. `callee` cannot change after its first use, and may be freed after the call.
 
 ```c
 yo_fn_t *half = yo_func (c, "half");
@@ -452,8 +452,8 @@ A condition is a single `yo_bool` without axes. Errors are a missing or extra en
 
 ## Values
 
-Both operands of an operation have one type. They have one shape, too, unless one of them is a single
-number.
+Both operands of an operation have one type. They have one shape, too, unless one of them is a
+single number.
 
 ```c
 yo_type_t yo_typeof (yo_fn_t *f, yo_val_t v);
@@ -471,9 +471,9 @@ yo_val_t yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a);
 yo_val_t yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b);
 ```
 
-Each operation `NAME` of the tables below is the function `yo_NAME (f, a)` or `yo_NAME (f, a, b)` and
-the number `yo_op_NAME` for `yo_unary` and `yo_binary`. The macros `yo_unops` and `yo_binops` expand
-`x (NAME)` for all of them.
+Each operation `NAME` of the tables below is the function `yo_NAME (f, a)` or `yo_NAME (f, a, b)`
+and the number `yo_op_NAME` for `yo_unary` and `yo_binary`. The macros `yo_unops` and `yo_binops`
+expand `x (NAME)` for all of them.
 
 ```c
 yo_val_t e = yo_exp (f, a);
@@ -482,36 +482,36 @@ yo_val_t s = yo_binary (f, yo_op_add, a, e);
 
 One operand, `yo_unops`:
 
-| Operations                                               | Types            | Result                     |
-| -------------------------------------------------------- | ---------------- | -------------------------- |
-| `neg`, `abs`                                             | integers, floats | the sign turned or removed |
-| `not`                                                    | integers         | all bits turned            |
-| `popcount`, `clz`, `ctz`                                 | integers         | the number of set bits, of leading zeros, of trailing zeros |
-| `floor`, `ceil`, `trunc`                                 | floats           | rounded down, up, to zero  |
-| `round`                                                  | floats           | rounded to the nearest whole number, halves to the even one |
-| `sqrt`, `rsqrt`, `cbrt`                                  | floats           | root, one over the root, cube root |
-| `exp`, `exp2`, `expm1`                                   | floats           | e and 2 to the power, `exp(a) - 1` |
-| `log`, `log2`, `log10`, `log1p`                          | floats           | logarithms; `log1p` is `log(1 + a)` |
-| `sin`, `cos`, `tan`, `asin`, `acos`, `atan`              | floats           | trigonometry               |
-| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`        | floats           | hyperbolic functions       |
-| `erf`, `erfc`                                            | floats           | error function and its complement |
-| `isnan`, `isinf`, `isfinite`                             | floats           | a `yo_bool`                |
+| Operations                                        | Types            | Result                                                      |
+| ------------------------------------------------- | ---------------- | ----------------------------------------------------------- |
+| `neg`, `abs`                                      | integers, floats | the sign turned or removed                                  |
+| `not`                                             | integers         | all bits turned                                             |
+| `popcount`, `clz`, `ctz`                          | integers         | the number of set bits, of leading zeros, of trailing zeros |
+| `floor`, `ceil`, `trunc`                          | floats           | rounded down, up, to zero                                   |
+| `round`                                           | floats           | rounded to the nearest whole number, halves to the even one |
+| `sqrt`, `rsqrt`, `cbrt`                           | floats           | root, one over the root, cube root                          |
+| `exp`, `exp2`, `expm1`                            | floats           | e and 2 to the power, `exp(a) - 1`                          |
+| `log`, `log2`, `log10`, `log1p`                   | floats           | logarithms; `log1p` is `log(1 + a)`                         |
+| `sin`, `cos`, `tan`, `asin`, `acos`, `atan`       | floats           | trigonometry                                                |
+| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | floats           | hyperbolic functions                                        |
+| `erf`, `erfc`                                     | floats           | error function and its complement                           |
+| `isnan`, `isinf`, `isfinite`                      | floats           | a `yo_bool`                                                 |
 
 Two operands, `yo_binops`. Those up to `xor` also work for reductions and updates:
 
-| Operations                | Types            | Result                                              |
-| ------------------------- | ---------------- | --------------------------------------------------- |
-| `add`, `mul`, `sub`       | integers, floats | integers wrap around                                |
-| `min`, `max`              | integers, floats | the smaller and the larger                          |
-| `and`, `or`, `xor`        | integers         | bit by bit                                          |
-| `div`, `rem`              | integers, floats | integers round to zero; `rem` has the sign of `a`   |
-| `shl`, `shr`              | integers         | shifts; `shr` keeps the sign of signed numbers      |
-| `mulhi`                   | integers         | the upper half of the product                       |
-| `pow`, `atan2`, `copysign` | floats          | `a` to the power `b`, the angle, `a` with the sign of `b` |
-| `eq`, `ne`, `lt`, `le`    | integers, floats | a `yo_bool`; with a NaN only `ne` is true           |
+| Operations                 | Types            | Result                                                    |
+| -------------------------- | ---------------- | --------------------------------------------------------- |
+| `add`, `mul`, `sub`        | integers, floats | integers wrap around                                      |
+| `min`, `max`               | integers, floats | the smaller and the larger                                |
+| `and`, `or`, `xor`         | integers         | bit by bit                                                |
+| `div`, `rem`               | integers, floats | integers round to zero; `rem` has the sign of `a`         |
+| `shl`, `shr`               | integers         | shifts; `shr` keeps the sign of signed numbers            |
+| `mulhi`                    | integers         | the upper half of the product                             |
+| `pow`, `atan2`, `copysign` | floats           | `a` to the power `b`, the angle, `a` with the sign of `b` |
+| `eq`, `ne`, `lt`, `le`     | integers, floats | a `yo_bool`; with a NaN only `ne` is true                 |
 
-Division of an integer by zero, a quotient that does not fit, and a shift by the width of the type or
-more give results that are not defined.
+Division of an integer by zero, a quotient that does not fit, and a shift by the width of the type
+or more give results that are not defined.
 
 ```c
 yo_val_t yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b);
@@ -528,7 +528,8 @@ yo_val_t yo_cast (yo_fn_t *f, yo_val_t v, yo_type_t type);
 yo_val_t yo_bitcast (yo_fn_t *f, yo_val_t v, yo_type_t type);
 ```
 
-- `yo_select` is `a` where the `yo_bool` `cond` is true and `b` elsewhere. `a` and `b` have one type.
+- `yo_select` is `a` where the `yo_bool` `cond` is true and `b` elsewhere. `a` and `b` have one
+  type.
 - `yo_fma` is `a * b + c` for floats, rounded once.
 - `yo_cast` converts the number. Floats become integers by rounding to zero, and the result can be
   anything if it does not fit. Integers keep their lower bits, so a cast to `yo_bool` takes the
@@ -592,8 +593,8 @@ yo_val_t yo_bindv (yo_fn_t *f, yo_val_t v, int count, const yo_val_t *axes);
 yo_val_t yo_bind (yo_fn_t *f, yo_val_t v, ...);
 ```
 
-The tensor whose element at the axes is `v`. All axes that `v` depends on must be named, and `v` is a
-number and not a tensor.
+The tensor whose element at the axes is `v`. All axes that `v` depends on must be named, and `v` is
+a number and not a tensor.
 
 ```c
 yo_val_t squares = yo_bind (f, yo_mul (f, x, x), i);
@@ -607,14 +608,14 @@ yo_val_t yo_reduce (yo_fn_t *f, yo_binop_t op, yo_val_t v, ...);
 `v` combined over the axes by `op`, which goes up to `yo_op_xor`. The restrictions are those of
 `yo_update`. The order is not defined. These are short forms:
 
-| Macro                       | Operation   |
-| --------------------------- | ----------- |
-| `yo_sum (f, v, ...)`        | `yo_op_add` |
-| `yo_prod (f, v, ...)`       | `yo_op_mul` |
-| `yo_minof (f, v, ...)`      | `yo_op_min` |
-| `yo_maxof (f, v, ...)`      | `yo_op_max` |
-| `yo_allof (f, v, ...)`      | `yo_op_and` |
-| `yo_anyof (f, v, ...)`      | `yo_op_or`  |
+| Macro                  | Operation   |
+| ---------------------- | ----------- |
+| `yo_sum (f, v, ...)`   | `yo_op_add` |
+| `yo_prod (f, v, ...)`  | `yo_op_mul` |
+| `yo_minof (f, v, ...)` | `yo_op_min` |
+| `yo_maxof (f, v, ...)` | `yo_op_max` |
+| `yo_allof (f, v, ...)` | `yo_op_and` |
+| `yo_anyof (f, v, ...)` | `yo_op_or`  |
 
 ```c
 yo_val_t row = yo_sum (f, yo_load (f, m, i, j), j);

@@ -1,71 +1,41 @@
 # Yo
 
-Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and Yo
-compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the hard
-part. The interface is one header of C, `yo.h`, which also works from C++.
+Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs, and to
+code for GPUs of AMD. It also has arrays with the operators of NumPy, whose expressions become
+kernels. The library has an interface in C, uses MLIR and LLVM, and works from C without Python.
 
-```c
-#include <stdio.h>
-#include <yo.h>
+```python
+import yothon as yo
 
-int
-main (void)
-{
-    float x[4] = { 1, 2, 3, 4 }, y[4] = { 10, 20, 30, 40 };
-    yo_ctx_t *c = yo_open ("cpu");
 
-    if (!c)
-        return puts (yo_error ()), 1;
+@yo.kernel
+def matmul(a, b, y):
+    i, j, k = yo.axes(*y.shape, b.shape[0])
+    y[i, j] = yo.sum(a[i, k] * b[k, j], k)
 
-    /* b[i] = 2 * a[i] + b[i] for all i from 0 to 3. */
-    yo_fn_t *f = yo_kernel (c, "axpy");
-    yo_val_t a = yo_arg (f, yo_f32, 4), b = yo_arg (f, yo_f32, 4);
-    yo_val_t i = yo_axis (f, 4);
-    yo_val_t twice = yo_mul (f, yo_load (f, a, i), yo_num (f, a, 2));
 
-    yo_store (f, b, yo_add (f, twice, yo_load (f, b, i)), i);
+dev = yo.device("cpu")
+a = dev.ones((256, 512))
+b = dev.full((512, 128), 2.0)
+y = dev.empty((256, 128))
 
-    yo_buf_t *in = yo_bufnew (c, yo_f32, 4), *out = yo_bufnew (c, yo_f32, 4);
-
-    if (yo_bufwrite (in, 0, x, sizeof x) || yo_bufwrite (out, 0, y, sizeof y)
-        || yo_launch (f, in, out) || yo_bufread (out, 0, y, sizeof y))
-        return puts (yo_error ()), 1;
-
-    printf ("%g %g %g %g\n", y[0], y[1], y[2], y[3]); /* 12 24 36 48 */
-    yo_close (c);
-
-    return 0;
-}
+matmul(a, b, y)
+assert y[0, 0].item() == 1024.0
 ```
 
-A kernel is made of *axes*, which stand for all their indices at once, and of operations on single
-elements. The compiler decides about the order, threads, vectors and memory.
-
-## Features
-
-|            |                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| Devices    | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                |
-| Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
-| Floats     | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits            |
-| Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
-| Structure  | loops, `while`, `if`, variables, constants, and functions that kernels call                  |
-| Sizes      | known for the fastest code, or dynamic for one kernel that takes any size                    |
-| Memory     | buffers, memory of the program without a copy, slices, partial copies                        |
-| Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
-| Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |
-
-There is also a module for [Python](python.md), with kernels that look like formulas, and arrays like
-those of NumPy.
-
-## Where to go
-
-- [Install](install.md): build Yo and use it in a project.
-- [Guide](guide.md): how to write kernels, from the start.
-- [Cookbook](cookbook.md): complete kernels to copy, from `axpy` to attention.
-- [Devices and memory](devices.md): choice of devices, threads, copies, slices and saved kernels.
-- [Performance](performance.md): what makes kernels fast.
-- [Reference](reference.md): every type, function and macro.
-- [The compiler](compiler.md): what happens to a kernel, the cache, and how to look inside.
+The [quick start](start.md) explains this step by step.
 
 Yo is young, and its interface still changes.
+
+## Where to go next
+
+| You want to                          | Read                                                 |
+| ------------------------------------ | ---------------------------------------------------- |
+| build Yo                             | [Install](install.md)                                |
+| see the main features in ten minutes | [Quick start](start.md)                              |
+| write kernels in Python              | [Python guide](python/index.md)                      |
+| copy a complete kernel               | [Cookbook](python/cookbook.md)                       |
+| look up a Python name                | [Python reference](python/reference.md)              |
+| use Yo from C or C++                 | [C guide](c/index.md), [C reference](c/reference.md) |
+| know what happens to a kernel        | [How it works](how/pipeline.md)                      |
+| know what Yo cannot do               | [Limits and FAQ](faq.md)                             |

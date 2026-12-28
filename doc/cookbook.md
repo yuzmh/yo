@@ -56,7 +56,8 @@ main (void)
 ```
 
 A number that changes between launches, like `a` here, is an argument without dimensions. A number
-that is always the same is better as `yo_num` or `yo_real`, since the compiler can then use its value.
+that is always the same is better as `yo_num` or `yo_real`, since the compiler can then use its
+value.
 
 ## Matrix product
 
@@ -80,7 +81,8 @@ product (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 ```
 
 Other products only differ in the positions. `yo_load (f, b, j, l)` reads `b` transposed. One more
-axis `t` in all three, as in `yo_load (f, a, t, i, l)`, makes many products of small matrices at once.
+axis `t` in all three, as in `yo_load (f, a, t, i, l)`, makes many products of small matrices at
+once.
 
 ## Matrix times vector
 
@@ -123,8 +125,8 @@ A square matrix can also be transposed in place, with one argument `a` and
 
 ## Convolution
 
-A position may be a sum of axes. This one computes only the results for which the whole window lies in
-the image, so that no position is out of bounds.
+A position may be a sum of axes. This one computes only the results for which the whole window lies
+in the image, so that no position is out of bounds.
 
 ```c
 /* Convolve an image of h x w points and d channels with s x s windows. The
@@ -179,8 +181,8 @@ blur (yo_ctx_t *c, int64_t h, int64_t w)
 
 ## Stencil in a loop
 
-The values are read before any is stored, so one array is enough. The points at the edge stay as they
-are.
+The values are read before any is stored, so one array is enough. The points at the edge stay as
+they are.
 
 ```c
 /* Let heat flow on a grid of n x n points, for a number of steps, in place. */
@@ -413,9 +415,9 @@ product1 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 
 ## Position of the largest number
 
-There is no operation for this, but two reductions do it: the first finds the largest number, and the
-second the first position that has it. Reductions do not work on positions, so this casts them to
-integers of 64 bits.
+There is no operation for this, but two reductions do it: the first finds the largest number, and
+the second the first position that has it. Reductions do not work on positions, so this casts them
+to integers of 64 bits.
 
 ```c
 /* p[i] = the first position of the largest number in row i. If the row has a
@@ -464,13 +466,13 @@ prefixsum (yo_ctx_t *c, int64_t n)
 ```
 
 This is more work than one pass over the array: about `log2(n)` passes. A plain loop in C can be the
-better choice for a prefix sum alone. The loop in the recipe is one of C, which runs while the kernel
-is built.
+better choice for a prefix sum alone. The loop in the recipe is one of C, which runs while the
+kernel is built.
 
 ## Access by an index
 
-A position may come from memory. It has to be cast to `yo_index`, and Yo does not check whether it is
-inside of the shape. This reads rows of a table, as for the embeddings of tokens:
+A position may come from memory. It has to be cast to `yo_index`, and Yo does not check whether it
+is inside of the shape. This reads rows of a table, as for the embeddings of tokens:
 
 ```c
 /* out[i] = table[rows[i]], for m rows out of a table of n rows with d
@@ -511,8 +513,8 @@ scatter (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 
 ## Random numbers
 
-There is no generator with a state, as all elements are computed at once. Instead, mix the bits of the
-position and of a seed. This is the generator SplitMix64, whose state is only a counter:
+There is no generator with a state, as all elements are computed at once. Instead, mix the bits of
+the position and of a seed. This is the generator SplitMix64, whose state is only a counter:
 
 ```c
 /* Fill x with n random numbers from 0 to 1, without 1. Each seed gives other
