@@ -4,9 +4,7 @@
    SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
-#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
-#include "mlir/IR/DialectImplementation.h"
 
 using namespace mlir;
 

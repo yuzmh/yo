@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Bufferization/Transforms/Transforms.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "pass/num.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
@@ -234,7 +235,9 @@ bufferize (func::FuncOp func)
 {
     IRRewriter b (func.getContext ());
 
-    if (failed (bufferization::eliminateEmptyTensors (b, func)))
+    /* This analyzes all of FUNC, and few steps have such tensors.  */
+    if (!collect<tensor::EmptyOp> (func).empty ()
+        && failed (bufferization::eliminateEmptyTensors (b, func)))
         return failure ();
 
     /* This may leave several tensors for the same memory.  The analysis only

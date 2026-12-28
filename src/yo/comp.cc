@@ -182,11 +182,9 @@ constexpr stage_t stepstages[] = {
 
 /* From there to loops on vectors in memory, for each step alone.  */
 constexpr stage_t loopstages[] = {
-    { .make = simplify, .isnested = true },
     { .make = join, .isnested = true },
     { .func = vectorize_loops },
     { .make = simplify, .isnested = true },
-    { .make = join, .isnested = true },
     { .func = bufferize_steps },
     { .make = simplify, .isnested = true },
     { .make = join, .isnested = true },

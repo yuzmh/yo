@@ -9,10 +9,8 @@
 
 #include "pass/nests.h"
 #include "llvm/ADT/SetVector.h"
-#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "pass/shapes.h"
 
 using namespace mlir;
 using namespace yo;

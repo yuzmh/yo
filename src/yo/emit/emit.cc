@@ -19,7 +19,6 @@
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/Cloning.h"
-#include "mlir/Conversion/ArithCommon/AttrToLLVMConverter.h"
 #include "mlir/Conversion/MathToLibm/MathToLibm.h"
 #include "mlir/Conversion/Passes.h"
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
@@ -31,7 +30,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "mlir/Transforms/Passes.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
 
@@ -209,8 +207,6 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
 
     options.useBarePtrCallConv = true;
 
-    pm.addPass (createCanonicalizerPass ());
-    pm.addPass (createCSEPass ());
     pm.addPass (affine::createAffineExpandIndexOpsPass ());
     pm.addPass (createLowerAffinePass ());
     pm.addPass (createConvertVectorToLLVMPass ());
