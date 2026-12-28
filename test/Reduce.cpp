@@ -263,5 +263,30 @@ static void positions() {
   }
 }
 
+/// The logarithm of a sum of exponentials, with axes of a single element left.
+/// A loop that computes several values then has some that nobody needs.
+static void singles() {
+  constexpr int64_t N = 100;
+  Kernel K = Ctx->createKernel();
+  Tensor X = K.addArgument(F32, {N}), Out = K.addArgument(F32);
+  Tensor I = K.createAxis(N), J = K.createAxis(1), Zero = K.getInt(Index, 0);
+  Tensor Top = bind(reduce(BinaryOp::Max, X(I), {I}), {J});
+  Tensor E = bind(exp(X(I) - Top(Zero)), {I});
+  Tensor Sum = log(bind(sum(E(I), {I}), {J})) + Top;
+  store(Out, reduce(BinaryOp::Max, Sum(J), {J}));
+
+  std::vector<float> Data(N);
+  double Want = 0;
+  for (float &V : Data) {
+    V = float(getRandom() % 1000) / 100;
+    Want += std::exp(double(V));
+  }
+  Buffer A = makeBuffer(F32, {N}, Data.data());
+  Buffer B = Ctx->createBuffer(F32, {});
+  float Got = 0;
+  CHECK(K.launch({A, B}) && B.read(&Got));
+  CHECK(std::fabs(Got - std::log(Want)) < 1e-4);
+}
+
 MAIN(TEST(positions), TEST(kinds), TEST(sizes), TEST(large), TEST(several),
-     TEST(nested), TEST(unused), TEST(nans), TEST(argMax))
+     TEST(nested), TEST(unused), TEST(nans), TEST(argMax), TEST(singles))

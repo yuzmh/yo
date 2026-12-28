@@ -372,8 +372,7 @@ LogicalResult Tiler::runElements() {
   if (failed(tileAll(IsRoot, Sizes, Order, true)))
     return failure();
   cutSpread();
-
-  return success();
+  return cleanTiles(Func);
 }
 
 /// Run all operations for one row after another.

@@ -109,6 +109,42 @@ LogicalResult joinSums(linalg::GenericOp Op, PatternRewriter &B) {
   return failure();
 }
 
+/// A producer that moves into a loop leaves its result there, even if nobody
+/// uses it. Its tensor becomes an operand, which another rule removes unless
+/// only it tells the length of a loop.
+LogicalResult dropResult(linalg::GenericOp Op, PatternRewriter &B) {
+  auto Dead = llvm::find_if(Op.getDpsInitsMutable(), [&](OpOperand &X) {
+    return Op.getTiedOpResult(&X).use_empty() &&
+           Op.getMatchingBlockArgument(&X).use_empty();
+  });
+  if (Op.getNumResults() < 2 || Dead == Op.getDpsInitsMutable().end() ||
+      !Op.hasPureTensorSemantics())
+    return failure();
+
+  const unsigned Inputs = unsigned(Op.getNumDpsInputs());
+  const unsigned Old = Dead->getOperandNumber(), Number = Old - Inputs;
+  SmallVector<Value> In(Op.getDpsInputs()), Out(Op.getDpsInits());
+  SmallVector<AffineMap> Maps = Op.getIndexingMapsArray();
+  In.push_back(Dead->get());
+  Out.erase(Out.begin() + Number);
+  std::rotate(Maps.begin() + Inputs, Maps.begin() + Old,
+              Maps.begin() + Old + 1);
+  auto New =
+      linalg::GenericOp::create(B, Op.getLoc(), ValueRange(Out).getTypes(), In,
+                                Out, Maps, Op.getIteratorTypesArray());
+  New.getRegion().takeBody(Op.getRegion());
+  Block *Body = New.getBlock();
+  Body->insertArgument(Inputs, Body->getArgument(Old).getType(), Op.getLoc());
+  Body->eraseArgument(Old + 1);
+  Body->getTerminator()->eraseOperand(Number);
+
+  // The dead result has no uses, so any value can stand for it.
+  SmallVector<Value> Results(New.getResults());
+  Results.insert(Results.begin() + Number, Dead->get());
+  B.replaceOp(Op, Results);
+  return success();
+}
+
 } // namespace
 
 LogicalResult fuseLoops(func::FuncOp Func, const TargetInfo &Target) {
@@ -127,12 +163,13 @@ LogicalResult fuseLoops(func::FuncOp Func, const TargetInfo &Target) {
 
   if (failed(applyPatternsGreedily(Func, std::move(Join))))
     return failure();
-  if (Target.IsGPU)
-    return success();
 
-  RewritePatternSet Sums(C);
-  Sums.add(joinSums);
-  return applyPatternsGreedily(Func, std::move(Sums));
+  RewritePatternSet Rest(C);
+  Rest.add(dropResult);
+  linalg::populateEraseUnusedOperandsAndResultsPatterns(Rest);
+  if (!Target.IsGPU)
+    Rest.add(joinSums);
+  return applyPatternsGreedily(Func, std::move(Rest));
 }
 
 } // namespace yo
