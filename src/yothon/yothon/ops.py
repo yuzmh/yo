@@ -1,11 +1,24 @@
 """Reductions, scans and sorting, for arrays and for the values of a kernel."""
 
+import builtins
+import functools
 import math
 import operator
 
 from yothon import _core
 from yothon._core import Array, in_kernel
-from yothon.arr import CODES, extend, find_axis, is_known, reduce, where, widen
+from yothon.arr import (
+    CODES,
+    dtype,
+    expand_dims,
+    extend,
+    find_axis,
+    is_known,
+    is_same,
+    reduce,
+    where,
+    widen,
+)
 from yothon.fn import axes, bind, func, kernel, var
 
 _maximum, _minimum = _core.max, _core.min
@@ -78,6 +91,109 @@ def mean(x, *axes, axis=None, keepdims=False):
     return reduce("add", x, axes, keepdims) / _get_size(x, axes)
 
 
+def std(x, *axes, axis=None, keepdims=False):
+    """Return the standard deviation, as floats."""
+    axes = _axes(x, axes, axis)
+    d = x - mean(x, axis=axes, keepdims=True)
+    return _core.sqrt(mean(d * d, axis=axes, keepdims=keepdims))
+
+
+@func
+def _find(op, x, axis, keepdims):
+    """Return the first position of the least or the greatest element of an axis."""
+    best = reduce(op, x, axis, True)
+    same = x == best
+    if x.dtype.is_float:
+        same |= x != x
+    n = x.shape[axis]
+    i = _core._value(axes(n)[0], dtype("i32").code)
+    i = bind(i)[(...,) + (None,) * (x.ndim - 1 - axis)]
+    return reduce("min", where(same, i, n), axis, keepdims)
+
+
+def _finder(op, doc):
+    """Return the function that finds what an operation keeps."""
+
+    def finder(x, axis=None, keepdims=False):
+        """Find an element, like the function that returned this."""
+        if axis is None:
+            out = _find(op, x.reshape(-1), 0, False)
+            return out.reshape((1,) * x.ndim) if keepdims else out
+        return _find(op, x, find_axis(x, axis), keepdims)
+
+    finder.__doc__ = doc
+    return finder
+
+
+argmin = _finder("min", "Return the position of the least element, as i32.")
+argmax = _finder("max", "Return the position of the greatest element, as i32.")
+
+
+# Products and joins
+
+
+@func
+def einsum(formula, *xs):
+    """Return the sum of products that a formula such as "ik,kj->ij" describes."""
+    left, arrow, right = formula.replace(" ", "").partition("->")
+    names = left.split(",")
+    if not left.replace(",", "").isalpha() or right and not right.isalpha():
+        raise ValueError(f"{formula!r} is no formula such as 'ik,kj->ij'")
+    if len(names) != len(xs) or builtins.any(map(_differs, names, xs)):
+        raise ValueError(f"{formula!r} does not fit to the axes of the arrays")
+    if not arrow:
+        letters = left.replace(",", "")
+        right = "".join(c for c in sorted(letters) if letters.count(c) == 1)
+    at = {}
+    for name, x in zip(names, xs):
+        for c, n in zip(name, x.shape):
+            if at.setdefault(c, n) is not n and not is_same(at[c], n):
+                raise ValueError(f"the axis {c!r} has different lengths")
+    if len(set(right)) != len(right) or not set(right) <= set(at):
+        raise ValueError(f"{right!r} does not name axes of the arrays once")
+    at = {c: axes(n)[0] for c, n in at.items()}
+    out = functools.reduce(
+        operator.mul, (x[tuple(at[c] for c in name)] for name, x in zip(names, xs))
+    )
+    gone = [i for c, i in at.items() if c not in right]
+    out = reduce("add", out, gone) if gone else out
+    return bind(out, *(at[c] for c in right)) if right else out
+
+
+def _differs(name, x):
+    """Return whether an array has another number of axes than its letters."""
+    return len(name) != x.ndim
+
+
+@func
+def _concat(axis, *xs):
+    """Join arrays of one type."""
+    n = builtins.sum(x.shape[axis] for x in xs)
+    out = var((*xs[0].shape[:axis], n, *xs[0].shape[axis + 1 :]), xs[0].dtype)
+    n = 0
+    for x in xs:
+        out[(slice(None),) * axis + (slice(n, n + x.shape[axis]),)] = x
+        n += x.shape[axis]
+    return out
+
+
+def concat(arrays, axis=0):
+    """Return the arrays one after another along an axis."""
+    xs = _core._operands(*arrays)
+    axis = find_axis(xs[0], axis)
+    for x in xs:
+        if x.ndim != xs[0].ndim or not builtins.all(
+            i == axis or is_same(x.shape[i], xs[0].shape[i]) for i in range(x.ndim)
+        ):
+            raise ValueError("the arrays differ in more than the axis that joins them")
+    return _concat(axis, *xs) if len(xs) > 1 else xs[0]
+
+
+def stack(arrays, axis=0):
+    """Return the arrays along a new axis."""
+    return concat([expand_dims(x, axis) for x in arrays], axis)
+
+
 # Scans. Each round adds up blocks, and the next one scans what these give. This needs
 # more additions than a loop, but all of them run at once.
 
@@ -140,6 +256,11 @@ def scan(op, x, axis=None):
         return _scan_host(op, x, axis)
     rows, back = _last(x, axis)
     return back(_scan(op, rows))
+
+
+def cumprod(x, axis=None):
+    """Return the products of all elements up to each one."""
+    return scan("mul", x, axis)
 
 
 def cumsum(x, axis=None):
@@ -233,7 +354,7 @@ extend(
         "min": _reduction("min", "Return the least element, or NaN if there is one."),
         "max": _reduction("max", "Return the greatest one, or NaN if there is one."),
         "reduce": lambda x, op, axis=None, keepdims=False: reduce(op, x, axis, keepdims),
-        **{f.__name__: f for f in (mean, cumsum, sort, argsort)},
-        **{"sum": sum, "prod": prod, "any": any, "all": all},
+        **{f.__name__: f for f in (mean, std, cumsum, cumprod, sort, argsort)},
+        **{"argmin": argmin, "argmax": argmax, "sum": sum, "prod": prod, "any": any, "all": all},
     },
 )

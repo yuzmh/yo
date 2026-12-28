@@ -123,6 +123,35 @@ get_index_range (Value v)
     return index_range_t{ std::min (ends), std::max (ends) };
 }
 
+bool
+is_natural (Value v)
+{
+    if (auto range = get_index_range (v))
+        return range->lo >= 0;
+
+    Operation *op = v.getDefiningOp ();
+
+    /* The number of the iteration.  */
+    if (!op)
+        return isa<ForOp> (v.getParentBlock ()->getParentOp ());
+
+    if (isa<SizeOp> (op))
+        return true;
+
+    auto at = [&] (unsigned i)
+    {
+        return is_natural (op->getOperand (i));
+    };
+
+    if (isa<MaxOp> (op))
+        return at (0) || at (1);
+
+    if (isa<SelectOp> (op))
+        return at (1) && at (2);
+
+    return isa<AddOp, MulOp, MinOp, DivOp, RemOp> (op) && at (0) && at (1);
+}
+
 std::optional<axis_offset_t>
 get_axis_offset (Value v)
 {

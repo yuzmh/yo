@@ -623,6 +623,215 @@ def saved():
 
 
 @test
+def rounding():
+    """Division that rounds down, also for positions."""
+    x = np.arange(-9, 10)
+    for dtype in ("i1", "i4", "i8", "f4", "f8"):
+        a = x.astype(dtype)
+        for n in (-4, -3, 1, 3, 4):
+            same(dev.array(a) // n, a // n)
+            same(dev.array(a) % n, a % n)
+            b = np.full(19, n).astype(dtype)
+            same(dev.array(a) // dev.array(b), a // b)
+            same(dev.array(a) % dev.array(b), a % b)
+
+    @yo.func
+    def turn(x, k):
+        i = yo.axis(x)
+        return x[(i - k) % x.shape[0]] + yo.f32((i - k) // 4) * 0
+
+    y = reals(10)
+    for k in (-13, 0, 3, 25):
+        same(turn(dev.array(y), k), np.roll(y, k))
+
+
+@test
+def edges():
+    """Elements next to an array."""
+    x = reals(5, 4)
+
+    @yo.func
+    def look(x, di, dj, edge):
+        i, j = yo.axes(x)
+        return x.at(i + di, j + dj, edge=edge)
+
+    modes = {"clamp": "edge", "wrap": "wrap", "reflect": "reflect", 7.0: "constant"}
+    for edge, mode in modes.items():
+        more = {"constant_values": 7} if mode == "constant" else {}
+        wide = np.pad(x, 3, mode, **more)
+        for di, dj in ((0, 0), (-3, 2), (2, -1)):
+            want = wide[3 + di : 8 + di, 3 + dj : 7 + dj]
+            same(look(dev.array(x), di, dj, edge), want)
+
+    @yo.func
+    def second(x: yo.f32["n"]):
+        return x.at(yo.axis(x) + 1, edge=0)
+
+    for n in (3, 5):
+        same(second(dev.ones(n)), [1.0] * (n - 1) + [0.0])
+    same(dev.array(x).at(dev.array([-1, 9]), 0), x[[0, 4], 0])
+    fails(ValueError, lambda: dev.array(x).at(0, 0, edge="mirror"))
+    fails(IndexError, dev.array(x).at, 0, 0, 0)
+
+
+@test
+def shorter():
+    """What is there to write less: axes of arrays, axes of results, variables."""
+    a, b = reals(3, 4, 5), reals(3, 5, 6)
+
+    @yo.func
+    def products(a, b):
+        n, i, j, k = yo.axes(a.shape[0], a.shape[1], b.shape[2], b.shape[1])
+        return yo.sum(a[n, i, k] * b[n, k, j], k)
+
+    same(products(dev.array(a), dev.array(b)), a @ b, 1e-5)
+
+    @yo.func
+    def order(x):
+        j, i = yo.axes(x.shape[1], x.shape[0])
+        return x[i, j], yo.bind(x[i, j], i, j), x[0, 0]
+
+    t, x, one = order(dev.array(a[0]))
+    same(t, a[0].T)
+    same(x, a[0])
+    same(one, a[0, 0, 0])
+
+    @yo.kernel
+    def keep(x, y):
+        old = yo.var(x)
+        small = yo.var(x, "i8")
+        x[...] = 0
+        y[...] = old + small
+
+    x, y = dev.array([1.5, -2.5]), dev.empty(2)
+    keep(x, y)
+    same(y, [2.5, -4.5])
+    assert dev.zeros(dev.ones((2, 3), "i8")).dtype == yo.i8
+    assert dev.empty(dev.ones((2, 3)), "f64").dtype == yo.f64
+
+
+@test
+def ends():
+    """Loops whose end depends on the launch."""
+    @yo.kernel
+    def count(x, most: yo.i32, limit: yo.f32):
+        for t in yo.loop(most):
+            x[...] = x + 1
+            yo.until(x[0] >= limit)
+
+    for most, limit, want in ((0, 9, 0), (3, 9, 3), (100, 5, 5), (-2, 1, 0)):
+        x = dev.zeros(2)
+        count(x, most, limit)
+        same(x, [want] * 2)
+
+    @yo.kernel
+    def both(x, t):
+        for i in yo.loop(50, when=x[1] < 20):
+            x[...] = x + 1
+            t[...] = i.astype("i32")
+            yo.until(x[0] == 7)
+            yo.until(x[0] == 4)
+
+    for start, want in (((0, 0), 4), ((5, 0), 7), ((8, 15), 13)):
+        x, t = dev.array([float(n) for n in start]), dev.zeros((), "i32")
+        both(x, t)
+        assert x[0].item() == want
+        assert t.item() == want - start[0] - 1
+
+    @yo.kernel
+    def nested(x):
+        for _ in yo.loop(3):
+            for _ in yo.loop(10):
+                x[...] = x + 1
+                yo.until(x[0] % 4 == 0)
+
+    x = dev.zeros(1)
+    nested(x)
+    same(x, [12])
+
+    @yo.kernel
+    def outside(x):
+        yo.until(x[0] > 1)
+
+    fails(RuntimeError, outside, dev.zeros(1))
+
+
+@test
+def helpers():
+    """Functions that are made of others."""
+    a, b, c = reals(4, 5), reals(5, 6), reals(4, 6)
+    x, y, z = map(dev.array, (a, b, c))
+    for formula, args in {
+        "ik,kj->ij": (0, 1),
+        "ik,kj,ij->": (0, 1, 2),
+        "ij->ji": (0,),
+        "ij->i": (0,),
+        "ij,ij->j": (0, 0),
+        "ij,jk": (0, 1),
+        "i j -> j": (0,),
+    }.items():
+        want = np.einsum(formula, *((a, b, c)[i] for i in args))
+        same(yo.einsum(formula, *((x, y, z)[i] for i in args)), want, 2e-5)
+    same(yo.einsum("ii->i", dev.array(a[:, :4])), np.diagonal(a[:, :4]))
+    fails(ValueError, yo.einsum, "ij,jk->ik", x, z)
+    fails(ValueError, yo.einsum, "ij", x, y)
+    fails(ValueError, yo.einsum, "ij->ik", x)
+
+    for axis in (None, 0, 1, -1):
+        for keepdims in (False, True):
+            want = {"axis": axis, "keepdims": keepdims}
+            same(x.argmax(axis, keepdims), a.argmax(**want))
+            same(yo.argmin(x, axis, keepdims), a.argmin(**want))
+            same(x.std(axis=axis, keepdims=keepdims), a.std(**want), 1e-5)
+    same(yo.argmax(dev.array([1.0, float("nan"), 3.0, float("nan")])), 1)
+    same(yo.argmax(dev.array([2, 7, 7, 1])), 1)
+
+    same(yo.concat([x, y[:4]], 1), np.concatenate([a, b[:4]], 1))
+    same(yo.concat([y, z]), np.concatenate([b, c]))
+    same(yo.concat([dev.array([1]), dev.array([0.5])]), [1, 0.5])
+    for axis in (0, 1, 2, -1):
+        same(yo.stack([x, x + 1], axis), np.stack([a, a + 1], axis))
+    fails(ValueError, yo.concat, [x, z])
+
+    same(yo.clip(x, -0.5, 0.5), a.clip(-0.5, 0.5))
+    same(x.clip(high=0), a.clip(None, 0))
+    same(yo.sign(x), np.sign(a))
+    same(yo.sign(dev.array([-3, 0, 5])), [-1, 0, 1])
+    same(yo.cumprod(dev.array([1, 2, 3, 4])), [1, 2, 6, 24])
+    same(x.flatten(), a.flatten())
+    same(x[None, :, None].squeeze(), a)
+    same(x[None, :, None].squeeze(2), a[None])
+    fails(ValueError, x.squeeze, 0)
+    for axis in (0, 1, 2, -1):
+        same(x.expand_dims(axis), np.expand_dims(a, axis))
+    same(dev.linspace(-1, 1, 5), np.linspace(-1, 1, 5))
+    same(dev.linspace(3, 4, 1), [3])
+    same(dev.eye(3), np.eye(3))
+    same(dev.eye(3, "i32"), np.eye(3))
+
+
+@test
+def views():
+    """Memory with another type or shape."""
+    x = dev.zeros((4, 128), "u1")
+    words = x.view("u64")
+    assert words.shape == (4, 2) and words.ptr == x.ptr
+
+    # A write goes to memory of its own, as arrays are values.
+    words[1, 0] = 5
+    same(words[1], [5, 0])
+    assert words.ptr != x.ptr and not x.any().item()
+    same(words.view("u1")[1, :4], [True, False, True, False])
+
+    y = dev.arange(32, dtype="f32")
+    same(y.view(shape=(2, 4), offset=64), np.arange(16, 24).reshape(2, 4))
+    same(dev.array([1.0]).view("i32"), [0x3F800000])
+    fails(ValueError, dev.ones(3, "u8").view, "i32")
+    fails(yo.Error, lambda: y.view(shape=(33,)))
+    fails(yo.Error, lambda: y.view(shape=(1,), offset=4))
+
+
+@test
 def mistakes():
     """Errors, after which all still works."""
     leaked = []

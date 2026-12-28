@@ -22,18 +22,34 @@ def _need_kernel(name):
         raise RuntimeError(f"{name}() only works in a kernel or a function")
 
 
+def axis(length):
+    """Return an axis: all positions below a length, or those of an array with one axis."""
+    if isinstance(length, Array) and length.ndim:
+        (length,) = length.shape
+    return _core._axis(length)
+
+
 def axes(*lengths):
-    """Return an axis for each length."""
-    return tuple(map(_core.axis, lengths))
+    """Return an axis for each length, and for each axis of an array."""
+    out = []
+    for n in lengths:
+        out += n.shape if isinstance(n, Array) and n.ndim else (n,)
+    return tuple(map(_core._axis, out))
 
 
-def var(shape, dtype="f32"):
-    """Return memory for one launch."""
-    return _core._var(_dtype(dtype).code, shape)
+def var(shape, dtype=None):
+    """Return memory for one launch. A value instead of the shape gives its type and
+    its shape, and the first elements."""
+    if not isinstance(shape, Array) or shape._len:
+        return _core._var(_dtype(dtype or "f32").code, shape)
+    out = _core._var(_dtype(dtype or shape.dtype).code, shape.shape)
+    out[...] = shape if dtype is None else shape.astype(dtype)
+    return out
 
 
 def bind(x, *axes):
-    """Return the tensor with the element ``x`` for each position of the axes."""
+    """Return the tensor with the element ``x`` for each position of the axes, or of all
+    axes that it depends on, in the order in which these were made."""
     return _core._over(-1, x, *axes)
 
 
@@ -53,6 +69,10 @@ def store(place, value, where=None):
     _core._update(-1, place, value, where)
 
 
+# For each open loop, the condition that ends it.
+_ends = []
+
+
 def loop(count=None, when=None):
     """Repeat the body of a ``for`` statement in the kernel, as often as the count
     says and while a condition is true."""
@@ -60,12 +80,34 @@ def loop(count=None, when=None):
     if count is None and when is None:
         raise TypeError("a loop needs a count, a condition or both")
 
-    def run():
+    def run(count):
         """Run the body once in Python."""
-        yield _core._loop(count, when)
-        _core._endloop()
+        # A number that only the launch knows is a condition at the end of the body.
+        last = isinstance(count, Array) and not count._len and count
+        if last is not False:
+            _core._if(last > 0)
+            count = None
+        i = _core._loop(count, when)
+        _ends.append(None if last is False else i + 1 >= last)
+        try:
+            yield i
+            end = _ends[-1]
+            _core._endloop(None if end is None else ~end)
+        finally:
+            _ends.pop()
+        if last is not False:
+            _core._endif()
 
-    return run()
+    return run(count)
+
+
+def until(condition):
+    """End the innermost loop after this iteration if a condition is true."""
+    _need_kernel("until")
+    if not _ends:
+        raise RuntimeError("until() only works in the body of a loop")
+    old = _ends[-1]
+    _ends[-1] = condition if old is None else old | condition
 
 
 @contextmanager
@@ -311,7 +353,7 @@ class Function(_core._Function):
                 "a kernel stores its results into arguments; yo.func returns values"
             )
         is_one = not isinstance(out, tuple)
-        out = [_core._value(x) for x in ((out,) if is_one else out) if x is not None]
+        out = [bind(_core._value(x)) for x in ((out,) if is_one else out) if x is not None]
         if not places:
             results += [(x.dtype.code, x.shape) for x in out]
             places = [_core._argument(*facts) for facts in results]

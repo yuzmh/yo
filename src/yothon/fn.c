@@ -177,7 +177,8 @@ axis (PyObject *self, PyObject *size)
 }
 
 /* Combine a value over axes with the operation whose code comes first.  If it
-   is negative, return the tensor over them.  */
+   is negative, return the tensor over them, or over all axes of the value if
+   there are none.  */
 static PyObject *
 over (PyObject *self, PyObject *args)
 {
@@ -206,6 +207,17 @@ over (PyObject *self, PyObject *args)
         if (failed)
             return NULL;
     }
+
+    if (code < 0 && !count)
+        count = yo_axesof (now.fn, vals[0], yo_maxrank, vals + 1);
+
+    if (count > yo_maxrank)
+        return PyErr_Format (PyExc_ValueError,
+                             "the value depends on more than %d axes",
+                             yo_maxrank);
+
+    if (count <= 0)
+        return newval (vals[0]);
 
     return newval (code < 0
                        ? yo_bindv (now.fn, vals[0], count, vals + 1)
@@ -254,14 +266,19 @@ beginloop (PyObject *self, PyObject *args)
     return condition (when, &cond) ? NULL : newval (yo_while (now.fn, cond, n));
 }
 
-/* End the innermost loop.  */
+/* End the innermost loop, which only goes on if O is true or None.  */
 static PyObject *
-endloop (PyObject *self, PyObject *args)
+endloop (PyObject *self, PyObject *o)
 {
-    if (!opened ())
+    yo_val_t cond;
+
+    if (!opened () || (o != Py_None && condition (o, &cond)))
         return NULL;
 
-    yo_endloop (now.fn);
+    if (o == Py_None)
+        yo_endloop (now.fn);
+    else
+        yo_endwhile (now.fn, cond);
 
     Py_RETURN_NONE;
 }
@@ -1034,11 +1051,11 @@ addfn (PyObject *module)
             { "_compile", compile, METH_VARARGS, NULL },
             { "_over", over, METH_VARARGS, NULL },
             { "_loop", beginloop, METH_VARARGS, NULL },
-            { "_endloop", endloop, METH_NOARGS, NULL },
+            { "_endloop", endloop, METH_O, NULL },
             { "_if", beginif, METH_O, NULL },
             { "_endif", endif, METH_NOARGS, NULL },
             { "_else", beginelse, METH_NOARGS, NULL },
-            { "axis", axis, METH_O, "Return all positions below a length." },
+            { "_axis", axis, METH_O, NULL },
             { "in_kernel", inkernel, METH_NOARGS,
               "Whether a kernel is being built." },
             { 0 } };

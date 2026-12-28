@@ -124,11 +124,12 @@ enum
     x (atanh) x (erf) x (erfc) x (clz) x (ctz) x (isnan) x (isinf)            \
     x (isfinite)
 
-/* Those up to xor also work for yo_reduce and yo_update.  */
+/* Those up to xor also work for yo_reduce and yo_update.  For integers, yo_div
+   and yo_rem round to zero, and yo_floordiv and yo_mod round down.  */
 #define yo_binops(x)                                                          \
     x (add) x (mul) x (min) x (max) x (and) x (or) x (xor) x (sub) x (div)    \
-    x (rem) x (shl) x (shr) x (mulhi) x (pow) x (atan2) x (copysign) x (eq)   \
-    x (ne) x (lt) x (le)
+    x (rem) x (shl) x (shr) x (mulhi) x (pow) x (atan2) x (copysign)         \
+    x (floordiv) x (mod) x (eq) x (ne) x (lt) x (le)
 /* clang-format on */
 
 #define yo_x(name) yo_op_##name,
@@ -252,6 +253,12 @@ yo_api yo_buf_t *yo_bufwrapv (yo_ctx_t *c, void *ptr, yo_type_t type, int rank,
    memory of B.  They have to begin at a multiple of 64 bytes.  Free it before
    B.  */
 yo_api yo_buf_t *yo_bufsub (yo_buf_t *b, int64_t first, int64_t count);
+
+/* Return a buffer that shares the memory of B from its byte AT on, with another
+   type or shape.  It has to lie in B, and AT is a multiple of 64.  Free it
+   before B.  As a macro: yo_bufview (b, 0, yo_u64, 256, 8).  */
+yo_api yo_buf_t *yo_bufviewv (yo_buf_t *b, size_t at, yo_type_t type, int rank,
+                              const int64_t *shape);
 
 /* Free B.  Launches that use it still finish.  B may be NULL.  */
 yo_api void yo_buffree (yo_buf_t *b);
@@ -425,7 +432,8 @@ yo_api yo_val_t yo_while (yo_fn_t *f, yo_val_t cond, int64_t most);
 /* End the innermost loop.  */
 yo_api void yo_endloop (yo_fn_t *f);
 
-/* End the innermost loop, which only goes on if the bool COND is true.  */
+/* End the innermost loop, which only goes on if the bool COND is true.  If
+   yo_while began it, both conditions have to be.  */
 yo_api void yo_endwhile (yo_fn_t *f, yo_val_t cond);
 
 /* Only do what comes up to yo_endif or yo_else if the bool COND is true.  It is
@@ -450,6 +458,12 @@ yo_api int yo_rank (const yo_fn_t *f, yo_val_t v);
 
 /* Return the length of dimension I of V, or -1 if there is none.  */
 yo_api int64_t yo_dim (const yo_fn_t *f, yo_val_t v, int i);
+
+/* Write the axes that V depends on to AXES, in the order in which yo_axis made
+   them, and return their number, or -1 if V is a mistake.  There may be more
+   than MOST, of which only the first MOST are written.  Tensors depend on
+   none.  */
+yo_api int yo_axesof (const yo_fn_t *f, yo_val_t v, int most, yo_val_t *axes);
 
 /* Return the result of OP for A.  yo_isnan and its like return a bool.  */
 yo_api yo_val_t yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a);
@@ -532,13 +546,14 @@ yo_unops (yo_x)
 
 yo_binops (yo_x)
 #undef yo_x
-    /* clang-format on */
 
-    /* Return whether A is above B, for each element.  */
-    static inline yo_val_t yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b)
+/* Return whether A is above B, for each element.  */
+static inline yo_val_t
+yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b)
 {
     return yo_lt (f, b, a);
 }
+/* clang-format on */
 
 /* Return whether A is above B or equal, for each element.  */
 static inline yo_val_t
@@ -567,6 +582,8 @@ yo_clamp (yo_fn_t *f, yo_val_t v, yo_val_t low, yo_val_t high)
 #define yo_bufnew(c, type, ...) yo_bufnewv (c, type, yo_dims (__VA_ARGS__))
 #define yo_bufwrap(c, ptr, type, ...)                                          \
     yo_bufwrapv (c, ptr, type, yo_dims (__VA_ARGS__))
+#define yo_bufview(b, at, type, ...)                                           \
+    yo_bufviewv (b, at, type, yo_dims (__VA_ARGS__))
 #define yo_arg(f, type, ...) yo_argv (f, type, yo_dims (__VA_ARGS__))
 #define yo_var(f, type, ...) yo_varv (f, type, yo_dims (__VA_ARGS__))
 #define yo_data(f, data, type, ...)                                            \

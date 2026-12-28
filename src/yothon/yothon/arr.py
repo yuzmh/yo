@@ -10,7 +10,7 @@ from itertools import chain
 from types import GenericAlias
 
 from yothon import _core
-from yothon._core import Array, Compiled, Device, axis, in_kernel
+from yothon._core import Array, Compiled, Device, in_kernel
 
 # The kinds of _core._apply, in the order of opkind in mod.h.
 _COUNT = 2
@@ -77,6 +77,10 @@ def dtype(name):
     return _from_code(code)
 
 
+# Parameters with this name hide it.
+_dtype = dtype
+
+
 def astype(x, to):
     """Convert the elements to a type."""
     return _core._apply(_CAST, 0, dtype(to).code, x)
@@ -133,7 +137,7 @@ def _reshape_open(x, shape):
 
 def _reshape_value(x, shape):
     """Reshape a value of a kernel. Each element computes where it comes from."""
-    to, place, at = list(map(axis, shape)), 0, []
+    to, place, at = list(map(_core._axis, shape)), 0, []
     for n, i in zip(shape, to):
         place = place * n + i
     for n in reversed(x.shape):
@@ -176,6 +180,39 @@ def broadcast_to(x, shape):
 def transpose(x, *axes):
     """Return the axes in another order, or in the opposite one."""
     return permute(x, *(axes or reversed(range(x.ndim))))
+
+
+def flatten(x):
+    """Return the elements in one axis."""
+    return reshape(x, -1)
+
+
+def squeeze(x, *axes):
+    """Return the array without some axes of length 1, or without all of them."""
+    axes = {find_axis(x, i) for i in _list(axes)}
+    if not all(_is_one(x.shape[i]) for i in axes):
+        raise ValueError("only axes of length 1 can go away")
+    axes = axes or {i for i, n in enumerate(x.shape) if _is_one(n)}
+    return x[tuple(0 if i in axes else slice(None) for i in range(x.ndim))]
+
+
+def expand_dims(x, axis):
+    """Return the array with a new axis of length 1 at a position."""
+    if not -x.ndim - 1 <= axis <= x.ndim:
+        raise ValueError(f"an array with {x.ndim} axes gets no axis {axis}")
+    return x[(slice(None),) * (axis % (x.ndim + 1)) + (None,)]
+
+
+def _view_memory(x, dtype=None, shape=None, offset=0):
+    """Return the bytes as another type or shape, without a copy. Without a shape, the
+    last axis gets the length that has as many bits."""
+    kind = x.dtype if dtype is None else _dtype(dtype)
+    if shape is None:
+        bits = (x.shape[-1] if x.ndim else 1) * x.dtype.bits
+        if bits % kind.bits:
+            raise ValueError(f"the last axis has {bits} bits, which are no whole {kind}")
+        shape = (*x.shape[:-1], bits // kind.bits)
+    return x._view(offset, kind.code, shape)
 
 
 # Elements
@@ -232,21 +269,46 @@ def fma(a, b, c):
     return _core._apply(_FMA, 0, 0, *_reals(a, b, c))
 
 
-def _divide(a, b, want_rest):
-    """Return a / b rounded down, or the rest of it, as Python does."""
-    x, y = _core._operands(a, b)
-    if x.dtype.is_float and not want_rest:
-        return _core.floor(x / y)
-    signed = x.dtype.is_signed and x.dtype.name != "index"
-    if signed and type(b) is int and b > 0 and not b & (b - 1):
-        if not x.dtype.is_float:
-            return x & (b - 1) if want_rest else x >> b.bit_length() - 1
-    out = _core.rem(x, y) if want_rest else _core.quot(x, y)
-    if not signed:
-        return out
-    rest = out if want_rest else _core.rem(x, y)
-    moves = (rest != 0) & ((rest < 0) != (y < 0))
-    return where(moves, out + y if want_rest else out - 1, out)
+def clip(x, low=None, high=None):
+    """Return ``x``, but at least ``low`` and at most ``high``. NaN stays."""
+    if low is not None:
+        x = _core.max(x, low)
+    return x if high is None else _core.min(x, high)
+
+
+def sign(x):
+    """Return 1, 0 or -1 with the type of ``x``. It is 0 for NaN."""
+    return where(x > 0, 1, where(x < 0, -1, astype(x, x.dtype) * 0))
+
+
+def _place(p, n, edge):
+    """Return the position ``p`` moved into an axis of the length ``n``."""
+    if edge == "wrap":
+        return p % n
+    if edge == "reflect":
+        p = n - 1 - _core.abs(n - 1 - _core.abs(p))
+    return _core.min(_core.max(p, 0), n - 1)
+
+
+def at(x, *places, edge="clamp"):
+    """Return the element at some positions, also if they are out of bounds. Then the
+    edge says what to read: "clamp" the closest element, "wrap" from the other side,
+    "reflect" as in a mirror, or a number, which is the result itself."""
+    is_number = isinstance(edge, (int, float, Array))
+    if not is_number and edge not in ("clamp", "wrap", "reflect"):
+        raise ValueError(f'the edge is "clamp", "wrap", "reflect" or a number, not {edge!r}')
+    if len(places) > x.ndim:
+        raise IndexError(f"{len(places)} positions for an array with {x.ndim} axes")
+    key, inside = [], True
+    for p, n in zip(places, x.shape):
+        if isinstance(p, Array):
+            p = p if p.dtype.name == "index" else astype(p, "i64")
+            if is_number:
+                inside = (p >= 0) & (p < n) & inside
+            p = _place(p, n, edge)
+        key.append(p)
+    out = x[tuple(key)]
+    return out if inside is True else where(inside, out, edge)
 
 
 def _power(x, y):
@@ -369,6 +431,12 @@ extend(
         "permute": permute,
         "transpose": transpose,
         "broadcast_to": broadcast_to,
+        "flatten": flatten,
+        "squeeze": squeeze,
+        "expand_dims": expand_dims,
+        "view": _view_memory,
+        "at": at,
+        "clip": clip,
         "tolist": lambda x: memoryview(x).tolist(),
         "item": _only,
         "numpy": _numpy,
@@ -384,10 +452,6 @@ extend(
         "__len__": _length,
         "__iter__": lambda x: (x[i] for i in range(len(x))),
         "__pos__": lambda x: x,
-        "__floordiv__": lambda x, y: _divide(x, y, False),
-        "__rfloordiv__": lambda x, y: _divide(y, x, False),
-        "__mod__": lambda x, y: _divide(x, y, True),
-        "__rmod__": lambda x, y: _divide(y, x, True),
         "__pow__": _power,
         "__rpow__": lambda x, y: _core.power(*_reals(y, x)),
         "__matmul__": _product,
@@ -460,8 +524,16 @@ def _array(device, data, dtype=None):
     return x if dtype is None else x.astype(dtype)
 
 
-def _empty(device, shape, dtype="f32"):
+def _like(shape, dtype, other=None):
+    """Return a shape and a type, which an array instead of the shape can give."""
+    if isinstance(shape, Array):
+        return shape.shape, shape.dtype if dtype is None else dtype
+    return shape, other if dtype is None else dtype
+
+
+def _empty(device, shape, dtype=None):
     """Return memory with any contents."""
+    shape, dtype = _like(shape, dtype, "f32")
     return device._empty(_dtype(dtype).code, shape)
 
 
@@ -469,6 +541,7 @@ def full(device, shape, value, dtype=None):
     """Return an array of one number."""
     if not isinstance(value, (int, float)):
         raise TypeError(f"{value!r} is not a number")
+    shape, dtype = _like(shape, dtype)
     x = _core._value(value) if dtype is None else _dtype(dtype)(value)
     return broadcast_to(device._adopt(x), shape)
 
@@ -487,6 +560,24 @@ def _arange(device, start, stop=None, step=1, dtype=None):
     return device._adopt(_core._apply(_COUNT, 0, n)).astype(dtype) * step + start
 
 
+def _filled(shape, value, dtype):
+    """Return the arguments of full() for zeros and ones, which are f32."""
+    shape, dtype = _like(shape, dtype, "f32")
+    return shape, value, dtype
+
+
+def _linspace(device, start, stop, count, dtype="f32"):
+    """Return ``count`` numbers with equal distances from ``start`` to ``stop``."""
+    step = (stop - start) / (count - 1) if count > 1 else 0
+    return _arange(device, 0, count, 1, dtype) * step + start
+
+
+def _eye(device, n, dtype="f32"):
+    """Return a matrix with ones on its diagonal, and zeros elsewhere."""
+    i = _arange(device, n)
+    return astype(i[:, None] == i, dtype)
+
+
 def _wrap(device, data, shape=None, dtype=None):
     """Use memory without a copy: a buffer such as an array of NumPy, or an address with
     a shape and a type. It has to be aligned to 64 bytes. A kernel that writes to the
@@ -496,9 +587,6 @@ def _wrap(device, data, shape=None, dtype=None):
     return device._wrapdata(data)
 
 
-# The parameters of the functions above hide this name.
-_dtype = dtype
-
 extend(
     Device,
     {
@@ -506,9 +594,11 @@ extend(
         "array": _array,
         "empty": _empty,
         "full": full,
-        "zeros": lambda self, shape, dtype="f32": full(self, shape, 0, dtype),
-        "ones": lambda self, shape, dtype="f32": full(self, shape, 1, dtype),
+        "zeros": lambda self, shape, dtype=None: full(self, *_filled(shape, 0, dtype)),
+        "ones": lambda self, shape, dtype=None: full(self, *_filled(shape, 1, dtype)),
         "arange": _arange,
+        "linspace": _linspace,
+        "eye": _eye,
         "wrap": _wrap,
         "load": _load,
         "supports": lambda self, dtype: self._supports(_dtype(dtype).code),

@@ -62,6 +62,9 @@ typedef struct index_range index_range_t;
 /* Return the range of the position V, if all that it is made of is known.  */
 std::optional<index_range_t> get_index_range (mlir::Value v);
 
+/* Return whether the position V is never negative, if it does not overflow.  */
+bool is_natural (mlir::Value v);
+
 /* A position of the form "axis + shift".  Axis is null for constants.  */
 struct axis_offset
 {

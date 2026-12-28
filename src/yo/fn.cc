@@ -319,6 +319,36 @@ yo_dim (const yo_fn_t *f, yo_val_t v, int i)
     return i >= 0 && i < yo_rank (f, v) ? shapeof (peek (f, v).v)[i] : -1;
 }
 
+int
+yo_axesof (const yo_fn_t *f, yo_val_t v, int most, yo_val_t *axes)
+{
+    Value x = peek (f, v).v;
+
+    if (!x)
+        return -1;
+
+    auto &vals = f->body->vals;
+    int count = 0;
+
+    for (AxisOp axis : get_axes (x))
+    {
+        auto *found = llvm::find_if (vals, [&] (const yo_value_t &known)
+                                     { return known.v == axis; });
+
+        /* An axis that yo_select or its like made for itself is bound.  */
+        if (found == vals.end ())
+            continue;
+
+        if (count < most)
+            axes[count]
+                = { f->body->tag << idbits | uint32_t (found - vals.begin ()) };
+
+        count++;
+    }
+
+    return count;
+}
+
 /* Functions.  */
 
 /* Return a new kernel or function with an empty body, or NULL.  */
@@ -932,7 +962,11 @@ finishloop (yo_body_t &k, yo_frame_t &o, Value next)
         IRMapping now;
 
         now.map (o.before, k.places);
-        next = repeat (k, o.cond, now);
+
+        Value again = repeat (k, o.cond, now);
+
+        next = next ? AndOp::create (k.b, k.loc, next.getType (), next, again)
+                    : again;
     }
 
     values_t last = llvm::to_vector (k.places);
@@ -964,9 +998,7 @@ yo_endwhile (yo_fn_t *f, yo_val_t cond)
     if (!o)
         return;
 
-    if (o->cond)
-        fail (f, "the loop has a condition at its beginning");
-    else if (Value next = blockcondition (f, cond))
+    if (Value next = blockcondition (f, cond))
         finishloop (*f->body, *o, next);
 }
 
@@ -1115,6 +1147,38 @@ yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a)
     return addop (f, unops[op], type, in);
 }
 
+/* Divide A by B and round down.  Return the quotient, or the rest with ISREST.
+   Both have the type TYPE, and are IN.  */
+static yo_val_t
+floordiv (yo_fn_t *f, yo_type_t type, yo_val_t a, yo_val_t b,
+          const values_t &in, bool isrest)
+{
+    if (isfloat (type) && !isrest)
+        return yo_floor (f, yo_div (f, a, b));
+
+    /* Rounding to zero is the same without negative numbers.  */
+    bool isplain = type == yo_index ? is_natural (in[0]) && is_natural (in[1])
+                                    : type >> 24 == 1;
+
+    if (isplain)
+        return isrest ? yo_rem (f, a, b) : yo_div (f, a, b);
+
+    auto known = getConstantIntValue (in[1]);
+
+    if (type >> 24 == 2 && known && *known > 0 && llvm::isPowerOf2_64 (*known))
+        return isrest ? yo_and (f, a, yo_int (f, type, *known - 1))
+                      : yo_shr (f, a, yo_int (f, type, llvm::Log2_64 (*known)));
+
+    yo_val_t zero = yo_num (f, a, 0), rest = yo_rem (f, a, b);
+    yo_val_t isleft = yo_ne (f, rest, zero);
+    yo_val_t differs = yo_ne (f, yo_lt (f, rest, zero), yo_lt (f, b, zero));
+    yo_val_t v = isrest ? rest : yo_div (f, a, b);
+    yo_val_t moved
+        = isrest ? yo_add (f, v, b) : yo_sub (f, v, yo_num (f, v, 1));
+
+    return yo_select (f, yo_and (f, isleft, differs), moved, v);
+}
+
 yo_val_t
 yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 {
@@ -1131,6 +1195,9 @@ yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 
     if (type != yo_typeof (f, b))
         return fail (f, "two operands have different types; cast one of them");
+
+    if (op == yo_op_floordiv || op == yo_op_mod)
+        return floordiv (f, type, a, b, in, op == yo_op_mod);
 
     if (op >= yo_op_eq)
         type = yo_bool;

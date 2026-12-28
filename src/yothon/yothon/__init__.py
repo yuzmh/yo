@@ -4,7 +4,7 @@
 
     @yo.kernel
     def matmul(a, b, y):
-        i, j, k = yo.axes(*y.shape, b.shape[0])
+        i, j, k = yo.axes(y, b.shape[0])
         y[i, j] = yo.sum(a[i, k] * b[k, j], k)
 
     dev = yo.device("cpu")
@@ -19,10 +19,11 @@ result. The same functions work on arrays and on the values of a kernel.
 
 from yothon import _core
 from yothon._core import *  # noqa: F403
-from yothon.arr import DType, device, dtype, fma, reduce, where
+from yothon.arr import DType, clip, device, dtype, fma, reduce, sign, where
 from yothon.fn import (
     Function,
     axes,
+    axis,
     bind,
     constant,
     func,
@@ -30,11 +31,29 @@ from yothon.fn import (
     loop,
     other,
     store,
+    until,
     update,
     var,
     when,
 )
-from yothon.ops import all, any, argsort, cumsum, mean, prod, scan, sort, sum
+from yothon.ops import (
+    all,
+    any,
+    argmax,
+    argmin,
+    argsort,
+    concat,
+    cumprod,
+    cumsum,
+    einsum,
+    mean,
+    prod,
+    scan,
+    sort,
+    stack,
+    std,
+    sum,
+)
 
 for _name in (
     "u1 u2 u4 u8 u16 u32 u64 i2 i4 i8 i16 i32 i64 f16 bf16 f32 f64 index".split()

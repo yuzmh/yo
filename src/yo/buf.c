@@ -266,6 +266,35 @@ yo_bufsub (yo_buf_t *b, int64_t first, int64_t count)
     return part;
 }
 
+yo_buf_t *
+yo_bufviewv (yo_buf_t *b, size_t at, yo_type_t type, int rank,
+             const int64_t *shape)
+{
+    if (!b)
+        return yo_none ("a view needs a buffer");
+
+    if (at % yo_align)
+        return yo_none ("a view has to begin at a multiple of %d bytes",
+                        yo_align);
+
+    yo_buf_t *view = newbuf (b->c, type, rank, shape);
+
+    if (!view)
+        return NULL;
+
+    if (at > b->size || view->size > b->size - at)
+    {
+        yo_fail ("the view reaches out of the %zu bytes", b->size);
+        yo_buffree (view);
+
+        return NULL;
+    }
+
+    view->ptr = b->ptr + at;
+
+    return view;
+}
+
 void
 yo_buffree (yo_buf_t *b)
 {

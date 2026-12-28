@@ -167,6 +167,76 @@ reductions (yo_ctx_t *c)
     check (!yo_bufwrite (all, 0, &zero, sizeof zero) && yo_bufctx (all) == c);
 }
 
+/* Views, axes of a value, division that rounds down, and a loop with a
+   condition at both ends.  */
+static void
+extras (yo_ctx_t *c)
+{
+    const int32_t numbers[16] = { -7, 7, -8, 8, -1, 0 };
+    int32_t out[16];
+    int64_t both;
+
+    yo_buf_t *b = yo_bufnew (c, yo_i32, 2, 16), *y = yo_bufnew (c, yo_i32, 16);
+    yo_buf_t *row = yo_bufview (b, 64, yo_i32, 16);
+    yo_buf_t *wide = yo_bufview (b, 0, yo_i64, 4, 4);
+
+    check (row && wide && yo_bufptr (wide) == yo_bufptr (b));
+    check (!yo_bufview (b, 4, yo_i32, 1));
+    check (!yo_bufview (b, 64, yo_i32, 17));
+    check (!yo_bufview (b, 192, yo_i32, 1));
+    check (!yo_buffill (b, 0));
+    check (!yo_bufwrite (row, 0, numbers, sizeof numbers));
+    check (!yo_bufread (wide, 64, &both, sizeof both));
+    check (!memcmp (&both, numbers, sizeof both));
+
+    /* The quotients by 3 and by -4, and the rests by 3 and 4.  */
+    yo_fn_t *f = yo_kernel (c, "round");
+    yo_val_t x = yo_arg (f, yo_i32, 16), r = yo_arg (f, yo_i32, 16);
+    yo_val_t j = yo_axis (f, 9), i = yo_axis (f, 16), axes[2];
+    yo_val_t v = yo_load (f, x, i), three = yo_num (f, v, 3);
+    yo_val_t four = yo_num (f, v, 4), minus = yo_num (f, v, -4);
+
+    check (yo_axesof (f, yo_add (f, i, j), 2, axes) == 2);
+    check (axes[0].id == j.id && axes[1].id == i.id);
+    check (yo_axesof (f, yo_add (f, i, j), 1, axes) == 2);
+    check (yo_axesof (f, three, 2, axes) == 0);
+    check (yo_axesof (f, (yo_val_t){ 0 }, 2, axes) == -1);
+
+    const yo_val_t parts[] = {
+        yo_floordiv (f, v, three),
+        yo_mod (f, v, three),
+        yo_floordiv (f, v, minus),
+        yo_mod (f, v, four),
+    };
+
+    yo_val_t sum = yo_num (f, v, 0);
+
+    for (int k = 0; k < 4; k++)
+        sum = yo_add (f, yo_mul (f, sum, yo_num (f, v, 10)), parts[k]);
+
+    yo_store (f, r, sum, i);
+    check (!yo_launch (f, row, y) && !yo_bufread (y, 0, out, sizeof out));
+    check (out[0] == -3 * 1000 + 2 * 100 + 1 * 10 + 1);
+    check (out[1] == 2 * 1000 + 1 * 100 - 2 * 10 + 3);
+    check (out[2] == -3 * 1000 + 1 * 100 + 2 * 10 + 0);
+    check (out[4] == -1 * 1000 + 2 * 100 + 0 * 10 + 3);
+
+    /* It ends after 4 iterations, by the second condition.  */
+    f = yo_kernel (c, "ends");
+    x = yo_arg (f, yo_i32);
+
+    yo_store (f, x, yo_num (f, x, 0));
+
+    yo_val_t t = yo_while (f, yo_lt (f, x, yo_num (f, x, 40)), 100);
+
+    yo_store (f, x, yo_add (f, x, yo_num (f, x, 2)));
+    yo_endwhile (f, yo_lt (f, t, yo_num (f, t, 3)));
+
+    yo_buf_t *one = yo_bufnew (c, yo_i32);
+
+    check (!yo_launch (f, one) && !yo_bufread (one, 0, out, 4) && *out == 8);
+}
+
 /* One kernel for any length: it doubles small numbers until the first is at
    least 100, and then counts the small ones.  */
 static void
@@ -230,6 +300,7 @@ main (int argc, char **argv)
     {
         product (c);
         reductions (c);
+        extras (c);
         dynamic (c);
         check (yo_memused (c) > 0 && yo_version () >= 300);
         yo_close (c);

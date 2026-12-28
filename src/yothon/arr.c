@@ -931,6 +931,8 @@ update (xor);
 operator (shl);
 operator (shr);
 operator (div);
+operator (floordiv);
+operator (mod);
 
 #undef operator
 #undef update
@@ -1250,6 +1252,27 @@ slice (PyObject *self, PyObject *args)
         newleaf (n->dev, &out, yo_bufsub (n->buf, first, out.dims[0]), n));
 }
 
+/* Return the memory from a byte on as another type and shape, without a
+   copy.  */
+static PyObject *
+viewas (PyObject *self, PyObject *args)
+{
+    node_t *n = tomemory (self);
+    PyObject *shape;
+    Py_ssize_t at;
+    fact_t out;
+    unsigned type;
+
+    if (!n || !PyArg_ParseTuple (args, "nIO", &at, &type, &shape)
+        || !toshape (shape, &out))
+        return NULL;
+
+    out.type = type;
+
+    return newarr (newleaf (
+        n->dev, &out, yo_bufviewv (n->buf, at, type, out.rank, out.dims), n));
+}
+
 /* Return the elements in another shape without a copy.  The caller checks that
    it has as many.  */
 static PyObject *
@@ -1263,8 +1286,7 @@ reshape (PyObject *self, PyObject *shape)
 
     out.type = n->op.out.type;
 
-    yo_buf_t *buf = yo_bufwrapv (asdev (n->dev)->ctx, yo_bufptr (n->buf),
-                                 out.type, out.rank, out.dims);
+    yo_buf_t *buf = yo_bufviewv (n->buf, 0, out.type, out.rank, out.dims);
 
     return newarr (newleaf (n->dev, &out, buf, n));
 }
@@ -1435,6 +1457,7 @@ addarr (PyObject *module)
         { "_write", writebytes, METH_VARARGS, NULL },
         { "_copy", copybytes, METH_VARARGS, NULL },
         { "_reshape", reshape, METH_O, NULL },
+        { "_view", viewas, METH_VARARGS, NULL },
         { 0 }
     };
 
@@ -1456,6 +1479,8 @@ addarr (PyObject *module)
             { Py_nb_subtract, dosub },
             { Py_nb_multiply, domul },
             { Py_nb_true_divide, dodiv },
+            { Py_nb_floor_divide, dofloordiv },
+            { Py_nb_remainder, domod },
             { Py_nb_and, doand },
             { Py_nb_or, door },
             { Py_nb_xor, doxor },
