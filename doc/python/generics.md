@@ -20,12 +20,17 @@ for dtype in (yo.f16, yo.f32, yo.f64):
 
 `yo.Array[T, "n"]` is an array of `T` with a dynamic length. The parameter `T` is the same type
 everywhere, so arrays of two types raise `TypeError`. An annotated number such as `t: T` is
-converted to it.
+converted to it. Each call finds its form by the type, so changing between types does not compile
+again.
+
+Numbers alone can decide as well: without an array of `T`, `t: T` is `i32` for an integer, and `f32`
+for a float. An argument for `T` that is another type than the one before raises `TypeError` with
+both of them.
 
 ## Bounds
 
-A bound says which types are permitted. These are tuples of types, and any other tuple works as
-well:
+A bound says which types are permitted, and others raise `TypeError`. These are tuples of types, and
+any other tuple works as well, or one type alone:
 
 | Bound      | Types                            |
 | ---------- | -------------------------------- |
@@ -77,7 +82,7 @@ assert y.tolist() == [3.0, 6.0, 11.0]
 ```
 
 `N` is a constant, so the loop is written out, and each `N` is another form. `"n"` is dynamic, and
-has no value in Python.
+has no value in Python. A bound is not checked for a length.
 
 ## `TypeVar`
 

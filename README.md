@@ -1,11 +1,12 @@
 <div align="center">
 
-<img src="doc/assets/logo.svg" alt="The logo of Yo, the letter Y" width="112">
+<img src="doc/assets/logo.svg" alt="The logo of Yo, a narwhal" width="144">
 
 # Yo
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Python 3.13](https://img.shields.io/badge/Python-3.13-blue)](doc/python/index.md)
+[![Version 0.3](https://img.shields.io/badge/version-0.3-blue)](CHANGELOG.md)
+[![Python 3.13](https://img.shields.io/badge/Python-3.13%20%7C%203.14-blue)](doc/python/index.md)
 [![C17](https://img.shields.io/badge/C-17-blue)](doc/c/index.md)
 [![LLVM 23](https://img.shields.io/badge/LLVM-23-blue)](doc/install.md)
 
@@ -21,7 +22,7 @@ import yothon as yo
 
 @yo.kernel
 def matmul(a, b, y):
-    i, j, k = yo.axes(*y.shape, b.shape[0])
+    i, j, k = yo.axes(y, b.shape[0])
     y[i, j] = yo.sum(a[i, k] * b[k, j], k)
 
 
@@ -38,7 +39,8 @@ An _axis_ stands for all positions below a length. The kernel only says what eac
 Yo decides about the order, threads, vectors, tiles and the memory between. It compiles the kernel
 at the first call, and later calls with the same types and shapes start the compiled code.
 
-Yo is young, and its interface still changes.
+This is version 0.3. The interface is not stable yet and may still change, but large changes before
+the stable version are not expected. The [changes](CHANGELOG.md) of each version are listed.
 
 [Installation](#installation) | [Quick start](doc/start.md) | [Python](doc/python/index.md) |
 [C](doc/c/index.md)
@@ -50,7 +52,7 @@ An element can be updated from many positions at once. Nothing gets lost between
 ```python
 @yo.kernel
 def histogram(x, counts):
-    i = yo.axis(x.shape[0])
+    i = yo.axis(x)
     counts[x[i]] += 1
 
 
@@ -59,8 +61,25 @@ histogram(dev.array([0, 1, 1, 3, 1, 0]), counts)
 assert counts.tolist() == [2, 3, 0, 1]
 ```
 
-There are also loops and conditions that run in the kernel, reductions, scans, sorting, and
-functions for math and bits.
+Elements next to an array have a value too, and a loop can end when the result is good enough:
+
+```python
+@yo.kernel
+def relax(x, most):
+    old = yo.var(x)
+    i = yo.axis(x)
+    for _ in yo.loop(most):
+        x[i] = (old.at(i - 1, edge=0) + old.at(i + 1, edge=1)) / 2
+        yo.until(yo.max(x - old, old - x).max() < 1e-6)
+        old[...] = x
+
+
+x = dev.zeros(3)
+relax(x, 1000)
+assert abs(x[1].item() - 0.5) < 1e-3
+```
+
+There are also conditions, scans, sorting, and functions for math and bits.
 
 ## Functions
 
@@ -168,7 +187,14 @@ instructions for it computes with `f32` and rounds.
 
 ## Installation
 
-Yo is built from its source. This takes CMake 3.25, LLVM 23 with MLIR, and the compiler that built
+A release has wheels for Linux with glibc 2.39 or newer. They contain LLVM and MLIR, so nothing else
+is needed:
+
+```sh
+pip install yothon-0.3.0-*.whl
+```
+
+To build Yo from its source takes CMake 3.25, Ninja, LLVM 23 with MLIR, and the compiler that built
 them:
 
 ```sh
@@ -178,6 +204,10 @@ export PYTHONPATH=$PWD/build/python
 ```
 
 See [Install](doc/install.md) for the packages, and for programs in C.
+
+## Contributing
+
+See [Contributing](CONTRIBUTING.md) for the tests and the rules.
 
 ## License
 

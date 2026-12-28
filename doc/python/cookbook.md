@@ -17,7 +17,7 @@ def conv2d(x, w):
     c_out, _, kh, kw = w.shape
     b, o, i, j = yo.axes(n, c_out, h - kh + 1, width - kw + 1)
     c, p, q = yo.axes(c_in, kh, kw)
-    return yo.bind(yo.sum(x[b, c, i + p, j + q] * w[o, c, p, q], c, p, q), b, o, i, j)
+    return yo.sum(x[b, c, i + p, j + q] * w[o, c, p, q], c, p, q)
 
 
 y = conv2d(dev.ones((2, 3, 8, 8)), dev.ones((4, 3, 3, 3)))
@@ -25,7 +25,20 @@ assert y.shape == (2, 4, 6, 6) and y[0, 0, 0, 0].item() == 27.0
 ```
 
 The names of the axes are the formula: `i + p` is the row of the image below the row `p` of the
-filter.
+filter. With a border of zeros, the result has the size of the image:
+
+```python
+@yo.func
+def conv2d_same(x, w):
+    b, o, i, j = yo.axes(x.shape[0], w.shape[0], *x.shape[2:])
+    c, p, q = yo.axes(*w.shape[1:])
+    row, column = i + p - w.shape[2] // 2, j + q - w.shape[3] // 2
+    return yo.sum(x.at(b, c, row, column, edge=0) * w[o, c, p, q], c, p, q)
+
+
+y = conv2d_same(dev.ones((2, 3, 8, 8)), dev.ones((4, 3, 3, 3)))
+assert y.shape == (2, 4, 8, 8) and y[0, 0, 0, 0].item() == 12.0
+```
 
 ## Maximum pooling
 
@@ -34,7 +47,7 @@ filter.
 def pool(x, size):
     n, c, h, w = x.shape
     b, k, i, j, p, q = yo.axes(n, c, h // size, w // size, size, size)
-    return yo.bind(x[b, k, i * size + p, j * size + q].max(p, q), b, k, i, j)
+    return x[b, k, i * size + p, j * size + q].max(p, q)
 
 
 y = pool(dev.arange(16, dtype="f32").reshape(1, 1, 4, 4), 2)
@@ -59,10 +72,9 @@ assert abs(y[0, 1].item() - 1) < 1e-4
 ```python
 @yo.func
 def attention(q, k, v):
-    n = q.shape[0]
-    i, j = yo.axes(n, n)
     score = q @ k.T / q.shape[-1] ** 0.5
-    score = yo.bind(yo.where(j <= i, score[i, j], -float("inf")), i, j)
+    i, j = yo.axes(score)
+    score = yo.bind(yo.where(j <= i, score[i, j], -float("inf")))
     e = yo.exp(score - score.max(-1, keepdims=True))
     return e / e.sum(-1, keepdims=True) @ v
 
@@ -94,7 +106,7 @@ The Hamming distance of all pairs of rows, with one bit for each element:
 @yo.func
 def hamming(a: yo.u1["n", 512], b: yo.u1["m", 512]):
     i, j, k = yo.axes(a.shape[0], b.shape[0], a.shape[1])
-    return yo.bind(yo.sum(yo.i32(a[i, k] ^ b[j, k]), k), i, j)
+    return yo.sum(a[i, k] ^ b[j, k], k)
 
 
 a, b = dev.zeros((3, 512), "u1"), dev.ones((2, 512), "u1")
@@ -112,11 +124,7 @@ def kmeans(points, centers, group, sums, counts):
     n, d = points.shape
     i, k, j = yo.axes(n, centers.shape[0], d)
     delta = points[i, j] - centers[k, j]
-    distance = yo.bind(yo.sum(delta * delta, j), i, k)
-
-    best = distance.min(1)
-    group[...] = 0
-    yo.update("max", group[i], yo.i32(k), where=distance[i, k] == best[i])
+    group[...] = yo.bind(yo.sum(delta * delta, j)).argmin(1)
 
     sums[...] = 0
     counts[...] = 0
@@ -139,7 +147,7 @@ A simulation with many steps on a grid, whose border keeps its values:
 @yo.kernel
 def heat(x, steps, rate: yo.f32):
     h, w = x.shape
-    old = yo.var(x.shape)
+    old = yo.var(x)
     i, j = yo.axes(h - 2, w - 2)
     for _ in yo.loop(steps):
         old[...] = x
@@ -160,8 +168,8 @@ assert 0 < x[8, 8].item() < x[2, 8].item() < 1
 def life(x):
     h, w = x.shape
     i, j, p, q = yo.axes(h, w, 3, 3)
-    count = yo.sum(yo.i32(x[(i + p + h - 1) % h, (j + q + w - 1) % w]), p, q)
-    return yo.bind((count == 3) | ((count == 4) & (x[i, j] != 0)), i, j)
+    count = yo.sum(x.at(i + p - 1, j + q - 1, edge="wrap"), p, q)
+    return (count == 3) | ((count == 4) & x[i, j])
 
 
 x = dev.zeros((5, 5), "u1")
@@ -170,7 +178,7 @@ y = life(x)
 assert y[1:4, 2].tolist() == [True] * 3 and y.sum().item() == 3
 ```
 
-`%` joins the opposite borders. The count includes the cell itself.
+`edge="wrap"` joins the opposite borders. The count includes the cell itself.
 
 ## The Mandelbrot set
 
@@ -178,7 +186,7 @@ assert y[1:4, 2].tolist() == [True] * 3 and y.sum().item() == 3
 @yo.kernel
 def mandelbrot(count, most):
     h, w = count.shape
-    i, j = yo.axes(h, w)
+    i, j = yo.axes(count)
     re = yo.bind(yo.f32(j) * (3 / w) - 2, i, j)
     im = yo.bind(yo.f32(i) * (2 / h) - 1, i, j)
     a, b, old = yo.var((h, w)), yo.var((h, w)), yo.var((h, w))
@@ -204,4 +212,91 @@ def largest(x, k):
 
 
 assert largest(dev.array([[1.0, 9.0, 5.0], [7.0, 2.0, 3.0]]), 2).tolist() == [[1, 2], [0, 2]]
+```
+
+## A histogram of numbers
+
+```python
+@yo.func
+def histogram(x, low, high, bins):
+    count = yo.var(bins, "i32")
+    count[...] = 0
+    i = yo.axis(x)
+    place = yo.i32((x[i] - low) * (bins / (high - low)))
+    count[place.clip(0, bins - 1)] += 1
+    return count
+
+
+y = histogram(dev.array([0.1, 0.2, 0.6, 0.9, 1.0]), 0.0, 1.0, 2)
+assert y.tolist() == [2, 3]
+```
+
+`clip` puts the greatest number into the last bin, and keeps all positions inside of the array.
+
+## A product of a sparse matrix and a vector
+
+The elements that are not 0 stand in three arrays: the row, the column and the value of each.
+
+```python
+@yo.func
+def sparse(rows, columns, values, x, height):
+    y = yo.var(height)
+    y[...] = 0
+    i = yo.axis(values)
+    y[rows[i]] += values[i] * x[columns[i]]
+    return y
+
+
+rows, columns = dev.array([0, 0, 2]), dev.array([0, 2, 1])
+y = sparse(rows, columns, dev.array([1.0, 2.0, 3.0]), dev.array([1.0, 10.0, 100.0]), 3)
+assert y.tolist() == [201.0, 0.0, 30.0]
+```
+
+## Random numbers
+
+The generator Philox computes each number from its position and a seed. So all threads can make
+their numbers at the same time, and the same seed always gives the same ones:
+
+```python
+@yo.func
+def uniform(n, seed: yo.u32, like):
+    a, b = yo.u32(yo.axis(n)), yo.u32(0)
+    key = seed
+    for _ in range(10):
+        low = a * 0xD256D193
+        a, b = yo.mulhi(a, 0xD256D193) ^ key ^ b, low
+        key = key + 0x9E3779B9
+    return yo.f32(a >> 8) * 2.0**-24
+
+
+x = uniform(10000, 42, dev.empty(1))
+assert 0 <= x.min().item() and x.max().item() < 1 and abs(x.mean().item() - 0.5) < 0.02
+```
+
+A call needs an array to know its device, which is all that `like` is for.
+
+## Conjugate gradients
+
+This solves a system of linear equations, until the error is small enough:
+
+```python
+@yo.kernel
+def solve(a, b, x, most):
+    x[...] = 0
+    r, p = yo.var(b), yo.var(b)
+    for _ in yo.loop(most):
+        ap = a @ p
+        old = (r * r).sum()
+        rate = old / (p @ ap)
+        x[...] = x + rate * p
+        r[...] = r - rate * ap
+        new = (r * r).sum()
+        p[...] = r + new / old * p
+        yo.until(new < 1e-10)
+
+
+a = dev.array([[4.0, 1.0], [1.0, 3.0]])
+x = dev.empty(2)
+solve(a, dev.array([1.0, 2.0]), x, 100)
+assert abs(x[0].item() - 1 / 11) < 1e-5 and abs(x[1].item() - 7 / 11) < 1e-5
 ```

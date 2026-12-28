@@ -86,6 +86,7 @@ assert (many @ many).shape == (1000, 4, 4)
 
 - The last axis is contiguous in memory. What is read together belongs next to each other there.
 - The order of the axes in a kernel does not matter: Yo chooses that of the loops.
+- An array with one axis more is better than a list of arrays: one kernel goes over all of it.
 - Do not transpose a matrix for a product. `a.T @ b` costs no copy, and Yo packs parts of it if this
   pays.
 
@@ -94,17 +95,18 @@ assert (many @ many).shape == (1000, 4, 4)
 - Take the smallest type that is exact enough. More elements fit into a vector, and fewer bytes come
   from memory.
 - Convert small integers before a product, as in `yo.sum(yo.i32(a[i, k]) * yo.i32(b[k, j]), k)`.
-  Processors have instructions for this.
+  Without, the product of two `i8` is an `i8` and wraps around. Processors have instructions for
+  this.
 - `yo.u1` takes one bit, and a sum of logic on them counts whole words at once.
 
 ## A GPU
 
-- Reading waits. Launch all that can be launched, and read then.
+- `item()` and `tolist()` wait and copy. Launch all that can be launched, and read then.
 - Keep data on the GPU between kernels.
 
 ## Arrays
 
 - `sort` and the scans of arrays on a processor do not use a kernel, but code of their own with
   vectors and all threads.
-- Call `eval()` on a result that several expressions use.
+- Call `eval()` on a result that several expressions use, and in each iteration of a loop.
 - Use arrays again instead of making new ones: kernels that store into arguments need no new memory.

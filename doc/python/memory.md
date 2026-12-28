@@ -1,6 +1,7 @@
 # Memory access
 
-An element of an array is read with `x[i]` and written with `x[i] = v`. A position is an axis, a number, or a formula of both. It counts elements, not bytes.
+An element of an array is read with `x[i]` and written with `x[i] = v`. A position is an axis, a
+number, or a formula of both. It counts elements, not bytes.
 
 ```python
 import yothon as yo
@@ -21,7 +22,9 @@ assert y.tolist() == [3.0, 9.0]
 
 ## Out of bounds
 
-Yo knows the least and the greatest value of a formula with `+`, `-` and `*`, and checks them when it compiles, or at the launch for a [dynamic length](params.md#dynamic-lengths). So `x[i + 1]` for all elements is an error:
+Yo knows the least and the greatest value of a formula with `+`, `-` and `*`, and checks them when
+it compiles, or at the launch for a [dynamic length](params.md#dynamic-lengths). So `x[i + 1]` for
+all elements is an error:
 
 ```python
 @yo.kernel
@@ -37,12 +40,12 @@ except yo.Error as error:
     assert "reaches position 4" in str(error)
 ```
 
-| Position                                                 | Checked                                        |
-| -------------------------------------------------------- | ---------------------------------------------- |
-| a number, as `x[5]`                                      | yes, `IndexError`. `x[-1]` is the last element. |
-| `+`, `-`, `*` of axes and numbers                        | yes, `yo.Error`. Negative ones do not count from the end. |
-| others, as `i // 2`, `i % n`, `yo.min(i, 3)`             | no                                             |
-| elements of an array, as `x[places[i]]`                  | no                                             |
+| Position                                     | Checked                                                   |
+| -------------------------------------------- | --------------------------------------------------------- |
+| a number, as `x[5]`                          | yes, `IndexError`. `x[-1]` is the last element.           |
+| `+`, `-`, `*` of axes and numbers            | yes, `yo.Error`. Negative ones do not count from the end. |
+| others, as `i // 2`, `i % n`, `yo.min(i, 3)` | no                                                        |
+| elements of an array, as `x[places[i]]`      | no                                                        |
 
 A position that is not checked and wrong reads or writes other memory, and can stop the process.
 
@@ -63,14 +66,15 @@ assert blur(x, "wrap").tolist() == [3.0, 2.0, 3.0, 4.0]
 assert blur(x, 0).tolist() == [1.0, 2.0, 3.0, 3.0]
 ```
 
-| `edge`      | `x.at(-1)` reads            | For                                             |
-| ----------- | --------------------------- | ----------------------------------------------- |
-| `"clamp"`   | `x[0]`, the closest element | images. This is the default.                    |
-| `"wrap"`    | `x[n - 1]`                  | grids whose sides are joined. Any distance.     |
-| `"reflect"` | `x[1]`, as in a mirror      | signals. Up to `n - 1` positions outside.       |
-| a number    | the number itself           | zeros around a matrix                           |
+| `edge`      | `x.at(-1)` reads            | For                                         |
+| ----------- | --------------------------- | ------------------------------------------- |
+| `"clamp"`   | `x[0]`, the closest element | images. This is the default.                |
+| `"wrap"`    | `x[n - 1]`                  | grids whose sides are joined. Any distance. |
+| `"reflect"` | `x[1]`, as in a mirror      | signals. Up to `n - 1` positions outside.   |
+| a number    | the number itself           | zeros around a matrix                       |
 
-There may be fewer positions than axes, and the others follow whole. It works outside of kernels too, with an array of positions. There is nothing like it for stores: use a condition.
+There may be fewer positions than axes, and the others follow whole. It works outside of kernels
+too, with an array of positions. There is nothing like it for stores: use a condition.
 
 ## Gather
 
@@ -104,13 +108,17 @@ limit(y)
 assert y.tolist() == [3.0, 0.0, 3.0, 4.0]
 ```
 
-For whole arrays, `x[x > 4] = 4.0` does the same. `yo.where(condition, a, b)` chooses between two values, and computes both.
+For whole arrays, `x[x > 4] = 4.0` does the same. `yo.where(condition, a, b)` chooses between two
+values, and computes both.
 
-A stored value is converted to the type of the memory: any integer to any other, by its lower bits, and integers to floats. A float for an integer raises `TypeError`, so that nothing is rounded by accident; use `astype`.
+A stored value is converted to the type of the memory: any integer to any other, by its lower bits,
+and integers to floats. A float for an integer raises `TypeError`, so that nothing is rounded by
+accident; use `astype`.
 
 ## Updates
 
-`+=` adds to an element. Many positions may lead to the same one, which then gets all of them. Nothing gets lost between threads:
+`+=` adds to an element. Many positions may lead to the same one, which then gets all of them.
+Nothing gets lost between threads:
 
 ```python
 @yo.kernel
@@ -124,9 +132,11 @@ count(dev.array([0, 1, 1, 3, 1, 0]), bins)
 assert bins.tolist() == [2, 3, 0, 1]
 ```
 
-`+=`, `-=`, `*=`, `&=`, `|=` and `^=` are updates. `/=`, `//=`, `%=` and `**=` read the element, compute and store, which is only right if each position occurs once.
+`+=`, `-=`, `*=`, `&=`, `|=` and `^=` are updates. `/=`, `//=`, `%=` and `**=` read the element,
+compute and store, which is only right if each position occurs once.
 
-`yo.update` has the other operations: `"add"`, `"mul"`, `"min"`, `"max"`, `"and"`, `"or"` and `"xor"`. It takes a condition too:
+`yo.update` has the other operations: `"add"`, `"mul"`, `"min"`, `"max"`, `"and"`, `"or"` and
+`"xor"`. It takes a condition too:
 
 ```python
 @yo.kernel
@@ -140,13 +150,17 @@ highest(dev.array([1.0, 5.0, 2.0, -1.0]), dev.array([0, 1, 0, 1]), best)
 assert best.tolist() == [2.0, 5.0]
 ```
 
-The value of an update may depend on axes that the place does not have: all of them are combined. So `y[i, j] += a[i, k] * b[k, j]` adds a product of matrices to `y`. The order is not certain, so the last digits of a sum of floats can differ.
+The value of an update may depend on axes that the place does not have: all of them are combined. So
+`y[i, j] += a[i, k] * b[k, j]` adds a product of matrices to `y`. The order is not certain, so the
+last digits of a sum of floats can differ.
 
-A plain store to the same element from several positions leaves one of the values. Which one is not certain.
+A plain store to the same element from several positions leaves one of the values. Which one is not
+certain.
 
 ## Whole arrays and parts
 
-`y[...] = v` stores a tensor that extends to the shape, or one number everywhere. Slices select a part:
+`y[...] = v` stores a tensor that extends to the shape, or one number everywhere. Slices select a
+part:
 
 ```python
 @yo.kernel
@@ -161,7 +175,9 @@ border(x)
 assert x.tolist() == [[0.0] * 4, [1.0, 2.0, 2.0, 1.0], [1.0, 2.0, 2.0, 1.0], [0.0] * 4]
 ```
 
-The right side is read before the left side is written, so `x[1:] = x[:-1]` moves all elements by one. The bounds of a slice are numbers that Python knows. All keys are listed in [Tensors](tensors.md#elements-and-parts).
+The right side is read before the left side is written, so `x[1:] = x[:-1]` moves all elements by
+one. The bounds of a slice are numbers that Python knows. All keys are listed in
+[Tensors](tensors.md#elements-and-parts).
 
 An array without axes has one element. It can be used like a number, and `x[...] = v` writes it.
 
@@ -169,12 +185,12 @@ An array without axes has one element. It can be used like a number, and `x[...]
 
 `yo.var` is memory for one call:
 
-| Call                      | Memory                                                                    |
-| ------------------------- | ------------------------------------------------------------------------- |
-| `yo.var(shape)`           | elements of `f32`, which can be anything at first                         |
-| `yo.var(shape, "i32")`    | the same with a type                                                      |
-| `yo.var(x)`               | the type, the shape and the elements that the value `x` has now           |
-| `yo.var(yo.i32(0))`       | one number, which begins with 0                                           |
+| Call                   | Memory                                                          |
+| ---------------------- | --------------------------------------------------------------- |
+| `yo.var(shape)`        | elements of `f32`, which can be anything at first               |
+| `yo.var(shape, "i32")` | the same with a type                                            |
+| `yo.var(x)`            | the type, the shape and the elements that the value `x` has now |
+| `yo.var(yo.i32(0))`    | one number, which begins with 0                                 |
 
 ```python
 @yo.kernel
@@ -191,4 +207,5 @@ smooth(x, 2)
 assert x.tolist() == [0.0, 4.0, 0.0, 4.0, 0.0]
 ```
 
-Variables come before the loops that use them, or this raises `yo.Error`. Results in between do not need one: use a Python variable, and Yo decides whether they need memory.
+Variables come before the loops that use them, or this raises `yo.Error`. Results in between do not
+need one: use a Python variable, and Yo decides whether they need memory.

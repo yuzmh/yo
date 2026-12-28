@@ -26,7 +26,10 @@ elements. The work starts when somebody needs them:
 - calling `eval()`, which computes it and returns the array.
 
 Then the whole expression becomes one kernel, so `a * b + 1` reads `a` and `b` once and writes one
-result. The kernel is kept, and used again for the same expression with other arrays.
+result. The kernel is kept, and used again for the same expression with other arrays. The numbers of
+Python in it, and the starts of slices, can change without compiling again.
+
+Mistakes in types and shapes are raised at the operation, and not when the work starts.
 
 Call `eval()` on a result that several expressions use, so that it is computed only once:
 
@@ -34,6 +37,9 @@ Call `eval()` on a result that several expressions use, so that it is computed o
 norm = (a * a).sum(1).eval()
 x, y = norm + 1, norm * 2
 ```
+
+In a loop that goes on with its own result, call `eval()` in each iteration, or the expression grows
+with them.
 
 ## Results do not see later writes
 
@@ -49,8 +55,11 @@ assert lazy.tolist() == [2.0, 4.0, 6.0]
 assert part.tolist() == [2.0, 3.0]
 ```
 
-Yo copies memory only if this is needed. `x.slice` shares memory; see
-[Arrays](arrays.md#without-a-copy).
+Yo copies memory only if this is needed. In a kernel, a name for an argument does see later stores;
+see [Statements](kernels.md#statements).
+
+`b = a` is one array with two names, as always in Python. `x += 1` makes a new array for the name
+`x`, and `x[...] += 1` changes the array.
 
 ## Broadcasting
 
@@ -68,14 +77,30 @@ combine with a whole tensor; use an element of it.
 
 ## Elements and parts
 
-| Key                           | Result                                              |
-| ----------------------------- | --------------------------------------------------- |
-| `x[2]`, `x[-1]`               | without this axis                                   |
-| `x[1:5]`, `x[::2]`, `x[::-1]` | some elements of an axis                            |
-| `x[None]`, `x[..., 0]`        | a new axis of the length 1, and all axes in between |
-| `x[places]`                   | the elements at the positions in an array           |
+| Key                           | Result                                                          |
+| ----------------------------- | --------------------------------------------------------------- |
+| `x[2]`, `x[-1]`               | without this axis. Outside of the array, `IndexError`.          |
+| `x[1:5]`, `x[::2]`, `x[::-1]` | some elements of an axis. None at all raise `IndexError`.       |
+| `x[None]`                     | a new axis of the length 1                                      |
+| `x[..., 0]`                   | `...` stands for all axes that the key does not name            |
+| `x[places]`                   | the elements at the positions in an array or a list of integers |
+| `x[rows, columns]`            | an element for each pair of positions                           |
 
-All of them also work on the left side:
+Missing axes at the end follow whole. Arrays of positions behave as in NumPy: several of them extend
+to one shape, whose axes take the place of theirs in the result. They have to stand next to each
+other, and negative positions in them are not allowed.
+
+```python
+x = dev.arange(12).reshape(3, 4)
+rows, columns = dev.array([0, 2]), dev.array([1, 3])
+assert x[rows, columns].tolist() == [1, 11]
+assert x[rows].shape == (2, 4)
+assert x[:, columns].tolist() == [[1, 3], [5, 7], [9, 11]]
+```
+
+Positions in arrays are [not checked](memory.md#out-of-bounds).
+
+All keys also work on the left side, with a value that extends to the shape:
 
 ```python
 x = dev.arange(6)
@@ -84,8 +109,8 @@ x[x > 4] = 0
 assert x.tolist() == [0, 1, 0, 3, 4, 0]
 ```
 
-`x[x > 4]` on the right side is an error, since its length is not known. Use
-`yo.where(x > 4, x, 0)`.
+`x[x > 4]` on the right side raises `IndexError`, since its length is not known. Use `yo.where(x >
+4, x, 0)`.
 
 ## Shapes
 
@@ -96,14 +121,33 @@ assert x.T.tolist() == [[0, 3], [1, 4], [2, 5]]
 assert x[:, None].broadcast_to((2, 4, 3)).shape == (2, 4, 3)
 ```
 
-`x.permute(2, 0, 1)` puts the axes in another order, and `x.T` turns all of them around. One length
-of `reshape` can be -1. None of these copies memory: they become a part of the kernel that reads
-them.
+| Method                        | Result                                                        |
+| ----------------------------- | ------------------------------------------------------------- |
+| `x.reshape(2, -1)`            | the same elements in order. One length can be -1.             |
+| `x.flatten()`                 | one axis                                                      |
+| `x.permute(2, 0, 1)`          | the axes in another order                                     |
+| `x.T`, `x.transpose()`        | the axes in the opposite order                                |
+| `x.squeeze()`, `x.squeeze(1)` | without the axes of length 1, or without this one             |
+| `x.expand_dims(axis)`         | a new axis of length 1 before this one. -1 is after the last. |
+| `x.broadcast_to(shape)`       | axes of length 1 repeated                                     |
+
+None of these copies memory: they become a part of the kernel that reads them. For all, a negative
+axis counts from the end.
+
+`yo.concat` puts arrays one after another, and `yo.stack` along a new axis. Both combine types as
+operators do:
+
+```python
+x, y = dev.ones((2, 3)), dev.zeros((1, 3))
+assert yo.concat([x, y]).shape == (3, 3)
+assert yo.stack([x, x], axis=1).shape == (2, 2, 3)
+```
 
 ## Reductions and products
 
-`sum`, `prod`, `min`, `max`, `any`, `all` and `mean` are methods. `@` is the product of matrices, of
-a matrix and a vector, or of two vectors, and earlier axes count as many matrices:
+`sum`, `prod`, `min`, `max`, `any`, `all`, `mean`, `std`, `argmin` and `argmax` are methods. `@` is
+the product of matrices, of a matrix and a vector, or of two vectors, and earlier axes count as many
+matrices:
 
 ```python
 x = dev.array([[1.0, 2.0], [3.0, 4.0]])
@@ -111,4 +155,5 @@ assert x.sum(0).tolist() == [4.0, 6.0]
 assert (x @ dev.ones(2)).tolist() == [3.0, 7.0]
 ```
 
-More in [Reductions, scans and sorting](reductions.md).
+A product of integers below 32 bits is a sum, and so has 32 bits. More in [Reductions, scans and
+sorting](reductions.md).

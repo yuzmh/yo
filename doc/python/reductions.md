@@ -20,26 +20,33 @@ stats(x, total, high)
 assert total.tolist() == [6.0, 5.0] and high.item() == 5.0
 ```
 
-- `yo.sum(v, j)` adds `v` for all positions of the axis `j`. Several axes work too: `yo.sum(v, i, j)`.
-- `x.max()` is over all elements of a tensor, and `x.max(1)` or `x.max(axis=1)` over one of its axes.
+- `yo.sum(v, j)` adds `v` for all positions of the axis `j`. Several axes work too: `yo.sum(v, i,
+  j)`.
+- `x.max()` is over all elements of a tensor, and `x.max(1)` or `x.max(axis=1)` over one of its
+  axes.
 
-| Function          | Result                                 | Type of the result                      |
-| ----------------- | -------------------------------------- | --------------------------------------- |
-| `sum`, `prod`     | the sum and the product                | integers have at least 32 bits          |
-| `x.min()`, `x.max()` | the least and the greatest          | that of `x`                             |
-| `any`, `all`      | whether one, or each, is not 0         | `u1`                                    |
-| `mean`, `std`     | the mean, and the standard deviation   | a float, which is `f32` for integers    |
-| `argmin`, `argmax` | the position of the least and greatest | `i32`                                  |
-| `reduce(op, x)`   | what `op` says                         | as above                                |
+| Function             | Result                                 | Type of the result                   |
+| -------------------- | -------------------------------------- | ------------------------------------ |
+| `sum`, `prod`        | the sum and the product                | integers have at least 32 bits       |
+| `x.min()`, `x.max()` | the least and the greatest             | that of `x`                          |
+| `any`, `all`         | whether one, or each, is not 0         | `u1`                                 |
+| `mean`, `std`        | the mean, and the standard deviation   | a float, which is `f32` for integers |
+| `argmin`, `argmax`   | the position of the least and greatest | `i32`                                |
+| `reduce(op, x)`      | what `op` says                         | as above                             |
 
-All of them are functions of `yo` and methods of arrays, but `yo.min(a, b)` and `yo.max(a, b)` compare two values. `op` is `"add"`, `"mul"`, `"min"`, `"max"`, `"and"`, `"or"` or `"xor"`; the last three are for integers.
+All of them are functions of `yo` and methods of arrays, but `yo.min(a, b)` and `yo.max(a, b)`
+compare two values. `op` is `"add"`, `"mul"`, `"min"`, `"max"`, `"and"`, `"or"` or `"xor"`; the last
+three are for integers.
 
 ## Details
 
-- The sum of Booleans is their count. The sum of `u8` is `u32`, and that of `i8` is `i32`. Larger sums wrap around, so convert to `i64` first if they can get there.
-- The sum of floats keeps their type, also for `f16`. It is computed in any order, so its last digits can differ between devices and lengths.
+- The sum of Booleans is their count. The sum of `u8` is `u32`, and that of `i8` is `i32`. Larger
+  sums wrap around, so convert to `i64` first if they can get there.
+- The sum of floats keeps their type, also for `f16`. It is computed in any order, so its last
+  digits can differ between devices and lengths.
 - If an element is NaN, so are `min`, `max`, `sum` and `mean`. For `any` and `all`, NaN is not 0.
-- `argmax` returns the first of several equal elements, and the first NaN if there is one. It takes one axis of a tensor, or none for the position in `x.flatten()`. It takes no axes of a kernel.
+- `argmax` returns the first of several equal elements, and the first NaN if there is one. It takes
+  one axis of a tensor, or none for the position in `x.flatten()`. It takes no axes of a kernel.
 - `std` divides by the count, as NumPy does.
 - `mean` over an axis of the kernel is an error: divide the sum by the length.
 
@@ -73,7 +80,8 @@ a, b = dev.ones((8, 4, 16)), dev.ones((8, 16, 5))
 assert products(a, b).shape == (8, 4, 5)
 ```
 
-`a @ b` does the same for the last two axes. `yo.einsum` writes such a formula with letters, where those that are not on the right side are summed:
+`a @ b` does the same for the last two axes. `yo.einsum` writes such a formula with letters, where
+those that are not on the right side are summed:
 
 ```python
 y = yo.einsum("nik,nkj->nij", a, b)
@@ -84,11 +92,13 @@ assert yo.einsum("i,i->", v, v).item() == 14.0
 assert yo.einsum("i,j->ij", v, v).shape == (3, 3)
 ```
 
-Without `->`, the result has the letters that occur once, in the order of the alphabet. A letter that occurs twice in one operand takes the diagonal. `...` is not supported.
+Without `->`, the result has the letters that occur once, in the order of the alphabet. A letter
+that occurs twice in one operand takes the diagonal. `...` is not supported.
 
 ## Scans
 
-A _scan_ combines each element with all before it. `yo.cumsum(x)` adds, `yo.cumprod(x)` multiplies, and `yo.scan(op, x)` also knows `"min"` and `"max"`:
+A _scan_ combines each element with all before it. `yo.cumsum(x)` adds, `yo.cumprod(x)` multiplies,
+and `yo.scan(op, x)` also knows `"min"` and `"max"`:
 
 ```python
 x = dev.array([1, 3, 2, 4])
@@ -96,7 +106,8 @@ assert yo.cumsum(x).tolist() == [1, 4, 6, 10]
 assert yo.scan("max", x).tolist() == [1, 3, 3, 4]
 ```
 
-`axis` selects an axis. Without it, all elements count as one row, and the result has one axis. The types are those of `sum`.
+`axis` selects an axis. Without it, all elements count as one row, and the result has one axis. The
+types are those of `sum`.
 
 ## Sorting
 
@@ -110,6 +121,8 @@ assert places.tolist() == [1, 2, 0]
 assert x[places].tolist() == [1.0, 2.0, 3.0]
 ```
 
-Both sort along the last axis, or along `axis`. In `argsort`, equal elements keep their order, also with `descending=True`. NaN is greater than all numbers: it comes last, and first in descending order.
+Both sort along the last axis, or along `axis`. In `argsort`, equal elements keep their order, also
+with `descending=True`. NaN is greater than all numbers: it comes last, and first in descending
+order.
 
 Scans and sorting work in kernels too, on whole tensors with known lengths.

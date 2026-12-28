@@ -10,7 +10,7 @@ import yothon as yo
 
 @yo.kernel
 def matmul(a, b, y):
-    i, j, k = yo.axes(*y.shape, b.shape[0])
+    i, j, k = yo.axes(y, b.shape[0])
     y[i, j] = yo.sum(a[i, k] * b[k, j], k)
 
 
@@ -25,13 +25,15 @@ assert y[0, 0].item() == 1024.0
 
 The [quick start](start.md) explains this step by step.
 
-Yo is young, and its interface still changes.
+This is version 0.3. The interface is not stable yet and may still change, but large changes before
+the stable version are not expected. The
+[changes](https://github.com/yuzmh/yopi/blob/main/CHANGELOG.md) of each version are listed.
 
 ## Where to go next
 
 | You want to                          | Read                                                 |
 | ------------------------------------ | ---------------------------------------------------- |
-| build Yo                             | [Install](install.md)                                |
+| install Yo                           | [Install](install.md)                                |
 | see the main features in ten minutes | [Quick start](start.md)                              |
 | write kernels in Python              | [Python guide](python/index.md)                      |
 | copy a complete kernel               | [Cookbook](python/cookbook.md)                       |

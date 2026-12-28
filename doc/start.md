@@ -11,7 +11,7 @@ import yothon as yo
 
 @yo.kernel
 def scale(x, y, by):
-    i = yo.axis(x.shape[0])
+    i = yo.axis(x)
     y[i] = x[i] * by
 
 
@@ -26,7 +26,8 @@ assert y.tolist() == [10.0, 20.0, 30.0, 40.0]
 
 - `@yo.kernel` makes a kernel of the function. Nothing runs yet.
 - `yo.device("cpu")` is the processor, and `yo.device("rocm")` a GPU. Its methods make arrays.
-- `yo.axis(4)` is an _axis_: it stands for the positions 0, 1, 2 and 3 at once.
+- `yo.axis(x)` is an _axis_ with the length of `x`: it stands for the positions 0, 1, 2 and 3 at
+  once.
 - `y[i] = x[i] * by` stores an element for each position of the axis, in any order and in parallel.
 - `scale(x, y, 10.0)` runs the kernel. The first call compiles it.
 
@@ -40,7 +41,7 @@ An axis that is only on the right side has to go away again, by a _reduction_:
 ```python
 @yo.kernel
 def matvec(a, x, y):
-    i, j = yo.axes(*a.shape)
+    i, j = yo.axes(a)
     y[i] = yo.sum(a[i, j] * x[j], j)
 
 
@@ -51,6 +52,24 @@ assert y.tolist() == [3.0, 7.0]
 ```
 
 More in [Reductions, scans and sorting](python/reductions.md).
+
+## Many positions, one element
+
+`+=` adds all values that go to the same element, and none gets lost between threads:
+
+```python
+@yo.kernel
+def count(x, bins):
+    i = yo.axis(x)
+    bins[x[i]] += 1
+
+
+bins = dev.zeros(3, "i32")
+count(dev.array([0, 2, 2, 2]), bins)
+assert bins.tolist() == [1, 0, 3]
+```
+
+More in [Memory access](python/memory.md), also about elements next to an array.
 
 ## Functions that return
 
@@ -86,14 +105,15 @@ More in [Parameters](python/params.md).
 
 ## Loops and conditions
 
-`yo.loop` and `yo.when` work on values that only the running kernel knows:
+`yo.loop`, `yo.until` and `yo.when` work on values that only the running kernel knows:
 
 ```python
 @yo.kernel
 def root(x, y):
     y[...] = x
-    for _ in yo.loop(50, when=yo.abs(y[()] * y[()] - x[()]) > 1e-4):
+    for _ in yo.loop(50):
         y[...] = (y + x / y) / 2
+        yo.until(yo.abs(y * y - x) < 1e-4)
 
 
 y = dev.empty(())

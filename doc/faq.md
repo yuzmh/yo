@@ -7,10 +7,14 @@
   `print` in it shows up once, and a later change of a Python variable around it has no effect until
   `kernel.clear()`.
 - **No Python `if` or `while` on values of a kernel.** They raise `TypeError`. Use `yo.where`,
-  `yo.when` and `yo.loop`; see [Loops and conditions](python/flow.md).
+  `yo.when`, `yo.loop` and `yo.until`; see [Loops and conditions](python/flow.md).
+- **No `break` in a `yo.loop`.** Use `yo.until`.
+- **Known lengths for some functions.** Sorting and scans do not take [dynamic
+  lengths](python/params.md#dynamic-lengths).
 - **At most 8 axes**, and no axis of the length 0.
 - **The number of results is known.** `x[x > 0]` does not exist, since its length is only known
   later. Use `yo.where`, or a reduction.
+- **The interface may still change** until the stable version, but large changes are not expected.
 - **No gradients, networks or random numbers.** Yo has what is needed to write them.
 
 These are undefined: they can give any result, or stop the process.
@@ -37,9 +41,26 @@ it ahead; see [Kernels and functions](python/kernels.md#compiling-ahead).
 before you stop the clock.
 
 **Do `x[2:5]` and `x.T` share memory with `x`?** No, they are values. `x[2:5] = v` writes to `x`,
-and `x.slice(2, 3)` shares memory. See [Tensors](python/tensors.md).
+and a [view](python/arrays.md#views) saves the copy.
+
+**Why does my write not show in the array that I took a view of?** All arrays are values, so each
+one keeps its elements. Write to a part with `x[16:24] = v`, or give the whole array to the kernel.
+
+**Can I change an array of NumPy in place?** Yes, if it begins at a multiple of 64 bytes: see
+[Memory of others](python/arrays.md#memory-of-others).
+
+**Why is `a * b` of two `i8` arrays wrong?** The result is an `i8` and wraps around. Convert first,
+as in `yo.i32(a) * yo.i32(b)`. See [Types](python/types.md#overflow).
+
+**Do results differ between devices?** The last digits of floats can: sums are added in another
+order, and functions such as `exp` have another code. Integers are the same.
+
+**Is a device safe to use from several threads?** Yes. Their kernels run one after another.
+
+**How do I remove Yo's files?** Delete `$HOME/.yo`, and uninstall the package.
 
 **Can I use Yo without Python?** Yes, the library has an interface in C. See the [C
 guide](c/index.md).
 
-**Where are compiled kernels kept?** In `$HOME/.yo`. See [Caches](how/pipeline.md#caches).
+**Where are compiled kernels kept?** In `$HOME/.yo`, up to 512 MiB. See
+[Caches](how/pipeline.md#caches).

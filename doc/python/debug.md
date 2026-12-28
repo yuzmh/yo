@@ -4,12 +4,14 @@ Most mistakes in a kernel are found when it is called for the first time, before
 
 ## Errors
 
-| Error        | Raised for                                                                    |
-| ------------ | ----------------------------------------------------------------------------- |
-| `TypeError`  | an argument of the wrong type, or a Python `if` on a value of the kernel      |
-| `ValueError` | shapes that do not fit                                                        |
-| `IndexError` | a known position outside of an array, or the wrong number of positions        |
-| `yo.Error`   | what Yo finds in a kernel, or what a device cannot do. It is a `RuntimeError` |
+| Error           | Raised for                                                                    |
+| --------------- | ----------------------------------------------------------------------------- |
+| `TypeError`     | an argument of the wrong type, or a Python `if` on a value of the kernel      |
+| `ValueError`    | shapes that do not fit                                                        |
+| `IndexError`    | a known position outside of an array, or the wrong number of positions        |
+| `OverflowError` | a number that does not fit into the type of an array or a parameter           |
+| `RuntimeError`  | a function for kernels outside of one, or a value of a kernel after its end   |
+| `yo.Error`      | what Yo finds in a kernel, or what a device cannot do. It is a `RuntimeError` |
 
 `yo.Error` names the kernel first:
 
@@ -19,7 +21,7 @@ import yothon as yo
 
 @yo.kernel
 def shift(x, y):
-    i = yo.axis(x.shape[0])
+    i = yo.axis(x)
     y[i] = x[i + 1]
 
 
@@ -30,6 +32,20 @@ except yo.Error as error:
     print(error)
     assert str(error).startswith("shift: ")
 ```
+
+Frequent texts, and what to do:
+
+| The error says                                               | Change                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Python cannot decide with a value that only the kernel knows | `yo.where`, `yo.when` or `yo.loop(when=...)` in place of `if` and `while`    |
+| depends on an axis that ... does not have                    | reduce the axis, or name it on the left side                                 |
+| reaches position ..., outside                                | a shorter axis, or [`x.at`](memory.md#next-to-an-array)                      |
+| stores into buffer ..., which shares memory with             | one parameter that is read and written, or another array for the result      |
+| a value ... is used after its end                            | store it into a [`yo.var`](memory.md#variables) that is made before the loop |
+| a loop or a condition of the kernel has no end               | `yo.until` in place of `break`                                               |
+| the condition of a block needs to be a single bool           | `yo.where`, `yo.store(..., where=...)`, or `.any()`                          |
+| no type has all numbers of                                   | `astype` for one of the two                                                  |
+| this device has no instructions for                          | another type; see [Devices](devices.md#what-a-device-can-do)                 |
 
 ## What is not checked
 

@@ -1,23 +1,42 @@
 # Install
 
-Yo is built from its source.
+Install a wheel to use Yo from Python on Linux. Build Yo from its source for C, for other systems,
+or to change it.
+
+## Wheels
+
+Each [release](https://github.com/yuzmh/yopi/releases) has wheels for Python 3.13 and 3.14, on
+x86-64 and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain LLVM
+and MLIR:
+
+```sh
+pip install ./yothon-0.3.0-cp313-cp313-manylinux_2_39_x86_64.whl
+```
+
+Only a GPU needs more: the [runtime of ROCm](#gpus).
+
+A wheel can also be built from the source, with the requirements below:
+
+```sh
+pip wheel . --no-deps
+```
 
 ## Requirements
 
-| Needed for        | What                                                                        |
-| ----------------- | --------------------------------------------------------------------------- |
-| building          | CMake 3.25, and LLVM 23 with MLIR: headers, shared libraries, `mlir-tblgen` |
-| building          | GCC or Clang with C17 and C++20: the one that built MLIR                    |
-| the Python module | Python 3.13 or newer with its headers, Highway and OpenMP                   |
-| kernels on GPUs   | an AMD card, and ROCm with `amdhip64` 6 or 7 and `amd_comgr` 3; optional    |
-| arrays from NumPy | `numpy`, optional: arrays can be made from lists without it                 |
+| Needed for        | What                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------- |
+| building          | CMake 3.25, Ninja, and LLVM 23 with MLIR: headers, shared libraries, `mlir-tblgen` |
+| building          | GCC or Clang with C17 and C++20: the one that built MLIR                           |
+| the Python module | Python 3.13 or newer with its headers, Highway and OpenMP                          |
+| kernels on GPUs   | an AMD card, and ROCm with `amdhip64` 6 or 7 and `amd_comgr` 3; optional           |
+| arrays from NumPy | `numpy`, optional: arrays can be made from lists without it                        |
 
-| System         | Packages                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------- |
-| Arch Linux     | `cmake gcc lld llvm mlir highway`                                                                             |
-| Debian, Ubuntu | from apt.llvm.org: `clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools libomp-23-dev`, and `libhwy-dev` |
-| macOS          | `brew install cmake llvm highway libomp`                                                                      |
-| FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                                                 |
+| System         | Packages                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Arch Linux     | `cmake ninja gcc lld llvm mlir highway`                                                                                   |
+| Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools libomp-23-dev`, and `libhwy-dev` |
+| macOS          | `brew install cmake ninja llvm highway libomp`                                                                            |
+| FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                                                             |
 
 Linux is tested, on the processor and on GPUs. The code has what the other systems need, but this is
 not tested. Windows is not supported.
@@ -25,6 +44,8 @@ not tested. Windows is not supported.
 ## Build the Python module
 
 ```sh
+git clone https://github.com/yuzmh/yopi
+cd yopi
 cmake --preset release
 cmake --build build
 export PYTHONPATH=$PWD/build/python
@@ -74,8 +95,8 @@ what is missing, and all else works.
 MLIR finds some types by names that the compiler writes, and those of GCC and Clang differ. So only
 the compiler that built MLIR makes a library that works, and CMake checks this.
 
-`ctest --test-dir build -j4` runs the tests. Other targets are `bench`, `format`, `check-format`,
-`lint` and `doc`.
+`cmake --workflow --preset release` configures, builds and tests in one command, and `ctest --preset
+release` only runs the tests. Other targets are `bench`, `format`, `check-format`, `lint` and `doc`.
 
 ## Use Yo from C
 

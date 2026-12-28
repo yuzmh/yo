@@ -21,8 +21,8 @@ here, with what to write instead.
 
 - One library, and one header with about 230 names.
 - Values are numbers, not pointers. A mistake is kept until the kernel is compiled.
-- `yo_floordiv` and `yo_mod` round down, `yo_bufview` shows a buffer as another type, `yo_axesof` tells
-  which axes a value depends on, and `yo_while` can end with a second condition.
+- `yo_floordiv` and `yo_mod` round down, `yo_bufview` shows a buffer as another type, `yo_axesof`
+  tells which axes a value depends on, and `yo_while` can end with a second condition.
 
 **Devices**
 

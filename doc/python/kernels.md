@@ -1,6 +1,7 @@
 # Kernels and functions
 
-A kernel is a Python function with the decorator `@yo.kernel`. It stores its results into its arguments. Its body says what each element is, and Yo decides how to compute them.
+A kernel is a Python function with the decorator `@yo.kernel`. It stores its results into its
+arguments. Its body says what each element is, and Yo decides how to compute them.
 
 ```python
 import yothon as yo
@@ -25,15 +26,17 @@ A kernel is launched by a call. The arrays are on one device, and that is where 
 
 ## Axes
 
-An _axis_ stands for all positions from 0 to below a length. A value that is computed from an axis, such as `x[i] * by`, has one number for each of its positions. A store runs for all positions of the axes in it, in any order, on many threads and in vectors.
+An _axis_ stands for all positions from 0 to below a length. A value that is computed from an axis,
+such as `x[i] * by`, has one number for each of its positions. A store runs for all positions of the
+axes in it, in any order, on many threads and in vectors.
 
-| Call                    | Result                                                              |
-| ----------------------- | ------------------------------------------------------------------- |
-| `yo.axis(n)`            | an axis of the length `n`                                           |
-| `yo.axis(x)`            | the same for the length of `x`, which has one axis                  |
-| `yo.axes(n, m)`         | a tuple with one axis for each length                               |
-| `yo.axes(x)`            | one for each axis of `x`                                            |
-| `yo.axes(x, 3)`         | those of `x`, and one of the length 3. Arrays and lengths can mix.  |
+| Call            | Result                                                             |
+| --------------- | ------------------------------------------------------------------ |
+| `yo.axis(n)`    | an axis of the length `n`                                          |
+| `yo.axis(x)`    | the same for the length of `x`, which has one axis                 |
+| `yo.axes(n, m)` | a tuple with one axis for each length                              |
+| `yo.axes(x)`    | one for each axis of `x`                                           |
+| `yo.axes(x, 3)` | those of `x`, and one of the length 3. Arrays and lengths can mix. |
 
 Two axes of the same length are still two axes:
 
@@ -51,7 +54,8 @@ assert out.tolist() == [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]]
 
 A position can be a formula of axes, or come from an array. See [Memory access](memory.md).
 
-An axis on the right side that is not on the left one is an error, since it is not clear which of its numbers to store. Use a [reduction](reductions.md) or an [update](memory.md#updates):
+An axis on the right side that is not on the left one is an error, since it is not clear which of
+its numbers to store. Use a [reduction](reductions.md) or an [update](memory.md#updates):
 
 ```python
 @yo.kernel
@@ -69,7 +73,8 @@ except yo.Error as error:
 
 ## Statements
 
-Statements take effect in their order: each one sees what those before it stored. Within one store, everything on the right side is read before anything is written. So this reverses an array in place:
+Statements take effect in their order: each one sees what those before it stored. Within one store,
+everything on the right side is read before anything is written. So this reverses an array in place:
 
 ```python
 @yo.kernel
@@ -83,7 +88,8 @@ flip(z)
 assert z.tolist() == [3.0, 2.0, 1.0]
 ```
 
-`y[...]` is all of an array. Operators on whole arrays work as [tensors](tensors.md) do outside of kernels. Yo joins such statements where it can, so splitting a formula into steps costs nothing:
+`y[...]` is all of an array. Operators on whole arrays work as [tensors](tensors.md) do outside of
+kernels. Yo joins such statements where it can, so splitting a formula into steps costs nothing:
 
 ```python
 @yo.kernel
@@ -96,7 +102,8 @@ twice(x, y)
 assert y.tolist() == [4.0, 9.0, 16.0, 25.0]
 ```
 
-A name for an argument stands for its memory, and sees later stores. An element or an operation is a value, which keeps what it was. `x[...]` is the value of all elements now:
+A name for an argument stands for its memory, and sees later stores. An element or an operation is a
+value, which keeps what it was. `x[...]` is the value of all elements now:
 
 ```python
 @yo.kernel
@@ -115,7 +122,8 @@ With `old = x`, the last line would store the new elements of `x`.
 
 ## Functions that return
 
-`@yo.func` returns new arrays instead of storing. A tuple returns several, and `None` in it is left out:
+`@yo.func` returns new arrays instead of storing. A tuple returns several, and `None` in it is left
+out:
 
 ```python
 @yo.func
@@ -127,7 +135,8 @@ low, high = minmax(x)
 assert (low.item(), high.item()) == (1.0, 4.0)
 ```
 
-A result may still depend on axes. It becomes an array with these axes, in the order in which `yo.axes` made them:
+A result may still depend on axes. It becomes an array with these axes, in the order in which
+`yo.axes` made them:
 
 ```python
 @yo.func
@@ -139,13 +148,16 @@ def matmul(a, b):
 assert matmul(dev.ones((2, 5)), dev.ones((5, 3))).shape == (2, 3)
 ```
 
-`yo.bind(value, j, i)` makes the same tensor with an order that you choose, and is needed if you want to go on with the tensor in the body.
+`yo.bind(value, j, i)` makes the same tensor with an order that you choose, and is needed if you
+want to go on with the tensor in the body.
 
-A result is computed at once, not when it is needed. Its memory is new. A kernel that returns a value raises `TypeError`.
+A result is computed at once, not when it is needed. Its memory is new. A kernel that returns a
+value raises `TypeError`.
 
 ## Kernels in kernels
 
-A call from the body of another kernel puts the body of the called one into the one that is compiled. This works for `@yo.kernel`, `@yo.func` and plain Python functions:
+A call from the body of another kernel puts the body of the called one into the one that is
+compiled. This works for `@yo.kernel`, `@yo.func` and plain Python functions:
 
 ```python
 def square(v):
@@ -167,11 +179,13 @@ lengths(dev.array([[3.0, 4.0], [6.0, 8.0]]), out)
 assert out.tolist() == [5.0, 10.0]
 ```
 
-Annotations of the inner function are checked, and there is no launch for it. `yo.in_kernel()` tells whether a body runs now, for functions that do something else outside.
+Annotations of the inner function are checked, and there is no launch for it. `yo.in_kernel()` tells
+whether a body runs now, for functions that do something else outside.
 
 ## Arrays from outside
 
-A body may use arrays that are no arguments. They become hidden arguments of the compiled kernel, and are not copied into it. Lists, numbers and arrays of NumPy become constants:
+A body may use arrays that are no arguments. They become hidden arguments of the compiled kernel,
+and are not copied into it. Lists, numbers and arrays of NumPy become constants:
 
 ```python
 table = dev.array([10.0, 20.0, 30.0])
@@ -185,18 +199,22 @@ def lookup(places):
 assert lookup(dev.array([2, 0])).tolist() == [30.0, 10.5]
 ```
 
-Later calls use the same array, even if the name `table` stands for another one then. Large tables belong into an array: a constant is a part of the compiled code.
+Later calls use the same array, even if the name `table` stands for another one then. Large tables
+belong into an array: a constant is a part of the compiled code.
 
 ## Compiled forms
 
 Python runs the body once for each _form_. A form is fixed by:
 
 - the types and the known lengths of the arrays;
-- the values of the constants, which are arguments that are neither arrays nor [annotated numbers](params.md#numbers-that-change);
+- the values of the constants, which are arguments that are neither arrays nor [annotated
+  numbers](params.md#numbers-that-change);
 - the types and lengths of the [type parameters](generics.md);
 - the device.
 
-The compiled code is kept, so a later call with the same form does not compile again. All else that the body does in Python happens only then: `print` prints once, and a changed global variable has no effect. `scale.clear()` forgets all forms, so that the next call runs the body again.
+The compiled code is kept, so a later call with the same form does not compile again. All else that
+the body does in Python happens only then: `print` prints once, and a changed global variable has no
+effect. `scale.clear()` forgets all forms, so that the next call runs the body again.
 
 ## Compiling ahead
 
@@ -212,16 +230,17 @@ assert y.tolist() == [10.0, 20.0, 30.0, 40.0]
 
 The result is a `Compiled` object:
 
-| Name           | Meaning                                                                             |
-| -------------- | ----------------------------------------------------------------------------------- |
-| `c(*args)`     | runs it for the arrays, and the annotated numbers. Constants are not given again.   |
-| `c.args`       | for each array its type, its shape, and whether the kernel writes to it             |
-| `c.steps`      | how many parts run one after another                                                |
-| `c.temp_bytes` | the memory for results in between                                                   |
-| `c.text`       | the kernel as MLIR                                                                  |
-| `c.save()`     | the compiled code as bytes                                                          |
+| Name           | Meaning                                                                           |
+| -------------- | --------------------------------------------------------------------------------- |
+| `c(*args)`     | runs it for the arrays, and the annotated numbers. Constants are not given again. |
+| `c.args`       | for each array its type, its shape, and whether the kernel writes to it           |
+| `c.steps`      | how many parts run one after another                                              |
+| `c.temp_bytes` | the memory for results in between                                                 |
+| `c.text`       | the kernel as MLIR                                                                |
+| `c.save()`     | the compiled code as bytes                                                        |
 
-It only takes arrays of exactly these types and shapes, and raises `yo.Error` for others. The arguments of `compile` are only looked at: nothing is written to `y`.
+It only takes arrays of exactly these types and shapes, and raises `yo.Error` for others. The
+arguments of `compile` are only looked at: nothing is written to `y`.
 
 ## Saving
 
@@ -233,8 +252,12 @@ again = dev.load(data)
 again(x, y)
 ```
 
-They work with the same version of Yo and the same kind of device, and `dev.load` refuses others. They contain machine code, so only load what you trust. You rarely need this, as Yo keeps compiled kernels [on disk](../how/pipeline.md#caches) by itself.
+They work with the same version of Yo and the same kind of device, and `dev.load` refuses others.
+They contain machine code, so only load what you trust. You rarely need this, as Yo keeps compiled
+kernels [on disk](../how/pipeline.md#caches) by itself.
 
 ## Names and documentation
 
-A kernel keeps the name and the docstring of its function. `scale.__name__` is `"scale"`, which is also in error messages, and `scale.__wrapped__` is the original function. A lambda works as well, as in `yo.func(lambda x: x + 1)`.
+A kernel keeps the name and the docstring of its function. `scale.__name__` is `"scale"`, which is
+also in error messages, and `scale.__wrapped__` is the original function. A lambda works as well, as
+in `yo.func(lambda x: x + 1)`.
