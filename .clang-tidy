@@ -1,7 +1,7 @@
-# `cmake --build build -t lint` runs these. They look for mistakes and for names
-# that LLVM would write differently, and leave the rest to clang-format. Left out
-# is what the code does on purpose: narrow parameters that can be swapped, sizes
-# multiplied in int, and the idioms of MLIR.
+# `cmake --build build -t lint` runs these. They look for mistakes, and leave the
+# layout to clang-format. Left out is what the code does on purpose: narrow
+# parameters that can be swapped, sizes multiplied in int, implicit conversions,
+# and the idioms of MLIR.
 Checks: >
   -*,
   bugprone-*,
@@ -17,7 +17,6 @@ Checks: >
   -clang-analyzer-optin.core.EnumCastOutOfRange,
   -clang-analyzer-optin.cplusplus.UninitializedObject,
   -clang-analyzer-security.insecureAPI.*,
-  llvm-namespace-comment,
   misc-unused-*,
   modernize-use-override,
   performance-*,
@@ -26,18 +25,6 @@ Checks: >
   portability-*,
   readability-container-size-empty,
   readability-duplicate-include,
-  readability-identifier-naming,
   readability-redundant-*,
 WarningsAsErrors: ''
 HeaderFilterRegex: '/(src|include|test|bench)/.*\.h$'
-CheckOptions:
-  readability-identifier-naming.ClassCase: CamelCase
-  readability-identifier-naming.EnumCase: CamelCase
-  readability-identifier-naming.EnumConstantCase: CamelCase
-  readability-identifier-naming.FunctionCase: camelBack
-  readability-identifier-naming.MemberCase: CamelCase
-  readability-identifier-naming.ParameterCase: CamelCase
-  readability-identifier-naming.UnionCase: CamelCase
-  readability-identifier-naming.VariableCase: CamelCase
-  # Names that MLIR looks for, and those of the interface for C.
-  readability-identifier-naming.FunctionIgnoredRegexp: '(inferReturnTypes|classof|walk|Yo[A-Z].*)'

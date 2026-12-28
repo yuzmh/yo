@@ -12,37 +12,42 @@
 unsigned
 yo_count (const char *kind)
 {
-    if (kind && !strcmp (kind, "rocm"))
-        return yo_countrocm ();
+    if (!kind)
+        return 0;
 
-    return kind && !strcmp (kind, "cpu");
+    return strcmp (kind, "rocm") ? !strcmp (kind, "cpu") : yo_countrocm ();
+}
+
+/* Open the device NAME for yo_openx, or return NULL.  */
+static yo_dev_t *
+opendevice (const char *name, unsigned threads)
+{
+    if (!name)
+        return yo_none ("a context needs the name of a device");
+
+    if (!strcmp (name, "cpu"))
+        return yo_opencpu (threads);
+
+    if (!strcmp (name, "rocm"))
+        return yo_openrocm (0);
+
+    if (!strncmp (name, "rocm:", 5) && name[5] >= '0' && name[5] <= '9')
+    {
+        char *end;
+        unsigned long i = strtoul (name + 5, &end, 10);
+
+        if (!*end && i < 1024)
+            return yo_openrocm (i);
+    }
+
+    return yo_none ("there is no device \"%s\"; use \"cpu\" or \"rocm:0\"",
+                    name);
 }
 
 yo_ctx_t *
 yo_openx (const char *name, unsigned threads, unsigned flags)
 {
-    yo_dev_t *dev = NULL;
-    char *end = NULL;
-
-    if (!name)
-        return yo_fail ("a context needs the name of a device"), NULL;
-
-    if (!strcmp (name, "cpu"))
-        dev = yo_opencpu (threads);
-    else if (!strcmp (name, "rocm"))
-        dev = yo_openrocm (0);
-    else if (!strncmp (name, "rocm:", 5) && name[5] >= '0' && name[5] <= '9')
-    {
-        unsigned long i = strtoul (name + 5, &end, 10);
-
-        if (!*end && i < 1024)
-            dev = yo_openrocm ((int)i);
-        else
-            end = NULL;
-    }
-
-    if (!dev && !end && strcmp (name, "cpu") && strcmp (name, "rocm"))
-        yo_fail ("there is no device \"%s\"; use \"cpu\" or \"rocm:0\"", name);
+    yo_dev_t *dev = opendevice (name, threads);
 
     if (!dev)
         return NULL;
@@ -50,7 +55,11 @@ yo_openx (const char *name, unsigned threads, unsigned flags)
     yo_ctx_t *c = calloc (1, sizeof *c);
 
     if (!c)
-        return dev->ops->close (dev), NULL;
+    {
+        dev->ops->close (dev);
+
+        return yo_none ("there is no memory for a context");
+    }
 
     yo_target_t *t = &dev->target;
 
@@ -65,6 +74,7 @@ yo_openx (const char *name, unsigned threads, unsigned flags)
     return c;
 }
 
+/* Free the arena of C.  The next launch that needs one gets a new one.  */
 static void
 freearena (yo_ctx_t *c)
 {
@@ -90,11 +100,10 @@ yo_close (yo_ctx_t *c)
     while (c->bufs)
         yo_buffree (c->bufs);
 
-    freearena (c);
-
     if (c->ir)
         yo_irfree (c);
 
+    freearena (c);
     yo_devshrink (d, 0);
     free (d->spare);
     d->ops->close (d);
@@ -152,46 +161,36 @@ yo_queue (yo_ctx_t *c)
 
 /* Buffers.  */
 
-/* Return the bytes of a buffer, or 0 after an error.  */
-static size_t
-checkshape (yo_type_t type, int rank, const int64_t *shape)
+/* Return a buffer without memory, or NULL.  */
+static yo_buf_t *
+newbuf (yo_ctx_t *c, yo_type_t type, int rank, const int64_t *shape)
 {
     if (rank < 0 || rank > yo_maxrank)
-        return yo_fail ("a buffer has 0 to %d dimensions", yo_maxrank), 0;
+        return yo_none ("a buffer has 0 to %d dimensions", yo_maxrank);
 
     if (!yo_typebits (type))
-        return yo_fail ("a buffer needs a valid type"), 0;
+        return yo_none ("a buffer needs a valid type");
 
     for (int i = 0; i < rank; i++)
         if (shape[i] < 1)
-            return yo_fail ("dimension %d of a buffer is less than 1", i), 0;
+            return yo_none ("dimension %d of a buffer is less than 1", i);
 
     size_t size = yo_shapesize (type, rank, shape);
 
     if (!size)
-        yo_fail ("the buffer is too large");
+        return yo_none ("the buffer is too large");
 
-    return size;
-}
-
-static yo_buf_t *
-addbuf (yo_ctx_t *c, yo_type_t type, int rank, const int64_t *shape,
-        size_t size, void *ptr, bool isown)
-{
-    yo_buf_t *b = malloc (sizeof *b + (size_t)rank * sizeof *shape);
+    yo_buf_t *b = malloc (sizeof *b + rank * sizeof *shape);
 
     if (!b)
-    {
-        if (isown)
-            yo_devfree (c->dev, ptr, size);
+        return yo_none ("there is no memory for a buffer");
 
-        return yo_fail ("there is no memory for a buffer"), NULL;
-    }
+    *b = (yo_buf_t){
+        .c = c, .next = c->bufs, .size = size, .type = type, .rank = rank
+    };
 
-    *b = (yo_buf_t){ c, NULL, c->bufs, ptr, size, type, (int16_t)rank, isown };
-
-    if (rank)
-        memcpy (b->dims, shape, (size_t)rank * sizeof *shape);
+    for (int i = 0; i < rank; i++)
+        b->dims[i] = shape[i];
 
     if (c->bufs)
         c->bufs->prev = b;
@@ -202,64 +201,69 @@ addbuf (yo_ctx_t *c, yo_type_t type, int rank, const int64_t *shape,
 yo_buf_t *
 yo_bufnewv (yo_ctx_t *c, yo_type_t type, int rank, const int64_t *shape)
 {
-    size_t size = checkshape (type, rank, shape);
+    yo_buf_t *b = newbuf (c, type, rank, shape);
 
-    if (!size)
+    if (!b)
         return NULL;
 
-    void *ptr = yo_devalloc (c->dev, size);
+    b->ptr = yo_devnew (c->dev, b->size);
+    b->isown = true;
 
-    if (!ptr)
-        return yo_fail ("there is no memory for a buffer of %zu bytes", size),
-               NULL;
+    if (b->ptr)
+        return b;
 
-    return addbuf (c, type, rank, shape, size, ptr, true);
+    yo_fail ("there is no memory for a buffer of %zu bytes", b->size);
+    yo_buffree (b);
+
+    return NULL;
 }
 
 yo_buf_t *
 yo_bufwrapv (yo_ctx_t *c, void *ptr, yo_type_t type, int rank,
              const int64_t *shape)
 {
-    size_t size = checkshape (type, rank, shape);
+    uintptr_t at = (uintptr_t)ptr;
 
-    if (!size)
-        return NULL;
+    if (!at || at % yo_align)
+        return yo_none ("the memory of a buffer has to be aligned to %d bytes",
+                        yo_align);
 
-    if (!ptr || (uintptr_t)ptr % yo_align)
-        return yo_fail ("the memory of a buffer has to be aligned to %d bytes",
-                        yo_align),
-               NULL;
+    yo_buf_t *b = newbuf (c, type, rank, shape);
 
-    return addbuf (c, type, rank, shape, size, ptr, false);
+    if (b)
+        b->ptr = ptr;
+
+    return b;
 }
 
 yo_buf_t *
 yo_bufsub (yo_buf_t *b, int64_t first, int64_t count)
 {
     if (!b || !b->rank)
-        return yo_fail ("a part needs a buffer with a dimension"), NULL;
+        return yo_none ("a part needs a buffer with a dimension");
 
     if (first < 0 || count < 1 || first > b->dims[0]
         || count > b->dims[0] - first)
-        return yo_fail ("the part reaches out of the %lld rows",
-                        (long long)b->dims[0]),
-               NULL;
+        return yo_none ("the part reaches out of the %" PRId64 " rows",
+                        b->dims[0]);
 
     /* This does not overflow, as the whole buffer has more bits.  */
-    uint64_t bits = yo_typebits (b->type) * (uint64_t)first;
+    uint64_t bits = yo_typebits (b->type) * first;
     int64_t shape[yo_maxrank] = { count };
 
     for (int i = 1; i < b->rank; i++)
-        bits *= (uint64_t)(shape[i] = b->dims[i]);
+        bits *= shape[i] = b->dims[i];
 
     if (bits % (8 * yo_align))
-        return yo_fail ("a part has to begin at a multiple of %d bytes",
-                        yo_align),
-               NULL;
+        return yo_none ("a part has to begin at a multiple of %d bytes",
+                        yo_align);
 
-    return addbuf (b->c, b->type, b->rank, shape,
-                   yo_shapesize (b->type, b->rank, shape),
-                   (char *)b->ptr + bits / 8, false);
+    yo_buf_t *part = newbuf (b->c, b->type, b->rank, shape);
+
+    if (part)
+        part->ptr = b->ptr + bits / 8;
+
+    return part;
 }
 
 void
@@ -280,18 +284,18 @@ yo_buffree (yo_buf_t *b)
     free (b);
 }
 
-/* Check that B has SIZE bytes from the byte AT on.  */
+/* Check that B has SIZE bytes from the byte AT on, and that PTR is there for
+   them.  */
 static int
-checkpart (const yo_buf_t *b, size_t at, size_t size)
+checkpart (const yo_buf_t *b, size_t at, size_t size, const void *ptr)
 {
-    if (!b)
-        return yo_fail ("the buffer is null");
+    if (!b || !ptr)
+        return yo_fail ("a copy needs a buffer and memory, but one is null");
 
     if (at > b->size || size > b->size - at)
-        return yo_fail (
-            "%zu bytes from byte %zu are more than the %zu bytes of "
-            "the buffer",
-            size, at, b->size);
+        return yo_fail ("%zu bytes from byte %zu are more than the %zu bytes "
+                        "of the buffer",
+                        size, at, b->size);
 
     return 0;
 }
@@ -299,59 +303,49 @@ checkpart (const yo_buf_t *b, size_t at, size_t size)
 int
 yo_bufwrite (yo_buf_t *b, size_t at, const void *from, size_t size)
 {
-    if (checkpart (b, at, size))
+    if (checkpart (b, at, size, from))
         return -1;
 
-    if (!from)
-        return yo_fail ("a write needs memory to read from");
-
-    yo_dev_t *d = b->c->dev;
-
-    return d->ops->write (d, (char *)b->ptr + at, from, size);
+    return b->c->dev->ops->write (b->c->dev, b->ptr + at, from, size);
 }
 
 int
 yo_bufread (yo_buf_t *b, size_t at, void *to, size_t size)
 {
-    if (checkpart (b, at, size))
+    if (checkpart (b, at, size, to))
         return -1;
 
-    if (!to)
-        return yo_fail ("a read needs memory to write to");
-
-    yo_dev_t *d = b->c->dev;
-
-    return d->ops->read (d, to, (char *)b->ptr + at, size);
+    return b->c->dev->ops->read (b->c->dev, to, b->ptr + at, size);
 }
 
 int
 yo_bufcopy (yo_buf_t *b, size_t at, yo_buf_t *from, size_t fromat, size_t size)
 {
-    if (checkpart (from, fromat, size) || checkpart (b, at, size))
+    if (checkpart (b, at, size, from) || checkpart (from, fromat, size, b))
         return -1;
 
     if (from->c != b->c)
         return yo_fail ("a copy needs buffers of one context");
 
-    char *to = (char *)b->ptr + at, *source = (char *)from->ptr + fromat;
+    const char *source = from->ptr + fromat;
+    char *to = b->ptr + at;
 
-    if (size && to < source + size && source < to + size)
+    if (!size)
+        return 0;
+
+    if (to < source + size && source < to + size)
         return yo_fail ("the parts of a copy overlap");
 
-    yo_dev_t *d = b->c->dev;
-
-    return size ? d->ops->copy (d, to, source, size) : 0;
+    return b->c->dev->ops->copy (b->c->dev, to, source, size);
 }
 
 int
 yo_buffill (yo_buf_t *b, uint8_t byte)
 {
-    if (checkpart (b, 0, 0))
-        return -1;
+    if (!b)
+        return yo_fail ("the buffer is null");
 
-    yo_dev_t *d = b->c->dev;
-
-    return d->ops->fill (d, b->ptr, byte, b->size);
+    return b->c->dev->ops->fill (b->c->dev, b->ptr, byte, b->size);
 }
 
 void *

@@ -35,6 +35,7 @@
 #else
 #define ticksperus 1000
 
+/* Return the time in nanoseconds.  */
 static uint64_t
 ticks (void)
 {
@@ -42,7 +43,7 @@ ticks (void)
 
     clock_gettime (CLOCK_MONOTONIC, &now);
 
-    return (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+    return now.tv_sec * UINT64_C (1000000000) + now.tv_nsec;
 }
 #ifdef __aarch64__
 #define relax() __asm__ volatile ("yield")
@@ -56,11 +57,10 @@ ticks (void)
    last.  The thread itself takes them from the front, and others from the
    back.  */
 #define mostunits ((1 << 20) - 1)
-#define range(job, first, last)                                                \
-    ((uint64_t)(job) << 40 | (uint64_t)(first) << 20 | (uint64_t)(last))
-#define jobof(r) ((uint32_t)((r) >> 40))
-#define firstof(r) ((uint32_t)((r) >> 20) & mostunits)
-#define lastof(r) ((uint32_t)(r) & mostunits)
+#define range(job, first, last) ((job) << 40 | (first) << 20 | (last))
+#define jobof(r) ((r) >> 40)
+#define firstof(r) ((r) >> 20 & mostunits)
+#define lastof(r) ((r) & mostunits)
 
 /* What different threads write is in cache lines of its own.  */
 struct share
@@ -71,7 +71,7 @@ struct share
 /* The job, which only changes when no units are left.  */
 static struct
 {
-    _Alignas (64) _Atomic uint32_t number;
+    _Alignas (64) _Atomic uint64_t number;
     _Atomic (yo_step_t) step;
     _Atomic (void *const *) slots;
     _Atomic (const int64_t *) nums;
@@ -92,7 +92,7 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 /* Wait for about a microsecond, or until all units of JOB are taken.  Return
    whether they are.  */
 static bool
-waitforothers (uint32_t job)
+waitforothers (uint64_t job)
 {
     for (int round = 0; round < 48; round++)
     {
@@ -117,7 +117,7 @@ waitforothers (uint32_t job)
 
 /* Take units of JOB and run them until none is left.  */
 static void
-help (uint32_t job, unsigned me)
+help (uint64_t job, unsigned me)
 {
     /* These may belong to a later job already.  But then the shares have its
        number, and this thread gets nothing.  */
@@ -144,7 +144,7 @@ help (uint32_t job, unsigned me)
         while (jobof (now) == job && firstof (now) < lastof (now))
         {
             /* One less at the back, or one more at the front.  */
-            uint64_t next = i ? now - 1 : now + ((uint64_t)1 << 20);
+            uint64_t next = i ? now - 1 : now + (1 << 20);
 
             if (!atomic_compare_exchange_weak_explicit (units, &now, next,
                                                         memory_order_acq_rel,
@@ -163,19 +163,31 @@ help (uint32_t job, unsigned me)
         atomic_fetch_sub_explicit (&pool.left, done, memory_order_release);
 }
 
-/* Wait actively until there is a job after LAST, or until no unit is left if
-   LAST is negative, but not for long.  Return whether it happened.  */
+/* Return whether there is a job after LAST.  */
 static bool
-watch (int64_t last)
+hasjob (uint64_t last)
+{
+    return atomic_load (&pool.number) != last;
+}
+
+/* Return whether all units are done.  The number does not matter.  */
+static bool
+isdone (uint64_t last)
+{
+    return !atomic_load_explicit (&pool.left, memory_order_acquire);
+}
+
+/* Wait actively for ISTRUE (LAST), but not for long.  Return whether it became
+   true.  */
+static inline bool
+watch (bool (*istrue) (uint64_t last), uint64_t last)
 {
     uint64_t start = ticks ();
 
     do
         for (int i = 0; i < 16; i++)
         {
-            if (last < 0
-                    ? !atomic_load_explicit (&pool.left, memory_order_acquire)
-                    : atomic_load (&pool.number) != last)
+            if (istrue (last))
                 return true;
 
             relax ();
@@ -190,12 +202,13 @@ watch (int64_t last)
 static void *
 work (void *arg)
 {
-    unsigned me = (unsigned)(uintptr_t)arg;
-    uint32_t last = 0;
+    struct share *own = arg;
+    unsigned me = own - pool.shares;
+    uint64_t last = 0;
 
     for (;;)
     {
-        if (!watch (last))
+        if (!watch (hasjob, last))
         {
             pthread_mutex_lock (&lock);
             atomic_fetch_add (&pool.asleep, 1);
@@ -216,6 +229,8 @@ work (void *arg)
     return NULL;
 }
 
+/* Start the threads, once for the whole process.  Without memory for them,
+   the callers work alone.  */
 static void
 start (void)
 {
@@ -240,7 +255,7 @@ start (void)
     {
         pthread_t thread;
 
-        if (pthread_create (&thread, &attr, work, (void *)(uintptr_t)n))
+        if (pthread_create (&thread, &attr, work, &pool.shares[n]))
             break;
     }
 
@@ -252,14 +267,14 @@ static void
 run (yo_step_t step, void *const *slots, const int64_t *nums, uint64_t count,
      unsigned active)
 {
-    uint32_t job
+    uint64_t job
         = (atomic_load_explicit (&pool.number, memory_order_relaxed) + 1)
           & 0xffffff;
 
     atomic_store_explicit (&pool.step, step, memory_order_relaxed);
     atomic_store_explicit (&pool.slots, slots, memory_order_relaxed);
     atomic_store_explicit (&pool.nums, nums, memory_order_relaxed);
-    atomic_store_explicit (&pool.left, (uint32_t)count, memory_order_relaxed);
+    atomic_store_explicit (&pool.left, count, memory_order_relaxed);
     atomic_store_explicit (&pool.helpers, active, memory_order_relaxed);
 
     for (unsigned i = 0; i < pool.nthreads; i++)
@@ -287,7 +302,7 @@ run (yo_step_t step, void *const *slots, const int64_t *nums, uint64_t count,
 
     /* If there are more threads than free cores, the last unit may belong to
        one that does not run.  */
-    while (!watch (-1))
+    while (!watch (isdone, 0))
         sched_yield ();
 }
 
@@ -324,7 +339,7 @@ yo_parallel (yo_step_t step, void *const *slots, const int64_t *nums,
         /* If another thread uses the pool, this one does its work alone.  */
         if (pool.nthreads > 1 && !pthread_mutex_trylock (&caller))
         {
-            run (step, slots, nums, (uint64_t)units,
+            run (step, slots, nums, units,
                  most < pool.nthreads ? most : pool.nthreads);
 
             pthread_mutex_unlock (&caller);

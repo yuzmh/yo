@@ -4,49 +4,36 @@
    SPDX-License-Identifier: MIT  */
 
 #include "core.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/TargetParser/Host.h"
 
 using namespace llvm;
 
-/* The same as in cpu.c.  */
-struct yo_code
+/* Set JIT to a new loader of code for this processor.  */
+static Error
+openjit (void **jit)
 {
-    yo_step_t *steps;
-    orc::JITDylib *library;
-};
+    InitializeNativeTarget ();
+    InitializeNativeTargetAsmPrinter ();
 
-static yo_code_t *
-fail (Error error)
-{
-    yo_fail ("LLVM cannot load a kernel: %s",
-             toString (std::move (error)).c_str ());
+    auto made = orc::LLJITBuilder ().create ();
 
-    return nullptr;
+    if (!made)
+        return made.takeError ();
+
+    *jit = made->release ();
+
+    return Error::success ();
 }
 
+/* Load all files of IMAGE as the library NAME, and find their steps.  */
 static Error
-load (void **jit, const yo_image_t *image, yo_code_t *code)
+load (orc::LLJIT &jit, const char *name, const yo_image_t *image,
+      yo_code_t *code)
 {
-    auto *loader = static_cast<orc::LLJIT *> (*jit);
-
-    if (!loader)
-    {
-        InitializeNativeTarget ();
-        InitializeNativeTargetAsmPrinter ();
-        auto made = orc::LLJITBuilder ().create ();
-
-        if (!made)
-            return made.takeError ();
-
-        *jit = loader = made->release ();
-    }
-
-    static unsigned loaded;
-    auto library = loader->createJITDylib (
-        "kernel"
-        + std::to_string (__atomic_fetch_add (&loaded, 1, __ATOMIC_RELAXED)));
+    auto library = jit.createJITDylib (name);
 
     if (!library)
         return library.takeError ();
@@ -55,7 +42,7 @@ load (void **jit, const yo_image_t *image, yo_code_t *code)
 
     /* Kernels may call the C library.  */
     auto process = orc::DynamicLibrarySearchGenerator::GetForCurrentProcess (
-        loader->getDataLayout ().getGlobalPrefix ());
+        jit.getDataLayout ().getGlobalPrefix ());
 
     if (!process)
         return process.takeError ();
@@ -63,59 +50,75 @@ load (void **jit, const yo_image_t *image, yo_code_t *code)
     library->addGenerator (std::move (*process));
 
     /* The image lives longer than this.  */
-    const char *bytes = yo_get (image, char, yo_partcode);
-    const uint64_t *ends = yo_get (image, uint64_t, yo_partends);
+    StringRef bytes (static_cast<const char *> (yo_get (image, yo_partcode)),
+                     yo_numof (image, yo_partcode));
+
+    auto *ends = static_cast<const uint64_t *> (yo_get (image, yo_partends));
     uint64_t begin = 0;
 
-    for (uint32_t i = 0; i < yo_numof (image, yo_partends); begin = ends[i++])
-        if (Error error = loader->addObjectFile (
-                *library,
-                MemoryBuffer::getMemBuffer (
-                    StringRef (bytes + begin, ends[i] - begin), "", false)))
+    for (uint32_t i = 0; i < yo_numof (image, yo_partends); i++)
+    {
+        StringRef file = bytes.slice (begin, ends[i]);
+
+        if (Error error = jit.addObjectFile (
+                *library, MemoryBuffer::getMemBuffer (file, "", false)))
             return error;
+
+        begin = ends[i];
+    }
 
     for (uint32_t i = 0; i < image->nsteps; i++)
     {
-        auto found = loader->lookup (*library, "step" + std::to_string (i));
+        auto found = jit.lookup (*library, "step" + utostr (i));
 
         if (!found)
             return found.takeError ();
 
-        code->steps[i] = found->toPtr<yo_step_t> ();
+        code->steps[i].run = found->toPtr<yo_step_t> ();
     }
 
     return Error::success ();
 }
 
 yo_code_t *
-yo_jitload (void **jit, const yo_image_t *image)
+yo_jitcode (void **jit, const yo_image_t *image)
 {
-    auto *code = static_cast<yo_code_t *> (
-        calloc (1, sizeof (yo_code_t) + image->nsteps * sizeof (yo_step_t)));
+    static unsigned loaded;
+    unsigned i = __atomic_fetch_add (&loaded, 1, __ATOMIC_RELAXED);
+    size_t size = sizeof (yo_code_t) + image->nsteps * sizeof (yo_step_t);
+    auto *code = static_cast<yo_code_t *> (calloc (1, size));
+    Error error = Error::success ();
 
     if (!code)
-        return nullptr;
+        return yo_fail ("there is no memory for a kernel"), nullptr;
 
-    code->steps = reinterpret_cast<yo_step_t *> (code + 1);
+    if (!*jit)
+        error = openjit (jit);
 
-    if (Error error = load (jit, image, code))
-    {
-        fail (std::move (error));
-        yo_jitunload (*jit, code);
+    if (!error)
+        error = load (*static_cast<orc::LLJIT *> (*jit),
+                      ("kernel" + utostr (i)).c_str (), image, code);
 
-        return nullptr;
-    }
+    if (!error)
+        return code;
 
-    return code;
+    yo_fail ("LLVM cannot load a kernel: %s",
+             toString (std::move (error)).c_str ());
+
+    yo_jitcodefree (*jit, code);
+
+    return nullptr;
 }
 
 void
-yo_jitunload (void *jit, yo_code_t *code)
+yo_jitcodefree (void *jit, yo_code_t *code)
 {
-    if (code->library)
+    auto *library = static_cast<orc::JITDylib *> (code->library);
+
+    if (library)
         consumeError (static_cast<orc::LLJIT *> (jit)
                           ->getExecutionSession ()
-                          .removeJITDylib (*code->library));
+                          .removeJITDylib (*library));
 
     free (code);
 }
@@ -126,22 +129,9 @@ yo_jitfree (void *jit)
     delete static_cast<orc::LLJIT *> (jit);
 }
 
-/* What the compiler has to know about this processor.  */
-
-char *
-yo_hosttriple ()
-{
-    return strdup (sys::getProcessTriple ().c_str ());
-}
-
-char *
-yo_hostcpu ()
-{
-    return strdup (sys::getHostCPUName ().str ().c_str ());
-}
-
-char *
-yo_hostfeatures ()
+/* Return the features of this processor as LLVM writes them.  */
+static std::string
+listfeatures ()
 {
     SmallVector<std::string> list;
 
@@ -150,5 +140,17 @@ yo_hostfeatures ()
 
     sort (list);
 
-    return strdup (join (list, ",").c_str ());
+    return join (list, ",");
+}
+
+void
+yo_describecpu (yo_target_t *t)
+{
+    static const std::string triple = sys::getProcessTriple ();
+    static const std::string cpu = sys::getHostCPUName ().str ();
+    static const std::string features = listfeatures ();
+
+    t->triple = triple.c_str ();
+    t->cpu = cpu.c_str ();
+    t->features = features.c_str ();
 }

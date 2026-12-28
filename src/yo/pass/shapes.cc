@@ -274,7 +274,7 @@ yo::add_derived_length (func::FuncOp func, int64_t length, int64_t divisor,
     unsigned next = 0;
 
     for (int64_t size : sizes)
-        next = std::max (next, yo_dynindex (size) + 1);
+        next = std::max<int> (next, yo_dynindex (size) + 1);
 
     sizes.push_back (yo_dynsize (next));
     derived.append ({ length, divisor, factor, keep });

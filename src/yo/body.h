@@ -13,14 +13,13 @@
 
 typedef struct yo_value yo_value_t;
 typedef struct yo_frame yo_frame_t;
-typedef struct yo_body yo_body_t;
 
 /* What all functions of a context share.  */
 struct yo_ir
 {
     mlir::MLIRContext mlir;
-    mlir::OwningOpRef<mlir::ModuleOp> module;
-    uint64_t naxes = 0, nfns = 0;
+    uint64_t naxes = 0;
+    uint32_t nfns = 0;
 
     yo_ir ();
 };
@@ -48,14 +47,16 @@ struct yo_body
 {
     yo_ir_t &ir;
     mlir::OpBuilder b;
+    mlir::Location loc;
     mlir::FunctionOpInterface func;
     mlir::Block *block = nullptr;
     std::string fault; /* The first mistake.  */
     yo_type_t result = 0;
-    uint8_t tag; /* What the upper bits of its values are.  */
+    uint32_t tag; /* What the upper bits of its values are.  */
     bool iskernel;
     bool isclosed = false;
 
+    llvm::SmallVector<yo_arginfo_t, 0> args;
     llvm::SmallVector<yo_value_t, 0> vals;
 
     /* What is in the arguments and the variables now.  Each store makes a new
@@ -65,7 +66,8 @@ struct yo_body
     llvm::SmallVector<yo_limit_t, 0> limits;
 
     yo_body (yo_ir_t &ir, bool iskernel)
-        : ir (ir), b (ir.module->getBodyRegion ()), iskernel (iskernel)
+        : ir (ir), b (&ir.mlir), loc (b.getUnknownLoc ()),
+          tag (ir.nfns++ % 255 + 1), iskernel (iskernel)
     {
     }
 };

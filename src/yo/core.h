@@ -27,6 +27,7 @@
 #define YO_CORE_H
 
 #include "yo.h"
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdbool.h>
 
@@ -42,6 +43,7 @@ typedef struct yo_range yo_range_t;
 typedef struct yo_derived yo_derived_t;
 typedef struct yo_limit yo_limit_t;
 typedef struct yo_image yo_image_t;
+typedef union yo_word yo_word_t;
 typedef struct yo_target yo_target_t;
 typedef struct yo_code yo_code_t;
 typedef struct yo_ir yo_ir_t;
@@ -49,7 +51,6 @@ typedef struct yo_dev yo_dev_t;
 typedef struct yo_devops yo_devops_t;
 typedef struct yo_block yo_block_t;
 typedef struct yo_prog yo_prog_t;
-typedef struct yo_plan yo_plan_t;
 typedef struct yo_body yo_body_t;
 
 #define yo_cold __attribute__ ((cold, noinline))
@@ -57,6 +58,7 @@ typedef struct yo_body yo_body_t;
 /* The alignment of memory, which kernels rely on.  */
 #define yo_align 64
 
+/* Return the smallest multiple of TO that is not below N.  */
 static inline size_t
 yo_roundup (size_t n, size_t to)
 {
@@ -68,9 +70,13 @@ yo_roundup (size_t n, size_t to)
 /* Set the text of yo_error, and return -1.  */
 int yo_fail (const char *format, ...) yo_cold
     __attribute__ ((format (printf, 1, 2)));
+/* The same with a list of arguments.  */
 int yo_failv (const char *format, va_list args) yo_cold;
 
-/* Return whether an environment variable is set to anything but "0"  */
+/* The same as a pointer.  */
+#define yo_none(...) (yo_fail (__VA_ARGS__), NULL)
+
+/* Return whether an environment variable is set to anything but "0".  */
 bool yo_flag (const char *name);
 
 /* Types and lengths.  */
@@ -85,23 +91,25 @@ size_t yo_shapesize (yo_type_t type, int rank, const int64_t *shape);
 /* A length that only the launch knows is below all others: a multiple of a
    large step for its number, plus a small constant.  So constants can be added
    to all lengths.  */
-#define yo_dynstep ((int64_t)1 << 40)
-#define yo_dynbase (-((int64_t)1 << 62))
-#define yo_maxdyn 65536
+#define yo_dynstep (INT64_C (1) << 40)
+#define yo_dynbase (-(INT64_C (1) << 62))
+#define yo_maxdyn 1024
 
+/* Return dynamic length number I.  */
 static inline int64_t
-yo_dynsize (unsigned i)
+yo_dynsize (int i)
 {
-    return yo_dynbase + (int64_t)i * yo_dynstep;
+    return yo_dynbase + i * yo_dynstep;
 }
 
-/* Return the number of the dynamic length in N, and the constant.  */
-static inline unsigned
+/* Return the number of the dynamic length in N.  */
+static inline int
 yo_dynindex (int64_t n)
 {
-    return (unsigned)((n - yo_dynbase + yo_dynstep / 2) / yo_dynstep);
+    return (n - yo_dynbase + yo_dynstep / 2) / yo_dynstep;
 }
 
+/* Return the constant that N adds to its dynamic length.  */
 static inline int64_t
 yo_dynrest (int64_t n)
 {
@@ -117,8 +125,15 @@ yo_actual (int64_t n, const int64_t *known)
 
 /* The system.  */
 
-unsigned yo_numcores (void);     /* Those of this process, or YO_THREADS.  */
-size_t yo_cachesize (int level); /* Or 0 if it is not known.  */
+/* Return the number of cores that this process may use, or what YO_THREADS
+   says.  */
+unsigned yo_numcores (void);
+
+/* Return the bytes of the cache LEVEL, from 1 to 3, or 0 if this is not
+   known.  */
+size_t yo_cachesize (int level);
+
+/* Return the bytes of the memory of this computer.  */
 size_t yo_ramsize (void);
 
 /* Threads.  */
@@ -139,7 +154,7 @@ void yo_parallel (yo_step_t step, void *const *slots, const int64_t *nums,
 struct yo_arginfo
 {
     yo_type_t type;
-    uint16_t rank, isout;
+    int16_t rank, isout;
     int64_t dims[yo_maxrank];
 };
 
@@ -240,6 +255,8 @@ enum yo_part
     yo_numparts
 };
 
+typedef enum yo_part yo_part_t;
+
 struct yo_image
 {
     char stamp[40];
@@ -255,9 +272,10 @@ struct yo_image
     } parts[yo_numparts];
 };
 
-#define yo_get(image, type, part)                                              \
-    ((type *)((char *)(image) + (size_t)(image)->parts[part].at * 8))
 #define yo_numof(image, part) ((image)->parts[part].count)
+
+/* Return where a part begins.  */
+const void *yo_get (const yo_image_t *image, yo_part_t part);
 
 /* Return the image in SIZE bytes, or NULL if it is damaged or for others.  */
 const yo_image_t *yo_check (yo_ctx_t *c, const void *bytes, size_t size);
@@ -283,13 +301,32 @@ struct yo_target
 /* The work items of a group on a GPU.  Only the last group has less.  */
 #define yo_groupsize 256
 
+/* Loaded code, and its steps: a function, or what a GPU has instead.  */
+struct yo_code
+{
+    void *library;
+
+    union
+    {
+        yo_step_t run;
+        void *kernel;
+    } steps[];
+};
+
+/* What a step gets: pointers, and then numbers.  */
+union yo_word
+{
+    void *ptr;
+    int64_t num;
+};
+
 struct yo_devops
 {
     void (*close) (yo_dev_t *d);
 
     /* Memory of the system or the driver.  */
-    void *(*alloc) (yo_dev_t *d, size_t size);
-    void (*free) (yo_dev_t *d, void *ptr);
+    void *(*newmem) (yo_dev_t *d, size_t size);
+    void (*freemem) (yo_dev_t *d, void *ptr);
 
     /* Copies and launches take effect in their order.  */
     int (*write) (yo_dev_t *d, void *to, const void *from, size_t size);
@@ -300,15 +337,15 @@ struct yo_devops
     int (*idle) (yo_dev_t *d);
     void *(*queue) (yo_dev_t *d);
 
-    yo_code_t *(*load) (yo_dev_t *d, const yo_image_t *image);
-    void (*unload) (yo_dev_t *d, yo_code_t *code);
+    yo_code_t *(*newcode) (yo_dev_t *d, const yo_image_t *image);
+    void (*freecode) (yo_dev_t *d, yo_code_t *code);
 
-    /* Run a step.  ARGS are its pointers and then its numbers.  */
-    int (*run) (yo_dev_t *d, yo_code_t *code, unsigned step, uint64_t *args,
-                unsigned nptrs, unsigned nnums, int64_t units, int64_t work);
+    /* Run the step of C, whose pointers and numbers are ARGS.  */
+    int (*run) (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c,
+                yo_word_t *args);
 };
 
-/* A block of memory that nobody uses.  */
+/* A block of memory, or a file in memory.  */
 struct yo_block
 {
     void *ptr;
@@ -318,6 +355,7 @@ struct yo_block
 struct yo_dev
 {
     const yo_devops_t *ops;
+    void *driver; /* What only the functions in OPS know.  */
     yo_target_t target;
     yo_info_t info;
 
@@ -330,19 +368,29 @@ struct yo_dev
     size_t kept, used;
 };
 
+/* Open the processor for at most THREADS threads, or for one on each core if it
+   is 0.  Return NULL after an error.  */
 yo_dev_t *yo_opencpu (unsigned threads);
-yo_dev_t *yo_openrocm (int i);
-unsigned yo_countrocm (void);
 
-/* Return SIZE bytes for a buffer, or NULL.  Free them with the same size. */
-void *yo_devalloc (yo_dev_t *d, size_t size);
+/* Open GPU number I, or return NULL after an error.  */
+yo_dev_t *yo_openrocm (int i);
+
+/* Return the number of GPUs, or 0 if ROCm does not work.  */
+int yo_countrocm (void);
+
+/* Return SIZE bytes of D, or NULL.  */
+void *yo_devnew (yo_dev_t *d, size_t size);
+
+/* Free PTR, which yo_devnew returned for the same SIZE, or keep it for
+   later.  */
 void yo_devfree (yo_dev_t *d, void *ptr, size_t size);
 
-/* Give blocks back until at most SIZE bytes are kept.  */
+/* Give blocks of D back until it keeps at most SIZE bytes.  */
 void yo_devshrink (yo_dev_t *d, size_t size);
 
-/* Link files for a GPU to one, which the caller frees.  */
-char *yo_link (const char *chip, unsigned count, const yo_block_t *files,
+/* Link the COUNT object files FILES for the GPU CHIP.  Return the result of
+   SIZE bytes, which the caller frees, or NULL after an error.  */
+char *yo_link (const char *chip, int count, const yo_block_t *files,
                size_t *size);
 
 /* Objects.  */
@@ -351,7 +399,7 @@ struct yo_buf
 {
     yo_ctx_t *c;
     yo_buf_t *prev, *next;
-    void *ptr;
+    char *ptr;
     size_t size;
     yo_type_t type;
     int16_t rank;
@@ -363,7 +411,7 @@ struct yo_buf
 struct yo_prog
 {
     yo_prog_t *next;
-    const yo_image_t *image;
+    yo_image_t *image;
     yo_code_t *code;
     char *data; /* The constants on the device.  */
     uint64_t key[2];
@@ -371,33 +419,29 @@ struct yo_prog
     bool ismapped; /* The image is a file of the cache.  */
 };
 
-/* The commands for one set of lengths.  */
-struct yo_plan
-{
-    uint64_t tmp;
-    const yo_cmd_t *cmds;
-    const yo_slot_t *slots;
-    const int64_t *words;
-};
-
 struct yo_fn
 {
     yo_ctx_t *c;
     yo_fn_t *prev, *next;
-    char *name;
     yo_body_t *body; /* NULL for kernels that were loaded.  */
     yo_prog_t *prog;
-    yo_arginfo_t *args; /* In the image, if there is no body.  */
-    uint32_t nargs, ndyn;
+    const yo_arginfo_t *args; /* In the image, or in the body.  */
+    int nargs, ndyn;
 
-    /* The last launch: its buffers, the memory of the slots, and the epoch of
-       the context.  With dynamic lengths, also what these were, and the plan in
-       the same block of memory.  */
+    /* The last launch: its buffers, the memory of the slots, the dynamic
+       lengths, and the epoch of the context.  All lists are in the block of
+       memory BUFS, but the commands are in the image if all lengths are
+       known.  */
     uint64_t epoch;
     yo_buf_t **bufs;
-    void **slots;
+    void **ptrs;
     int64_t *known;
-    yo_plan_t plan;
+    const yo_cmd_t *cmds;
+    const yo_slot_t *slots;
+    const int64_t *words;
+    size_t tmp;
+
+    char name[];
 };
 
 struct yo_ctx
@@ -408,7 +452,7 @@ struct yo_ctx
     yo_prog_t *progs;
     yo_ir_t *ir; /* What fn.cc knows, from the first kernel on.  */
 
-    /* Memory for the temporary values of launches, which all kernels share. */
+    /* Memory for the temporary values of launches, which all kernels share.  */
     char *arena;
     size_t arenasize;
 
@@ -417,34 +461,52 @@ struct yo_ctx
     bool nocache;
 };
 
-/* Free the program of a kernel if nobody else uses it.  */
+/* Bring IMAGE to the device of C.  It belongs to the new program then, also if
+   this fails and returns NULL.  ISMAPPED tells that it is a file in memory.  */
+yo_prog_t *yo_prognew (yo_ctx_t *c, yo_image_t *image, bool ismapped);
+
+/* Free the program P of a kernel if no other kernel uses it.  */
 void yo_progfree (yo_ctx_t *c, yo_prog_t *p);
 
-/* Bring an image to the device, and own it, also after errors.  */
-yo_prog_t *yo_proginit (yo_ctx_t *c, const yo_image_t *image, bool ismapped);
-
-/* Return a new function without a body.  */
+/* Return a new function without a body, or NULL.  NAME may be NULL.  */
 yo_fn_t *yo_fnnew (yo_ctx_t *c, const char *name);
 
-/* The cache on disk.  A key has 128 bits.  */
-const yo_image_t *yo_diskload (yo_ctx_t *c, const uint64_t key[2]);
+/* Return the image for KEY from the cache on disk, or NULL if there is none
+   that C can use.  A key has 128 bits.  */
+yo_image_t *yo_diskload (yo_ctx_t *c, const uint64_t key[2]);
+
+/* Write IMAGE to the cache on disk, if this is possible.  */
 void yo_disksave (const uint64_t key[2], const yo_image_t *image);
 
 /* Parts in C++.  */
 
+/* Return a hash of SIZE bytes.  */
 uint64_t yo_hash (const void *bytes, size_t size);
+
+/* Remove old files from the cache in FOLDER.  */
 void yo_prune (const char *folder);
+
+/* Return whether kernels can compute with TYPE.  */
 bool yo_typeok (yo_ctx_t *c, yo_type_t type);
+
+/* Free the body of F.  */
 void yo_bodyfree (yo_fn_t *f);
+
+/* Free the state of MLIR of C, after all bodies.  */
 void yo_irfree (yo_ctx_t *c);
 
-/* Load the files of an image for the processor.  The first load makes JIT. */
-yo_code_t *yo_jitload (void **jit, const yo_image_t *image);
-void yo_jitunload (void *jit, yo_code_t *code);
+/* Tell T what LLVM knows about this processor.  */
+void yo_describecpu (yo_target_t *t);
+
+/* Load the code of IMAGE for the processor, or return NULL after an error.  The
+   first call makes the loader JIT.  */
+yo_code_t *yo_jitcode (void **jit, const yo_image_t *image);
+
+/* Unload CODE.  */
+void yo_jitcodefree (void *jit, yo_code_t *code);
+
+/* Free the loader JIT, which may be NULL.  */
 void yo_jitfree (void *jit);
-char *yo_hostcpu (void);
-char *yo_hostfeatures (void);
-char *yo_hosttriple (void);
 
 #ifdef __cplusplus
 }

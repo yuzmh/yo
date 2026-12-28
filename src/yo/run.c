@@ -1,4 +1,4 @@
-/* run.c - Launches, and what is known about compiled kernels.
+/* run.c - Kernels, their programs, and launches.
 
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT  */
@@ -14,14 +14,14 @@
 yo_fn_t *
 yo_fnnew (yo_ctx_t *c, const char *name)
 {
-    yo_fn_t *f = calloc (1, sizeof *f);
+    size_t size = name ? strlen (name) : 0;
+    yo_fn_t *f = calloc (1, sizeof *f + size + 1);
 
-    if (!f || (name && !(f->name = strdup (name))))
-    {
-        free (f);
+    if (!f)
+        return yo_none ("there is no memory for a function");
 
-        return yo_fail ("there is no memory for a function"), NULL;
-    }
+    if (size)
+        memcpy (f->name, name, size);
 
     f->c = c;
     f->next = c->fns;
@@ -39,10 +39,7 @@ yo_fnfree (yo_fn_t *f)
         return;
 
     if (f->body)
-    {
         yo_bodyfree (f);
-        free (f->args);
-    }
 
     if (f->prog)
         yo_progfree (f->c, f->prog);
@@ -53,7 +50,6 @@ yo_fnfree (yo_fn_t *f)
         f->next->prev = f->prev;
 
     free (f->bufs);
-    free (f->name);
     free (f);
 }
 
@@ -66,43 +62,48 @@ yo_fnctx (yo_fn_t *f)
 const char *
 yo_fnname (yo_fn_t *f)
 {
-    return f->name ? f->name : "";
+    return f->name;
 }
 
 int
 yo_fnargs (yo_fn_t *f)
 {
-    return (int)f->nargs;
+    return f->nargs;
 }
 
-static bool
-hasarg (yo_fn_t *f, int arg)
+/* Return an argument.  One that does not exist has no type and rank -1.  */
+static const yo_arginfo_t *
+findarg (const yo_fn_t *f, int arg)
 {
-    return arg >= 0 && (uint32_t)arg < f->nargs;
+    static const yo_arginfo_t none = { .rank = -1 };
+
+    return arg >= 0 && arg < f->nargs ? &f->args[arg] : &none;
 }
 
 yo_type_t
 yo_argtype (yo_fn_t *f, int arg)
 {
-    return hasarg (f, arg) ? f->args[arg].type : 0;
+    return findarg (f, arg)->type;
 }
 
 int
 yo_argrank (yo_fn_t *f, int arg)
 {
-    return hasarg (f, arg) ? f->args[arg].rank : -1;
+    return findarg (f, arg)->rank;
 }
 
 int64_t
 yo_argdim (yo_fn_t *f, int arg, int i)
 {
-    return i >= 0 && i < yo_argrank (f, arg) ? f->args[arg].dims[i] : -1;
+    const yo_arginfo_t *a = findarg (f, arg);
+
+    return i >= 0 && i < a->rank ? a->dims[i] : -1;
 }
 
 int
 yo_argisout (yo_fn_t *f, int arg)
 {
-    return hasarg (f, arg) && f->args[arg].isout;
+    return findarg (f, arg)->isout;
 }
 
 unsigned
@@ -114,68 +115,86 @@ yo_fnsteps (yo_fn_t *f)
 size_t
 yo_fntmp (yo_fn_t *f)
 {
-    return f->bufs ? f->plan.tmp : f->prog ? f->prog->image->tmp : 0;
+    return f->bufs ? f->tmp : f->prog ? f->prog->image->tmp : 0;
 }
 
 /* Programs.  */
+
+const void *
+yo_get (const yo_image_t *image, yo_part_t part)
+{
+    const uint64_t *words = (const void *)image;
+
+    return words + image->parts[part].at;
+}
 
 const yo_image_t *
 yo_check (yo_ctx_t *c, const void *bytes, size_t size)
 {
     const yo_image_t *image = bytes;
-    size_t head = offsetof (yo_image_t, size);
 
-    if (size < sizeof *image || strncmp (image->stamp, YO_STAMP, 40))
-        return yo_fail ("this is not a kernel that this version of Yo saved"),
-               NULL;
+    if (size < sizeof *image
+        || strncmp (image->stamp, YO_STAMP, sizeof image->stamp))
+        return yo_none ("this is not a kernel that this version of Yo saved");
 
     if (image->size != size
-        || image->sum != yo_hash ((const char *)bytes + head, size - head))
-        return yo_fail ("the saved kernel is damaged"), NULL;
+        || image->sum
+               != yo_hash (&image->size, size - offsetof (yo_image_t, size)))
+        return yo_none ("the saved kernel is damaged");
 
     if (image->target != c->dev->target.hash)
-        return yo_fail ("the kernel was saved for another kind of device"),
-               NULL;
+        return yo_none ("the kernel was saved for another kind of device");
 
     return image;
 }
 
+/* Free IMAGE, which is a file in memory if ISMAPPED.  */
 static void
-imagefree (const yo_image_t *image, bool ismapped)
+freeimage (yo_image_t *image, bool ismapped)
 {
     if (ismapped)
-        munmap ((void *)image, image->size);
+        munmap (image, image->size);
     else
-        free ((void *)image);
+        free (image);
 }
 
 yo_prog_t *
-yo_proginit (yo_ctx_t *c, const yo_image_t *image, bool ismapped)
+yo_prognew (yo_ctx_t *c, yo_image_t *image, bool ismapped)
 {
-    yo_dev_t *d = c->dev;
-    yo_prog_t *p = calloc (1, sizeof *p);
+    const yo_devops_t *ops = c->dev->ops;
     size_t size = yo_numof (image, yo_partdata);
+    yo_prog_t *p = malloc (sizeof *p);
 
     if (!p)
-        return imagefree (image, ismapped), NULL;
+    {
+        freeimage (image, ismapped);
 
-    p->image = image;
-    p->ismapped = ismapped;
-    p->refs = 1;
-    p->next = c->progs;
+        return yo_none ("there is no memory for a kernel");
+    }
+
+    *p = (yo_prog_t){
+        .image = image, .ismapped = ismapped, .refs = 1, .next = c->progs
+    };
+
     c->progs = p;
 
-    if (image->nsteps && !(p->code = d->ops->load (d, image)))
-        return yo_progfree (c, p), NULL;
+    if (image->nsteps)
+        p->code = ops->newcode (c->dev, image);
 
-    if (size && !(p->data = yo_devalloc (d, size)))
+    if (size)
+        p->data = yo_devnew (c->dev, size);
+
+    if (size && !p->data)
         yo_fail ("there is no memory for the constants of a kernel");
 
-    if (size
-        && (!p->data
-            || d->ops->write (d, p->data, yo_get (image, char, yo_partdata),
-                              size)))
-        return yo_progfree (c, p), NULL;
+    if ((image->nsteps && !p->code) || (size && !p->data)
+        || (size
+            && ops->write (c->dev, p->data, yo_get (image, yo_partdata), size)))
+    {
+        yo_progfree (c, p);
+
+        return NULL;
+    }
 
     return p;
 }
@@ -194,10 +213,11 @@ yo_progfree (yo_ctx_t *c, yo_prog_t *p)
     *at = p->next;
 
     if (p->code)
-        c->dev->ops->unload (c->dev, p->code);
+        c->dev->ops->freecode (c->dev, p->code);
 
     yo_devfree (c->dev, p->data, yo_numof (p->image, yo_partdata));
-    imagefree (p->image, p->ismapped);
+
+    freeimage (p->image, p->ismapped);
     free (p);
 }
 
@@ -209,33 +229,49 @@ yo_fnsave (yo_fn_t *f, yo_writer_t write, void *user)
 
     const yo_image_t *image = f->prog->image;
 
-    return write (user, image, image->size)
-               ? yo_fail ("the kernel could not be written")
-               : 0;
+    if (write (user, image, image->size))
+        return yo_fail ("the kernel could not be written");
+
+    return 0;
 }
 
 yo_fn_t *
 yo_fnload (yo_ctx_t *c, const void *bytes, size_t size)
 {
-    /* The bytes may have any alignment, and go away.  */
-    yo_image_t *image = malloc (size + !size);
+    if (!bytes || !size)
+        return yo_none ("a kernel needs bytes to load");
 
-    if (!image || !bytes)
-        return free (image), yo_fail ("a kernel needs bytes to load"), NULL;
+    /* The bytes may have any alignment, and go away.  */
+    yo_image_t *image = malloc (size);
+
+    if (!image)
+        return yo_none ("there is no memory for a kernel");
 
     memcpy (image, bytes, size);
 
     if (!yo_check (c, image, size))
-        return free (image), NULL;
+    {
+        free (image);
 
-    yo_prog_t *p = yo_proginit (c, image, false);
-    yo_fn_t *f = p ? yo_fnnew (c, NULL) : NULL;
+        return NULL;
+    }
+
+    yo_prog_t *p = yo_prognew (c, image, false);
+
+    if (!p)
+        return NULL;
+
+    yo_fn_t *f = yo_fnnew (c, NULL);
 
     if (!f)
-        return p ? yo_progfree (c, p) : (void)0, NULL;
+    {
+        yo_progfree (c, p);
+
+        return NULL;
+    }
 
     f->prog = p;
-    f->args = yo_get (image, yo_arginfo_t, yo_partargs);
+    f->args = yo_get (image, yo_partargs);
     f->nargs = yo_numof (image, yo_partargs);
     f->ndyn = image->ndyn;
 
@@ -244,113 +280,112 @@ yo_fnload (yo_ctx_t *c, const void *bytes, size_t size)
 
 /* Lengths and memory.  */
 
+/* Put R into the smallest gap between the N ranges PLACED that are in use at
+   the same time.  These are sorted by their place, and R becomes one of
+   them.  */
+static void
+placeone (yo_range_t **placed, uint32_t n, yo_range_t *r)
+{
+    uint64_t best = UINT64_MAX, end = 0;
+
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const yo_range_t *o = placed[i];
+
+        if (o->last < r->first || o->first > r->last)
+            continue;
+
+        if (o->at >= end + r->size && o->at - end < best)
+        {
+            best = o->at - end;
+            r->at = end;
+        }
+
+        if (o->at + o->size > end)
+            end = o->at + o->size;
+    }
+
+    if (best == UINT64_MAX)
+        r->at = end;
+
+    for (; n && placed[n - 1]->at >= r->at; n--)
+        placed[n] = placed[n - 1];
+
+    placed[n] = r;
+}
+
 uint64_t
 yo_place (yo_range_t *ranges, uint32_t count)
 {
-    /* Large ranges come first, and each takes the smallest gap that is free as
-       long as it lives.  PLACED has those that have a place, sorted by it. */
-    yo_range_t **placed = malloc ((count + 1) * sizeof *placed);
-    uint64_t all = 0, above = UINT64_MAX;
+    /* Large ranges come first, as small ones fit into the gaps.  */
+    yo_range_t **order = malloc ((2 * count + 1) * sizeof *order);
+    yo_range_t **placed = order + count;
+    uint64_t all = 0;
     uint32_t n = 0;
 
-    if (!placed)
+    if (!order)
         return UINT64_MAX;
 
-    while (n < count)
+    for (uint32_t i = 0; i < count; i++)
     {
-        /* All ranges of the largest size that is left, in their order.  */
-        uint64_t size = 0;
+        uint32_t to = n;
 
-        for (uint32_t i = 0; i < count; i++)
-            if (ranges[i].first != UINT32_MAX && ranges[i].size < above
-                && ranges[i].size > size)
-                size = ranges[i].size;
+        if (ranges[i].first == UINT32_MAX || !ranges[i].size)
+            continue;
 
-        if (!size)
-            break;
+        for (; to && order[to - 1]->size < ranges[i].size; to--)
+            order[to] = order[to - 1];
 
-        above = size;
-
-        for (uint32_t i = 0; i < count; i++)
-        {
-            yo_range_t *r = &ranges[i];
-            uint64_t best = UINT64_MAX, bestgap = UINT64_MAX, end = 0;
-            uint32_t to = n;
-
-            if (r->first == UINT32_MAX || r->size != size)
-                continue;
-
-            for (uint32_t j = 0; j < n; j++)
-            {
-                const yo_range_t *o = placed[j];
-
-                if (o->last < r->first || o->first > r->last)
-                    continue;
-
-                uint64_t gap = o->at > end ? o->at - end : 0;
-
-                if (gap >= size && gap < bestgap)
-                {
-                    best = end;
-                    bestgap = gap;
-                }
-
-                if (o->at + o->size > end)
-                    end = o->at + o->size;
-            }
-
-            r->at = bestgap == UINT64_MAX ? end : best;
-
-            if (r->at + size > all)
-                all = r->at + size;
-
-            for (; to && placed[to - 1]->at >= r->at; to--)
-                placed[to] = placed[to - 1];
-
-            placed[to] = r;
-            n++;
-        }
+        order[to] = &ranges[i];
+        n++;
     }
 
-    free (placed);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        yo_range_t *r = order[i];
+
+        placeone (placed, i, r);
+
+        if (r->at + r->size > all)
+            all = r->at + r->size;
+    }
+
+    free (order);
 
     return all;
 }
 
-/* Return the bytes of BITS times the N lengths at WORDS.  */
+/* Return N times the COUNT lengths at WORDS.  */
 static uint64_t
-actualsize (uint64_t bits, const int64_t *words, uint32_t n,
-            const int64_t *known)
+product (uint64_t n, const int64_t *words, uint32_t count, const int64_t *known)
 {
-    for (uint32_t i = 0; i < n; i++)
-        bits *= (uint64_t)yo_actual (words[i], known);
+    for (uint32_t i = 0; i < count; i++)
+        n *= yo_actual (words[i], known);
 
-    return (bits + 7) / 8;
+    return n;
 }
 
-/* Finish the copy WORDS of the lists of the step C, whose lengths are KNOWN
-   now.  */
+/* Finish the step C, whose lists begin at WORDS, for the lengths KNOWN.  */
 static void
 resolvestep (yo_cmd_t *c, int64_t *words, const int64_t *known, bool isgpu)
 {
-    int64_t *nums = words + c->words + c->nslots, *list = nums + 2 * c->nnums;
+    int64_t *nums = words + c->nslots, *list = nums + 2 * c->nnums;
     int64_t together = 1;
 
-    for (uint32_t i = 0; i < c->nwork; i += 2 + (uint32_t)list[i + 1])
+    for (uint32_t i = 0; i < c->nwork; i += 2 + list[i + 1])
     {
-        double more = (double)list[i] / 32;
+        double more = list[i] / 32.0;
 
         for (int64_t j = 0; j < list[i + 1]; j++)
-            more *= (double)yo_actual (list[i + 2 + j], known);
+            more *= yo_actual (list[i + 2 + j], known);
 
-        c->work += (int64_t)(more < 1e15 ? more : 1e15) + 1;
+        c->work += more < 1e15 ? more + 1 : 1e15;
     }
 
     list += c->nwork;
 
-    for (uint32_t i = 0; i < c->nunits; i++)
-        c->size *= (yo_actual (list[2 * i], known) + list[2 * i + 1] - 1)
-                   / list[2 * i + 1];
+    for (uint32_t i = 0; i < c->nunits; i++, list += 2)
+        c->size *= (yo_actual (list[0], known) + list[1] - 1) / list[1];
 
     /* The compiler made the smallest units that are possible.  As many as with
        known lengths are enough.  */
@@ -358,118 +393,125 @@ resolvestep (yo_cmd_t *c, int64_t *words, const int64_t *known, bool isgpu)
     {
         int64_t want = c->work / 500;
 
-        want = want < 1 ? 1 : want > c->most ? c->most : want;
+        want = want > c->most ? c->most : want;
+        want = want < 1 ? 1 : want;
         together = (c->size + want - 1) / want;
-        together += !together;
+        together = together < 1 ? 1 : together;
         c->size = (c->size + together - 1) / together;
     }
 
-    for (uint32_t i = 0; i < c->nnums; i++)
-    {
-        int64_t *num = nums + 2 * i;
-
-        if (num[0] == yo_numlen)
-            num[1] = yo_actual (num[1], known);
-        else if (num[0] == yo_numunits)
-            num[1] = isgpu ? c->size : together;
-    }
+    for (uint32_t i = 0; i < c->nnums; i++, nums += 2)
+        if (nums[0] == yo_numlen)
+            nums[1] = yo_actual (nums[1], known);
+        else if (nums[0] == yo_numunits)
+            nums[1] = isgpu ? c->size : together;
 }
 
-/* Make the plan of F for the lengths in F->known.  */
+/* Return a copy of a part of the image at *AT, and move *AT behind it.  */
+static void *
+copypart (char **at, const yo_image_t *image, yo_part_t part, size_t size)
+{
+    void *to = *at;
+
+    size *= yo_numof (image, part);
+    memcpy (to, yo_get (image, part), size);
+    *at += size;
+
+    return to;
+}
+
+/* Return the bytes of all lists that a launch with dynamic lengths changes.  */
+static size_t
+opensize (const yo_image_t *image)
+{
+    return yo_numof (image, yo_partcmds) * sizeof (yo_cmd_t)
+           + yo_numof (image, yo_partslots) * sizeof (yo_slot_t)
+           + yo_numof (image, yo_partwords) * sizeof (int64_t)
+           + yo_numof (image, yo_partranges) * sizeof (yo_range_t);
+}
+
+/* Make the commands of F for the lengths in F->known, in the memory AT.  */
 static int
-resolve (yo_fn_t *f)
+resolve (yo_fn_t *f, char *at)
 {
     const yo_image_t *image = f->prog->image;
-    yo_plan_t *plan = &f->plan;
-    uint32_t ncmds = yo_numof (image, yo_partcmds);
-    uint32_t nslots = yo_numof (image, yo_partslots);
+    const yo_derived_t *derived = yo_get (image, yo_partderived);
+    yo_cmd_t *cmds = copypart (&at, image, yo_partcmds, sizeof *cmds);
+    yo_slot_t *slots = copypart (&at, image, yo_partslots, sizeof *slots);
+    int64_t *words = copypart (&at, image, yo_partwords, sizeof *words);
+    yo_range_t *ranges = copypart (&at, image, yo_partranges, sizeof *ranges);
     uint32_t nranges = yo_numof (image, yo_partranges);
-    yo_cmd_t *cmds = (yo_cmd_t *)plan->cmds;
-    yo_slot_t *slots = (yo_slot_t *)plan->slots;
-    int64_t *words = (int64_t *)plan->words, *known = f->known;
-    yo_range_t *ranges = (yo_range_t *)(words + yo_numof (image, yo_partwords));
-    const yo_derived_t *derived = yo_get (image, yo_derived_t, yo_partderived);
-
-    memcpy (cmds, yo_get (image, char, yo_partcmds), ncmds * sizeof *cmds);
-    memcpy (slots, yo_get (image, char, yo_partslots), nslots * sizeof *slots);
-    memcpy (words, yo_get (image, char, yo_partwords),
-            yo_numof (image, yo_partwords) * sizeof *words);
-
-    memcpy (ranges, yo_get (image, char, yo_partranges),
-            nranges * sizeof *ranges);
+    int64_t *known = f->known;
 
     for (uint32_t i = 0; i < yo_numof (image, yo_partderived); i++)
     {
-        int64_t n = yo_actual (derived[i].n, known);
+        const yo_derived_t *d = &derived[i];
+        int64_t n = yo_actual (d->n, known);
 
-        known[f->ndyn + i]
-            = n / derived[i].divisor * derived[i].factor + n * derived[i].keep;
+        known[f->ndyn + i] = n / d->divisor * d->factor + n * d->keep;
     }
 
     for (uint32_t i = 0; i < nranges; i++)
-        if (ranges[i].nlens)
-            ranges[i].size = yo_roundup (actualsize (ranges[i].size,
-                                                     words + ranges[i].words,
-                                                     ranges[i].nlens, known),
-                                         yo_align);
+    {
+        yo_range_t *r = &ranges[i];
 
-    plan->tmp = yo_place (ranges, nranges);
+        if (!r->nlens)
+            continue;
 
-    if (plan->tmp == UINT64_MAX)
+        r->size = product (r->size, words + r->words, r->nlens, known);
+        r->size = yo_roundup ((r->size + 7) / 8, yo_align);
+    }
+
+    f->tmp = yo_place (ranges, nranges);
+
+    if (f->tmp == UINT64_MAX)
         return yo_fail ("there is no memory for a launch");
 
-    for (uint32_t i = 0; i < nslots; i++)
+    for (uint32_t i = 0; i < yo_numof (image, yo_partslots); i++)
         if (slots[i].origin == yo_fromarena)
             slots[i].value = ranges[slots[i].value].at;
 
-    for (uint32_t i = 0; i < ncmds; i++)
-        if (cmds[i].kind == yo_cmdstep)
-            resolvestep (&cmds[i], words, known, f->c->dev->target.isgpu);
-        else if (cmds[i].nlens)
-            cmds[i].size = (int64_t)actualsize ((uint64_t)cmds[i].size,
-                                                words + cmds[i].words,
-                                                cmds[i].nlens, known);
+    for (uint32_t i = 0; i < yo_numof (image, yo_partcmds); i++)
+    {
+        yo_cmd_t *c = &cmds[i];
+
+        if (c->kind == yo_cmdstep)
+            resolvestep (c, words + c->words, known, f->c->dev->target.isgpu);
+        else if (c->nlens)
+            c->size = (product (c->size, words + c->words, c->nlens, known) + 7)
+                      / 8;
+    }
+
+    f->cmds = cmds;
+    f->slots = slots;
+    f->words = words;
 
     return 0;
 }
 
-/* Allocate what the launches of F need, in one block.  */
+/* Allocate what the launches of F need.  */
 static int
 reserve (yo_fn_t *f)
 {
     const yo_image_t *image = f->prog->image;
     size_t nslots = yo_numof (image, yo_partslots);
     size_t nknown = f->ndyn + yo_numof (image, yo_partderived);
-    size_t size = (f->nargs + nslots + nknown) * 8;
-    size_t open = yo_numof (image, yo_partcmds) * sizeof (yo_cmd_t)
-                  + nslots * sizeof (yo_slot_t)
-                  + yo_numof (image, yo_partwords) * sizeof (int64_t)
-                  + yo_numof (image, yo_partranges) * sizeof (yo_range_t);
+    size_t open = image->isopen ? opensize (image) : 0;
 
-    char *all = calloc (1, size + (image->isopen ? open : 0) + 8);
+    f->bufs = calloc (1, (f->nargs + nslots + nknown + 1) * 8 + open);
 
-    if (!all)
+    if (!f->bufs)
         return yo_fail ("there is no memory for a launch");
 
-    f->bufs = (yo_buf_t **)all;
-    f->slots = (void **)(f->bufs + f->nargs);
-    f->known = (int64_t *)(f->slots + nslots);
-    f->plan.tmp = image->tmp;
+    void *next = f->bufs + f->nargs;
 
-    if (image->isopen)
-    {
-        f->plan.cmds = (yo_cmd_t *)(all + size);
-        f->plan.slots
-            = (yo_slot_t *)(f->plan.cmds + yo_numof (image, yo_partcmds));
-
-        f->plan.words = (int64_t *)(f->plan.slots + nslots);
-    }
-    else
-    {
-        f->plan.cmds = yo_get (image, yo_cmd_t, yo_partcmds);
-        f->plan.slots = yo_get (image, yo_slot_t, yo_partslots);
-        f->plan.words = yo_get (image, int64_t, yo_partwords);
-    }
+    f->ptrs = next;
+    next = f->ptrs + nslots;
+    f->known = next;
+    f->tmp = image->tmp;
+    f->cmds = yo_get (image, yo_partcmds);
+    f->slots = yo_get (image, yo_partslots);
+    f->words = yo_get (image, yo_partwords);
 
     return 0;
 }
@@ -479,9 +521,8 @@ reserve (yo_fn_t *f)
 /* Find the dynamic lengths KNOWN in the shape of argument I, or check those
    that are known already.  */
 static int
-matchshape (yo_fn_t *f, int i, const yo_buf_t *b, int64_t *known)
+matchshape (const yo_arginfo_t *arg, int i, const yo_buf_t *b, int64_t *known)
 {
-    const yo_arginfo_t *arg = &f->args[i];
     bool same = b->rank == arg->rank;
 
     for (int j = 0; j < arg->rank && same; j++)
@@ -500,27 +541,52 @@ matchshape (yo_fn_t *f, int i, const yo_buf_t *b, int64_t *known)
             return yo_fail ("a dimension of buffer %d is too short", i);
 
         if (*n && *n != now)
-            return yo_fail (
-                "buffer %d does not fit to the others: its dimension "
-                "of length %lld should have %lld",
-                i, (long long)have, (long long)yo_actual (want, known));
+            return yo_fail ("buffer %d does not fit to the others: its "
+                            "dimension of length %" PRId64
+                            " should have %" PRId64,
+                            i, have, yo_actual (want, known));
 
         *n = now;
     }
 
-    return same ? 0
-                : yo_fail ("buffer %d has another shape than the argument", i);
+    if (!same)
+        return yo_fail ("buffer %d has another shape than the argument", i);
+
+    return 0;
+}
+
+/* Check that nothing the kernel stores into is also another argument.  */
+static int
+checkoverlap (const yo_fn_t *f, yo_buf_t *const *args)
+{
+    for (int out = 0; out < f->nargs; out++)
+    {
+        const yo_buf_t *b = args[out];
+
+        for (int i = 0; i < f->nargs && f->args[out].isout; i++)
+        {
+            const yo_buf_t *a = args[i];
+
+            if (i != out && a->ptr < b->ptr + b->size
+                && b->ptr < a->ptr + a->size)
+                return yo_fail ("the kernel stores into buffer %d, which "
+                                "shares memory with buffer %d",
+                                out, i);
+        }
+    }
+
+    return 0;
 }
 
 /* Check that the buffers ARGS fit to F, and find the dynamic lengths.  */
 static int
-checkargs (yo_fn_t *f, int count, yo_buf_t *const *args, int64_t *known)
+checkargs (const yo_fn_t *f, int count, yo_buf_t *const *args, int64_t *known)
 {
     const yo_image_t *image = f->prog->image;
-    const yo_limit_t *limits = yo_get (image, yo_limit_t, yo_partlimits);
+    const yo_limit_t *limits = yo_get (image, yo_partlimits);
 
-    if ((uint32_t)count != f->nargs)
-        return yo_fail ("the kernel has %u arguments, but got %d buffers",
+    if (count != f->nargs)
+        return yo_fail ("the kernel has %d arguments, but got %d buffers",
                         f->nargs, count);
 
     for (int i = 0; i < count; i++)
@@ -536,31 +602,40 @@ checkargs (yo_fn_t *f, int count, yo_buf_t *const *args, int64_t *known)
         if (b->type != f->args[i].type)
             return yo_fail ("buffer %d has another type than the argument", i);
 
-        if (matchshape (f, i, b, known))
+        if (matchshape (&f->args[i], i, b, known))
             return -1;
     }
 
     for (uint32_t i = 0; i < yo_numof (image, yo_partlimits); i++)
-        if (yo_actual (limits[i].last, known)
-            >= yo_actual (limits[i].size, known))
-            return yo_fail (
-                "the kernel reaches position %lld of a dimension of "
-                "length %lld",
-                (long long)yo_actual (limits[i].last, known),
-                (long long)yo_actual (limits[i].size, known));
+    {
+        int64_t last = yo_actual (limits[i].last, known);
+        int64_t size = yo_actual (limits[i].size, known);
 
-    /* Nothing that the kernel stores into is also another argument.  */
-    for (int out = 0; out < count; out++)
-        for (int i = 0; i < count && f->args[out].isout; i++)
-        {
-            const char *a = args[i]->ptr, *b = args[out]->ptr;
+        if (last >= size)
+            return yo_fail ("the kernel reaches position %" PRId64
+                            " of a dimension of length %" PRId64,
+                            last, size);
+    }
 
-            if (i != out && a < b + args[out]->size && b < a + args[i]->size)
-                return yo_fail (
-                    "the kernel stores into buffer %d, which shares "
-                    "memory with buffer %d",
-                    out, i);
-        }
+    return checkoverlap (f, args);
+}
+
+/* Make sure that the arena has SIZE bytes.  */
+static int
+growarena (yo_ctx_t *c, size_t size)
+{
+    if (size <= c->arenasize)
+        return 0;
+
+    /* Launches that use the old one still finish.  */
+    yo_devfree (c->dev, c->arena, c->arenasize);
+    c->epoch++;
+    c->arena = yo_devnew (c->dev, size);
+    c->arenasize = c->arena ? size : 0;
+
+    if (!c->arena)
+        return yo_fail ("there is no memory for %zu bytes of temporary values",
+                        size);
 
     return 0;
 }
@@ -569,79 +644,179 @@ checkargs (yo_fn_t *f, int count, yo_buf_t *const *args, int64_t *known)
 static int
 prepare (yo_fn_t *f, int count, yo_buf_t *const *args)
 {
-    yo_ctx_t *c = f->c;
     const yo_image_t *image = f->prog->image;
+    size_t nslots = yo_numof (image, yo_partslots);
+    size_t lengths = f->ndyn * sizeof (int64_t);
     int64_t known[f->ndyn + 1];
-    bool isnew = !f->bufs;
 
     memset (known, 0, sizeof known);
     f->epoch = 0;
 
-    if (checkargs (f, count, args, known) || (isnew && reserve (f)))
+    if (checkargs (f, count, args, known) || (!f->bufs && reserve (f)))
         return -1;
 
-    if (image->isopen
-        && (isnew || memcmp (known, f->known, f->ndyn * sizeof *known)))
+    /* No length is 0, so this also is true for the first launch.  */
+    if (image->isopen && memcmp (known, f->known, lengths))
     {
-        memcpy (f->known, known, f->ndyn * sizeof *known);
+        void *lists = f->known + f->ndyn + yo_numof (image, yo_partderived);
 
-        if (resolve (f))
-            return f->known[0] = 0, -1;
+        memcpy (f->known, known, lengths);
+
+        if (resolve (f, lists))
+        {
+            f->known[0] = 0;
+
+            return -1;
+        }
     }
 
-    if (f->plan.tmp > c->arenasize)
+    if (growarena (f->c, f->tmp))
+        return -1;
+
+    for (size_t i = 0; i < nslots; i++)
     {
-        /* Launches that use the old one still finish.  */
-        yo_devfree (c->dev, c->arena, c->arenasize);
-        c->epoch++;
-        c->arenasize = 0;
-        c->arena = yo_devalloc (c->dev, f->plan.tmp);
+        yo_slot_t slot = f->slots[i];
 
-        if (!c->arena)
-            return yo_fail (
-                "there is no memory for %zu bytes of temporary values",
-                (size_t)f->plan.tmp);
-
-        c->arenasize = f->plan.tmp;
+        f->ptrs[i] = slot.origin == yo_fromarg     ? args[slot.value]->ptr
+                     : slot.origin == yo_fromarena ? f->c->arena + slot.value
+                                                   : f->prog->data + slot.value;
     }
 
-    for (uint32_t i = 0; i < yo_numof (image, yo_partslots); i++)
-    {
-        yo_slot_t slot = f->plan.slots[i];
+    for (int i = 0; i < count; i++)
+        f->bufs[i] = args[i];
 
-        f->slots[i] = slot.origin == yo_fromarg ? args[slot.value]->ptr
-                      : slot.origin == yo_fromarena
-                          ? c->arena + slot.value
-                          : f->prog->data + slot.value;
-    }
-
-    if (count)
-        memcpy (f->bufs, args, (size_t)count * sizeof *args);
-
-    f->epoch = c->epoch;
+    f->epoch = f->c->epoch;
 
     return 0;
 }
 
-/* Copy from slot A to slot B, or only the pieces.  */
+/* Copy from FROM to TO, or only the pieces.  */
 static int
-copy (yo_dev_t *d, const yo_cmd_t *c, const int64_t *words, char *from,
+copy (yo_dev_t *d, const yo_cmd_t *c, const int64_t *words, const char *from,
       char *to)
 {
     if (from == to)
         return 0;
 
     if (!c->npieces)
-        return d->ops->copy (d, to, from, (size_t)c->size);
+        return d->ops->copy (d, to, from, c->size);
 
     for (uint32_t i = 0; i < c->npieces; i++, words += 4)
         for (int64_t j = 0; j < words[3]; j++)
         {
             int64_t at = words[0] + j * words[2];
 
-            if (d->ops->copy (d, to + at, from + at, (size_t)words[1]))
+            if (d->ops->copy (d, to + at, from + at, words[1]))
                 return -1;
         }
+
+    return 0;
+}
+
+/* A loop that runs: where it begins, and its iteration.  */
+struct loop
+{
+    uint32_t begin;
+    int64_t i;
+};
+
+/* Run the step C.  */
+static int
+runstep (yo_fn_t *f, const yo_cmd_t *c, void *const *ptrs,
+         const struct loop *loops)
+{
+    const int64_t *words = f->words + c->words;
+    yo_word_t args[c->nslots + c->nnums + 1], *arg = args;
+
+    for (uint32_t i = 0; i < c->nslots; i++)
+        (arg++)->ptr = ptrs[*words++];
+
+    for (uint32_t i = 0; i < c->nnums; i++, words += 2)
+        (arg++)->num = words[0] == yo_numloop ? loops[words[1]].i : words[1];
+
+    return f->c->dev->ops->run (f->c->dev, f->prog->code, c, args);
+}
+
+/* Run all commands.  */
+static int
+launch (yo_fn_t *f)
+{
+    const yo_image_t *image = f->prog->image;
+    uint32_t ncmds = yo_numof (image, yo_partcmds);
+    uint32_t nslots = yo_numof (image, yo_partslots);
+    yo_dev_t *d = f->c->dev;
+    bool flags[image->nflags + 1];
+    void *ptrs[nslots + 1];
+    struct loop loops[yo_maxdepth + 1], *loop = loops;
+
+    for (uint32_t i = 0; i < nslots; i++)
+        ptrs[i] = f->ptrs[i];
+
+    for (uint32_t at = 0; at < ncmds; at++)
+    {
+        const yo_cmd_t *c = &f->cmds[at];
+
+        switch (c->kind)
+        {
+        case yo_cmdstep:
+            if (runstep (f, c, ptrs, loops + 1))
+                return -1;
+
+            break;
+
+        case yo_cmdcopy:
+            if (copy (d, c, f->words + c->words + c->nlens, ptrs[c->a],
+                      ptrs[c->b]))
+                return -1;
+
+            break;
+
+        case yo_cmdloop:
+            if (c->size && (c->a == yo_noflag || flags[c->a]))
+                *++loop = (struct loop){ at, 0 };
+            else
+                at += c->b + 1;
+
+            break;
+
+        case yo_cmdend:
+            if (++loop->i < f->cmds[loop->begin].size
+                && (c->a == yo_noflag || flags[c->a]))
+                at = loop->begin;
+            else
+                loop--;
+
+            break;
+
+        case yo_cmdswap:
+        {
+            void *old = ptrs[c->a];
+
+            ptrs[c->a] = ptrs[c->b];
+            ptrs[c->b] = old;
+            break;
+        }
+
+        case yo_cmdtest:
+        {
+            uint8_t byte = 0;
+
+            if (d->ops->read (d, &byte, ptrs[c->a], 1))
+                return -1;
+
+            flags[c->b] = byte & 1;
+            break;
+        }
+
+        case yo_cmdif:
+            at += flags[c->a] ? 0 : c->size;
+            break;
+
+        case yo_cmdelse:
+            at += c->size;
+            break;
+        }
+    }
 
     return 0;
 }
@@ -649,13 +824,11 @@ copy (yo_dev_t *d, const yo_cmd_t *c, const int64_t *words, char *from,
 int
 yo_launchv (yo_fn_t *f, int count, yo_buf_t *const *args)
 {
-    if (!f || !f->prog)
-        if (yo_compile (f))
-            return -1;
+    if ((!f || !f->prog) && yo_compile (f))
+        return -1;
 
     /* Most launches have the buffers of the one before.  */
-    yo_ctx_t *ctx = f->c;
-    bool again = f->epoch == ctx->epoch && (uint32_t)count == f->nargs;
+    bool again = f->epoch == f->c->epoch && count == f->nargs;
 
     for (int i = 0; i < count && again; i++)
         again = args[i] == f->bufs[i];
@@ -663,99 +836,5 @@ yo_launchv (yo_fn_t *f, int count, yo_buf_t *const *args)
     if (!again && prepare (f, count, args))
         return -1;
 
-    const yo_image_t *image = f->prog->image;
-    const yo_cmd_t *cmds = f->plan.cmds;
-    yo_dev_t *d = ctx->dev;
-    uint32_t ncmds = yo_numof (image, yo_partcmds), depth = 0;
-    uint32_t nslots = yo_numof (image, yo_partslots);
-    void *slots[nslots + 1];
-    bool flags[image->nflags + 1];
-
-    struct
-    {
-        uint32_t begin;
-        int64_t i;
-    } loops[yo_maxdepth];
-
-    for (uint32_t i = 0; i < nslots; i++)
-        slots[i] = f->slots[i];
-
-    for (uint32_t at = 0; at < ncmds; at++)
-    {
-        const yo_cmd_t *c = &cmds[at];
-        const int64_t *words = f->plan.words + c->words;
-
-        switch (c->kind)
-        {
-        case yo_cmdstep:
-        {
-            uint64_t list[c->nslots + c->nnums + 1];
-
-            for (uint32_t i = 0; i < c->nslots; i++)
-                list[i] = (uintptr_t)slots[words[i]];
-
-            words += c->nslots;
-
-            for (uint32_t i = 0; i < c->nnums; i++)
-                list[c->nslots + i] = (uint64_t)(words[2 * i] == yo_numloop
-                                                     ? loops[words[2 * i + 1]].i
-                                                     : words[2 * i + 1]);
-
-            if (d->ops->run (d, f->prog->code, c->a, list, c->nslots, c->nnums,
-                             c->size, c->work))
-                return -1;
-
-            break;
-        }
-        case yo_cmdcopy:
-            if (copy (d, c, words + c->nlens, slots[c->a], slots[c->b]))
-                return -1;
-
-            break;
-        case yo_cmdloop:
-            if (c->size && (c->a == yo_noflag || flags[c->a]))
-            {
-                loops[depth].begin = at;
-                loops[depth++].i = 0;
-            }
-            else
-                at += c->b + 1;
-
-            break;
-        case yo_cmdend:
-            if (++loops[depth - 1].i < cmds[loops[depth - 1].begin].size
-                && (c->a == yo_noflag || flags[c->a]))
-                at = loops[depth - 1].begin;
-            else
-                depth--;
-
-            break;
-        case yo_cmdswap:
-        {
-            void *old = slots[c->a];
-
-            slots[c->a] = slots[c->b];
-            slots[c->b] = old;
-            break;
-        }
-        case yo_cmdtest:
-        {
-            uint8_t bit = 0;
-
-            if (d->ops->read (d, &bit, slots[c->a], 1))
-                return -1;
-
-            flags[c->b] = bit & 1;
-            break;
-        }
-        case yo_cmdif:
-            at += flags[c->a] ? 0 : (uint32_t)c->size;
-            break;
-        case yo_cmdelse:
-            at += (uint32_t)c->size;
-            break;
-        }
-    }
-
-    return 0;
+    return launch (f);
 }

@@ -1,5 +1,5 @@
 # Builds Yo and runs its tests on the processor.  Only the compiler that built
-# MLIR can be used: Clang for the packages of apt.llvm.org, Homebrew and MSYS2,
+# MLIR can be used: Clang for the packages of apt.llvm.org and Homebrew,
 # and GCC for those of Arch Linux.
 name: CI
 
@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: >
-          git ls-files '*.cpp' '*.c' '*.h' |
+          git ls-files '*.cc' '*.c' '*.h' |
           xargs pipx run clang-format==23.1.* --dry-run -Werror
 
   clang:

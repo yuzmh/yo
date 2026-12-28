@@ -45,7 +45,6 @@
 #include "pass/pass.h"
 #include "stamp.h"
 #include <cstdlib>
-#include <map>
 
 using namespace mlir;
 
@@ -55,28 +54,27 @@ namespace yo
 namespace
 {
 
-/* Return a module with only the kernel K.  Its name and the numbers of its
-   axes do not depend on what else is in the context.  */
+/* Return a module with a copy of the kernel K.  The numbers of its axes do not
+   depend on what else is in the context, but they keep their order, which is
+   the order of loops.  */
 OwningOpRef<ModuleOp>
 isolate (yo_body_t &k)
 {
-    OwningOpRef<ModuleOp> mod = ModuleOp::create (UnknownLoc::get (&k.ir.mlir));
+    OwningOpRef<ModuleOp> mod = ModuleOp::create (k.loc);
     Operation *copy = k.func->clone ();
+    SmallVector<uint64_t> ids;
 
     mod->push_back (copy);
-    SymbolTable::setSymbolName (copy, "k0");
+    copy->walk ([&] (AxisOp axis) { ids.push_back (axis.getId ()); });
 
-    /* The order of axes stays, as it is the order of loops.  */
-    std::map<uint64_t, uint64_t> numbers;
+    llvm::sort (ids);
+    ids.erase (llvm::unique (ids), ids.end ());
 
-    copy->walk ([&] (AxisOp axis) { numbers[axis.getId ()] = 0; });
-
-    uint64_t count = 0;
-
-    for (auto &entry : numbers)
-        entry.second = count++;
-
-    copy->walk ([&] (AxisOp axis) { axis.setId (numbers[axis.getId ()]); });
+    copy->walk (
+        [&] (AxisOp axis)
+        {
+            axis.setId (llvm::lower_bound (ids, axis.getId ()) - ids.begin ());
+        });
 
     return mod;
 }
@@ -132,6 +130,7 @@ class stage_pass : public PassWrapper<stage_pass<op_t>, OperationPass<op_t>>
     const yo_target_t &target;
 };
 
+/* Return the stage RUN as a pass.  */
 template <typename op_t>
 std::unique_ptr<Pass>
 create_stage (LogicalResult (*run) (op_t, const yo_target_t &),
@@ -156,6 +155,7 @@ run_passes (ModuleOp mod, const char *stage,
     return done;
 }
 
+/* Add the passes that remove what became useless.  */
 void
 add_cleanup (OpPassManager &pm)
 {
@@ -316,52 +316,75 @@ compile_new (ModuleOp mod, const yo_target_t &target, draft &d)
     return failure ();
 }
 
-/* Put all parts of D and the signature of F into one block of memory.  */
-const yo_image_t *
+/* Return the bytes of LIST.  */
+template <typename list_t>
+ArrayRef<char>
+bytesof (const list_t &list)
+{
+    return ArrayRef (reinterpret_cast<const char *> (list.data ()),
+                     list.size () * sizeof *list.data ());
+}
+
+/* Put all parts of D, its object files FILES, and the signature of F into one
+   block of memory.  */
+yo_image_t *
 assemble (yo_fn_t *f, draft &d, ArrayRef<yo_block_t> files)
 {
-    yo_image_t head = {};
+    SmallVector<char, 0> code;
     SmallVector<uint64_t> ends;
 
     for (const yo_block_t &file : files)
-        ends.push_back ((ends.empty () ? 0 : ends.back ()) + file.size);
-
-    auto bytes = [] (const auto &list)
     {
-        return ArrayRef (reinterpret_cast<const char *> (list.data ()),
-                         list.size () * sizeof (*list.data ()));
-    };
+        auto *bytes = static_cast<const char *> (file.ptr);
 
-    ArrayRef args (f->args, f->nargs);
-    const std::pair<size_t, ArrayRef<char>> parts[]
-        = { { args.size (), bytes (args) },
-            { f->body->limits.size (), bytes (f->body->limits) },
-            { d.derived.size (), bytes (d.derived) },
-            { d.ranges.size (), bytes (d.ranges) },
-            { d.slots.size (), bytes (d.slots) },
-            { d.cmds.size (), bytes (d.cmds) },
-            { d.words.size (), bytes (d.words) },
-            { d.data.size (), bytes (d.data) },
-            { ends.empty () ? 0 : ends.back (), {} },
-            { ends.size (), bytes (ends) } };
-
-    static_assert (std::size (parts) == yo_numparts);
-
-    size_t size = llvm::alignTo (sizeof head, 8);
-
-    for (auto [i, part] : llvm::enumerate (parts))
-    {
-        head.parts[i].count = uint32_t (part.first);
-        head.parts[i].at = uint32_t (size / 8);
-        size += llvm::alignTo (
-            i == yo_partcode ? part.first : part.second.size (), 8);
+        code.append (bytes, bytes + file.size);
+        ends.push_back (code.size ());
     }
 
-    auto *image = static_cast<char *> (calloc (1, size));
+    static constexpr size_t widths[] = { sizeof (yo_arginfo_t),
+                                         sizeof (yo_limit_t),
+                                         sizeof (yo_derived_t),
+                                         sizeof (yo_range_t),
+                                         sizeof (yo_slot_t),
+                                         sizeof (yo_cmd_t),
+                                         sizeof (int64_t),
+                                         1,
+                                         1,
+                                         sizeof (uint64_t) };
 
-    if (!image || size > UINT32_MAX)
-        return free (image), yo_fail ("there is no memory for the kernel"),
-               nullptr;
+    const ArrayRef<char> parts[] = { bytesof (f->body->args),
+                                     bytesof (f->body->limits),
+                                     bytesof (d.derived),
+                                     bytesof (d.ranges),
+                                     bytesof (d.slots),
+                                     bytesof (d.cmds),
+                                     bytesof (d.words),
+                                     d.data,
+                                     code,
+                                     bytesof (ends) };
+
+    size_t size = llvm::alignTo (sizeof (yo_image_t), 8);
+    yo_image_t head = {};
+
+    static_assert (std::size (parts) == yo_numparts
+                   && std::size (widths) == yo_numparts);
+
+    for (int i = 0; i < yo_numparts; i++)
+    {
+        head.parts[i].count = parts[i].size () / widths[i];
+        head.parts[i].at = size / 8;
+        size += llvm::alignTo (parts[i].size (), 8);
+    }
+
+    auto *all = static_cast<char *> (calloc (1, size));
+
+    if (!all || size > UINT32_MAX)
+    {
+        free (all);
+        yo_fail ("there is no memory for the kernel");
+
+        return nullptr;
+    }
 
     strncpy (head.stamp, YO_STAMP, sizeof head.stamp - 1);
     head.size = size;
@@ -369,38 +392,30 @@ assemble (yo_fn_t *f, draft &d, ArrayRef<yo_block_t> files)
     head.tmp = d.tmp;
     head.ndyn = f->ndyn;
     head.nflags = d.nflags;
-    head.nsteps = uint32_t (d.steps.size ());
+    head.nsteps = d.steps.size ();
     head.isopen = d.isopen;
 
-    for (auto [i, part] : llvm::enumerate (parts))
-        llvm::copy (part.second, image + size_t (head.parts[i].at) * 8);
+    for (int i = 0; i < yo_numparts; i++)
+        llvm::copy (parts[i], all + head.parts[i].at * 8);
 
-    char *code = image + size_t (head.parts[yo_partcode].at) * 8;
+    auto *image = reinterpret_cast<yo_image_t *> (all);
 
-    for (const yo_block_t &file : files)
-        code = std::copy_n (static_cast<const char *> (file.ptr), file.size,
-                            code);
+    *image = head;
+    image->sum = yo_hash (&image->size, size - offsetof (yo_image_t, size));
 
-    memcpy (image, &head, sizeof head);
-    constexpr size_t begin = offsetof (yo_image_t, size);
-
-    head.sum = yo_hash (image + begin, size - begin);
-    memcpy (image, &head, sizeof head);
-
-    return reinterpret_cast<const yo_image_t *> (image);
+    return image;
 }
 
 /* Compile MOD, which is the kernel F, or return null.  */
-const yo_image_t *
+yo_image_t *
 build (yo_fn_t *f, ModuleOp mod)
 {
     const yo_dev_t &dev = *f->c->dev;
+    SmallVector<yo_block_t> files;
     draft d;
 
     if (failed (compile_new (mod, dev.target, d)))
         return nullptr;
-
-    SmallVector<yo_block_t> files;
 
     for (auto &object : d.objects)
         files.push_back ({ object.data (), object.size () });
@@ -409,16 +424,14 @@ build (yo_fn_t *f, ModuleOp mod)
         return assemble (f, d, files);
 
     /* A GPU needs a single file.  */
-    size_t size = 0;
-    char *linked = yo_link (dev.info.chip, unsigned (files.size ()),
-                            files.data (), &size);
+    yo_block_t linked = {};
 
-    if (!linked)
-        return nullptr;
+    linked.ptr
+        = yo_link (dev.info.chip, files.size (), files.data (), &linked.size);
 
-    const yo_image_t *image = assemble (f, d, yo_block_t{ linked, size });
+    yo_image_t *image = linked.ptr ? assemble (f, d, linked) : nullptr;
 
-    free (linked);
+    free (linked.ptr);
 
     return image;
 }
@@ -434,21 +447,26 @@ find_or_build (yo_fn_t *f)
     set_key (key, *mod, c->dev->target);
 
     for (yo_prog_t *p = c->progs; p; p = p->next)
-    {
         if (p->key[0] == key[0] && p->key[1] == key[1])
-            return ++p->refs, p;
-    }
+        {
+            p->refs++;
 
-    const yo_image_t *image = c->nocache ? nullptr : yo_diskload (c, key);
+            return p;
+        }
+
+    yo_image_t *image = c->nocache ? nullptr : yo_diskload (c, key);
     bool ismapped = image;
 
-    if (!image && !(image = build (f, *mod)))
+    if (!image)
+        image = build (f, *mod);
+
+    if (!image)
         return nullptr;
 
     if (!ismapped && !c->nocache)
         yo_disksave (key, image);
 
-    yo_prog_t *p = yo_proginit (c, image, ismapped);
+    yo_prog_t *p = yo_prognew (c, image, ismapped);
 
     if (p)
         std::copy_n (key, 2, p->key);
@@ -458,6 +476,7 @@ find_or_build (yo_fn_t *f)
 
 }
 
+/* Return all dialects that the compiler uses, with their interfaces.  */
 const DialectRegistry &
 get_dialects ()
 {
@@ -497,6 +516,7 @@ get_dialects ()
     return all;
 }
 
+/* Return whether YO_DUMP asks for STAGE.  */
 bool
 should_dump (StringRef stage)
 {
@@ -506,6 +526,7 @@ should_dump (StringRef stage)
            && (StringRef (want) == "all" || StringRef (want).contains (stage));
 }
 
+/* Print OP if YO_DUMP asks for STAGE.  */
 void
 dump (Operation *op, StringRef stage)
 {
@@ -553,7 +574,8 @@ yo_compile (yo_fn_t *f)
     if (f->prog)
         return 0;
 
-    std::string text = yo_error ();
+    if (*f->name)
+        yo_fail ("%s: %s", f->name, yo_error ());
 
-    return f->name ? yo_fail ("%s: %s", f->name, text.c_str ()) : -1;
+    return -1;
 }

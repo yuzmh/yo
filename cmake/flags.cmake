@@ -64,7 +64,7 @@ add_link_options("$<$<CONFIG:Debug>:-fsanitize=address,undefined>")
 
 # What only the library has.
 set(YO_LIBRARY_FLAGS
-    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-Wno-unused-parameter>")
+    -Wno-unused-parameter "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   list(APPEND YO_LIBRARY_FLAGS -Wno-maybe-uninitialized)
 endif()

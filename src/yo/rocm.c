@@ -13,130 +13,89 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* clang-format off */
 /* The functions of HIP that return 0, or the code of an error.  They are the
-   same from HIP 6 on.  */
-#define hipfuncs(x)                                                            \
-    x (init, "hipInit", (unsigned flags)) x (                                  \
-        devicecount, "hipGetDeviceCount",                                      \
-        (int *count)) x (getdevice, "hipGetDevice",                            \
-                         (int *i)) x (setdevice, "hipSetDevice", (int i))      \
-        x (attribute, "hipDeviceGetAttribute",                                 \
-           (int *value, int which,                                             \
-            int i)) x (properties, "hipGetDevicePropertiesR0600",              \
-                       (void *all, int i)) x (totalmem, "hipDeviceTotalMem",   \
-                                              (size_t *bytes, int i))          \
-            x (malloc, "hipMalloc", (void **ptr, size_t size)) x (             \
-                free, "hipFree",                                               \
-                (void *ptr)) x (hostmalloc, "hipHostMalloc",                   \
-                                (void **ptr, size_t size, unsigned flags))     \
-                x (hostfree, "hipHostFree", (void *ptr)) x (                   \
-                    upload, "hipMemcpyHtoDAsync",                              \
-                    (void *to, const void *from, size_t size, void *stream))   \
-                    x (download, "hipMemcpyDtoHAsync",                         \
-                       (void *to, void *from, size_t size, void *stream))      \
-                        x (copy, "hipMemcpyDtoDAsync",                         \
-                           (void *to, void *from, size_t size,                 \
-                            void *stream)) x (fill, "hipMemsetAsync",          \
-                                              (void *to, int byte,             \
-                                               size_t size, void *stream))     \
-                            x (                                                \
-                                newstream,                                     \
-                                "hipStreamCreateWithFlags",                    \
-                                (void **stream,                                \
-                                 unsigned flags)) x (freestream,               \
-                                                     "hipStreamDestroy",       \
-                                                     (void *stream))           \
-                                x (syncstream, "hipStreamSynchronize",         \
-                                   (void *stream)) x (askstream,               \
-                                                      "hipStreamQuery",        \
-                                                      (void *stream))          \
-                                    x (newevent, "hipEventCreateWithFlags",    \
-                                       (void **event,                          \
-                                        unsigned flags)) x (freeevent,         \
-                                                            "hipEventDestroy", \
-                                                            (void *event))     \
-                                        x (record, "hipEventRecord",           \
-                                           (void *event,                       \
-                                            void                               \
-                                                *stream)) x (syncevent,        \
-                                                             "hipEventSynchro" \
-                                                             "nize",           \
-                                                             (void *event))    \
-                                            x (loadmodule,                     \
-                                               "hipModuleLoadData",            \
-                                               (void **module,                 \
-                                                const void                     \
-                                                    *bytes))                   \
-                                                x (freemodule,                 \
-                                                   "hipModuleUnload",          \
-                                                   (void *module))             \
-                                                    x (getfunction,            \
-                                                       "hipModuleGetFunction", \
-                                                       (void **function,       \
-                                                        void *module,          \
-                                                        const char *name))     \
-                                                        x (launch,             \
-                                                           "hipModuleLaunchKe" \
-                                                           "rnel",             \
-                                                           (void *function,    \
-                                                            unsigned groupsx,  \
-                                                            unsigned groupsy,  \
-                                                            unsigned groupsz,  \
-                                                            unsigned itemsx,   \
-                                                            unsigned itemsy,   \
-                                                            unsigned itemsz,   \
-                                                            unsigned shared,   \
-                                                            void *stream,      \
-                                                            void **args,       \
-                                                            void **extra))
+     same from HIP 6 on.  */
+#define hipfuncs(x)                                                           \
+    x (init, "hipInit", (unsigned flags))                                     \
+    x (devicecount, "hipGetDeviceCount", (int *count))                        \
+    x (getdevice, "hipGetDevice", (int *i))                                   \
+    x (setdevice, "hipSetDevice", (int i))                                    \
+    x (attribute, "hipDeviceGetAttribute", (int *value, int which, int i))    \
+    x (properties, "hipGetDevicePropertiesR0600", (void *all, int i))         \
+    x (totalmem, "hipDeviceTotalMem", (size_t *bytes, int i))                 \
+    x (malloc, "hipMalloc", (void **ptr, size_t size))                        \
+    x (free, "hipFree", (void *ptr))                                          \
+    x (hostmalloc, "hipHostMalloc", (void **ptr, size_t size, unsigned flags))\
+    x (hostfree, "hipHostFree", (void *ptr))                                  \
+    x (upload, "hipMemcpyHtoDAsync",                                          \
+       (void *to, const void *from, size_t size, void *stream))               \
+    x (download, "hipMemcpyDtoHAsync",                                        \
+       (void *to, const void *from, size_t size, void *stream))               \
+    x (copy, "hipMemcpyDtoDAsync",                                            \
+       (void *to, const void *from, size_t size, void *stream))               \
+    x (fill, "hipMemsetAsync",                                                \
+       (void *to, int byte, size_t size, void *stream))                       \
+    x (newstream, "hipStreamCreateWithFlags", (void **stream, unsigned flags))\
+    x (freestream, "hipStreamDestroy", (void *stream))                        \
+    x (syncstream, "hipStreamSynchronize", (void *stream))                    \
+    x (askstream, "hipStreamQuery", (void *stream))                           \
+    x (newevent, "hipEventCreateWithFlags", (void **event, unsigned flags))   \
+    x (freeevent, "hipEventDestroy", (void *event))                           \
+    x (record, "hipEventRecord", (void *event, void *stream))                 \
+    x (syncevent, "hipEventSynchronize", (void *event))                       \
+    x (loadmodule, "hipModuleLoadData", (void **module, const void *bytes))   \
+    x (freemodule, "hipModuleUnload", (void *module))                         \
+    x (getfunction, "hipModuleGetFunction",                                   \
+       (void **function, void *module, const char *name))                     \
+    x (launch, "hipModuleLaunchKernel",                                       \
+       (void *function, unsigned groupsx, unsigned groupsy, unsigned groupsz, \
+        unsigned itemsx, unsigned itemsy, unsigned itemsz, unsigned shared,   \
+        void *stream, void **args, void **extra))
 
 /* Those of amd_comgr, whose objects are numbers.  */
-#define comgrfuncs(x)                                                          \
-    x (newdata, "amd_comgr_create_data", (int kind, uint64_t *data)) x (       \
-        freedata, "amd_comgr_release_data",                                    \
-        (uint64_t data)) x (setdata, "amd_comgr_set_data",                     \
-                            (uint64_t data, size_t size, const char *bytes))   \
-        x (setname, "amd_comgr_set_data_name",                                 \
-           (uint64_t data,                                                     \
-            const char *name)) x (getdata, "amd_comgr_get_data",               \
-                                  (uint64_t data, size_t *size, char *bytes))  \
-            x (newset, "amd_comgr_create_data_set", (uint64_t *set)) x (       \
-                freeset, "amd_comgr_destroy_data_set",                         \
-                (uint64_t set)) x (addtoset, "amd_comgr_data_set_add",         \
-                                   (uint64_t set, uint64_t data))              \
-                x (getfromset, "amd_comgr_action_data_get_data",               \
-                   (uint64_t set, int kind, size_t i, uint64_t *data))         \
-                    x (newaction, "amd_comgr_create_action_info",              \
-                       (uint64_t *action)) x (freeaction,                      \
-                                              "amd_comgr_destroy_action_info", \
-                                              (uint64_t action))               \
-                        x (setchip, "amd_comgr_action_info_set_isa_name",      \
-                           (uint64_t action, const char *name))                \
-                            x (setlogging,                                     \
-                               "amd_comgr_action_info_set_logging",            \
-                               (uint64_t action, bool on))                     \
-                                x (act, "amd_comgr_do_action",                 \
-                                   (int kind, uint64_t action, uint64_t input, \
-                                    uint64_t output))                          \
-                                    x (statustext, "amd_comgr_status_string",  \
-                                       (int code, const char **text))
+#define comgrfuncs(x)                                                         \
+    x (newdata, "amd_comgr_create_data", (int kind, uint64_t *data))          \
+    x (freedata, "amd_comgr_release_data", (uint64_t data))                   \
+    x (setdata, "amd_comgr_set_data",                                         \
+       (uint64_t data, size_t size, const char *bytes))                       \
+    x (setname, "amd_comgr_set_data_name", (uint64_t data, const char *name)) \
+    x (getdata, "amd_comgr_get_data",                                         \
+       (uint64_t data, size_t *size, char *bytes))                            \
+    x (newset, "amd_comgr_create_data_set", (uint64_t *set))                  \
+    x (freeset, "amd_comgr_destroy_data_set", (uint64_t set))                 \
+    x (addtoset, "amd_comgr_data_set_add", (uint64_t set, uint64_t data))     \
+    x (getfromset, "amd_comgr_action_data_get_data",                          \
+       (uint64_t set, int kind, size_t i, uint64_t *data))                    \
+    x (newaction, "amd_comgr_create_action_info", (uint64_t *action))         \
+    x (freeaction, "amd_comgr_destroy_action_info", (uint64_t action))        \
+    x (setchip, "amd_comgr_action_info_set_isa_name",                         \
+       (uint64_t action, const char *name))                                   \
+    x (setlogging, "amd_comgr_action_info_set_logging",                       \
+       (uint64_t action, bool on))                                            \
+    x (act, "amd_comgr_do_action",                                            \
+       (int kind, uint64_t action, uint64_t input, uint64_t output))          \
+    x (statustext, "amd_comgr_status_string", (int code, const char **text))
 
 #define x(name, symbol, args) int (*name) args;
 
 static struct
 {
-    hipfuncs (x) const char *(*errortext) (int code);
+    hipfuncs (x)
+    const char *(*errortext) (int code);
     int count; /* The number of GPUs.  */
     char error[512];
 } hip;
 
 static struct
 {
-    comgrfuncs (x) void (*version) (size_t *major, size_t *minor);
+    comgrfuncs (x)
+    void (*version) (size_t *major, size_t *minor);
     char error[512];
 } comgr;
 
 #undef x
+/* clang-format on */
 
 /* Numbers from the headers of HIP and amd_comgr.  */
 enum
@@ -155,72 +114,71 @@ enum
 
 /* Libraries.  */
 
-/* Open the first of two names that exists: in the folder that the user wants,
-   where the system looks, or where ROCm is by default.  */
+/* Open a library in the folder that the user wants, where the system looks, or
+   where ROCm is by default.  */
 static void *
-openlibrary (const char *a, const char *b, char error[512])
+openlibrary (const char *name)
 {
     const char *root = getenv ("ROCM_PATH");
     char path[4096];
     void *library = NULL;
 
-    for (int place = 0; place < 3 && !library; place++)
-        for (int i = 0; i < 2 && !library; i++)
-        {
-            const char *name = i ? b : a;
+    if (root)
+    {
+        snprintf (path, sizeof path, "%s/lib/%s", root, name);
+        library = dlopen (path, RTLD_NOW | RTLD_LOCAL);
+    }
 
-            if (!name || (!place && !root))
-                continue;
+    if (!library)
+    {
+        snprintf (path, sizeof path, "/opt/rocm/lib/%s", name);
+        library = dlopen (path, RTLD_NOW | RTLD_LOCAL);
+    }
 
-            snprintf (path, sizeof path, "%s%s%s",
-                      place == 0   ? root
-                      : place == 1 ? ""
-                                   : "/opt/rocm",
-                      place == 1 ? "" : "/lib/", name);
-
-            library = dlopen (path, RTLD_NOW | RTLD_LOCAL);
-
-            if (!library && place == 1 && !i)
-                snprintf (error, 512, "%s", dlerror ());
-        }
-
-    if (library)
-        *error = 0;
-
-    return library;
+    /* The last one sets the text of dlerror.  */
+    return library ? library : dlopen (name, RTLD_NOW | RTLD_LOCAL);
 }
 
-/* Return the function NAME, or set the error.  */
-static void *
-find (void *library, const char *name, char error[512])
+/* Set the function AT, or the error.  */
+static void
+find (void *library, const char *name, void *at, char error[512])
 {
-    void *found = library ? dlsym (library, name) : NULL;
+    void *found = dlsym (library, name);
 
-    if (library && !found && !*error)
+    if (!found)
         snprintf (error, 512, "this version of ROCm has no %s", name);
 
-    return found;
+    memcpy (at, &found, sizeof found);
 }
 
-#define x(name, symbol, args)                                                  \
-    *(void **)&api.name = find (library, symbol, api.error);
-
+/* Load HIP, and count the GPUs.  Set hip.error if this fails.  */
 static void
 starthip (void)
 {
-#define api hip
-    void *library
-        = openlibrary ("libamdhip64.so.7", "libamdhip64.so.6", hip.error);
+    void *library = openlibrary ("libamdhip64.so.7");
 
-    hipfuncs (x) * (void **)&hip.errortext
-        = find (library, "hipGetErrorString", hip.error);
-#undef api
+    if (!library)
+        library = openlibrary ("libamdhip64.so.6");
+
+    if (!library)
+    {
+        snprintf (hip.error, sizeof hip.error, "%s", dlerror ());
+
+        return;
+    }
+
+#define x(name, symbol, args) find (library, symbol, &hip.name, hip.error);
+    hipfuncs (x);
+#undef x
+    find (library, "hipGetErrorString", &hip.errortext, hip.error);
+
     if (*hip.error)
         return;
 
     int code = hip.init (0);
 
-    code = code ? code : hip.devicecount (&hip.count);
+    if (!code)
+        code = hip.devicecount (&hip.count);
 
     if (code)
         snprintf (hip.error, sizeof hip.error, "HIP does not start: %s%s",
@@ -230,16 +188,24 @@ starthip (void)
                       : "");
 }
 
+/* Load amd_comgr.  Set comgr.error if this fails.  */
 static void
 startcomgr (void)
 {
-#define api comgr
-    void *library = openlibrary ("libamd_comgr.so.3", NULL, comgr.error);
-
-    comgrfuncs (x) * (void **)&comgr.version
-        = find (library, "amd_comgr_get_version", comgr.error);
-#undef api
+    void *library = openlibrary ("libamd_comgr.so.3");
     size_t major = 0, minor = 0;
+
+    if (!library)
+    {
+        snprintf (comgr.error, sizeof comgr.error, "%s", dlerror ());
+
+        return;
+    }
+
+#define x(name, symbol, args) find (library, symbol, &comgr.name, comgr.error);
+    comgrfuncs (x);
+#undef x
+    find (library, "amd_comgr_get_version", &comgr.version, comgr.error);
 
     if (*comgr.error)
         return;
@@ -251,8 +217,6 @@ startcomgr (void)
                   "it has version %zu.%zu, but Yo needs version 3", major,
                   minor);
 }
-
-#undef x
 
 /* Return 0 if HIP is ready.  */
 static int
@@ -281,17 +245,18 @@ check (int code, const char *what)
 
 /* Links.  */
 
+/* Fail with the text of amd_comgr unless CODE is 0.  */
 static int
 checklink (int code)
 {
-    const char *text = NULL;
+    const char *text = "unknown error";
 
-    if (code)
-        comgr.statustext (code, &text);
+    if (!code)
+        return 0;
 
-    return code ? yo_fail ("amd_comgr cannot link a kernel: %s",
-                           text ? text : "unknown error")
-                : 0;
+    comgr.statustext (code, &text);
+
+    return yo_fail ("amd_comgr cannot link a kernel: %s", text);
 }
 
 /* Return the first data of KIND in SET, or NULL.  */
@@ -303,24 +268,68 @@ firstdata (uint64_t set, int kind, size_t *size)
 
     *size = 0;
 
-    if (!checklink (comgr.getfromset (set, kind, 0, &data))
-        && !checklink (comgr.getdata (data, size, NULL))
-        && (bytes = malloc (*size + 1))
-        && checklink (comgr.getdata (data, size, bytes)))
+    if (checklink (comgr.getfromset (set, kind, 0, &data)))
+        return NULL;
+
+    if (!checklink (comgr.getdata (data, size, NULL)))
+        bytes = malloc (*size + 1);
+
+    if (bytes && checklink (comgr.getdata (data, size, bytes)))
     {
         free (bytes);
         bytes = NULL;
     }
 
-    if (data)
-        comgr.freedata (data);
+    comgr.freedata (data);
 
     return bytes;
 }
 
+/* Add FILE to SET.  */
+static int
+addfile (uint64_t set, int i, const yo_block_t *file)
+{
+    uint64_t data = 0;
+    char name[32];
+
+    snprintf (name, sizeof name, "step%d.o", i);
+
+    if (checklink (comgr.newdata (comgrrelocatable, &data)))
+        return -1;
+
+    int bad = checklink (comgr.setdata (data, file->size, file->ptr))
+              || checklink (comgr.setname (data, name))
+              || checklink (comgr.addtoset (set, data));
+
+    /* The set keeps it.  */
+    comgr.freedata (data);
+
+    return bad;
+}
+
+/* Link what is in INPUT.  */
+static char *
+linkset (uint64_t action, uint64_t input, uint64_t output, size_t *size)
+{
+    int code = comgr.act (comgrlink, action, input, output);
+
+    if (!code)
+        return firstdata (output, comgrexecutable, size);
+
+    char *log = firstdata (output, comgrlog, size);
+
+    if (log && *size)
+        yo_fail ("amd_comgr cannot link a kernel: %.*s", (int)*size, log);
+    else
+        checklink (code);
+
+    free (log);
+
+    return NULL;
+}
+
 char *
-yo_link (const char *chip, unsigned count, const yo_block_t *files,
-         size_t *size)
+yo_link (const char *chip, int count, const yo_block_t *files, size_t *size)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     uint64_t input = 0, output = 0, action = 0;
@@ -329,46 +338,22 @@ yo_link (const char *chip, unsigned count, const yo_block_t *files,
     pthread_once (&once, startcomgr);
 
     if (*comgr.error)
-        return yo_fail ("cannot use amd_comgr, the linker of ROCm: %s",
-                        comgr.error),
-               NULL;
+        return yo_none ("cannot use amd_comgr, the linker of ROCm: %s",
+                        comgr.error);
 
     snprintf (name, sizeof name, "amdgcn-amd-amdhsa--%s", chip);
+
     int bad = checklink (comgr.newset (&input))
               || checklink (comgr.newset (&output))
               || checklink (comgr.newaction (&action))
               || checklink (comgr.setchip (action, name))
               || checklink (comgr.setlogging (action, true));
 
-    for (unsigned i = 0; i < count && !bad; i++)
-    {
-        uint64_t data = 0;
-
-        snprintf (name, sizeof name, "step%u.o", i);
-        bad = checklink (comgr.newdata (comgrrelocatable, &data))
-              || checklink (comgr.setdata (data, files[i].size, files[i].ptr))
-              || checklink (comgr.setname (data, name))
-              || checklink (comgr.addtoset (input, data));
-
-        if (data)
-            comgr.freedata (data); /* The set keeps it.  */
-    }
+    for (int i = 0; i < count && !bad; i++)
+        bad = addfile (input, i, &files[i]);
 
     if (!bad)
-    {
-        int code = comgr.act (comgrlink, action, input, output);
-
-        out = code ? NULL : firstdata (output, comgrexecutable, size);
-        char *log = code ? firstdata (output, comgrlog, size) : NULL;
-
-        if (code)
-            checklink (code);
-
-        if (log && *size)
-            yo_fail ("amd_comgr cannot link a kernel: %.*s", (int)*size, log);
-
-        free (log);
-    }
+        out = linkset (action, input, output, size);
 
     if (input)
         comgr.freeset (input);
@@ -400,24 +385,18 @@ struct ring
 struct rocm
 {
     yo_dev_t d;
-    int i;
-    int wave;
-    char triple[24], cpu[64], features[128];
+    int i, wave;
     void *stream;
     struct ring up, down;
 
     /* The piece of UP that is filled now, and how much of it is taken.  */
     size_t now, taken;
-};
 
-struct yo_code
-{
-    void *module;
-    void *steps[];
+    char triple[24], cpu[64], features[128];
 };
 
 /* Make the GPU the current one of this thread, as HIP needs for most calls.
-   Return the old one for restore, since other parts of the process may use HIP
+   Return the old one for leave, since other parts of the process may use HIP
    too.  A single GPU always is the current one.  */
 static int
 enter (const struct rocm *r)
@@ -435,6 +414,7 @@ enter (const struct rocm *r)
     return old;
 }
 
+/* Make the GPU number OLD the current one again, and return RESULT.  */
 static int
 leave (int old, int result)
 {
@@ -444,6 +424,7 @@ leave (int old, int result)
     return result;
 }
 
+/* Allocate the memory and the events of G.  */
 static int
 openring (struct ring *g)
 {
@@ -460,6 +441,7 @@ openring (struct ring *g)
     return bad;
 }
 
+/* Free what openring allocated, also after it failed.  */
 static void
 closering (struct ring *g)
 {
@@ -484,226 +466,266 @@ mark (struct rocm *r, struct ring *g, size_t i)
 static int
 finish (struct ring *g, size_t i)
 {
-    bool busy = g->busy[i];
+    if (!g->busy[i])
+        return 0;
 
     g->busy[i] = false;
 
-    return busy ? check (hip.syncevent (g->events[i]), "finish earlier work")
-                : 0;
+    return check (hip.syncevent (g->events[i]), "finish earlier work");
 }
 
+/* Return SIZE bytes of the GPU, or NULL.  */
 static void *
-rocmalloc (yo_dev_t *d, size_t size)
+rocmnewmem (yo_dev_t *d, size_t size)
 {
     void *ptr = NULL;
-    int old = enter ((struct rocm *)d);
+    int old = enter (d->driver);
 
     return leave (old, hip.malloc (&ptr, size)) ? NULL : ptr;
 }
 
+/* Free memory of rocmnewmem.  The GPU must not use it any more.  */
 static void
-rocmfree (yo_dev_t *d, void *ptr)
+rocmfreemem (yo_dev_t *d, void *ptr)
 {
-    leave (enter ((struct rocm *)d), hip.free (ptr));
+    int old = enter (d->driver);
+
+    leave (old, hip.free (ptr));
 }
 
+/* Send at most a piece, and set SIZE to what was sent.  */
+static int
+sendpiece (struct rocm *r, char *to, const char *from, size_t *size)
+{
+    if (r->taken == piecesize)
+    {
+        if (mark (r, &r->up, r->now))
+            return -1;
+
+        r->now = (r->now + 1) % npieces;
+        r->taken = 0;
+    }
+
+    if (finish (&r->up, r->now))
+        return -1;
+
+    char *room = r->up.bytes + r->now * piecesize + r->taken;
+
+    if (*size > piecesize - r->taken)
+        *size = piecesize - r->taken;
+
+    r->taken += yo_roundup (*size, 64);
+    memcpy (room, from, *size);
+
+    return check (hip.upload (to, room, *size, r->stream), "copy to the GPU");
+}
+
+/* Copy SIZE bytes from the host to the GPU.  FROM can change after this.  */
 static int
 rocmwrite (yo_dev_t *d, void *to, const void *from, size_t size)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
+    const char *source = from;
+    char *target = to;
     int old = enter (r), bad = 0;
 
-    while (size && !bad)
+    for (size_t done = 0, part; done < size && !bad; done += part)
     {
-        if (r->taken == piecesize)
-        {
-            bad = mark (r, &r->up, r->now);
-            r->now = (r->now + 1) % npieces;
-            r->taken = 0;
-        }
-
-        if (bad || (bad = finish (&r->up, r->now)))
-            break;
-
-        char *room = r->up.bytes + r->now * piecesize + r->taken;
-        size_t part = piecesize - r->taken;
-
-        part = size < part ? size : part;
-        r->taken += yo_roundup (part, 64);
-        memcpy (room, from, part);
-        bad = check (hip.upload (to, room, part, r->stream), "copy to the GPU");
-        to = (char *)to + part;
-        from = (const char *)from + part;
-        size -= part;
+        part = size - done;
+        bad = sendpiece (r, target + done, source + done, &part);
     }
 
     return leave (old, bad);
 }
 
+/* Wait for all work, and fail if some of it failed.  */
 static int
 rocmsync (yo_dev_t *d)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r), now;
+    const char *what = "finish a launch";
 
-    /* The first function does not tell when a kernel has failed, but all others
-       do.  */
-    int bad = check (hip.syncstream (r->stream), "finish a launch");
+    /* The first function does not tell when a kernel has failed, but all
+       others do.  */
+    int bad = check (hip.syncstream (r->stream), what)
+              || check (hip.getdevice (&now), what);
 
-    return leave (old,
-                  bad ? bad : check (hip.getdevice (&now), "finish a launch"));
+    return leave (old, bad ? -1 : 0);
 }
 
+/* Return the smaller one of A and B.  */
+static size_t
+least (size_t a, size_t b)
+{
+    return a < b ? a : b;
+}
+
+/* Copy SIZE bytes from the GPU to the host, and wait for them.  */
 static int
 rocmread (yo_dev_t *d, void *to, const void *from, size_t size)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     struct ring *g = &r->down;
-    size_t parts = (size + piecesize - 1) / piecesize, sent = 0;
+    const char *source = from;
+    char *target = to;
+    size_t sent = 0;
     int old = enter (r), bad = 0;
-#define partsize(i)                                                            \
-    ((i) + 1 < parts ? piecesize : size - (parts - 1) * piecesize)
-    for (size_t done = 0; done < parts && !bad; done++)
+
+    for (size_t done = 0; done < size && !bad; done += piecesize)
     {
         /* Keep the GPU busy with all pieces.  */
-        for (; sent < parts && sent < done + npieces && !bad; sent++)
+        for (; sent < size && sent < done + npieces * piecesize && !bad;
+             sent += piecesize)
         {
-            size_t i = sent % npieces;
+            size_t i = sent / piecesize % npieces;
 
-            bad = check (hip.download (g->bytes + i * piecesize,
-                                       (char *)from + sent * piecesize,
-                                       partsize (sent), r->stream),
+            bad = check (hip.download (g->bytes + i * piecesize, source + sent,
+                                       least (piecesize, size - sent),
+                                       r->stream),
                          "copy from the GPU")
                   || mark (r, g, i);
         }
 
-        size_t i = done % npieces;
+        size_t i = done / piecesize % npieces;
 
-        if (!bad && !(bad = finish (g, i)))
-            memcpy ((char *)to + done * piecesize, g->bytes + i * piecesize,
-                    partsize (done));
+        bad = bad || finish (g, i);
+
+        if (!bad)
+            memcpy (target + done, g->bytes + i * piecesize,
+                    least (piecesize, size - done));
     }
 
     /* This tells whether a launch failed.  */
     return leave (old, bad) ? -1 : rocmsync (d);
 }
 
+/* Copy SIZE bytes on the GPU.  */
 static int
 rocmcopy (yo_dev_t *d, void *to, const void *from, size_t size)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r);
 
-    return leave (old, check (hip.copy (to, (void *)from, size, r->stream),
-                              "copy on the GPU"));
+    return leave (
+        old, check (hip.copy (to, from, size, r->stream), "copy on the GPU"));
 }
 
+/* Set SIZE bytes on the GPU to BYTE.  */
 static int
 rocmfill (yo_dev_t *d, void *to, uint8_t byte, size_t size)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r);
 
     return leave (old, check (hip.fill (to, byte, size, r->stream),
                               "fill memory of the GPU"));
 }
 
+/* Return 1 if the GPU has done all work, and 0 if not.  */
 static int
 rocmidle (yo_dev_t *d)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r);
 
     return leave (old, !hip.askstream (r->stream));
 }
 
+/* Return the stream of all work.  */
 static void *
 rocmqueue (yo_dev_t *d)
 {
-    return ((struct rocm *)d)->stream;
+    struct rocm *r = d->driver;
+
+    return r->stream;
 }
 
+/* Unload CODE, also if only a part of it was loaded.  */
 static void
-rocmunload (yo_dev_t *d, yo_code_t *code)
+rocmfreecode (yo_dev_t *d, yo_code_t *code)
 {
-    /* The GPU may still run a step.  */
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r);
 
+    /* The GPU may still run a step.  */
     hip.syncstream (r->stream);
 
-    if (code->module)
-        hip.freemodule (code->module);
+    if (code->library)
+        hip.freemodule (code->library);
 
     leave (old, 0);
     free (code);
 }
 
+/* Load the code of IMAGE, and find its steps.  Return NULL after an error.  */
 static yo_code_t *
-rocmload (yo_dev_t *d, const yo_image_t *image)
+rocmnewcode (yo_dev_t *d, const yo_image_t *image)
 {
-    struct rocm *r = (struct rocm *)d;
-
     yo_code_t *code
-        = calloc (1, sizeof *code + image->nsteps * sizeof (void *));
+        = calloc (1, sizeof *code + image->nsteps * sizeof *code->steps);
 
     if (!code)
-        return NULL;
+        return yo_none ("there is no memory for a kernel");
 
-    int old = enter (r);
-    int bad = check (
-        hip.loadmodule (&code->module, yo_get (image, char, yo_partcode)),
-        "load a kernel");
+    int old = enter (d->driver);
+
+    int bad
+        = check (hip.loadmodule (&code->library, yo_get (image, yo_partcode)),
+                 "load a kernel");
 
     for (uint32_t i = 0; i < image->nsteps && !bad; i++)
     {
         char name[16];
 
         snprintf (name, sizeof name, "step%u", i);
-        bad = check (hip.getfunction (&code->steps[i], code->module, name),
-                     "find a step of a kernel");
+        bad = check (
+            hip.getfunction (&code->steps[i].kernel, code->library, name),
+            "find a step of a kernel");
     }
 
-    if (leave (old, bad))
-        return rocmunload (d, code), NULL;
+    if (!leave (old, bad))
+        return code;
 
-    return code;
+    rocmfreecode (d, code);
+
+    return NULL;
 }
 
+/* Launch the step of C with ARGS, one work item for each unit.  */
 static int
-rocmrun (yo_dev_t *d, yo_code_t *code, unsigned step, uint64_t *args,
-         unsigned nptrs, unsigned nnums, int64_t units, int64_t work)
+rocmrun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
+    void *kernel = code->steps[c->a].kernel;
+    size_t size = (c->nslots + c->nnums) * sizeof *args;
 
-    (void)work;
-
-    if (units < 1)
+    if (c->size < 1)
         return 0;
 
-    if (units > (int64_t)UINT32_MAX + 1 - yo_groupsize)
-        return yo_fail ("a step has %lld units, which are too many for the GPU",
-                        (long long)units);
+    if (c->size > UINT32_MAX - yo_groupsize)
+        return yo_fail ("a step has %" PRId64 " units, which are too many for "
+                        "the GPU",
+                        c->size);
+
+    unsigned groups = (c->size + yo_groupsize - 1) / yo_groupsize;
+    unsigned items = least (c->size, yo_groupsize);
 
     /* Pairs of a name and a value: 1 is the memory with the arguments, which
        HIP copies, 2 is its size, and 3 is the end.  */
-    size_t size = (nptrs + nnums) * sizeof *args;
     void *extra[] = { (void *)1, args, (void *)2, &size, (void *)3 };
-    unsigned groups = (unsigned)((units + yo_groupsize - 1) / yo_groupsize);
-    unsigned items = units < yo_groupsize ? (unsigned)units : yo_groupsize;
     int old = enter (r);
 
-    return leave (old,
-                  check (hip.launch (code->steps[step], groups, 1, 1, items, 1,
-                                     1, 0, r->stream, NULL, extra),
-                         "launch a kernel"));
+    return leave (old, check (hip.launch (kernel, groups, 1, 1, items, 1, 1, 0,
+                                          r->stream, NULL, extra),
+                              "launch a kernel"));
 }
 
-/* Errors have no meaning here: the GPU is lost then, and so is its memory. */
+/* Errors have no meaning here: the GPU is lost then, and so is its memory.  */
 static void
 rocmclose (yo_dev_t *d)
 {
-    struct rocm *r = (struct rocm *)d;
+    struct rocm *r = d->driver;
     int old = enter (r);
 
     if (r->stream)
@@ -719,15 +741,47 @@ rocmclose (yo_dev_t *d)
     free (r);
 }
 
-static const yo_devops_t ops
-    = { rocmclose, rocmalloc,  rocmfree, rocmwrite, rocmread,
-        rocmcopy,  rocmfill,   rocmsync, rocmidle,  rocmqueue,
-        rocmload,  rocmunload, rocmrun };
+static const yo_devops_t ops = {
+    .close = rocmclose,
+    .newmem = rocmnewmem,
+    .freemem = rocmfreemem,
+    .write = rocmwrite,
+    .read = rocmread,
+    .copy = rocmcopy,
+    .fill = rocmfill,
+    .sync = rocmsync,
+    .idle = rocmidle,
+    .queue = rocmqueue,
+    .newcode = rocmnewcode,
+    .freecode = rocmfreecode,
+    .run = rocmrun,
+};
 
-unsigned
+int
 yo_countrocm (void)
 {
-    return openhip () ? 0 : (unsigned)hip.count;
+    return openhip () ? 0 : hip.count;
+}
+
+/* Write the features of the CHIP, whose name may end with settings: one like
+   ":xnack-" is the feature "-xnack".  */
+static void
+describechip (struct rocm *r, const char *chip)
+{
+    size_t end = strcspn (chip, ":");
+    int n = snprintf (r->features, sizeof r->features, "+wavefrontsize%d",
+                      r->wave);
+
+    snprintf (r->cpu, sizeof r->cpu, "%.*s", (int)end, chip);
+
+    for (chip += end; *chip; chip += end)
+    {
+        end = strcspn (++chip, ":");
+
+        if (end)
+            n += snprintf (r->features + n, sizeof r->features - n, ",%c%.*s",
+                           chip[end - 1], (int)end - 1, chip);
+    }
 }
 
 /* Find out what the compiler has to know.  */
@@ -756,27 +810,12 @@ describe (struct rocm *r)
 
     if (strncmp (info->chip, "gfx", 3) || (r->wave != 32 && r->wave != 64)
         || items < yo_groupsize)
-        return yo_fail ("Yo does not know the GPU \"%s\" with waves of %d work "
-                        "items",
+        return yo_fail ("Yo does not know the GPU \"%s\" with waves of %d "
+                        "work items",
                         info->chip, r->wave);
 
-    /* A setting like "xnack-" is the feature "-xnack"  */
     strcpy (r->triple, "amdgcn-amd-amdhsa");
-    int n = snprintf (r->features, sizeof r->features, "+wavefrontsize%d",
-                      r->wave);
-
-    size_t end = strcspn (info->chip, ":");
-
-    snprintf (r->cpu, sizeof r->cpu, "%.*s", (int)end, info->chip);
-
-    for (const char *at = info->chip + end; *at; at += end)
-    {
-        end = strcspn (++at, ":");
-
-        if (end)
-            n += snprintf (r->features + n, sizeof r->features - (size_t)n,
-                           ",%c%.*s", at[end - 1], (int)end - 1, at);
-    }
+    describechip (r, info->chip);
 
     /* Each work item has registers of one number.  HIP does not tell the size
        of the first cache, and no chip has less than this.  */
@@ -787,11 +826,12 @@ describe (struct rocm *r)
     t->vectorbits = 32;
     t->registers = 256;
     t->l1 = 16 << 10;
-    t->l2 = l2 > 0 ? (size_t)l2 : 2 << 20;
-    t->cores = units > 0 ? (unsigned)units : 1;
+    t->l2 = l2 > 0 ? l2 : 2 << 20;
+    t->cores = units > 0 ? units : 1;
+
     info->isgpu = 1;
     info->cores = t->cores;
-    info->vector = (unsigned)r->wave * 32;
+    info->vector = r->wave * 32;
     info->l2 = t->l2;
 
     if (hip.totalmem (&info->memory, r->i))
@@ -807,19 +847,18 @@ yo_openrocm (int i)
         return NULL;
 
     if (i >= hip.count)
-        return yo_fail (
-                   "there is no GPU number %d; this computer has %d, counted "
-                   "from 0",
-                   i, hip.count),
-               NULL;
+        return yo_none ("there is no GPU number %d; this computer has %d, "
+                        "counted from 0",
+                        i, hip.count);
 
     struct rocm *r = calloc (1, sizeof *r);
 
     if (!r)
-        return yo_fail ("there is no memory for a context"), NULL;
+        return yo_none ("there is no memory for a context");
 
     r->i = i;
     r->d.ops = &ops;
+    r->d.driver = r;
     r->d.keepmost = SIZE_MAX;
 
     int old = enter (r);
@@ -828,5 +867,10 @@ yo_openrocm (int i)
 
     leave (old, 0);
 
-    return bad ? rocmclose (&r->d), NULL : &r->d;
+    if (!bad)
+        return &r->d;
+
+    rocmclose (&r->d);
+
+    return NULL;
 }

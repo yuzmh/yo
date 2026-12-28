@@ -1,4 +1,4 @@
-/* core.c - Errors, types, what the system tells, and memory.
+/* core.c - Errors, types, the system and memory.
 
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT  */
@@ -66,25 +66,14 @@ static const struct
     char name[14];
     yo_type_t type;
 } names[] = {
-    { "bool", yo_bool },
-    { "f16", yo_f16 },
-    { "f32", yo_f32 },
-    { "f64", yo_f64 },
-    { "f80", yo_f80 },
-    { "f128", yo_f128 },
-    { "bf16", yo_bf16 },
-    { "index", yo_index },
-    { "f8e5m2", yo_f8e5m2 },
-    { "f8e4m3", yo_f8e4m3 },
-    { "f8e3m4", yo_f8e3m4 },
-    { "f8e4m3fn", yo_f8e4m3fn },
-    { "f8e5m2fnuz", yo_f8e5m2fnuz },
-    { "f8e4m3fnuz", yo_f8e4m3fnuz },
-    { "f8e4m3b11fnuz", yo_f8e4m3b11fnuz },
-    { "f8e8m0fnu", yo_f8e8m0fnu },
-    { "f6e3m2fn", yo_f6e3m2fn },
-    { "f6e2m3fn", yo_f6e2m3fn },
-    { "f4e2m1fn", yo_f4e2m1fn },
+
+#define x(name) { #name, yo_##name }
+    x (bool),       x (f16),        x (f32),           x (f64),
+    x (f80),        x (f128),       x (bf16),          x (index),
+    x (f8e5m2),     x (f8e4m3),     x (f8e3m4),        x (f8e4m3fn),
+    x (f8e5m2fnuz), x (f8e4m3fnuz), x (f8e4m3b11fnuz), x (f8e8m0fnu),
+    x (f6e3m2fn),   x (f6e2m3fn),   x (f4e2m1fn)
+#undef x
 };
 
 #define numnames (sizeof names / sizeof *names)
@@ -92,16 +81,17 @@ static const struct
 unsigned
 yo_typebits (yo_type_t type)
 {
-    unsigned width = yo_width (type), kind = type >> 24, bits = 1;
+    unsigned width = yo_width (type), kind = type >> 24;
     bool good = (kind == 1 || kind == 2) && width >= 1 && width <= 128;
 
     for (size_t i = 0; i < numnames && !good; i++)
         good = names[i].type == type;
 
-    while (good && bits < width)
-        bits *= 2;
+    if (!good)
+        return 0;
 
-    return good ? bits : 0;
+    /* The next power of two.  */
+    return width < 2 ? 1 : 1u << (32 - __builtin_clz (width - 1));
 }
 
 char *
@@ -111,11 +101,10 @@ yo_typename (yo_type_t type, char name[16])
         if (names[i].type == type)
             return strcpy (name, names[i].name);
 
-    if (yo_typebits (type))
-        snprintf (name, 16, "%c%u", type >> 24 == 1 ? 'u' : 'i',
-                  yo_width (type));
-    else
-        strcpy (name, "invalid");
+    if (!yo_typebits (type))
+        return strcpy (name, "invalid");
+
+    snprintf (name, 16, "%c%u", type >> 24 == 1 ? 'u' : 'i', yo_width (type));
 
     return name;
 }
@@ -123,29 +112,27 @@ yo_typename (yo_type_t type, char name[16])
 yo_type_t
 yo_typeby (const char *name)
 {
-    if (!name)
-        return 0;
+    char same[16];
 
-    for (size_t i = 0; i < numnames; i++)
+    for (size_t i = 0; name && i < numnames; i++)
         if (!strcmp (names[i].name, name))
             return names[i].type;
 
+    if (!name || (*name != 'u' && *name != 'i'))
+        return 0;
+
     /* Only the names that yo_typename writes.  */
-    unsigned width = (unsigned)atoi (name + (*name != 0));
-    yo_type_t type = *name == 'u'   ? yo_uint (width)
-                     : *name == 'i' ? yo_sint (width)
-                                    : 0;
+    unsigned long width = strtoul (name + 1, NULL, 10);
+    yo_type_t type = *name == 'u' ? yo_uint (width) : yo_sint (width);
 
-    char same[16];
+    if (!yo_typebits (type) || strcmp (yo_typename (type, same), name))
+        return 0;
 
-    return width <= 128 && yo_typebits (type)
-                   && !strcmp (yo_typename (type, same), name)
-               ? type
-               : 0;
+    return type;
 }
 
 /* The most bytes of a tensor, so that sums of sizes never overflow.  */
-#define mostbytes ((uint64_t)1 << 46)
+#define mostbytes (UINT64_C (1) << 46)
 
 size_t
 yo_shapesize (yo_type_t type, int rank, const int64_t *shape)
@@ -157,10 +144,13 @@ yo_shapesize (yo_type_t type, int rank, const int64_t *shape)
         if (yo_isdyn (shape[i]))
             continue;
 
-        if (!bits || shape[i] <= 0 || (uint64_t)shape[i] > 8 * mostbytes / bits)
+        uint64_t n = shape[i];
+
+        /* Negative lengths are too large, too.  */
+        if (!bits || !n || n > 8 * mostbytes / bits)
             return 0;
 
-        bits *= (uint64_t)shape[i];
+        bits *= n;
     }
 
     return (bits + 7) / 8;
@@ -175,17 +165,18 @@ yo_typesize (yo_type_t type, int64_t count)
 int
 yo_isdyn (int64_t n)
 {
-    return n < -((int64_t)1 << 61);
+    return n < yo_dynbase / 2;
 }
 
 /* The system.  */
 
 /* Return the number of cores that this process may use, where threads that
    share a core count once, or 0.  */
-static unsigned
+static int
 physicalcores (void)
 {
-    unsigned count = 0;
+    int count = 0;
+
 #ifdef __linux__
     cpu_set_t mine, seen;
 
@@ -208,11 +199,13 @@ physicalcores (void)
 
         FILE *file = fopen (path, "r");
 
-        if (file && fscanf (file, "%d", &first) != 1)
-            first = i;
-
         if (file)
+        {
+            if (fscanf (file, "%d", &first) != 1)
+                first = i;
+
             fclose (file);
+        }
 
         if (first < 0 || first >= CPU_SETSIZE || CPU_ISSET (first, &seen))
             continue;
@@ -221,6 +214,7 @@ physicalcores (void)
         count++;
     }
 #endif
+
     return count;
 }
 
@@ -236,32 +230,30 @@ yo_numcores (void)
     if (count < 1)
         count = sysconf (_SC_NPROCESSORS_ONLN);
 
-    return count < 1 ? 1 : count > 256 ? 256 : (unsigned)count;
+    return count < 1 ? 1 : count > 256 ? 256 : count;
 }
 
 size_t
 yo_cachesize (int level)
 {
+    long size = 0;
+
 #ifdef _SC_LEVEL1_DCACHE_SIZE
     static const int which[] = { _SC_LEVEL1_DCACHE_SIZE, _SC_LEVEL2_CACHE_SIZE,
                                  _SC_LEVEL3_CACHE_SIZE };
 
-    long size = sysconf (which[level - 1]);
-
-    return size > 0 ? (size_t)size : 0;
-#else
-    (void)level;
-
-    return 0;
+    size = sysconf (which[level - 1]);
 #endif
+
+    return size > 0 ? size : 0;
 }
 
 size_t
 yo_ramsize (void)
 {
-    long pages = sysconf (_SC_PHYS_PAGES), size = sysconf (_SC_PAGESIZE);
+    size_t pages = sysconf (_SC_PHYS_PAGES);
 
-    return pages > 0 && size > 0 ? (size_t)pages * (size_t)size : 0;
+    return pages * sysconf (_SC_PAGESIZE);
 }
 
 /* Memory of devices.  */
@@ -272,21 +264,22 @@ yo_ramsize (void)
 static size_t
 blocksize (const yo_dev_t *d, size_t size)
 {
+    size_t step = d->target.isgpu ? 256 : yo_align;
+
     if (size > SIZE_MAX / 2)
         return 0;
 
-    size_t step = d->target.isgpu ? 256 : yo_align;
-
-    size += !size;
+    if (!size)
+        size = 1;
 
     if (size >= d->keepfrom && size >= 8 * step)
-        step = ((size_t)1 << (63 - __builtin_clzll (size))) / 8;
+        step = (SIZE_MAX / 16 + 1) >> __builtin_clzl (size);
 
     return yo_roundup (size, step);
 }
 
 void *
-yo_devalloc (yo_dev_t *d, size_t size)
+yo_devnew (yo_dev_t *d, size_t size)
 {
     void *ptr = NULL;
 
@@ -300,25 +293,52 @@ yo_devalloc (yo_dev_t *d, size_t size)
         if (d->spare[i].size == size)
         {
             ptr = d->spare[i].ptr;
+            d->kept -= size;
             d->nspare--;
             memmove (d->spare + i, d->spare + i + 1,
                      (d->nspare - i) * sizeof *d->spare);
-
-            d->kept -= size;
         }
 
     if (!ptr)
-        ptr = d->ops->alloc (d, size);
+        ptr = d->ops->newmem (d, size);
 
     if (!ptr && d->kept)
     {
         yo_devshrink (d, 0);
-        ptr = d->ops->alloc (d, size);
+        ptr = d->ops->newmem (d, size);
     }
 
-    d->used += ptr ? size : 0;
+    if (ptr)
+        d->used += size;
 
     return ptr;
+}
+
+/* Keep a block for later, and return whether this was possible.  */
+static bool
+keep (yo_dev_t *d, void *ptr, size_t size)
+{
+    if (size < d->keepfrom || size > d->keepmost)
+        return false;
+
+    yo_devshrink (d, d->keepmost - size);
+
+    if (d->nspare == d->capspare)
+    {
+        uint32_t cap = d->capspare * 2 + 8;
+        yo_block_t *more = realloc (d->spare, cap * sizeof *more);
+
+        if (!more)
+            return false;
+
+        d->spare = more;
+        d->capspare = cap;
+    }
+
+    d->spare[d->nspare++] = (yo_block_t){ ptr, size };
+    d->kept += size;
+
+    return true;
 }
 
 void
@@ -330,34 +350,12 @@ yo_devfree (yo_dev_t *d, void *ptr, size_t size)
     size = blocksize (d, size);
     d->used -= size;
 
-    if (size >= d->keepfrom && size <= d->keepmost)
-    {
-        yo_devshrink (d, d->keepmost - size);
-
-        if (d->nspare == d->capspare)
-        {
-            uint32_t cap = d->capspare * 2 + 8;
-            yo_block_t *more = realloc (d->spare, cap * sizeof *more);
-
-            if (more)
-            {
-                d->spare = more;
-                d->capspare = cap;
-            }
-        }
-
-        if (d->nspare < d->capspare)
-        {
-            d->spare[d->nspare++] = (yo_block_t){ ptr, size };
-            d->kept += size;
-
-            return;
-        }
-    }
+    if (keep (d, ptr, size))
+        return;
 
     /* A GPU may still work with it.  */
     d->ops->sync (d);
-    d->ops->free (d, ptr);
+    d->ops->freemem (d, ptr);
 }
 
 void
@@ -372,7 +370,7 @@ yo_devshrink (yo_dev_t *d, size_t size)
 
     for (; d->kept > size; n++)
     {
-        d->ops->free (d, d->spare[n].ptr);
+        d->ops->freemem (d, d->spare[n].ptr);
         d->kept -= d->spare[n].size;
     }
 

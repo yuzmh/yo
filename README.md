@@ -5,44 +5,46 @@
 # Yo
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![C99](https://img.shields.io/badge/C-99-blue)](doc/reference.md)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)](doc/cpp.md)
+[![C17](https://img.shields.io/badge/C-17-blue)](doc/reference.md)
 [![LLVM 23](https://img.shields.io/badge/LLVM-23-blue)](doc/install.md)
 
 </div>
 
 Yo is a small library to build, compile and run compute kernels. A program describes a kernel, and
 Yo compiles it while the program runs, for the processor or for a GPU of AMD. MLIR and LLVM do the
-hard part. The interface is one header of C. There is also one for C++, with the same features.
+hard part. The interface is one header for C and C++, `yo.h`.
 
 ```c
-#include "yo-c/Core.h"
 #include <stdio.h>
+#include <yo.h>
 
-int main(void) {
-  float X[4] = {1, 2, 3, 4}, Y[4] = {10, 20, 30, 40};
+int
+main (void)
+{
+    float x[4] = { 1, 2, 3, 4 }, y[4] = { 10, 20, 30, 40 };
+    yo_ctx_t *c = yo_open ("cpu");
 
-  YoContextRef C = YoContextCreate("cpu");
-  if (!C)
-    return puts(YoGetLastError()), 1;
+    if (!c)
+        return puts (yo_error ()), 1;
 
-  /* Y[I] = 2 * X[I] + Y[I] for all I from 0 to 3. */
-  YoFunctionRef K = YoCreateKernel(C);
-  YoTensorRef A = YO_ARGUMENT(K, YoF32Type(), 4);
-  YoTensorRef B = YO_ARGUMENT(K, YoF32Type(), 4);
-  YoTensorRef I = YoCreateAxis(K, 4);
-  YoTensorRef Twice = YoBuildMul(YO_AT(A, I), YoConstInt(A, 2));
-  YoBuildStore(YO_AT(B, I), YoBuildAdd(Twice, YO_AT(B, I)));
+    /* b[i] = 2 * a[i] + b[i] for all i from 0 to 3.  */
+    yo_fn_t *f = yo_kernel (c, "axpy");
+    yo_val_t a = yo_arg (f, yo_f32, 4), b = yo_arg (f, yo_f32, 4);
+    yo_val_t i = yo_axis (f, 4);
+    yo_val_t twice = yo_mul (f, yo_load (f, a, i), yo_num (f, a, 2));
 
-  YoBufferRef In = YO_BUFFER(C, YoF32Type(), 4);
-  YoBufferRef Out = YO_BUFFER(C, YoF32Type(), 4);
-  if (YoWriteBuffer(In, X) || YoWriteBuffer(Out, Y) || YO_LAUNCH(K, In, Out) ||
-      YoReadBuffer(Out, Y))
-    return puts(YoGetLastError()), 1;
+    yo_store (f, b, yo_add (f, twice, yo_load (f, b, i)), i);
 
-  printf("%g %g %g %g\n", Y[0], Y[1], Y[2], Y[3]); /* 12 24 36 48 */
-  YoContextDispose(C);
-  return 0;
+    yo_buf_t *in = yo_bufnew (c, yo_f32, 4), *out = yo_bufnew (c, yo_f32, 4);
+
+    if (yo_bufwrite (in, 0, x, sizeof x) || yo_bufwrite (out, 0, y, sizeof y)
+        || yo_launch (f, in, out) || yo_bufread (out, 0, y, sizeof y))
+        return puts (yo_error ()), 1;
+
+    printf ("%g %g %g %g\n", y[0], y[1], y[2], y[3]); /* 12 24 36 48 */
+    yo_close (c);
+
+    return 0;
 }
 ```
 
@@ -51,23 +53,9 @@ elements. The compiler decides about the order, threads, vectors and memory. Thi
 product:
 
 ```c
-YoTensorRef Product = YoBuildMul(YO_AT(A, I, L), YO_AT(B, L, J));
-YoBuildStore(YO_AT(R, I, J), YO_SUM(Product, L));
+yo_val_t ab = yo_mul (f, yo_load (f, a, i, k), yo_load (f, b, k, j));
+yo_store (f, y, yo_sum (f, ab, k), i, j);
 ```
-
-## The same in C++
-
-`#include "yo/Yo.h"` has operators and shorter names:
-
-```cpp
-yo::Kernel K = Ctx->createKernel();
-yo::Tensor A = K.addArgument(yo::F32, {4});
-yo::Tensor B = K.addArgument(yo::F32, {4});
-yo::Tensor I = K.createAxis(4);
-store(B(I), 2 * A(I) + B(I));
-```
-
-[C++](doc/cpp.md) has the whole program.
 
 ## The same in Python
 
@@ -95,7 +83,7 @@ print(y.tolist(), (x * y).sum().item())  # [12.0, 24.0, 36.0, 48.0] 360.0
 | ---------- | -------------------------------------------------------------------------------------------- |
 | Devices    | `cpu`, and `rocm` or `rocm:N` for GPUs of AMD                                                |
 | Integers   | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory         |
-| Floats     | `F16`, `BF16`, `F32`, `F64`, `F80`, `F128`, and eleven formats of 4, 6 and 8 bits            |
+| Floats     | `f16`, `bf16`, `f32`, `f64`, `f80`, `f128`, and eleven formats of 4, 6 and 8 bits            |
 | Operations | arithmetic, bits, comparisons, functions like `exp` and `erf`, reductions, gather and scatter |
 | Structure  | loops, `while`, `if`, variables, constants, and functions that kernels call                  |
 | Sizes      | known for the fastest code, or dynamic for one kernel that takes any size                    |
@@ -103,8 +91,8 @@ print(y.tolist(), (x * y).sum().item())  # [12.0, 24.0, 36.0, 48.0] 360.0
 | Kernels    | kept on disk in `$HOME/.yo` for the next process, or saved as bytes                          |
 | Together   | the queue and the addresses of a GPU, for other libraries that use HIP                       |
 
-What a device does not support is an error. The one exception is `BF16`: a processor without
-instructions for it computes with `F32` and rounds.
+What a device does not support is an error. The one exception is `bf16`: a processor without
+instructions for it computes with `f32` and rounds.
 
 ## Build
 
@@ -141,8 +129,7 @@ target_link_libraries(program PRIVATE Yo::Yo)
 - [Devices and memory](doc/devices.md): choice of devices, threads, copies, slices and saved
   kernels.
 - [Performance](doc/performance.md): what makes kernels fast.
-- [C reference](doc/reference.md): every type, function and macro.
-- [C++](doc/cpp.md): the other interface, and how the names of both go together.
+- [Reference](doc/reference.md): every type, function and macro.
 - [Python](doc/python.md): kernels, functions and arrays of the module `yothon`.
 - [The compiler](doc/compiler.md): what happens to a kernel, the cache, and how to look inside.
 
