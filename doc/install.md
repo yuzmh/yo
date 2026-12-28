@@ -5,7 +5,7 @@
 | For             | What                                                                                      |
 | --------------- | ----------------------------------------------------------------------------------------- |
 | building        | CMake 3.25, and LLVM 23 with MLIR: headers, shared libraries and `mlir-tblgen`            |
-| building        | GCC or Clang with C++17: the one that built MLIR                                          |
+| building        | GCC or Clang with C++20: the one that built MLIR                                          |
 | kernels on GPUs | a GPU of AMD, and the libraries `amdhip64` 6 or 7 and `amd_comgr` 3 of ROCm               |
 
 Nothing of ROCm is needed to build Yo. It is looked up when a program opens the first GPU: first in
@@ -57,7 +57,7 @@ The names of the libraries differ on macOS, and some systems use `lib64`.
 
 ## Use it in your project
 
-A program for C needs C99, and one for C++ needs C++17. Programs may have any compiler for C, and
+A program for C needs C99, and one for C++ needs C++20. Programs may have any compiler for C, and
 for C++ one that is compatible with that of Yo. They do not need the headers of LLVM and MLIR, but
 the libraries have to be there when they run.
 
@@ -83,10 +83,10 @@ target_link_libraries(program PRIVATE Yo::Yo)
 The library is the same. With pkg-config:
 
 ```sh
-c++ -std=c++17 program.cpp $(pkg-config --cflags --libs yo) -o program
+c++ -std=c++20 program.cpp $(pkg-config --cflags --libs yo) -o program
 ```
 
-With CMake, only the language is another one, since `Yo::Yo` asks for C++17 itself:
+With CMake, only the language is another one, since `Yo::Yo` asks for C++20 itself:
 
 ```cmake
 project(Example LANGUAGES CXX)

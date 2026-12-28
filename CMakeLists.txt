@@ -102,7 +102,7 @@ foreach(TARGET Yo YoStatic)
   target_include_directories(${TARGET} PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-  target_compile_features(${TARGET} PUBLIC cxx_std_17)
+  target_compile_features(${TARGET} PUBLIC cxx_std_20)
   set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX)
 endforeach()
 target_link_libraries(Yo PRIVATE ${YO_LIBMLIR} ${YO_LIBLLVM} Threads::Threads ${CMAKE_DL_LIBS})

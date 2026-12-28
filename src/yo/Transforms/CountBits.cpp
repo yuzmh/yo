@@ -91,15 +91,7 @@ Value buildLogic(OpBuilder &B, Location Loc, Value V,
 
 /// Products of matrices with single bits take words of 64 along the sum,
 /// whatever dimension that is.
-struct CountWords : OpRewritePattern<linalg::GenericOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(linalg::GenericOp Op,
-                                PatternRewriter &B) const final;
-};
-
-LogicalResult CountWords::matchAndRewrite(linalg::GenericOp Op,
-                                          PatternRewriter &B) const {
+LogicalResult countWords(linalg::GenericOp Op, PatternRewriter &B) {
   // Each bit has to be read so many times.
   constexpr int64_t Least = 8;
 
@@ -177,15 +169,7 @@ LogicalResult CountWords::matchAndRewrite(linalg::GenericOp Op,
 
 /// Counts of bits are 64 bits wide in the processor. Add them up like this, and
 /// only make the sums smaller.
-struct WidenCounts : OpRewritePattern<linalg::GenericOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(linalg::GenericOp Op,
-                                PatternRewriter &B) const final;
-};
-
-LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
-                                           PatternRewriter &B) const {
+LogicalResult widenCounts(linalg::GenericOp Op, PatternRewriter &B) {
   constexpr int64_t Least = 32;
   if (Op.getNumReductionLoops() != 1 || Op.getNumDpsInits() != 1 ||
       !Op.getNumParallelLoops() || !Op.hasPureTensorSemantics() ||
@@ -250,13 +234,13 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
 
 LogicalResult countBits(func::FuncOp Func, const TargetInfo &) {
   RewritePatternSet Set(Func.getContext());
-  Set.add<CountWords>(Func.getContext());
+  Set.add(countWords);
   return applyPatternsGreedily(Func, std::move(Set));
 }
 
 LogicalResult widenSums(func::FuncOp Func, const TargetInfo &) {
   RewritePatternSet Set(Func.getContext());
-  Set.add<WidenCounts>(Func.getContext());
+  Set.add(widenCounts);
   return applyPatternsGreedily(Func, std::move(Set));
 }
 

@@ -57,52 +57,42 @@ linalg::LinalgOp dropUnitLoops(IRRewriter &B, linalg::LinalgOp Op) {
 
 /// Combine the lanes of each row on their own. MLIR would turn the rows into
 /// columns first, which takes longer than the sums.
-struct ReduceRows : OpRewritePattern<vector::MultiDimReductionOp> {
-  using OpRewritePattern::OpRewritePattern;
+LogicalResult reduceRows(vector::MultiDimReductionOp Op, PatternRewriter &B) {
+  VectorType Ty = Op.getSourceVectorType();
+  auto To = dyn_cast<VectorType>(Op.getDestType());
+  if (Ty.getRank() != 2 || !To || To.getRank() != 1 || Op.isReducedDim(0) ||
+      !Op.isReducedDim(1) || Ty.isScalable())
+    return failure();
 
-  LogicalResult matchAndRewrite(vector::MultiDimReductionOp Op,
-                                PatternRewriter &B) const final {
-    VectorType Ty = Op.getSourceVectorType();
-    auto To = dyn_cast<VectorType>(Op.getDestType());
-    if (Ty.getRank() != 2 || !To || To.getRank() != 1 || Op.isReducedDim(0) ||
-        !Op.isReducedDim(1) || Ty.isScalable())
-      return failure();
-
-    Location Loc = Op.getLoc();
-    auto Flags = Op.getKind() == vector::CombiningKind::ADD ||
-                         Op.getKind() == vector::CombiningKind::MUL
-                     ? arith::FastMathFlags::reassoc
-                     : arith::FastMathFlags::none;
-    Value Out = ub::PoisonOp::create(B, Loc, To);
-    for (int64_t Row = 0; Row < Ty.getDimSize(0); ++Row) {
-      Value Lanes = vector::ExtractOp::create(B, Loc, Op.getSource(), Row);
-      Value Start = vector::ExtractOp::create(B, Loc, Op.getAcc(), Row);
-      Value Sum = vector::ReductionOp::create(B, Loc, Op.getKind(), Lanes,
-                                              Start, Flags);
-      Out = vector::InsertOp::create(B, Loc, Sum, Out, Row);
-    }
-    B.replaceOp(Op, Out);
-    return success();
+  Location Loc = Op.getLoc();
+  auto Flags = Op.getKind() == vector::CombiningKind::ADD ||
+                       Op.getKind() == vector::CombiningKind::MUL
+                   ? arith::FastMathFlags::reassoc
+                   : arith::FastMathFlags::none;
+  Value Out = ub::PoisonOp::create(B, Loc, To);
+  for (int64_t Row = 0; Row < Ty.getDimSize(0); ++Row) {
+    Value Lanes = vector::ExtractOp::create(B, Loc, Op.getSource(), Row);
+    Value Start = vector::ExtractOp::create(B, Loc, Op.getAcc(), Row);
+    Value Sum =
+        vector::ReductionOp::create(B, Loc, Op.getKind(), Lanes, Start, Flags);
+    Out = vector::InsertOp::create(B, Loc, Sum, Out, Row);
   }
-};
+  B.replaceOp(Op, Out);
+  return success();
+}
 
 /// Read a number that all lanes have once.
-struct ReadOnce : OpRewritePattern<vector::TransferReadOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(vector::TransferReadOp Op,
-                                PatternRewriter &B) const final {
-    AffineMap Map = Op.getPermutationMap();
-    if (Map.getNumResults() != 1 ||
-        !isa<AffineConstantExpr>(Map.getResult(0)) || Op.getMask() ||
-        Op.hasOutOfBoundsDim() || !isa<MemRefType>(Op.getBase().getType()))
-      return failure();
-    Value One =
-        memref::LoadOp::create(B, Op.getLoc(), Op.getBase(), Op.getIndices());
-    B.replaceOpWithNewOp<vector::BroadcastOp>(Op, Op.getVectorType(), One);
-    return success();
-  }
-};
+LogicalResult readOnce(vector::TransferReadOp Op, PatternRewriter &B) {
+  AffineMap Map = Op.getPermutationMap();
+  if (Map.getNumResults() != 1 || !isa<AffineConstantExpr>(Map.getResult(0)) ||
+      Op.getMask() || Op.hasOutOfBoundsDim() ||
+      !isa<MemRefType>(Op.getBase().getType()))
+    return failure();
+  Value One =
+      memref::LoadOp::create(B, Op.getLoc(), Op.getBase(), Op.getIndices());
+  B.replaceOpWithNewOp<vector::BroadcastOp>(Op, Op.getVectorType(), One);
+  return success();
+}
 
 /// Do a few iterations of the innermost sums at once, so that one instruction
 /// reads neighbors of all of them, and at least 64 bits.
@@ -194,7 +184,7 @@ LogicalResult splitVectors(func::FuncOp Func, const TargetInfo &Target) {
     return failure();
 
   RewritePatternSet Sums(C);
-  Sums.add<ReduceRows>(C, /*benefit=*/10);
+  Sums.add(reduceRows, /*benefit=*/10);
   auto Inner = vector::VectorMultiReductionLowering::InnerParallel;
   vector::populateVectorMultiReductionReorderPatterns(Sums, Inner);
   vector::populateVectorMultiReductionFlatteningPatterns(Sums, Inner);
@@ -204,7 +194,7 @@ LogicalResult splitVectors(func::FuncOp Func, const TargetInfo &Target) {
     return failure();
 
   RewritePatternSet Set(C);
-  Set.add<ReadOnce>(C, /*benefit=*/10);
+  Set.add(readOnce, /*benefit=*/10);
   VectorTransferToSCFOptions Options;
   Options.enableFullUnroll();
   populateVectorToSCFConversionPatterns(Set, Options);

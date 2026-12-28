@@ -69,6 +69,14 @@ bool hasDynamicLengths(mlir::func::FuncOp Func);
 /// Replace the operations of \p Func that ask for the length of a tensor.
 void resolveLengths(mlir::func::FuncOp Func);
 
+/// Return \p Out with the elements of \p From, which has its dimensions in the
+/// order \p Map. \p Change computes with each element.
+mlir::Value
+copyElements(mlir::OpBuilder &B, mlir::Location Loc, mlir::Value From,
+             mlir::AffineMap Map, mlir::Value Out,
+             llvm::function_ref<mlir::Value(mlir::OpBuilder &, mlir::Value)>
+                 Change = {});
+
 } // namespace yo
 
 #endif // YO_TRANSFORMS_SHAPES_H

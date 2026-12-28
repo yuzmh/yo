@@ -58,7 +58,7 @@ static void softmaxes() {
 /// Rows of a tensor with three dimensions, less their mean and divided by their
 /// deviation, and the sum of the squares.
 static void normalize() {
-  enum { SizeL = 7, SizeM = 5, SizeN = 41, Size = SizeL * SizeM * SizeN };
+  constexpr int SizeL = 7, SizeM = 5, SizeN = 41, Size = SizeL * SizeM * SizeN;
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(F64, {SizeL, SizeM, SizeN});
   Tensor Y = K.addArgument(F64, {SizeL, SizeM, SizeN});

@@ -1,6 +1,6 @@
 # C++
 
-`#include "yo/Yo.h"` is the whole interface for C++17, in the namespace `yo`. It has the same parts
+`#include "yo/Yo.h"` is the whole interface for C++20, in the namespace `yo`. It has the same parts
 as the [C interface](reference.md), so the [guide](guide.md) and the [cookbook](cookbook.md) are
 also right for it. This page tells what is different, and lists all classes and functions.
 

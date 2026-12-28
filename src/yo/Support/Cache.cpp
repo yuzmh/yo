@@ -71,7 +71,7 @@ fs::path folder() {
 
   // The files are code that will run, so nobody else may write them.
   // std::filesystem cannot make a folder that is private from the start.
-  if (llvm::sys::fs::create_directory(Path.u8string(), true,
+  if (llvm::sys::fs::create_directory(Path.string(), true,
                                       llvm::sys::fs::owner_all) ||
       !isPrivate(Path))
     return {};
@@ -81,7 +81,7 @@ fs::path folder() {
 
 /// Return what the file \p Path contains, unless it is damaged.
 std::optional<std::vector<char>> contents(const fs::path &Path) {
-  auto File = llvm::MemoryBuffer::getFile(Path.u8string(), false, false);
+  auto File = llvm::MemoryBuffer::getFile(Path.string(), false, false);
   FileHeader Head;
 
   if (!File || (*File)->getBufferSize() < sizeof Head)
@@ -105,14 +105,14 @@ void clean(const fs::path &Home) {
   Policy.Expiration = std::chrono::seconds(0);
   Policy.MaxSizePercentageOfAvailableSpace = 0;
   Policy.MaxSizeBytes = MaxBytes;
-  if (auto Done = llvm::pruneCache(Home.u8string(), Policy); !Done)
+  if (auto Done = llvm::pruneCache(Home.string(), Policy); !Done)
     llvm::consumeError(Done.takeError());
 }
 
 /// Note that the file \p Path is still in use.
 void touch(const fs::path &Path) {
   int Fd;
-  if (llvm::sys::fs::openFileForReadWrite(Path.u8string(), Fd,
+  if (llvm::sys::fs::openFileForReadWrite(Path.string(), Fd,
                                           llvm::sys::fs::CD_OpenExisting,
                                           llvm::sys::fs::OF_None))
     return;
@@ -173,14 +173,14 @@ void saveToCache(const std::string &Key, llvm::ArrayRef<char> Data) {
     return;
 
   fs::path Path = Home / (Prefix + Key);
-  if (createUniqueFile(Path.u8string() + ".%%%%%%%%%%%%", Fd, Name, OF_None,
+  if (createUniqueFile(Path.string() + ".%%%%%%%%%%%%", Fd, Name, OF_None,
                        owner_read | owner_write))
     return;
 
   FileHeader Head = {{}, Data.size(), checksum(Data)};
   memcpy(Head.Magic, Magic, sizeof Magic);
 
-  fs::path Unfinished = fs::u8path(Name.begin(), Name.end());
+  fs::path Unfinished = fs::path(Name.begin(), Name.end());
   bool Good = store(Fd, Head, Data);
   if (Good)
     fs::rename(Unfinished, Path, Bad);

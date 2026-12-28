@@ -89,32 +89,26 @@ bool shouldFuse(OpOperand *Operand, bool IsGPU) {
 
 /// Sums over several axes of a product, which all operands have next to each
 /// other, are one longer sum.
-struct JoinSums : OpRewritePattern<linalg::GenericOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(linalg::GenericOp Op,
-                                PatternRewriter &B) const final {
-    if (Op.getNumReductionLoops() < 2 || Op.getNumDpsInputs() < 2 ||
-        Op.getNumDpsInits() != 1 || !Op.getNumParallelLoops() ||
-        !Op.hasPureTensorSemantics() || !hasPlainBody(Op))
-      return failure();
-    SmallVector<unsigned> Reduced;
-    Op.getReductionDims(Reduced);
-    for (size_t I = 0; I + 1 < Reduced.size(); ++I) {
-      ReassociationIndices Pair = {int64_t(Reduced[I]),
-                                   int64_t(Reduced[I + 1])};
-      if (Pair[1] != Pair[0] + 1 ||
-          !linalg::areDimSequencesPreserved(Op.getIndexingMapsArray(), Pair))
-        continue;
-      auto Done = linalg::collapseOpIterationDims(Op, Pair, B);
-      if (failed(Done))
-        return failure();
-      B.replaceOp(Op, Done->results);
-      return success();
-    }
+LogicalResult joinSums(linalg::GenericOp Op, PatternRewriter &B) {
+  if (Op.getNumReductionLoops() < 2 || Op.getNumDpsInputs() < 2 ||
+      Op.getNumDpsInits() != 1 || !Op.getNumParallelLoops() ||
+      !Op.hasPureTensorSemantics() || !hasPlainBody(Op))
     return failure();
+  SmallVector<unsigned> Reduced;
+  Op.getReductionDims(Reduced);
+  for (size_t I = 0; I + 1 < Reduced.size(); ++I) {
+    ReassociationIndices Pair = {int64_t(Reduced[I]), int64_t(Reduced[I + 1])};
+    if (Pair[1] != Pair[0] + 1 ||
+        !linalg::areDimSequencesPreserved(Op.getIndexingMapsArray(), Pair))
+      continue;
+    auto Done = linalg::collapseOpIterationDims(Op, Pair, B);
+    if (failed(Done))
+      return failure();
+    B.replaceOp(Op, Done->results);
+    return success();
   }
-};
+  return failure();
+}
 
 } // namespace
 
@@ -138,7 +132,7 @@ LogicalResult fuseLoops(func::FuncOp Func, const TargetInfo &Target) {
     return success();
 
   RewritePatternSet Sums(C);
-  Sums.add<JoinSums>(C);
+  Sums.add(joinSums);
   return applyPatternsGreedily(Func, std::move(Sums));
 }
 

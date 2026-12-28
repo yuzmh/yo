@@ -39,7 +39,7 @@ function(yo_add_loops NAME COMPILER)
   endif()
   set(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/loops-${NAME}.so")
   add_custom_command(OUTPUT "${OUTPUT}"
-    COMMAND "${COMPILER}" -std=c++17 -O3 -march=native -ffast-math -shared
+    COMMAND "${COMPILER}" -std=c++20 -O3 -march=native -ffast-math -shared
       -fPIC "${LOOPS}" -o "${OUTPUT}" ${ARGN} -lm -ldl
     DEPENDS "${LOOPS}" Memory.h VERBATIM)
   set(LIBRARIES ${LIBRARIES} "${OUTPUT}" PARENT_SCOPE)

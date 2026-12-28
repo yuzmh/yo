@@ -318,10 +318,13 @@ static void sweep(const Entry *E, float Limit) {
 }
 
 static void sweeps() {
-  for (size_t I = 0; I < std::size(Entries); I++) {
-    if (Entries[I].Unary == int(UnaryOp::Exp) ||
-        Entries[I].Unary == int(UnaryOp::Tanh))
-      sweep(&Entries[I], Entries[I].Unary == int(UnaryOp::Exp) ? 110 : 12);
+  for (const Entry &E : Entries) {
+    if (E.Unary == int(UnaryOp::Exp))
+      sweep(&E, 110);
+    if (E.Unary == int(UnaryOp::Tanh))
+      sweep(&E, 12);
+    if (E.Unary == int(UnaryOp::Cbrt))
+      sweep(&E, 3.4e38f);
   }
 }
 

@@ -249,52 +249,40 @@ Value replaceAxes(RewriterBase &B, Value V, ValueRange From, ValueRange To,
 }
 
 /// An element of a cheap tensor is computed where it is needed.
-struct InlineBind : OpRewritePattern<LoadOp> {
-  using OpRewritePattern::OpRewritePattern;
+LogicalResult inlineBind(LoadOp Load, PatternRewriter &B) {
+  auto Bind = Load.getSource().getDefiningOp<BindOp>();
+  if (!Bind || !isCheap(Bind.getValue()))
+    return failure();
 
-  LogicalResult matchAndRewrite(LoadOp Load, PatternRewriter &B) const final {
-    auto Bind = Load.getSource().getDefiningOp<BindOp>();
-    if (!Bind || !isCheap(Bind.getValue()))
-      return failure();
+  llvm::DenseMap<Value, Value> Done;
+  B.replaceOp(Load, replaceAxes(B, Bind.getValue(), Bind.getAxes(),
+                                Load.getIndices(), Done));
 
-    llvm::DenseMap<Value, Value> Done;
-    B.replaceOp(Load, replaceAxes(B, Bind.getValue(), Bind.getAxes(),
-                                  Load.getIndices(), Done));
-
-    return success();
-  }
-};
+  return success();
+}
 
 /// An element of a tensor with equal elements is a number.
-struct FoldSplat : OpRewritePattern<LoadOp> {
-  using OpRewritePattern::OpRewritePattern;
+LogicalResult foldSplat(LoadOp Load, PatternRewriter &B) {
+  SplatElementsAttr All;
+  if (!matchPattern(Load.getSource(), m_Constant(&All)))
+    return failure();
 
-  LogicalResult matchAndRewrite(LoadOp Load, PatternRewriter &B) const final {
-    SplatElementsAttr All;
-    if (!matchPattern(Load.getSource(), m_Constant(&All)))
-      return failure();
+  B.replaceOpWithNewOp<ConstOp>(
+      Load, cast<TypedAttr>(All.getSplatValue<Attribute>()));
 
-    B.replaceOpWithNewOp<ConstOp>(
-        Load, cast<TypedAttr>(All.getSplatValue<Attribute>()));
-
-    return success();
-  }
-};
+  return success();
+}
 
 /// What was just stored does not have to be loaded.
-struct ForwardStore : OpRewritePattern<LoadOp> {
-  using OpRewritePattern::OpRewritePattern;
+LogicalResult forwardStore(LoadOp Load, PatternRewriter &B) {
+  auto Store = Load.getSource().getDefiningOp<StoreOp>();
+  if (!Store || Store.getIndices() != Load.getIndices())
+    return failure();
 
-  LogicalResult matchAndRewrite(LoadOp Load, PatternRewriter &B) const final {
-    auto Store = Load.getSource().getDefiningOp<StoreOp>();
-    if (!Store || Store.getIndices() != Load.getIndices())
-      return failure();
+  B.replaceOp(Load, Store.getValue());
 
-    B.replaceOp(Load, Store.getValue());
-
-    return success();
-  }
-};
+  return success();
+}
 
 /// An operation on whole tensors becomes the tensor of its elements.
 struct LowerWhole : OpInterfaceRewritePattern<Elementwise> {
@@ -334,7 +322,7 @@ struct LowerWhole : OpInterfaceRewritePattern<Elementwise> {
 
 void LoadOp::getCanonicalizationPatterns(RewritePatternSet &Set,
                                          MLIRContext *Context) {
-  Set.add<InlineBind, FoldSplat, ForwardStore>(Context);
+  Set.add(inlineBind).add(foldSplat).add(forwardStore);
 }
 
 void populateWholeTensorPatterns(RewritePatternSet &Set, uint64_t &NextId) {

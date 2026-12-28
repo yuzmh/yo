@@ -122,16 +122,8 @@ Value createCopyBefore(Operation *Op, Value V) {
   auto Ty = cast<RankedTensorType>(V.getType());
   Value Out = tensor::EmptyOp::create(B, Op->getLoc(), findLengths(V),
                                       Ty.getElementType());
-  AffineMap Map = B.getMultiDimIdentityMap(unsigned(Ty.getRank()));
-  SmallVector<utils::IteratorType> Loops(size_t(Ty.getRank()),
-                                         utils::IteratorType::parallel);
-
-  return linalg::GenericOp::create(
-             B, Op->getLoc(), Ty, V, Out, ArrayRef<AffineMap>{Map, Map}, Loops,
-             [](OpBuilder &B, Location Loc, ValueRange Args) {
-               linalg::YieldOp::create(B, Loc, Args[0]);
-             })
-      .getResult(0);
+  return copyElements(B, Op->getLoc(), V,
+                      B.getMultiDimIdentityMap(unsigned(Ty.getRank())), Out);
 }
 
 /// Add copies where the kernel itself uses a part of a tensor, or inserts

@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![C99](https://img.shields.io/badge/C-99-blue)](doc/reference.md)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)](doc/cpp.md)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)](doc/cpp.md)
 [![LLVM 23](https://img.shields.io/badge/LLVM-23-blue)](doc/install.md)
 
 </div>

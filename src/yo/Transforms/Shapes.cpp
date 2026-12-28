@@ -206,3 +206,18 @@ void yo::resolveLengths(func::FuncOp Func) {
                                                     Lengths[size_t(*Dim)]));
   });
 }
+
+Value yo::copyElements(OpBuilder &B, Location Loc, Value From, AffineMap Map,
+                       Value Out,
+                       llvm::function_ref<Value(OpBuilder &, Value)> Change) {
+  SmallVector<utils::IteratorType> Loops(Map.getNumDims(),
+                                         utils::IteratorType::parallel);
+  AffineMap Maps[] = {Map, B.getMultiDimIdentityMap(Map.getNumDims())};
+  return linalg::GenericOp::create(
+             B, Loc, Out.getType(), From, Out, Maps, Loops,
+             [&](OpBuilder &B, Location Loc, ValueRange Args) {
+               Value V = Change ? Change(B, Args[0]) : Args[0];
+               linalg::YieldOp::create(B, Loc, V);
+             })
+      .getResult(0);
+}

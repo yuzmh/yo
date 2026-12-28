@@ -142,7 +142,7 @@ static void several() {
 
 /// A reduction inside of another, used twice: the variance of rows.
 static void nested() {
-  enum { SizeM = 14, SizeN = 64 };
+  constexpr int SizeM = 14, SizeN = 64;
   Kernel K = Ctx->createKernel();
   Tensor X = K.addArgument(F64, {SizeM, SizeN});
   Tensor Y = K.addArgument(F64, {SizeM});
