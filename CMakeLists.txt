@@ -116,9 +116,9 @@ add_library(Yo::YoStatic ALIAS YoStatic)
 if(YO_PYTHON)
   find_package(Python 3.13 COMPONENTS Interpreter Development.Module)
   # Highway has the sort that uses vectors.
-  find_package(OpenMP COMPONENTS CXX)
+  find_package(OpenMP COMPONENTS C CXX)
   find_library(YOTHON_HWY hwy_contrib)
-  if(Python_FOUND AND OpenMP_CXX_FOUND AND YOTHON_HWY)
+  if(Python_FOUND AND OpenMP_FOUND AND YOTHON_HWY)
     add_subdirectory(src/yothon)
   else()
     message(STATUS "Python 3.13 with its headers, Highway or OpenMP was not "

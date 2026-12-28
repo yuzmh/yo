@@ -19,10 +19,11 @@ result. The same functions work on arrays and on the values of a kernel.
 
 from yothon import _core
 from yothon._core import *  # noqa: F403
-from yothon.arr import device, fma, reduce, where
+from yothon.arr import DType, device, dtype, fma, reduce, where
 from yothon.fn import (
     Function,
     axes,
+    bind,
     constant,
     func,
     kernel,
@@ -38,13 +39,16 @@ from yothon.ops import all, any, argsort, cumsum, mean, prod, scan, sort, sum
 for _name in (
     "u1 u2 u4 u8 u16 u32 u64 i2 i4 i8 i16 i32 i64 f16 bf16 f32 f64 index".split()
 ):
-    globals()[_name] = _core.dtype(_name)
+    globals()[_name] = dtype(_name)
 
 #: Groups of types, for parameters such as ``T: yo.Float``.
-UInt = tuple(map(_core.dtype, "u1 u2 u4 u8 u16 u32 u64".split()))
-SInt = tuple(map(_core.dtype, "i2 i4 i8 i16 i32 i64".split()))
-Float = tuple(map(_core.dtype, "f16 bf16 f32 f64".split()))
+UInt = tuple(map(dtype, "u1 u2 u4 u8 u16 u32 u64".split()))
+SInt = tuple(map(dtype, "i2 i4 i8 i16 i32 i64".split()))
+Float = tuple(map(dtype, "f16 bf16 f32 f64".split()))
 Int = UInt + SInt
 Num = Int + Float
 
-__version__ = "0.2.0"
+#: The version of the library.
+__version__ = "{}.{}.{}".format(
+    _core._version // 10000, _core._version // 100 % 100, _core._version % 100
+)

@@ -1,11 +1,12 @@
 """Reductions, scans and sorting, for arrays and for the values of a kernel."""
 
 import math
+import operator
 
 from yothon import _core
-from yothon._core import Array, bind, in_kernel
-from yothon.arr import _BINARY, CODES, _axis, extend, is_known, reduce, where, widen
-from yothon.fn import axes, func, kernel, var
+from yothon._core import Array, in_kernel
+from yothon.arr import CODES, extend, find_axis, is_known, reduce, where, widen
+from yothon.fn import axes, bind, func, kernel, var
 
 _maximum, _minimum = _core.max, _core.min
 
@@ -14,13 +15,20 @@ def _last(x, axis):
     """Return ``x`` as rows along ``axis``, and a function that undoes this."""
     if axis is None:
         x, axis = x.reshape(-1), 0
-    axis = _axis(x, axis)
+    axis = find_axis(x, axis)
     order = [i for i in range(x.ndim) if i != axis] + [axis]
     y = x.permute(order)
     back = sorted(range(x.ndim), key=order.__getitem__)
     return y.reshape(-1, y.shape[-1]), lambda z: z.reshape(
         *y.shape[:-1], z.shape[-1]
     ).permute(back)
+
+
+def _plain(x, least):
+    """Return numbers as the next type that processors have, with ``least`` bits or more."""
+    kind = "f" if x.dtype.is_float else "i" if x.dtype.is_signed else "u"
+    least = max(x.dtype.bits, 32 if x.dtype.name == "bf16" else least)
+    return x.astype(kind + str(next(n for n in (8, 16, 32, 64, least) if n >= least)))
 
 
 def _new(like, shape, dtype):
@@ -38,7 +46,10 @@ def _axes(x, axes, axis):
 
 
 def _reduction(op, doc, of=lambda x: x):
+    """Return the function that combines what ``of`` gives with an operation."""
+
     def reduction(x, *axes, axis=None, keepdims=False):
+        """Combine the elements, like the function that returned this."""
         return reduce(op, of(x), _axes(x, axes, axis), keepdims)
 
     reduction.__doc__ = doc
@@ -72,18 +83,26 @@ def mean(x, *axes, axis=None, keepdims=False):
 
 _BLOCK = 16
 
+# How a scan combines two values.
+_COMBINE = {
+    "add": operator.add,
+    "mul": operator.mul,
+    "min": _minimum,
+    "max": _maximum,
+}
+
 
 @func
 def _scan_blocks(op, x, carry):
     """Scan each block of the rows, after what comes before it."""
-    code, n = CODES[op], x.shape[1]
+    n = x.shape[1]
     m, i, t = axes(*x.shape, _BLOCK)
     start = i // _BLOCK * _BLOCK
-    nothing = code if code < 2 else x[m, start]
+    nothing = {"add": 0, "mul": 1}.get(op, x[m, start])
     out = reduce(op, where(start + t <= i, x[m, _minimum(start + t, n - 1)], nothing), t)
     if carry is not None:
         before = carry[m, _maximum(i // _BLOCK - 1, 0)]
-        both = _core._apply(_BINARY, code, (), out, before)
+        both = _COMBINE[op](out, before)
         out = where(i >= _BLOCK, both, out)
     return bind(out, m, i)
 
@@ -96,25 +115,29 @@ def _reduce_blocks(op, x):
 
 
 def _scan(op, x):
+    """Scan the rows with blocks."""
     if x.shape[1] <= _BLOCK:
         return _scan_blocks(op, x, None)
     return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x)))
 
 
+def _scan_host(op, x, axis):
+    """Scan an axis on a processor, which has code for numbers of 32 and 64 bits."""
+    axis, rows = find_axis(x, axis), _plain(x, 32)
+    rows = rows.reshape(-1, x.shape[axis], math.prod(x.shape[axis + 1 :]))
+    return _core._scan(rows, CODES[op]).reshape(x.shape).astype(x.dtype)
+
+
 def scan(op, x, axis=None):
     """Combine each element with all before it, with "add", "mul", "min" or "max"."""
-    if CODES.get(op, 4) >= 4:
+    if op not in _COMBINE:
         raise ValueError(f"there is no scan with {op!r}")
     if op in ("add", "mul"):
         x = widen(x)
     if axis is None:
         x, axis = x.reshape(-1), 0
-    if not in_kernel() and not x.device.is_gpu:
-        axis = _axis(x, axis)
-        rows = x.reshape(-1, x.shape[axis], math.prod(x.shape[axis + 1 :]))
-        out = _core._scan(rows, CODES[op])
-        if out is not None:
-            return out.reshape(x.shape)
+    if not in_kernel() and not x.device.is_gpu and x.dtype.bits <= 64:
+        return _scan_host(op, x, axis)
     rows, back = _last(x, axis)
     return back(_scan(op, rows))
 
@@ -138,6 +161,7 @@ def _is_before(a, b, or_equal):
 
 @kernel
 def _sort_blocks(rows, out, places, size):
+    """Sort each block of the rows, where each element counts those before it."""
     r, i, t = axes(*rows.shape, size)
     n = rows.shape[1]
     other = i // size * size + t
@@ -151,6 +175,7 @@ def _sort_blocks(rows, out, places, size):
 
 @kernel
 def _merge(rows, out, places, out_places, size):
+    """Merge pairs of blocks, where each element looks for its place by halves."""
     r, i = axes(*rows.shape)
     n = rows.shape[1]
     x = rows[r, i]
@@ -169,10 +194,10 @@ def _merge(rows, out, places, out_places, size):
 
 
 def _sort(x, want_places):
-    old = x.dtype
-    if old.bits < 8:
-        x = x.astype("i8" if old.is_signed else "u8")
-    if not in_kernel() and not x.device.is_gpu:
+    """Return the sorted rows, or the positions that sort them."""
+    old, on_host = x.dtype, not in_kernel() and not x.device.is_gpu and x.dtype.bits <= 64
+    x = _plain(x, 16 if on_host or old.is_float else 8)
+    if on_host:
         out = _core._sort(x, want_places)
         return out if want_places else out.astype(old)
     size, n = 32, x.shape[1]
