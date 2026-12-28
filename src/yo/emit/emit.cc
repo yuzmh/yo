@@ -99,119 +99,89 @@ call_long_double (ModuleOp mod, Operation *op)
     op->erase ();
 }
 
-/* Let the C library compute functions that MLIR would only build from
-   others, which loses all digits for small numbers.  */
+/* Expand what LLVM does not know, or what MLIR would build from other
+   functions, which loses all digits for small numbers.  Processors call the C
+   library for these.  */
 LogicalResult
-use_library (ModuleOp mod)
+expand_math (ModuleOp mod, bool isgpu)
 {
     SmallVector<Operation *> all;
 
     mod.walk (
         [&] (Operation *op)
         {
-            bool exact = isa<math::ExpM1Op, math::Log1pOp> (op);
+            bool isfn
+                = isa<math::ExpM1Op, math::Log1pOp, math::CbrtOp, math::AsinhOp,
+                      math::AcoshOp, math::AtanhOp, math::ErfOp, math::ErfcOp> (
+                    op);
 
-            if (op->getNumResults () == 1
-                && op->getResult (0).getType ().isF80 ()
-                && (exact
-                    || isa<math::CbrtOp, math::AsinhOp, math::AcoshOp,
-                           math::AtanhOp, math::ErfOp, math::ErfcOp> (op)))
+            /* For processors, LLVM is slow for these with other floats.  */
+            bool isextreme
+                = !isgpu && isa<arith::MaximumFOp, arith::MinimumFOp> (op)
+                  && !getElementTypeOrSelf (op->getResult (0)).isF32 ()
+                  && !getElementTypeOrSelf (op->getResult (0)).isF64 ();
+
+            if (isfn && op->getResult (0).getType ().isF80 ())
                 call_long_double (mod, op);
-            else if (exact)
+            else if (isfn || isextreme
+                     || isa<arith::ExtFOp, arith::TruncFOp> (op))
                 all.push_back (op);
         });
 
     RewritePatternSet set (mod.getContext ());
-    populateMathToLibmConversionPatterns (set);
+
+    arith::populateArithExpandOpsPatterns (set);
+    arith::populateExpandBFloat16Patterns (set);
+
+    if (!isgpu)
+        populateMathToLibmConversionPatterns (set);
 
     return applyOpPatternsGreedily (all, std::move (set));
 }
 
-/* The stack of a work item is in an address space of its own, and memory
-   of a group is a global.  */
+/* Give memory of a group a global, and let the stack of a work item be in the
+   address space that the GPU has for it.  */
 void
 move_stack (ModuleOp mod)
 {
-    constexpr int space = 5;
-    unsigned num_globals = 0;
+    constexpr int64_t stack_space = 5;
 
     for (auto op : collect<memref::AllocaOp> (mod))
     {
         OpBuilder b (op);
+        Location loc = op.getLoc ();
         MemRefType ty = op.getType ();
+        Value memory;
 
         if (ty.getMemorySpaceAsInt () == group_space)
         {
-            std::string name = "group" + std::to_string (num_globals++);
-            auto top = OpBuilder::atBlockBegin (
-                op->getParentOfType<ModuleOp> ().getBody ());
+            auto part = op->getParentOfType<ModuleOp> ();
 
-            memref::GlobalOp::create (
-                top, op.getLoc (), name, b.getStringAttr ("private"), ty,
-                b.getUnitAttr (),
-                /*constant=*/false, /*alignment=*/IntegerAttr ());
-            op.replaceAllUsesWith (
-                memref::GetGlobalOp::create (b, op.getLoc (), ty, name)
-                    .getResult ());
+            OpBuilder top (part.getBodyRegion ());
 
-            op.erase ();
-            continue;
+            auto shared = memref::GlobalOp::create (
+                top, loc, "group", b.getStringAttr ("private"), ty,
+                b.getUnitAttr (), /*constant=*/false,
+                /*alignment=*/IntegerAttr ());
+
+            SymbolTable (part).insert (shared);
+            memory = memref::GetGlobalOp::create (b, loc, ty,
+                                                  shared.getSymName ());
+        }
+        else
+        {
+            MemRefType own = MemRefType::Builder (ty).setMemorySpace (
+                b.getI64IntegerAttr (stack_space));
+
+            memory = memref::AllocaOp::create (b, loc, own,
+                                               op.getAlignmentAttr ());
+
+            memory = memref::MemorySpaceCastOp::create (b, loc, ty, memory);
         }
 
-        auto own
-            = MemRefType::get (ty.getShape (), ty.getElementType (),
-                               ty.getLayout (), b.getI64IntegerAttr (space));
-
-        Value memory = memref::AllocaOp::create (b, op.getLoc (), own,
-                                                 op.getAlignmentAttr ());
-
-        op.replaceAllUsesWith (
-            memref::MemorySpaceCastOp::create (b, op.getLoc (), ty, memory)
-                .getResult ());
-
+        op.replaceAllUsesWith (memory);
         op.erase ();
     }
-}
-
-/* Let LLVM see the larger and the smaller of two numbers as one operation.
-   It only makes vectors of reductions that it knows.  */
-void
-keep_extremes (ModuleOp mod)
-{
-    mod.walk (
-        [] (Operation *op)
-        {
-            Type ty
-                = op->getNumResults () ? op->getResult (0).getType () : Type ();
-
-            if (!isa<arith::MaximumFOp, arith::MinimumFOp> (op)
-                || !(getElementTypeOrSelf (ty).isF32 ()
-                     || getElementTypeOrSelf (ty).isF64 ()))
-                return;
-
-            /* Vectors with several dimensions are cut later.  */
-            if (auto vector = dyn_cast<VectorType> (ty);
-                vector && vector.getRank () != 1)
-                return;
-
-            OpBuilder b (op);
-            LLVM::FastmathFlags flags = arith::convertArithFastMathFlagsToLLVM (
-                cast<arith::ArithFastMathInterface> (op)
-                    .getFastMathFlagsAttr ()
-                    .getValue ());
-
-            Value x = op->getOperand (0), y = op->getOperand (1), out;
-
-            if (isa<arith::MaximumFOp> (op))
-                out = LLVM::MaximumOp::create (b, op->getLoc (), ty, x, y,
-                                               flags);
-            else
-                out = LLVM::MinimumOp::create (b, op->getLoc (), ty, x, y,
-                                               flags);
-
-            op->getResult (0).replaceAllUsesWith (out);
-            op->erase ();
-        });
 }
 
 /* Convert the modules in MOD to the dialect llvm.  */
@@ -224,8 +194,6 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
 
     if (target.isgpu)
         move_stack (mod);
-    else
-        keep_extremes (mod);
 
     /* Some accelerators convert small floats.  */
     if (StringRef (target.cpu).starts_with ("gfx9"))
@@ -237,11 +205,6 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
         pm.addPass (createArithToAMDGPUConversionPass (small));
         pm.addPass (createConvertAMDGPUToROCDLPass (chip));
     }
-
-    arith::ArithExpandOpsPassOptions expand;
-
-    expand.includeBf16 = true;
-    pm.addPass (arith::createArithExpandOpsPass (expand));
 
     ConvertFuncToLLVMPassOptions options;
 
@@ -257,9 +220,6 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
     pm.addPass (createLowerAffinePass ());
     pm.addPass (createConvertMathToLLVMPass ());
 
-    if (!target.isgpu)
-        pm.addPass (createConvertMathToLibmPass ());
-
     /* Conversions of atomic operations need those of the branches.  */
     ConvertToLLVMPassOptions rest;
 
@@ -271,23 +231,19 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
     return all.run (mod);
 }
 
-/* Start the parts of LLVM for TARGET.  Only one thread may do that.  */
+/* Start the parts of LLVM that all targets need.  Only one thread may do
+   that.  */
 void
-start_llvm (const yo_target_t &target)
+start_llvm ()
 {
-    if (target.isgpu)
-    {
-        LLVMInitializeAMDGPUTargetInfo ();
-        LLVMInitializeAMDGPUTarget ();
-        LLVMInitializeAMDGPUTargetMC ();
-        LLVMInitializeAMDGPUAsmPrinter ();
-    }
-    else
-    {
-        llvm::InitializeNativeTarget ();
-        llvm::InitializeNativeTargetAsmPrinter ();
-        llvm::InitializeNativeTargetAsmParser ();
-    }
+    LLVMInitializeAMDGPUTargetInfo ();
+    LLVMInitializeAMDGPUTarget ();
+    LLVMInitializeAMDGPUTargetMC ();
+    LLVMInitializeAMDGPUAsmPrinter ();
+
+    llvm::InitializeNativeTarget ();
+    llvm::InitializeNativeTargetAsmPrinter ();
+    llvm::InitializeNativeTargetAsmParser ();
 }
 
 /* Return a machine for TARGET, or null on errors.  */
@@ -404,9 +360,8 @@ optimize (llvm::Module &mod, llvm::TargetMachine &machine,
 
     tuning.LoopVectorization = !target.isgpu;
     tuning.SLPVectorization = true;
-    tuning.LoopInterleaving = true;
 
-    llvm::PassBuilder the_builder (&machine, tuning);
+    llvm::PassBuilder builder (&machine, tuning);
     llvm::LoopAnalysisManager loops;
     llvm::FunctionAnalysisManager functions;
     llvm::CGSCCAnalysisManager calls;
@@ -422,13 +377,13 @@ optimize (llvm::Module &mod, llvm::TargetMachine &machine,
             [&] { return llvm::TargetLibraryAnalysis (library); });
     }
 
-    the_builder.registerModuleAnalyses (modules);
-    the_builder.registerCGSCCAnalyses (calls);
-    the_builder.registerFunctionAnalyses (functions);
-    the_builder.registerLoopAnalyses (loops);
-    the_builder.crossRegisterProxies (loops, functions, calls, modules);
+    builder.registerModuleAnalyses (modules);
+    builder.registerCGSCCAnalyses (calls);
+    builder.registerFunctionAnalyses (functions);
+    builder.registerLoopAnalyses (loops);
+    builder.crossRegisterProxies (loops, functions, calls, modules);
 
-    the_builder.buildPerModuleDefaultPipeline (llvm::OptimizationLevel::O3)
+    builder.buildPerModuleDefaultPipeline (llvm::OptimizationLevel::O3)
         .run (mod, modules);
 }
 
@@ -441,9 +396,6 @@ add_attributes (llvm::Module &mod, const yo_target_t &target)
         if (f.isDeclaration ())
             continue;
 
-        f.addFnAttr ("target-cpu", target.cpu);
-        f.addFnAttr ("target-features", target.features);
-        f.addFnAttr ("denormal-fp-math", "ieee,ieee");
         f.addFnAttr (llvm::Attribute::NoUnwind);
 
         if (!target.isgpu)
@@ -465,7 +417,7 @@ add_attributes (llvm::Module &mod, const yo_target_t &target)
 /* Write MOD to BYTES as a file of the kind TY.  */
 LogicalResult
 write (llvm::Module &mod, llvm::TargetMachine &machine,
-       llvm::CodeGenFileType ty, llvm::SmallVectorImpl<char> &bytes)
+       llvm::CodeGenFileType ty, SmallVectorImpl<char> &bytes)
 {
     llvm::raw_svector_ostream stream (bytes);
     llvm::legacy::PassManager passes;
@@ -479,179 +431,155 @@ write (llvm::Module &mod, llvm::TargetMachine &machine,
     return success ();
 }
 
-/* A step on its way from MLIR to an object file.  No two of them share
-   anything of LLVM, so that threads can compile them at the same time.  */
-struct step_compiler
-{
-    const yo_target_t &target;
-    std::string name;
-    SmallVectorImpl<char> &object;
-    std::unique_ptr<llvm::TargetMachine> machine;
-    llvm::LLVMContext context;
-    std::unique_ptr<llvm::Module> code;
-    std::string error;
-
-    step_compiler (const yo_target_t &target, size_t number,
-                   SmallVectorImpl<char> &object)
-        : target (target), name ("step" + std::to_string (number)),
-          object (object)
-    {
-    }
-
-    LogicalResult translate (ModuleOp mod, StringRef symbol, int64_t units);
-    LogicalResult compile ();
-};
-
-/* Translate MOD, which has the step in the dialect llvm.  */
+/* Compile the step FUNC to OBJECT, where it is called NAME.  */
 LogicalResult
-step_compiler::translate (ModuleOp mod, StringRef symbol, int64_t units)
+compile_step (LLVM::LLVMFuncOp func, const std::string &name,
+              const yo_target_t &target, SmallVectorImpl<char> &object)
 {
-    machine = create_target_machine (target);
+    auto machine = create_target_machine (target);
 
     if (!machine)
         return failure ();
 
-    code = translateModuleToLLVMIR (mod, context);
+    llvm::LLVMContext context;
+    auto mod = translateModuleToLLVMIR (func->getParentOp (), context);
 
-    if (!code)
+    if (!mod)
         return yo_fail ("internal: MLIR cannot translate a step to LLVM"),
                failure ();
 
-    code->setTargetTriple (llvm::Triple (target.triple));
-    code->setDataLayout (machine->createDataLayout ());
+    mod->setTargetTriple (machine->getTargetTriple ());
+    mod->setDataLayout (machine->createDataLayout ());
 
-    llvm::Function *body = code->getFunction (symbol);
+    llvm::Function *body = mod->getFunction (func.getSymName ());
 
     body->setName (name + ".body");
     body->setLinkage (llvm::Function::InternalLinkage);
 
     if (target.isgpu)
-        wrap_for_gpu (*body, name, units);
+    {
+        auto units = func->getAttrOfType<IntegerAttr> (mark::units);
+        bool has_more = func->hasAttr (mark::unit_terms);
+
+        wrap_for_gpu (*body, name, has_more ? 0 : units.getInt ());
+    }
     else
+    {
         wrap_for_cpu (*body, name);
+    }
 
-    add_attributes (*code, target);
+    add_attributes (*mod, target);
 
-    if (llvm::Triple (target.triple).isX86 ())
-        add_far_copy (*body, mod.lookupSymbol<LLVM::LLVMFuncOp> (symbol),
-                      target);
-
-    return success ();
-}
-
-/* Optimize the step, and write its object file.  */
-LogicalResult
-step_compiler::compile ()
-{
     if (!target.isgpu)
-        advise_loops (*code);
+        advise_loops (*mod);
 
-    if (llvm::verifyModule (*code, &llvm::errs ()))
+    bool isx86 = machine->getTargetTriple ().isX86 ();
+
+    if (isx86)
+        add_far_copy (*body, func, target);
+
+    if (llvm::verifyModule (*mod, &llvm::errs ()))
         return yo_fail ("internal: a step is not valid for LLVM"), failure ();
 
-    optimize (*code, *machine, target);
+    optimize (*mod, *machine, target);
 
-    if (llvm::Triple (target.triple).isX86 ())
-        write_past_caches (*code, target);
+    if (isx86)
+        write_past_caches (*mod);
 
     if (should_dump ("ir"))
-        code->print (llvm::errs (), nullptr);
+        mod->print (llvm::errs (), nullptr);
 
     if (should_dump ("asm"))
     {
-        llvm::SmallVector<char, 0> text;
-        auto copy = llvm::CloneModule (*code);
+        SmallVector<char, 0> text;
+        auto copy = llvm::CloneModule (*mod);
 
         if (succeeded (write (*copy, *machine,
                               llvm::CodeGenFileType::AssemblyFile, text)))
-            llvm::errs () << StringRef (text.data (), text.size ());
+            llvm::errs () << text;
     }
 
-    return write (*code, *machine, llvm::CodeGenFileType::ObjectFile, object);
+    return write (*mod, *machine, llvm::CodeGenFileType::ObjectFile, object);
 }
 
-/* Compile the steps FIRST to LAST of the only slot.  */
+/* What the threads that compile share.  Each step has a module, an object
+   file and an error of its own.  */
+struct emit_job
+{
+    const yo_target_t &target;
+    SmallVector<ModuleOp> mods;
+    ArrayRef<StringRef> steps;
+    MutableArrayRef<SmallVector<char, 0>> objects;
+    SmallVector<std::string> errors;
+};
+
+/* Compile the steps FIRST to LAST of the job in the only slot.  */
 void
 compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 {
-    auto *steps = static_cast<std::unique_ptr<step_compiler> *> (slots[0]);
+    auto &job = *static_cast<emit_job *> (slots[0]);
 
-    for (int64_t i = first; i < last; ++i)
+    for (size_t i = size_t (first); i < size_t (last); ++i)
     {
+        auto func = job.mods[i].lookupSymbol<LLVM::LLVMFuncOp> (job.steps[i]);
+
         /* Each thread has a last error of its own.  */
-        if (failed (steps[i]->compile ()))
-            steps[i]->error = yo_error ();
+        if (failed (compile_step (func, "step" + std::to_string (i), job.target,
+                                  job.objects[i])))
+            job.errors[i] = yo_error ();
     }
 }
 
 }
 
+/* Compile the steps in MOD for TARGET to object files in D, on many threads.
+   This fails with the error of the first step that has one.  */
 LogicalResult
 emit_objects (ModuleOp mod, const yo_target_t &target, draft &d)
 {
+    size_t count = d.steps.size ();
+
+    d.objects.resize (count);
+    emit_job job{ target, {}, d.steps, d.objects, {} };
+
+    job.errors.resize (count);
+
     /* Each step gets a module of its own, and the passes run on all of them
        at the same time.  */
-    llvm::StringMap<std::pair<ModuleOp, int64_t>> parts;
-
-    for (auto func : llvm::to_vector (mod.getOps<func::FuncOp> ()))
+    for (StringRef symbol : d.steps)
     {
-        int64_t units
-            = func->getAttrOfType<IntegerAttr> (mark::units).getInt ();
-
-        if (func->hasAttr (mark::unit_terms))
-            units = 0;
-
-        add_hints (func);
-
-        for (StringRef name :
-             { mark::step, mark::units, mark::work, mark::work_terms,
-               mark::unit_terms, mark::most_units, mark::batch })
-            func->removeAttr (name);
-
+        auto func = mod.lookupSymbol<func::FuncOp> (symbol);
         auto part = ModuleOp::create (func.getLoc ());
 
+        add_hints (func);
         mod.push_back (part);
-        func->remove ();
-        part.push_back (func);
+        func->moveBefore (part.getBody (), part.getBody ()->end ());
+        job.mods.push_back (part);
 
-        if (!target.isgpu && failed (use_library (part)))
+        if (failed (expand_math (part, target.isgpu)))
             return failure ();
-
-        parts[func.getName ()] = { part, units };
     }
 
     if (failed (lower_to_llvm (mod, target)))
         return failure ();
 
     dump (mod, "llvm");
+    start_llvm ();
 
-    start_llvm (target);
-    d.objects.resize (d.steps.size ());
-    std::vector<std::unique_ptr<step_compiler>> steps;
+    void *slot = &job;
+    int64_t units = int64_t (count);
 
-    for (auto [i, symbol] : llvm::enumerate (d.steps))
-    {
-        auto [part, units] = parts.at (symbol);
-        steps.push_back (
-            std::make_unique<step_compiler> (target, i, d.objects[i]));
-
-        if (failed (steps.back ()->translate (part, symbol, units)))
-            return failure ();
-    }
-
-    void *slot = steps.data ();
-    int64_t count = int64_t (steps.size ());
-
+    /* What is printed must not mix.  */
     if (should_dump ("ir") || should_dump ("asm"))
-        compile_steps (&slot, nullptr, 0, count);
+        compile_steps (&slot, nullptr, 0, units);
     else
-        yo_parallel (compile_steps, &slot, nullptr, count, count * 5'000'000,
+        yo_parallel (compile_steps, &slot, nullptr, units, units * 5'000'000,
                      target.isgpu ? yo_numcores () : target.cores);
 
-    for (const auto &step : steps)
+    for (const std::string &error : job.errors)
     {
-        if (!step->error.empty ())
-            return yo_fail ("%s", step->error.c_str ()), failure ();
+        if (!error.empty ())
+            return yo_fail ("%s", error.c_str ()), failure ();
     }
 
     return success ();
