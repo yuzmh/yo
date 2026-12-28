@@ -47,16 +47,18 @@ unsigned yo::getBitWidth(Value V) {
   return getElementTypeOrSelf(V.getType()).getIntOrFloatBitWidth();
 }
 
-bool yo::isPlain(LinalgOp Op) {
-  for (Operation &X : *Op.getBlock()) {
-    if (isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
-        (isa<math::MathDialect>(X.getDialect()) &&
-         !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X)))
-      return false;
-  }
+bool yo::hasPlainBody(LinalgOp Op) {
+  return llvm::none_of(*Op.getBlock(), [](Operation &X) {
+    return isa<tensor::ExtractOp, linalg::IndexOp>(X) ||
+           (isa<math::MathDialect>(X.getDialect()) &&
+            !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp>(X));
+  });
+}
 
-  return llvm::all_of(Op->getOperands(),
-                      [](Value V) { return getBitWidth(V) >= 8; });
+bool yo::isPlain(LinalgOp Op) {
+  return hasPlainBody(Op) && llvm::all_of(Op->getOperands(), [](Value V) {
+           return getBitWidth(V) >= 8;
+         });
 }
 
 LogicalResult yo::cleanTiles(func::FuncOp Func) {

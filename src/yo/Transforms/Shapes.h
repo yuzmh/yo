@@ -25,6 +25,9 @@ inline int64_t getLikelySize(int64_t Size) {
 /// Return the iterations of the loops of \p Op, or what is likely.
 llvm::SmallVector<int64_t> getLoopSizes(mlir::linalg::LinalgOp Op);
 
+/// Return how often the body of \p Op runs, or what is likely.
+int64_t getNumIterations(mlir::linalg::LinalgOp Op);
+
 /// Return the elements of a tensor of type \p Ty, or what is likely.
 int64_t getLikelyElements(mlir::ShapedType Ty);
 

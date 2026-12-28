@@ -177,7 +177,14 @@ LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
     PM.addPass(createCheckTypesPass(Target));
     PM.addPass(createLowerToLinalgPass(Target));
     addCleanup(PM);
-    PM.addNestedPass<func::FuncOp>(createFusePass(Target));
+    OpPassManager &F = PM.nest<func::FuncOp>();
+    F.addPass(createFusePass(Target));
+    if (!Target.IsGPU)
+      F.addPass(createCountBitsPass());
+    F.addPass(createPackOperandsPass(Target));
+    F.addPass(createSplitSumsPass(Target));
+    if (!Target.IsGPU)
+      F.addPass(createWidenSumsPass());
     addCleanup(PM);
   };
   auto Steps = [&](OpPassManager &PM) {

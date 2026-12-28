@@ -30,8 +30,11 @@ bool hasDim(mlir::AffineMap Map, int Dim);
 /// Return the bits of an element of \p V.
 unsigned getBitWidth(mlir::Value V);
 
-/// Return whether MLIR can make vectors of the body of \p Op, and whether these
-/// are good.
+/// Return whether MLIR can make vectors of the body of \p Op.
+bool hasPlainBody(mlir::linalg::LinalgOp Op);
+
+/// Return whether \p Op also has whole bytes only, so that its vectors are
+/// good.
 bool isPlain(mlir::linalg::LinalgOp Op);
 
 /// Simplify \p Func after its loops were cut.

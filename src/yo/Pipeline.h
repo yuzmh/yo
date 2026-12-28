@@ -9,11 +9,15 @@
 //
 //   CheckTypes.cpp       refuses types that the device cannot compute with
 //   LowerToLinalg.cpp    axes become loops of linalg.generic on tensors
-//   Fuse.cpp             joins computations, and splits long reductions
+//   Fuse.cpp             joins computations
+//   CountBits.cpp        counts bits in words
+//   PackOperands.cpp     copies what products read often
+//   SplitSums.cpp        cuts long sums into pieces
 //   Shapes.cpp           finds the lengths of tensors that a launch knows
 //   CutSteps.cpp         cuts the kernel into steps, each a function of its own
 //   Bufferize.cpp        gives tensors memory
-//   TileLoops.cpp        cuts the loops of a step for a processor
+//   TileLoops.cpp        cuts the loops of a step for a processor, with
+//                        TileProducts.cpp and TileSums.cpp
 //   DistributeItems.cpp  cuts them for the work items of a GPU
 //   Vectorize.cpp        turns the innermost loops into vectors
 //   WriteCommands.cpp    writes the commands, and places memory in the arena
@@ -111,6 +115,10 @@ const mlir::DialectRegistry &getDialects();
 std::unique_ptr<mlir::Pass> createCheckTypesPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createLowerToLinalgPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createFusePass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createCountBitsPass();
+std::unique_ptr<mlir::Pass> createPackOperandsPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createSplitSumsPass(const TargetInfo &Target);
+std::unique_ptr<mlir::Pass> createWidenSumsPass();
 std::unique_ptr<mlir::Pass> createCutStepsPass(const TargetInfo &Target);
 std::unique_ptr<mlir::Pass> createBufferizeKernelsPass();
 std::unique_ptr<mlir::Pass> createTileLoopsPass(const TargetInfo &Target);
