@@ -1,6 +1,6 @@
 # Changes
 
-## Not released
+## 0.4.0
 
 **Changed**
 
@@ -8,6 +8,14 @@
 - A call of a kernel that only returns one array waits until this is needed, and joins what needs
   it, as operators do. Several small kernels are as fast as one that does all.
 - A compiled form that returns one array waits too.
+
+**Gone**
+
+- `x.permute(...)`: write `x.transpose(...)`. `x.flatten()`: `x.reshape(-1)`. `x.expand_dims(1)`:
+  `x[:, None]`. `x.slice(first, count)`: `x.view(shape=..., offset=...)`.
+- The static library `libyo.a` with `Yo::YoStatic`, the settings `YO_NATIVE` and `--preset quick`,
+  and what was for FreeBSD. Yo only runs on Linux.
+- Loading rows of a matrix early, which made no kernel faster.
 
 **New**
 

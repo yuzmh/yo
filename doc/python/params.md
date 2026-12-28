@@ -121,7 +121,7 @@ In the body, `x.shape[0]` is this length:
 | as a number: `x * n`, `yo.f32(n) / 2`                | any formula. The result is a value and no length any more.          |
 | in Python: `if n > 3`, `range(n)`                    | no: `TypeError`, since Python does not know it                      |
 | parts: `x[1:]`, `x[:-1]`, `x[-1]`                    | from a known start, and each element. `x[::2]` raises `IndexError`. |
-| `reshape`, `flatten`                                 | only to add or remove axes of length 1                              |
+| `reshape`                                            | only to add or remove axes of length 1                              |
 | `sort`, `argsort`, `cumsum`, `scan`                  | no: they need known lengths                                         |
 
 ```python

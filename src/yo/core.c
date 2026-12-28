@@ -177,7 +177,6 @@ physicalcores (void)
 {
     int count = 0;
 
-#ifdef __linux__
     cpu_set_t mine, seen;
 
     CPU_ZERO (&seen);
@@ -213,7 +212,6 @@ physicalcores (void)
         CPU_SET (first, &seen);
         count++;
     }
-#endif
 
     return count;
 }

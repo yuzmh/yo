@@ -5,7 +5,7 @@
 #
 #   cmake --workflow --preset release    configure, build and test
 #
-#   cmake --preset release            also: debug, quick
+#   cmake --preset release            also: debug
 #   cmake --build --preset release    the libraries and the module for Python
 #   ctest --preset release            all tests on the processor
 #   cmake --build build -t bench      measurements
@@ -13,12 +13,11 @@
 #   cmake --install build
 
 cmake_minimum_required(VERSION 3.25)
-project(Yo VERSION 0.3.1 LANGUAGES C CXX
+project(Yo VERSION 0.4.0 LANGUAGES C CXX
         DESCRIPTION "Builds, compiles and runs compute kernels")
 
 set(YO_LLVM_VERSION 23)
 
-option(YO_NATIVE "Only build for processors like this one" OFF)
 option(YO_INCLUDE_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(YO_INCLUDE_BENCHMARKS "Build the measurements" ${PROJECT_IS_TOP_LEVEL})
 option(YO_PYTHON "Build the module yothon for Python" ${PROJECT_IS_TOP_LEVEL})
@@ -56,6 +55,13 @@ find_path(YO_MLIR_INCLUDE_DIR mlir/IR/MLIRContext.h
           PATHS ${LLVM_INCLUDE_DIRS} NO_DEFAULT_PATH REQUIRED)
 message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} and ${YO_LIBMLIR}")
 
+# A source with the headers of MLIR takes more than 1 GB to compile. A quarter of
+# the memory is for all that compile at once, so that other programs have room.
+cmake_host_system_information(RESULT YO_MEMORY QUERY TOTAL_PHYSICAL_MEMORY)
+math(EXPR YO_JOBS "${YO_MEMORY} / 4096 + 1")
+set_property(GLOBAL PROPERTY JOB_POOLS compile=${YO_JOBS})
+set(CMAKE_JOB_POOL_COMPILE compile)
+
 include(flags)
 include(llvm)
 
@@ -71,7 +77,7 @@ file(GLOB_RECURSE YO_HEADERS CONFIGURE_DEPENDS
 math(EXPR YO_VERSION_NUMBER "${PROJECT_VERSION_MAJOR} * 10000 + \
 ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
 
-# Both libraries consist of the same objects.
+# The library and a wheel consist of the same objects.
 add_library(YoObjects OBJECT ${YO_SOURCES} ${YO_GENERATED})
 target_compile_options(YoObjects PRIVATE ${YO_LIBRARY_FLAGS})
 target_compile_definitions(YoObjects PRIVATE _GNU_SOURCE
@@ -82,44 +88,16 @@ target_include_directories(YoObjects PRIVATE
 target_include_directories(YoObjects SYSTEM PRIVATE
   ${LLVM_INCLUDE_DIRS} ${YO_MLIR_INCLUDE_DIR})
 
-# Each source with the headers of MLIR takes about 1 GB to compile. A third of the
-# memory is for all of them at once, so that other programs keep the rest.
-cmake_host_system_information(RESULT YO_MEMORY QUERY TOTAL_PHYSICAL_MEMORY)
-math(EXPR YO_JOBS "${YO_MEMORY} / 3072 + 1")
-set_property(GLOBAL APPEND PROPERTY JOB_POOLS yo=${YO_JOBS})
-set_target_properties(YoObjects PROPERTIES JOB_POOL_COMPILE yo)
-
-# Most of the time goes into the headers of MLIR.
-if(CMAKE_BUILD_TYPE STREQUAL "Quick")
-  target_precompile_headers(YoObjects PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/pass/pass.h>"
-    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/src/yo/ir/ir.h>"
-    <mlir/Dialect/Linalg/IR/Linalg.h>
-    <mlir/Dialect/Linalg/Transforms/Transforms.h>
-    <mlir/Dialect/Math/IR/Math.h>
-    <mlir/Dialect/MemRef/IR/MemRef.h>
-    <mlir/Dialect/SCF/IR/SCF.h>
-    <mlir/Dialect/Tensor/IR/Tensor.h>
-    <mlir/Transforms/GreedyPatternRewriteDriver.h>)
-endif()
-
 add_library(Yo SHARED $<TARGET_OBJECTS:YoObjects>)
-add_library(YoStatic STATIC $<TARGET_OBJECTS:YoObjects>)
-foreach(TARGET Yo YoStatic)
-  target_include_directories(${TARGET} PUBLIC
-    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-  set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX)
-endforeach()
-target_link_libraries(Yo PRIVATE
-  ${YO_LLVM_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
-target_link_libraries(YoStatic INTERFACE
-  ${YO_LLVM_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
-set_target_properties(Yo PROPERTIES
+target_include_directories(Yo PUBLIC
+  "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+set(YO_LIBRARIES ${YO_LLVM_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(Yo PRIVATE ${YO_LIBRARIES})
+set_target_properties(Yo PROPERTIES OUTPUT_NAME yo LINKER_LANGUAGE CXX
   VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 yo_link_library(Yo)
 add_library(Yo::Yo ALIAS Yo)
-add_library(Yo::YoStatic ALIAS YoStatic)
 
 if(YO_PYTHON)
   find_package(Python 3.13 COMPONENTS Interpreter Development.Module)
@@ -151,7 +129,7 @@ endif()
 # Installation.
 
 install(FILES include/yo.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-install(TARGETS Yo YoStatic EXPORT YoTargets)
+install(TARGETS Yo EXPORT YoTargets)
 set(YO_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/yo")
 install(EXPORT YoTargets NAMESPACE Yo:: DESTINATION "${YO_CMAKE_DIR}")
 configure_package_config_file(cmake/YoConfig.cmake.in YoConfig.cmake

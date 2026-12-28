@@ -123,15 +123,15 @@ assert x.T.tolist() == [[0, 3], [1, 4], [2, 5]]
 assert x[:, None].broadcast_to((2, 4, 3)).shape == (2, 4, 3)
 ```
 
-| Method                        | Result                                                        |
-| ----------------------------- | ------------------------------------------------------------- |
-| `x.reshape(2, -1)`            | the same elements in order. One length can be -1.             |
-| `x.flatten()`                 | one axis                                                      |
-| `x.permute(2, 0, 1)`          | the axes in another order                                     |
-| `x.T`, `x.transpose()`        | the axes in the opposite order                                |
-| `x.squeeze()`, `x.squeeze(1)` | without the axes of length 1, or without this one             |
-| `x.expand_dims(axis)`         | a new axis of length 1 before this one. -1 is after the last. |
-| `x.broadcast_to(shape)`       | axes of length 1 repeated                                     |
+| Method                        | Result                                            |
+| ----------------------------- | ------------------------------------------------- |
+| `x.reshape(2, -1)`            | the same elements in order. One length can be -1. |
+| `x.reshape(-1)`               | one axis                                          |
+| `x.transpose(2, 0, 1)`        | the axes in another order                         |
+| `x.T`, `x.transpose()`        | the axes in the opposite order                    |
+| `x.squeeze()`, `x.squeeze(1)` | without the axes of length 1, or without this one |
+| `x[:, None]`                  | a new axis of length 1                            |
+| `x.broadcast_to(shape)`       | axes of length 1 repeated                         |
 
 None of these copies memory: they become a part of the kernel that reads them. For all, a negative
 axis counts from the end.

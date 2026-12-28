@@ -1398,23 +1398,6 @@ fill (PyObject *self, PyObject *byte)
     return finish (yo_buffill (buf, n));
 }
 
-/* Return some elements of the first axis without a copy: the first one, and how
-   many.  */
-static PyObject *
-slice (PyObject *self, PyObject *args)
-{
-    node_t *n = tomemory (self);
-    int64_t first;
-    fact_t out;
-
-    if (!n || getfact (self, &out)
-        || !PyArg_ParseTuple (args, "O&O&", tosize, &first, tosize, out.dims))
-        return NULL;
-
-    return newarr (
-        newleaf (n->dev, &out, yo_bufsub (n->buf, first, out.dims[0]), n));
-}
-
 /* Return the memory from a byte on as another type and shape, without a
    copy.  */
 static PyObject *
@@ -1611,19 +1594,15 @@ addarr (PyObject *module)
             { "_len", getlen, NULL, NULL, NULL },
             { 0 } };
 
-    static PyMethodDef methods[] = {
-        { "eval", eval, METH_NOARGS, "Compute the elements now." },
-        { "fill", fill, METH_O, "Set all bytes to a number." },
-        { "slice", slice, METH_VARARGS,
-          "Return some elements of the first axis without a copy: the first, "
-          "and how many." },
-        { "_read", readbytes, METH_VARARGS, NULL },
-        { "_write", writebytes, METH_VARARGS, NULL },
-        { "_copy", copybytes, METH_VARARGS, NULL },
-        { "_reshape", reshape, METH_O, NULL },
-        { "_view", viewas, METH_VARARGS, NULL },
-        { 0 }
-    };
+    static PyMethodDef methods[]
+        = { { "eval", eval, METH_NOARGS, "Compute the elements now." },
+            { "fill", fill, METH_O, "Set all bytes to a number." },
+            { "_read", readbytes, METH_VARARGS, NULL },
+            { "_write", writebytes, METH_VARARGS, NULL },
+            { "_copy", copybytes, METH_VARARGS, NULL },
+            { "_reshape", reshape, METH_O, NULL },
+            { "_view", viewas, METH_VARARGS, NULL },
+            { 0 } };
 
     static PyType_Slot slots[]
         = { { Py_tp_doc, "An array on a device, or a value of a kernel." },

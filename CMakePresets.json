@@ -15,19 +15,11 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
-    },
-    {
-      "name": "quick",
-      "displayName": "Without optimization, to build faster",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/quick",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Quick" }
     }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
-    { "name": "debug", "configurePreset": "debug" },
-    { "name": "quick", "configurePreset": "quick" }
+    { "name": "debug", "configurePreset": "debug" }
   ],
   "testPresets": [
     {
@@ -39,12 +31,6 @@
     {
       "name": "debug",
       "configurePreset": "debug",
-      "output": { "outputOnFailure": true },
-      "execution": { "jobs": 4, "noTestsAction": "error" }
-    },
-    {
-      "name": "quick",
-      "configurePreset": "quick",
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 4, "noTestsAction": "error" }
     }
@@ -64,14 +50,6 @@
         { "type": "configure", "name": "debug" },
         { "type": "build", "name": "debug" },
         { "type": "test", "name": "debug" }
-      ]
-    },
-    {
-      "name": "quick",
-      "steps": [
-        { "type": "configure", "name": "quick" },
-        { "type": "build", "name": "quick" },
-        { "type": "test", "name": "quick" }
       ]
     }
   ]

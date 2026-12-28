@@ -183,11 +183,11 @@ def reshape(x, *shape):
     return _reshape_value(x, shape) if in_kernel() else x._reshape(shape)
 
 
-def permute(x, *order):
-    """Return the axes in another order."""
-    order = [find_axis(x, i) for i in _list(order)]
+def transpose(x, *order):
+    """Return the axes in another order, or in the opposite one."""
+    order = [find_axis(x, i) for i in _list(order) or reversed(range(x.ndim))]
     if sorted(order) != list(range(x.ndim)):
-        raise ValueError("permute() needs each axis once")
+        raise ValueError("transpose() needs each axis once")
     shape = [x.shape[i] for i in order]
     return _core._view(x, shape, tuple(map(order.index, range(x.ndim))))
 
@@ -197,16 +197,6 @@ def broadcast_to(x, shape):
     return _core._view(x, shape)
 
 
-def transpose(x, *axes):
-    """Return the axes in another order, or in the opposite one."""
-    return permute(x, *(axes or reversed(range(x.ndim))))
-
-
-def flatten(x):
-    """Return the elements in one axis."""
-    return reshape(x, -1)
-
-
 def squeeze(x, *axes):
     """Return the array without some axes of length 1, or without all of them."""
     axes = {find_axis(x, i) for i in _list(axes)}
@@ -214,13 +204,6 @@ def squeeze(x, *axes):
         raise ValueError("only axes of length 1 can go away")
     axes = axes or {i for i, n in enumerate(x.shape) if _is_one(n)}
     return x[tuple(0 if i in axes else slice(None) for i in range(x.ndim))]
-
-
-def expand_dims(x, axis):
-    """Return the array with a new axis of length 1 at a position."""
-    if not -x.ndim - 1 <= axis <= x.ndim:
-        raise ValueError(f"an array with {x.ndim} axes gets no axis {axis}")
-    return x[(slice(None),) * (axis % (x.ndim + 1)) + (None,)]
 
 
 def _view_memory(x, dtype=None, shape=None, offset=0):
@@ -357,7 +340,7 @@ def _product(x, y):
     if not n or not m or not is_same(x.shape[-1], y.shape[max(m - 2, 0)]):
         raise ValueError("the inner axes of a matrix product have different lengths")
     if m > 1:
-        y = permute(y, *range(m - 2), m - 1, m - 2)
+        y = transpose(y, *range(m - 2), m - 1, m - 2)
         x = x[..., None, :] if n > 1 else x
         y = y[..., None, :, :] if n > 1 else y
     return reduce("add", x * y, -1)
@@ -448,12 +431,9 @@ extend(
         "astype": astype,
         "bitcast": bitcast,
         "reshape": reshape,
-        "permute": permute,
         "transpose": transpose,
         "broadcast_to": broadcast_to,
-        "flatten": flatten,
         "squeeze": squeeze,
-        "expand_dims": expand_dims,
         "view": _view_memory,
         "at": at,
         "clip": clip,

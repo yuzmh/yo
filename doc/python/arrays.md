@@ -97,8 +97,7 @@ assert bits.view("u64").shape == (4, 2)
   `ValueError` if they do not divide.
 - `x.view(dtype, shape, offset)` has a shape of its own, from a byte on. This byte is a multiple of
   64, and the view must not reach out of the memory.
-- `x.slice(first, count)` has some elements of the first axis. They begin at a multiple of 64 bytes
-  too, or this raises `yo.Error`. `x[first : first + count]` has no such limit.
+- A part such as `x[first : first + count]` has no such limits, but is computed.
 
 Views save a copy for _reading_. They are values like all other arrays, so a write to a view does
 not change `x`, and a write to `x` does not change a view. The one that is written gets new memory
@@ -106,7 +105,7 @@ then:
 
 ```python
 x = dev.zeros((64, 16))
-part = x.slice(16, 8)
+part = x.view(shape=(8, 16), offset=16 * 64)  # 8 rows, after 16 of 64 bytes each
 part[...] = 1
 assert part.sum().item() == 128 and x.sum().item() == 0
 ```

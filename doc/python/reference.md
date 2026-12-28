@@ -152,7 +152,6 @@ All but the first four need an array, and raise `RuntimeError` for a value of a 
 | Name                                                        | Meaning                                                                                               |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `x.copy()`, `x.to(device)`                                  | A copy on this device or another one. `to` returns `x` if it is there.                                |
-| `x.slice(first, count)`                                     | Some elements of the first axis without a copy. They begin at a multiple of 64 bytes.                 |
 | `x.view(dtype=None, shape=None, offset=0)`                  | The bytes as another type or shape without a copy. Without a shape, the last axis changes its length. |
 | `x.read(target, offset=0)`                                  | Copies bytes from the array until a buffer is full.                                                   |
 | `x.write(source, offset=0)`                                 | Copies a buffer to the array, from a byte on.                                                         |
@@ -166,11 +165,8 @@ All but the first four need an array, and raise `RuntimeError` for a value of a 
 | `x.astype(dtype)`           | The elements converted to a type.                         |
 | `x.bitcast(dtype)`          | The same bits as another type of the same width.          |
 | `x.reshape(*shape)`         | The same elements in another shape. One length may be -1. |
-| `x.flatten()`               | All elements on one axis.                                 |
-| `x.permute(*axes)`          | The axes in another order.                                |
-| `x.T`, `x.transpose(*axes)` | The axes in the opposite order, or as in `permute`.       |
+| `x.T`, `x.transpose(*axes)` | The axes in the opposite order, or in the one given.      |
 | `x.squeeze(*axes)`          | Without axes of length 1: all, or some.                   |
-| `x.expand_dims(axis)`       | With a new axis of length 1.                              |
 | `x.broadcast_to(shape)`     | Axes of length 1 repeated.                                |
 
 `clip`, `sum`, `prod`, `min`, `max`, `any`, `all`, `mean`, `std`, `argmin`, `argmax`, `reduce`,

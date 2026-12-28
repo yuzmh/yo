@@ -8,7 +8,6 @@ from yothon import _core
 from yothon._core import Array
 from yothon.arr import (
     dtype,
-    expand_dims,
     extend,
     find_axis,
     is_known,
@@ -28,11 +27,11 @@ def _last(x, axis):
         x, axis = x.reshape(-1), 0
     axis = find_axis(x, axis)
     order = [i for i in range(x.ndim) if i != axis] + [axis]
-    y = x.permute(order)
+    y = x.transpose(order)
     back = sorted(range(x.ndim), key=order.__getitem__)
     return y.reshape(-1, y.shape[-1]), lambda z: z.reshape(
         *y.shape[:-1], z.shape[-1]
-    ).permute(back)
+    ).transpose(back)
 
 
 def _plain(x, least):
@@ -186,7 +185,12 @@ def concat(arrays, axis=0):
 
 def stack(arrays, axis=0):
     """Return the arrays along a new axis."""
-    return concat([expand_dims(x, axis) for x in arrays], axis)
+    xs = _core._operands(*arrays)
+    if xs and not -xs[0].ndim - 1 <= axis <= xs[0].ndim:
+        raise ValueError(f"an array with {xs[0].ndim} axes gets no axis {axis}")
+    return concat(
+        [x[(slice(None),) * (axis % (x.ndim + 1)) + (None,)] for x in xs], axis
+    )
 
 
 # Scans. Each round adds up blocks, and the next one scans what these give. This needs

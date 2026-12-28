@@ -20,7 +20,6 @@
      vectors.cc   turns the innermost loops into vectors
      flat.cc      turns what is left of linalg into loops
      math.cc      computes functions like exp in place
-     fetch.cc     loads the next rows early
      bits.cc      packs elements that are smaller than a byte
      pairs.cc     adds products of small integers in pairs
 
@@ -196,10 +195,6 @@ llvm::LogicalResult flatten_loops (mlir::func::FuncOp func,
 /* Compute functions like exp in place.  */
 llvm::LogicalResult lower_math (mlir::func::FuncOp func,
                                 const yo_target_t &target);
-
-/* Load rows that lie far from each other before they are read.  */
-llvm::LogicalResult prefetch_rows (mlir::func::FuncOp func,
-                                   const yo_target_t &target);
 
 /* Load and store elements below a byte as parts of bytes.  */
 llvm::LogicalResult pack_bits (mlir::func::FuncOp func,

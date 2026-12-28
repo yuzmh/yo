@@ -15,6 +15,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "Yo only runs on Linux")
+endif()
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   message(FATAL_ERROR "Yo needs GCC or Clang")
 endif()
@@ -39,24 +42,17 @@ endif()
 # Modes.
 
 # Release: optimized and without symbols. Debug: with checks of memory and
-# undefined behavior. Quick: without optimization, to build faster.
+# undefined behavior.
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-  set(CMAKE_BUILD_TYPE Release CACHE STRING "Release, Debug or Quick" FORCE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Release or Debug" FORCE)
 endif()
 
-set(YO_RELEASE -O3 -ffunction-sections -fdata-sections)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  list(APPEND YO_RELEASE -fno-unwind-tables -fno-asynchronous-unwind-tables)
-endif()
-if(YO_NATIVE)
-  list(APPEND YO_RELEASE -march=native)
-endif()
+set(YO_RELEASE -O3 -ffunction-sections -fdata-sections
+    -fno-unwind-tables -fno-asynchronous-unwind-tables)
 set(YO_DEBUG -O1 -fsanitize=address,undefined -fno-omit-frame-pointer)
 
 string(REPLACE "-O3" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
 string(REPLACE "-O3" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
-set(CMAKE_CXX_FLAGS_QUICK "-O0")
-set(CMAKE_C_FLAGS_QUICK "-O0")
 
 add_compile_options(-Wall -Wextra
   "$<$<CONFIG:Release>:${YO_RELEASE}>" "$<$<CONFIG:Debug>:${YO_DEBUG}>")
@@ -87,8 +83,6 @@ function(yo_link_library TARGET)
   target_link_options(${TARGET} PRIVATE
     "-Wl,--version-script=${EXPORTS}" -Wl,-z,nodelete)
   set_target_properties(${TARGET} PROPERTIES LINK_DEPENDS "${EXPORTS}")
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(${TARGET} PRIVATE
-      "$<$<CONFIG:Release>:-Wl,-z,pack-relative-relocs,-Bsymbolic,--hash-style=gnu>")
-  endif()
+  target_link_options(${TARGET} PRIVATE
+    "$<$<CONFIG:Release>:-Wl,-z,pack-relative-relocs,-Bsymbolic,--hash-style=gnu>")
 endfunction()

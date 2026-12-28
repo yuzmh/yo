@@ -25,10 +25,7 @@ foreach(FOLDER IN ITEMS "" LISTS INTEL_FOLDERS)
     endif()
   endif()
 endforeach()
-set(CLANG_MATH)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(CLANG_MATH -fveclib=libmvec -lmvec)
-endif()
+set(CLANG_MATH -fveclib=libmvec -lmvec)
 
 # Both compilers translate the same loops, whatever builds Yo.
 set(LOOPS "${CMAKE_CURRENT_SOURCE_DIR}/loops.c")

@@ -46,7 +46,7 @@ three are for integers.
   digits can differ between devices and lengths.
 - If an element is NaN, so are `min`, `max`, `sum` and `mean`. For `any` and `all`, NaN is not 0.
 - `argmax` returns the first of several equal elements, and the first NaN if there is one. It takes
-  one axis of a tensor, or none for the position in `x.flatten()`. It takes no axes of a kernel.
+  one axis of a tensor, or none for the position in `x.reshape(-1)`. It takes no axes of a kernel.
 - `std` divides by the count, as NumPy does.
 - `mean` over an axis of the kernel is an error: divide the sum by the length.
 

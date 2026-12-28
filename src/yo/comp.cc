@@ -193,7 +193,6 @@ constexpr stage_t loopstages[] = {
     { .make = join, .isnested = true },
     { .func = lower_math },
     { .make = hoist, .isnested = true },
-    { .func = prefetch_rows, .devices = oncpu },
     { .func = pack_bits },
     { .func = split_vectors },
     { .func = pair_products, .devices = oncpu },

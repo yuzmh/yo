@@ -10,7 +10,7 @@ and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and 
 of LLVM and MLIR, for that processor and for GPUs of AMD:
 
 ```sh
-pip install ./yothon-0.3.1-cp313-cp313-manylinux_2_39_x86_64.whl
+pip install ./yothon-0.4.0-cp313-cp313-manylinux_2_39_x86_64.whl
 ```
 
 Only a GPU needs more: the [runtime of ROCm](#gpus).
@@ -35,10 +35,8 @@ pip wheel . --no-deps
 | -------------- | ----------------------------------------------------------------------------------------- |
 | Arch Linux     | `cmake ninja gcc lld llvm`, and `mlir` from the AUR                                       |
 | Debian, Ubuntu | from apt.llvm.org: `ninja-build clang-23 lld-23 llvm-23-dev libmlir-23-dev mlir-23-tools` |
-| FreeBSD        | LLVM 23 with its option for MLIR, and `cmake`                                             |
 
-Linux is tested, on the processor and on GPUs. The code has what FreeBSD needs, but this is not
-tested. macOS and Windows are not supported.
+Yo only runs on Linux.
 
 ## Build the Python module
 
@@ -81,16 +79,15 @@ what is missing, and all else works.
 
 ## Settings of the build
 
-| Setting                        | Default   | Meaning                                                  |
-| ------------------------------ | --------- | -------------------------------------------------------- |
-| `--preset debug`, `quick`      | `release` | checks of memory and undefined behavior, or a fast build |
-| `-DLLVM_DIR=/path`             |           | the folder with `LLVMConfig.cmake` of LLVM 23            |
-| `-DCMAKE_CXX_COMPILER=clang++` |           | another compiler                                         |
-| `-DYO_NATIVE=ON`               | `OFF`     | build Yo only for processors like this one               |
-| `-DYO_STATIC_LLVM=ON`          | `OFF`     | put what Yo uses of LLVM and MLIR into it                |
-| `-DYO_PYTHON=OFF`              | `ON`      | do not build the module for Python                       |
-| `-DYO_DEVICES="cpu;rocm:0"`    | `cpu`     | the devices of the tests and measurements                |
-| `-DCMAKE_INSTALL_PREFIX=/path` |           | where to install                                         |
+| Setting                        | Default   | Meaning                                       |
+| ------------------------------ | --------- | --------------------------------------------- |
+| `--preset debug`               | `release` | checks of memory and undefined behavior       |
+| `-DLLVM_DIR=/path`             |           | the folder with `LLVMConfig.cmake` of LLVM 23 |
+| `-DCMAKE_CXX_COMPILER=clang++` |           | another compiler                              |
+| `-DYO_STATIC_LLVM=ON`          | `OFF`     | put what Yo uses of LLVM and MLIR into it     |
+| `-DYO_PYTHON=OFF`              | `ON`      | do not build the module for Python            |
+| `-DYO_DEVICES="cpu;rocm:0"`    | `cpu`     | the devices of the tests and measurements     |
+| `-DCMAKE_INSTALL_PREFIX=/path` |           | where to install                              |
 
 `YO_STATIC_LLVM` needs the static libraries of LLVM and MLIR, which the packages for Ubuntu have. If
 those of one are missing, as for LLVM on Arch Linux, its shared library is used.
@@ -106,11 +103,11 @@ the compiler that built MLIR makes a library that works, and CMake checks this.
 
 What is installed for C and C++:
 
-| File                                  | Use                               |
-| ------------------------------------- | --------------------------------- |
-| `include/yo.h`                        | the header                        |
-| `lib/libyo.so`, `lib/libyo.a`         | the shared and the static library |
-| `lib/cmake/yo`, `lib/pkgconfig/yo.pc` | what CMake and pkg-config need    |
+| File                                  | Use                            |
+| ------------------------------------- | ------------------------------ |
+| `include/yo.h`                        | the header                     |
+| `lib/libyo.so`                        | the library                    |
+| `lib/cmake/yo`, `lib/pkgconfig/yo.pc` | what CMake and pkg-config need |
 
 A program needs a compiler for C99 or later, or for C++. Any GCC or Clang will do, and the headers
 of LLVM and MLIR are not needed, but their libraries have to be there when the program runs. With
@@ -126,13 +123,10 @@ With CMake:
 cmake_minimum_required(VERSION 3.25)
 project(Example LANGUAGES C)
 
-find_package(Yo 0.3 REQUIRED)
+find_package(Yo 0.4 REQUIRED)
 add_executable(program program.c)
 target_link_libraries(program PRIVATE Yo::Yo)
 ```
-
-`Yo::YoStatic` puts Yo into the program. LLVM and MLIR are still shared libraries. Yo is partly
-written in C++, so such a project needs `LANGUAGES C CXX`.
 
 If Yo was installed with `-DCMAKE_INSTALL_PREFIX=/path`, tell the tools where it is:
 

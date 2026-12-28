@@ -4,25 +4,24 @@ file(GLOB YOTHON_SOURCES CONFIGURE_DEPENDS *.c)
 file(GLOB YOTHON_FILES CONFIGURE_DEPENDS yothon/*)
 list(FILTER YOTHON_FILES EXCLUDE REGEX __pycache__)
 
-# A wheel has one library, so Yo is a part of it there.
-set(YOTHON_YO Yo::Yo)
-if(YO_WHEEL)
-  set(YOTHON_YO Yo::YoStatic)
-endif()
-
 Python_add_library(yothon MODULE WITH_SOABI ${YOTHON_SOURCES})
-target_link_libraries(yothon PRIVATE ${YOTHON_YO})
+# A wheel has one library, so Yo is a part of it there.
+if(YO_WHEEL)
+  target_sources(yothon PRIVATE $<TARGET_OBJECTS:YoObjects>)
+  target_include_directories(yothon PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  target_link_libraries(yothon PRIVATE ${YO_LIBRARIES})
+else()
+  target_link_libraries(yothon PRIVATE Yo::Yo)
+endif()
 # Python passes more to functions than some of them need.
 target_compile_options(yothon PRIVATE -Wno-unused-parameter)
 if(YO_LLD)
   target_link_options(yothon PRIVATE
     -fuse-ld=lld "$<$<CONFIG:Release>:-Wl,--icf=all>")
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_options(yothon PRIVATE
-    "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>"
-    "-Wl,--version-script=${PROJECT_SOURCE_DIR}/cmake/yothon.exports")
-endif()
+target_link_options(yothon PRIVATE
+  "$<$<CONFIG:Release>:-s;-Wl,--gc-sections,--as-needed>"
+  "-Wl,--version-script=${PROJECT_SOURCE_DIR}/cmake/yothon.exports")
 set_target_properties(yothon PROPERTIES
   OUTPUT_NAME _core LINKER_LANGUAGE CXX LIBRARY_OUTPUT_DIRECTORY "${YOTHON_DIR}")
 
