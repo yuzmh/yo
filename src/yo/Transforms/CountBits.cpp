@@ -246,50 +246,18 @@ LogicalResult WidenCounts::matchAndRewrite(linalg::GenericOp Op,
   return success();
 }
 
-struct CountBits : PassWrapper<CountBits, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CountBits)
-
-  StringRef getArgument() const final { return "yo-count"; }
-  StringRef getDescription() const final { return "Count bits in words"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<YoDialect, math::MathDialect>();
-  }
-
-  void runOnOperation() final {
-    RewritePatternSet Set(&getContext());
-    Set.add<CountWords>(&getContext());
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Set))))
-      signalPassFailure();
-  }
-};
-
-struct WidenSums : PassWrapper<WidenSums, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(WidenSums)
-
-  StringRef getArgument() const final { return "yo-widen"; }
-  StringRef getDescription() const final { return "Add counts up as they are"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<linalg::LinalgDialect>();
-  }
-
-  void runOnOperation() final {
-    RewritePatternSet Set(&getContext());
-    Set.add<WidenCounts>(&getContext());
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Set))))
-      signalPassFailure();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createCountBitsPass() {
-  return std::make_unique<CountBits>();
+LogicalResult countBits(func::FuncOp Func, const TargetInfo &) {
+  RewritePatternSet Set(Func.getContext());
+  Set.add<CountWords>(Func.getContext());
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
-std::unique_ptr<Pass> createWidenSumsPass() {
-  return std::make_unique<WidenSums>();
+LogicalResult widenSums(func::FuncOp Func, const TargetInfo &) {
+  RewritePatternSet Set(Func.getContext());
+  Set.add<WidenCounts>(Func.getContext());
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

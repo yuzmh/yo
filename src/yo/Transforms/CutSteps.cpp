@@ -624,30 +624,12 @@ void StepCutter::run() {
   cutBlock(Kern.getBody().front());
 }
 
-struct CutSteps : PassWrapper<CutSteps, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CutSteps)
-
-  bool IsGPU;
-
-  explicit CutSteps(bool IsGPU) : IsGPU(IsGPU) {}
-
-  StringRef getArgument() const final { return "yo-cut"; }
-  StringRef getDescription() const final { return "Cut kernels into steps"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<YoDialect>();
-  }
-
-  void runOnOperation() final {
-    for (auto Kern : llvm::to_vector(getOperation().getOps<func::FuncOp>()))
-      StepCutter(Kern, IsGPU).run();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createCutStepsPass(const TargetInfo &Target) {
-  return std::make_unique<CutSteps>(Target.IsGPU);
+LogicalResult cutSteps(ModuleOp Mod, const TargetInfo &Target) {
+  for (auto Kern : llvm::to_vector(Mod.getOps<func::FuncOp>()))
+    StepCutter(Kern, Target.IsGPU).run();
+  return success();
 }
 
 } // namespace yo

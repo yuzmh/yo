@@ -116,50 +116,30 @@ struct JoinSums : OpRewritePattern<linalg::GenericOp> {
   }
 };
 
-struct FuseLoops : PassWrapper<FuseLoops, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FuseLoops)
-
-  TargetInfo Target;
-
-  explicit FuseLoops(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-fuse"; }
-  StringRef getDescription() const final { return "Join computations"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<affine::AffineDialect, math::MathDialect>();
-  }
-
-  void runOnOperation() final {
-    MLIRContext *C = &getContext();
-
-    RewritePatternSet Join(C);
-    auto ShouldFuse = [IsGPU = Target.IsGPU](OpOperand *X) {
-      return shouldFuse(X, IsGPU);
-    };
-    linalg::populateElementwiseOpsFusionPatterns(Join, ShouldFuse);
-    linalg::populateConstantFoldLinalgOperations(Join, ShouldFuse);
-    linalg::populateInlineConstantOperandsPatterns(Join);
-    linalg::GenericOp::getCanonicalizationPatterns(Join, C);
-    tensor::ExtractSliceOp::getCanonicalizationPatterns(Join, C);
-    tensor::ExtractOp::getCanonicalizationPatterns(Join, C);
-
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Join))))
-      return signalPassFailure();
-    if (Target.IsGPU)
-      return;
-
-    RewritePatternSet Sums(C);
-    Sums.add<JoinSums>(C);
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Sums))))
-      signalPassFailure();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createFusePass(const TargetInfo &Target) {
-  return std::make_unique<FuseLoops>(Target);
+LogicalResult fuseLoops(func::FuncOp Func, const TargetInfo &Target) {
+  MLIRContext *C = Func.getContext();
+
+  RewritePatternSet Join(C);
+  auto ShouldFuse = [IsGPU = Target.IsGPU](OpOperand *X) {
+    return shouldFuse(X, IsGPU);
+  };
+  linalg::populateElementwiseOpsFusionPatterns(Join, ShouldFuse);
+  linalg::populateConstantFoldLinalgOperations(Join, ShouldFuse);
+  linalg::populateInlineConstantOperandsPatterns(Join);
+  linalg::GenericOp::getCanonicalizationPatterns(Join, C);
+  tensor::ExtractSliceOp::getCanonicalizationPatterns(Join, C);
+  tensor::ExtractOp::getCanonicalizationPatterns(Join, C);
+
+  if (failed(applyPatternsGreedily(Func, std::move(Join))))
+    return failure();
+  if (Target.IsGPU)
+    return success();
+
+  RewritePatternSet Sums(C);
+  Sums.add<JoinSums>(C);
+  return applyPatternsGreedily(Func, std::move(Sums));
 }
 
 } // namespace yo

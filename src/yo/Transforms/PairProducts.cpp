@@ -269,40 +269,22 @@ void ProductLoop::runPairs(StringRef Instruction, int64_t Lanes) {
   Loop.erase();
 }
 
-struct PairProducts : PassWrapper<PairProducts, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PairProducts)
-
-  TargetInfo Target;
-
-  explicit PairProducts(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-pairs"; }
-  StringRef getDescription() const final { return "Add products in pairs"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<LLVM::LLVMDialect, ub::UBDialect, vector::VectorDialect>();
-  }
-
-  void runOnOperation() final {
-    StringRef Instruction = findInstruction(Target);
-    if (Instruction.empty())
-      return;
-
-    int64_t Lanes = Target.VectorBits / 32;
-    SmallVector<ProductLoop> All;
-    getOperation().walk([&](scf::ForOp Loop) {
-      if (auto Found = ProductLoop::find(Loop, Lanes))
-        All.push_back(*Found);
-    });
-    for (ProductLoop &Loop : All)
-      Loop.runPairs(Instruction, Lanes);
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createPairProductsPass(const TargetInfo &Target) {
-  return std::make_unique<PairProducts>(Target);
+LogicalResult pairProducts(func::FuncOp Func, const TargetInfo &Target) {
+  StringRef Instruction = findInstruction(Target);
+  if (Instruction.empty())
+    return success();
+
+  int64_t Lanes = Target.VectorBits / 32;
+  SmallVector<ProductLoop> All;
+  Func.walk([&](scf::ForOp Loop) {
+    if (auto Found = ProductLoop::find(Loop, Lanes))
+      All.push_back(*Found);
+  });
+  for (ProductLoop &Loop : All)
+    Loop.runPairs(Instruction, Lanes);
+  return success();
 }
 
 } // namespace yo

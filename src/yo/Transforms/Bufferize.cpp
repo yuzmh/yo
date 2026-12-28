@@ -153,64 +153,6 @@ LogicalResult bufferize(func::FuncOp Func) {
   return bufferization::runOneShotBufferize(Func, Options, State);
 }
 
-struct BufferizeKernels
-    : PassWrapper<BufferizeKernels, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(BufferizeKernels)
-
-  StringRef getArgument() const final { return "yo-place"; }
-  StringRef getDescription() const final { return "Give tensors memory"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<bufferization::BufferizationDialect, memref::MemRefDialect>();
-  }
-
-  void runOnOperation() final {
-    for (auto Func : getOperation().getOps<func::FuncOp>()) {
-      if (Func->hasAttr(mark::Step))
-        continue;
-      takeMemory(Func);
-      if (failed(bufferize(Func)))
-        return signalPassFailure();
-    }
-  }
-};
-
-/// The same for steps.
-struct BufferizeSteps
-    : PassWrapper<BufferizeSteps, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(BufferizeSteps)
-
-  StringRef getArgument() const final { return "yo-settle"; }
-  StringRef getDescription() const final { return "Give steps memory"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<arith::ArithDialect, bufferization::BufferizationDialect,
-             memref::MemRefDialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    if (!Func->hasAttr(mark::Step))
-      return;
-
-    BlockArgument Out = takeStep(Func);
-    if (failed(bufferize(Func)))
-      return signalPassFailure();
-
-    // A step in place reads what it will replace.
-    for (BlockArgument Arg : Func.getArguments()) {
-      if (Func.removeArgAttr(Arg.getArgNumber(), mark::Same))
-        Arg.replaceAllUsesWith(Out);
-    }
-
-    if (failed(moveToStack(Func)))
-      signalPassFailure();
-  }
-
-  BlockArgument takeStep(func::FuncOp Func);
-  LogicalResult moveToStack(func::FuncOp Func);
-};
-
 /// Return the memory of type \p Ty with the lengths \p Lengths that starts at
 /// \p Start.
 Value getWhole(OpBuilder &B, Value Start, MemRefType Ty,
@@ -238,7 +180,7 @@ Value getWhole(OpBuilder &B, Value Start, MemRefType Ty,
 }
 
 /// Make the tensors that \p Func takes memory. Return the output.
-BlockArgument BufferizeSteps::takeStep(func::FuncOp Func) {
+BlockArgument takeStep(func::FuncOp Func) {
   Block &Entry = Func.getBody().front();
   Operation *End = Entry.getTerminator();
   OpBuilder B(Func.getContext());
@@ -287,7 +229,7 @@ BlockArgument BufferizeSteps::takeStep(func::FuncOp Func) {
 }
 
 /// Move temporary memory of \p Func to the stack.
-LogicalResult BufferizeSteps::moveToStack(func::FuncOp Func) {
+LogicalResult moveToStack(func::FuncOp Func) {
   resolveLengths(Func);
   SmallVector<memref::AllocOp> All;
   Func.walk([&](memref::AllocOp Op) { All.push_back(Op); });
@@ -325,12 +267,32 @@ LogicalResult BufferizeSteps::moveToStack(func::FuncOp Func) {
 
 } // namespace
 
-std::unique_ptr<Pass> createBufferizeKernelsPass() {
-  return std::make_unique<BufferizeKernels>();
+LogicalResult bufferizeKernels(ModuleOp Mod, const TargetInfo &) {
+  for (auto Func : Mod.getOps<func::FuncOp>()) {
+    if (Func->hasAttr(mark::Step))
+      continue;
+    takeMemory(Func);
+    if (failed(bufferize(Func)))
+      return failure();
+  }
+  return success();
 }
 
-std::unique_ptr<Pass> createBufferizeStepsPass() {
-  return std::make_unique<BufferizeSteps>();
+LogicalResult bufferizeSteps(func::FuncOp Func, const TargetInfo &) {
+  if (!Func->hasAttr(mark::Step))
+    return success();
+
+  BlockArgument Out = takeStep(Func);
+  if (failed(bufferize(Func)))
+    return failure();
+
+  // A step in place reads what it will replace.
+  for (BlockArgument Arg : Func.getArguments()) {
+    if (Func.removeArgAttr(Arg.getArgNumber(), mark::Same))
+      Arg.replaceAllUsesWith(Out);
+  }
+
+  return moveToStack(Func);
 }
 
 } // namespace yo

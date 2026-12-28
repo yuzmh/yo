@@ -431,25 +431,9 @@ LogicalResult LowerPow::matchAndRewrite(math::PowFOp Op,
   return success();
 }
 
-struct InlineBind : PassWrapper<InlineBind, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlineBind)
+} // namespace
 
-  bool IsGPU, HasLog;
-
-  explicit InlineBind(const TargetInfo &Target)
-      : IsGPU(Target.IsGPU), HasLog(Target.HasVectorMath) {}
-
-  StringRef getArgument() const final { return "yo-func"; }
-  StringRef getDescription() const final { return "Compute functions"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<arith::ArithDialect, math::MathDialect, vector::VectorDialect>();
-  }
-
-  void runOnOperation() final;
-};
-
-void InlineBind::runOnOperation() {
+LogicalResult lowerMath(func::FuncOp Func, const TargetInfo &Target) {
   // Those that every device has as instructions.
   auto IsMathFunction = [](StringRef Name) {
     static const llvm::StringSet<> Others = {
@@ -462,36 +446,30 @@ void InlineBind::runOnOperation() {
 
   // The logarithm of the library is as fast, and right for subnormal numbers
   // too.
-  auto IsOwnFile = [this](StringRef Name) {
+  auto IsOwnFile = [&](StringRef Name) {
     static const llvm::StringSet<> GPU = {
         "math.tanh", "math.asin",  "math.acos", "math.erf",
         "math.erfc", "math.expm1", "math.log1p"};
 
-    return IsGPU ? GPU.contains(Name)
-                 : Name == "math.tanh" || (!HasLog && Name == "math.log");
+    return Target.IsGPU ? GPU.contains(Name)
+                        : Name == "math.tanh" ||
+                              (!Target.HasVectorMath && Name == "math.log");
   };
 
-  RewritePatternSet Set(&getContext());
+  RewritePatternSet Set(Func.getContext());
   populateMathF32ExpansionPatterns(Set, IsMathFunction);
   populateMathPolynomialApproximationPatterns(Set, IsOwnFile);
-  Set.add<LowerExp>(&getContext());
+  Set.add<LowerExp>(Func.getContext());
 
-  if (IsGPU) {
+  if (Target.IsGPU) {
     Set.add<LowerSinCos<math::SinOp, 0>, LowerSinCos<math::CosOp, 1>, LowerCbrt,
             LowerSinh, LowerAsinh, LowerAtan, LowerAtan2, LowerPow>(
-        &getContext());
+        Func.getContext());
     math::populateExpansionPatterns(Set,
                                     {"tan", "cosh", "acosh", "atanh", "rsqrt"});
   }
 
-  if (failed(applyPatternsGreedily(getOperation(), std::move(Set))))
-    signalPassFailure();
-}
-
-} // namespace
-
-std::unique_ptr<Pass> createLowerMathPass(const TargetInfo &Target) {
-  return std::make_unique<InlineBind>(Target);
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

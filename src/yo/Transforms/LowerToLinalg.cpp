@@ -456,54 +456,34 @@ void shareExpensive(KernOp Kern) {
   }
 }
 
-struct LowerToLinalg : PassWrapper<LowerToLinalg, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LowerToLinalg)
-
-  TargetInfo Target;
-
-  explicit LowerToLinalg(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-lower"; }
-  StringRef getDescription() const final { return "Turn axes into loops"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<arith::ArithDialect, func::FuncDialect, linalg::LinalgDialect,
-             math::MathDialect, scf::SCFDialect, tensor::TensorDialect>();
-  }
-
-  void runOnOperation() final {
-    ModuleOp Mod = getOperation();
-    uint64_t NextId = 0;
-
-    Mod.walk([&](AxisOp Axis) {
-      NextId = std::max(NextId, uint64_t(Axis.getId()) + 1);
-    });
-
-    // First, only elements are left in the dialect of Yo itself.
-    RewritePatternSet Set(&getContext());
-    populateWholeTensorPatterns(Set, NextId);
-    LoadOp::getCanonicalizationPatterns(Set, &getContext());
-
-    if (failed(applyPatternsGreedily(Mod, std::move(Set))))
-      return signalPassFailure();
-
-    OpBuilder B(&getContext());
-    for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>())) {
-      // The memory of a GPU is slower than its functions.
-      if (!Target.IsGPU)
-        shareExpensive(Kern);
-      B.setInsertionPoint(Kern);
-      auto Func = func::FuncOp::create(B, Kern.getLoc(), Kern.getSymName(),
-                                       B.getFunctionType({}, {}));
-      KernelLowering(B, Target, Func).run(Kern);
-    }
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createLowerToLinalgPass(const TargetInfo &Target) {
-  return std::make_unique<LowerToLinalg>(Target);
+LogicalResult lowerToLinalg(ModuleOp Mod, const TargetInfo &Target) {
+  uint64_t NextId = 0;
+
+  Mod.walk([&](AxisOp Axis) {
+    NextId = std::max(NextId, uint64_t(Axis.getId()) + 1);
+  });
+
+  // First, only elements are left in the dialect of Yo itself.
+  RewritePatternSet Set(Mod.getContext());
+  populateWholeTensorPatterns(Set, NextId);
+  LoadOp::getCanonicalizationPatterns(Set, Mod.getContext());
+
+  if (failed(applyPatternsGreedily(Mod, std::move(Set))))
+    return failure();
+
+  OpBuilder B(Mod.getContext());
+  for (KernOp Kern : llvm::to_vector(Mod.getOps<KernOp>())) {
+    // The memory of a GPU is slower than its functions.
+    if (!Target.IsGPU)
+      shareExpensive(Kern);
+    B.setInsertionPoint(Kern);
+    auto Func = func::FuncOp::create(B, Kern.getLoc(), Kern.getSymName(),
+                                     B.getFunctionType({}, {}));
+    KernelLowering(B, Target, Func).run(Kern);
+  }
+  return success();
 }
 
 } // namespace yo

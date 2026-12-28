@@ -506,32 +506,9 @@ LogicalResult Tiler::run() {
   return Done;
 }
 
-namespace {
+namespace {} // namespace
 
-struct TileLoopsPass : PassWrapper<TileLoopsPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TileLoopsPass)
-
-  TargetInfo Target;
-
-  explicit TileLoopsPass(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-tile"; }
-  StringRef getDescription() const final { return "Cut loops into tiles"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<affine::AffineDialect, bufferization::BufferizationDialect,
-             memref::MemRefDialect, scf::SCFDialect>();
-  }
-
-  void runOnOperation() final {
-    if (getOperation()->hasAttr(mark::Step) &&
-        failed(Tiler(getOperation(), Target).run()))
-      signalPassFailure();
-  }
-};
-
-} // namespace
-
-std::unique_ptr<Pass> yo::createTileLoopsPass(const TargetInfo &Target) {
-  return std::make_unique<TileLoopsPass>(Target);
+LogicalResult yo::tileLoops(func::FuncOp Func, const TargetInfo &Target) {
+  return success(!Func->hasAttr(mark::Step) ||
+                 succeeded(Tiler(Func, Target).run()));
 }

@@ -350,30 +350,12 @@ void SumSplitter::run() {
     split(Open.pop_back_val());
 }
 
-struct SplitSums : PassWrapper<SplitSums, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitSums)
-
-  TargetInfo Target;
-
-  explicit SplitSums(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-sums"; }
-  StringRef getDescription() const final { return "Cut long sums into pieces"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<affine::AffineDialect>();
-  }
-
-  void runOnOperation() final {
-    resolveLengths(getOperation());
-    SumSplitter{getOperation(), Target.IsGPU, {}}.run();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createSplitSumsPass(const TargetInfo &Target) {
-  return std::make_unique<SplitSums>(Target);
+LogicalResult splitSums(func::FuncOp Func, const TargetInfo &Target) {
+  resolveLengths(Func);
+  SumSplitter{Func, Target.IsGPU, {}}.run();
+  return success();
 }
 
 } // namespace yo

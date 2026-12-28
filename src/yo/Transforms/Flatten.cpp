@@ -66,70 +66,6 @@ bool isShared(func::FuncOp Func) {
          (Terms && !Terms.empty());
 }
 
-struct FlattenLoops : PassWrapper<FlattenLoops, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FlattenLoops)
-
-  TargetInfo Target;
-
-  explicit FlattenLoops(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-flat"; }
-  StringRef getDescription() const final { return "Lower to loops"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<LLVM::LLVMDialect, memref::MemRefDialect, scf::SCFDialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    IRRewriter B(&getContext());
-
-    SmallVector<memref::CopyOp> Copies;
-    Func.walk([&](memref::CopyOp Op) { Copies.push_back(Op); });
-    for (memref::CopyOp Op : Copies) {
-      if (Op.getSource() == Op.getTarget()) {
-        Op.erase();
-        continue;
-      }
-
-      // Each unit of work would do this copy again.
-      if (Op->getParentOp() == Func && isShared(Func) &&
-          isOutside(Op.getTarget()) && isFixed(Op.getTarget())) {
-        Op.emitError("a step copies its whole result");
-        return signalPassFailure();
-      }
-
-      B.setInsertionPoint(Op);
-      linalg::makeMemRefCopyOp(B, Op.getLoc(), Op.getSource(), Op.getTarget());
-      B.eraseOp(Op);
-    }
-
-    SmallVector<linalg::LinalgOp> All;
-    Func.walk([&](linalg::LinalgOp Op) { All.push_back(Op); });
-    for (linalg::LinalgOp Op : All) {
-      B.setInsertionPoint(Op);
-      if (failed(linalg::linalgOpToLoops(B, Op)))
-        return signalPassFailure();
-      B.eraseOp(Op);
-    }
-
-    SmallVector<ScatterOp> Updates;
-    Func.walk([&](ScatterOp Op) { Updates.push_back(Op); });
-    for (ScatterOp Op : Updates)
-      lower(B, Op);
-
-    RewritePatternSet Set(&getContext());
-    memref::populateFoldMemRefAliasOpPatterns(Set);
-    if (failed(applyPatternsGreedily(Func, std::move(Set))))
-      signalPassFailure();
-  }
-
-  void lower(IRRewriter &B, ScatterOp Op);
-  void runBatch(OpBuilder &B, ScatterOp Op, int64_t Batch);
-  void run(OpBuilder &B, ScatterOp Op, ValueRange Indices, Value Memory);
-  void update(OpBuilder &B, ScatterOp Op, Value Memory, ValueRange At, Value V);
-};
-
 /// Return whether a GPU has an instruction that combines a number of \p Op with
 /// its memory.
 bool isDirect(ScatterOp Op) {
@@ -141,8 +77,8 @@ bool isDirect(ScatterOp Op) {
 }
 
 /// Combine \p V with the place \p At of \p Memory as \p Op does.
-void FlattenLoops::update(OpBuilder &B, ScatterOp Op, Value Memory,
-                          ValueRange At, Value V) {
+void update(OpBuilder &B, const TargetInfo &Target, ScatterOp Op, Value Memory,
+            ValueRange At, Value V) {
   Location Loc = Op.getLoc();
   Type Ty = Op.getType();
   bool Packed = V.getType().getIntOrFloatBitWidth() < 8;
@@ -197,8 +133,8 @@ SmallVector<Value> getIndices(OpBuilder &B, Location Loc, Value Number,
 }
 
 /// Do the update of \p Op for \p Indices in \p Memory.
-void FlattenLoops::run(OpBuilder &B, ScatterOp Op, ValueRange Indices,
-                       Value Memory) {
+void run(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
+         ValueRange Indices, Value Memory) {
   IRMapping Map;
   Block &Body = Op.getBody().front();
   Map.map(Body.getArguments(), Indices);
@@ -215,12 +151,13 @@ void FlattenLoops::run(OpBuilder &B, ScatterOp Op, ValueRange Indices,
     B.setInsertionPointToStart(If.thenBlock());
   }
   Value V = Out.pop_back_val();
-  update(B, Op, Memory, Out, V);
+  update(B, Target, Op, Memory, Out, V);
 }
 
 /// Let each item do \p Batch updates of \p Op in a copy that its group shares,
 /// and then add this to the memory.
-void FlattenLoops::runBatch(OpBuilder &B, ScatterOp Op, int64_t Batch) {
+void runBatch(OpBuilder &B, const TargetInfo &Target, ScatterOp Op,
+              int64_t Batch) {
   Location Loc = Op.getLoc();
   auto Number = [&](int64_t N) -> Value {
     return arith::ConstantIndexOp::create(B, Loc, N);
@@ -270,7 +207,7 @@ void FlattenLoops::runBatch(OpBuilder &B, ScatterOp Op, int64_t Batch) {
       auto If = scf::IfOp::create(B, Loc, IsReal);
       B.setInsertionPointToStart(If.thenBlock());
     }
-    run(B, Op, getIndices(B, Loc, I, Op.getMixedSizes()), Own);
+    run(B, Target, Op, getIndices(B, Loc, I, Op.getMixedSizes()), Own);
   }
   waitForGroup(B, Loc);
 
@@ -284,21 +221,22 @@ void FlattenLoops::runBatch(OpBuilder &B, ScatterOp Op, int64_t Batch) {
       IsNew = arith::CmpIOp::create(B, Loc, arith::CmpIPredicate::ne, V, Start);
     auto If = scf::IfOp::create(B, Loc, IsNew);
     B.setInsertionPointToStart(If.thenBlock());
-    update(B, Op, Op.getDest(), At, V);
+    update(B, Target, Op, Op.getDest(), At, V);
   });
 }
 
 /// Turn \p Op into loops, or into what a work item runs.
-void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
+void lower(IRRewriter &B, const TargetInfo &Target, ScatterOp Op) {
   Location Loc = Op.getLoc();
   auto Func = Op->getParentOfType<func::FuncOp>();
   B.setInsertionPoint(Op);
 
   if (auto Batch = Func->getAttrOfType<IntegerAttr>(mark::Batch)) {
-    runBatch(B, Op, Batch.getInt());
+    runBatch(B, Target, Op, Batch.getInt());
   } else if (Target.IsGPU) {
     Value Unit = Func.getArgument(Func.getNumArguments() - 2);
-    run(B, Op, getIndices(B, Loc, Unit, Op.getMixedSizes()), Op.getDest());
+    run(B, Target, Op, getIndices(B, Loc, Unit, Op.getMixedSizes()),
+        Op.getDest());
   } else {
     SmallVector<Value> Indices;
     Value Zero = arith::ConstantIndexOp::create(B, Loc, 0);
@@ -314,15 +252,53 @@ void FlattenLoops::lower(IRRewriter &B, ScatterOp Op) {
       Indices.push_back(Loop.getInductionVar());
       B.setInsertionPointToStart(Loop.getBody());
     }
-    run(B, Op, Indices, Op.getDest());
+    run(B, Target, Op, Indices, Op.getDest());
   }
   B.eraseOp(Op);
 }
 
 } // namespace
 
-std::unique_ptr<Pass> createFlattenPass(const TargetInfo &Target) {
-  return std::make_unique<FlattenLoops>(Target);
+LogicalResult flattenLoops(func::FuncOp Func, const TargetInfo &Target) {
+  IRRewriter B(Func.getContext());
+
+  SmallVector<memref::CopyOp> Copies;
+  Func.walk([&](memref::CopyOp Op) { Copies.push_back(Op); });
+  for (memref::CopyOp Op : Copies) {
+    if (Op.getSource() == Op.getTarget()) {
+      Op.erase();
+      continue;
+    }
+
+    // Each unit of work would do this copy again.
+    if (Op->getParentOp() == Func && isShared(Func) &&
+        isOutside(Op.getTarget()) && isFixed(Op.getTarget())) {
+      Op.emitError("a step copies its whole result");
+      return failure();
+    }
+
+    B.setInsertionPoint(Op);
+    linalg::makeMemRefCopyOp(B, Op.getLoc(), Op.getSource(), Op.getTarget());
+    B.eraseOp(Op);
+  }
+
+  SmallVector<linalg::LinalgOp> All;
+  Func.walk([&](linalg::LinalgOp Op) { All.push_back(Op); });
+  for (linalg::LinalgOp Op : All) {
+    B.setInsertionPoint(Op);
+    if (failed(linalg::linalgOpToLoops(B, Op)))
+      return failure();
+    B.eraseOp(Op);
+  }
+
+  SmallVector<ScatterOp> Updates;
+  Func.walk([&](ScatterOp Op) { Updates.push_back(Op); });
+  for (ScatterOp Op : Updates)
+    lower(B, Target, Op);
+
+  RewritePatternSet Set(Func.getContext());
+  memref::populateFoldMemRefAliasOpPatterns(Set);
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

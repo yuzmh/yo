@@ -396,38 +396,6 @@ LogicalResult ItemCutter::run(int64_t Cores) {
   return success();
 }
 
-struct DistributeItems
-    : PassWrapper<DistributeItems, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DistributeItems)
-
-  TargetInfo Target;
-
-  explicit DistributeItems(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-item"; }
-  StringRef getDescription() const final { return "Make work items"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<affine::AffineDialect, scf::SCFDialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    if (!Func->hasAttr(mark::Step))
-      return;
-    if (failed(run(Func)))
-      return signalPassFailure();
-
-    // An item only needs its own part of a temporary tensor.
-    RewritePatternSet Set(&getContext());
-    tensor::populateFoldTensorEmptyPatterns(Set);
-    if (failed(applyPatternsGreedily(Func, std::move(Set))))
-      signalPassFailure();
-  }
-
-  LogicalResult run(func::FuncOp Func);
-};
-
 /// Return how many updates of \p Op each item should do in memory of its group,
 /// or 0 if they should go to the result at once. The items of a GPU wait for
 /// each other if they change the same element, and memory of a group is close.
@@ -450,8 +418,9 @@ int64_t getBatch(ScatterOp Op, int64_t Cores) {
   return Updates / (Batch * GroupSize) >= 2 * Cores ? Batch : 0;
 }
 
-LogicalResult DistributeItems::run(func::FuncOp Func) {
-  IRRewriter B(&getContext());
+/// Choose the units of the step \p Func, and cut its loops to them.
+LogicalResult cutStep(func::FuncOp Func, const TargetInfo &Target) {
+  IRRewriter B(Func.getContext());
   unsigned Count = Func.getNumArguments();
   Type Idx = B.getIndexType();
   Location Loc = Func.getLoc();
@@ -497,8 +466,16 @@ LogicalResult DistributeItems::run(func::FuncOp Func) {
 
 } // namespace
 
-std::unique_ptr<Pass> createDistributeItemsPass(const TargetInfo &Target) {
-  return std::make_unique<DistributeItems>(Target);
+LogicalResult distributeItems(func::FuncOp Func, const TargetInfo &Target) {
+  if (!Func->hasAttr(mark::Step))
+    return success();
+  if (failed(cutStep(Func, Target)))
+    return failure();
+
+  // An item only needs its own part of a temporary tensor.
+  RewritePatternSet Set(Func.getContext());
+  tensor::populateFoldTensorEmptyPatterns(Set);
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

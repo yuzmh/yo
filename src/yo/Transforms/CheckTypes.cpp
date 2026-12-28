@@ -59,60 +59,42 @@ bool isMathFunction(Operation *Op) {
       Op);
 }
 
-struct CheckTypes : PassWrapper<CheckTypes, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CheckTypes)
-
-  TargetInfo Target;
-
-  explicit CheckTypes(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-able"; }
-  StringRef getDescription() const final { return "Check the device"; }
-
-  void runOnOperation() final {
-    getOperation().walk([&](Operation *Op) {
-      if (!isa<Elementwise, ReduceOp, UpdateOp>(Op) ||
-          isa<SelectOp, BitsOp>(Op))
-        return WalkResult::advance();
-
-      // Without an operation, an update only stores.
-      if (auto Update = dyn_cast<UpdateOp>(Op); Update && !Update.getKind())
-        return WalkResult::advance();
-
-      for (Type T :
-           llvm::concat<const Type>(llvm::to_vector(Op->getOperandTypes()),
-                                    llvm::to_vector(Op->getResultTypes()))) {
-        if (failed(check(Op, getElementTypeOrSelf(T)))) {
-          signalPassFailure();
-          return WalkResult::interrupt();
-        }
-      }
-
-      return WalkResult::advance();
-    });
-  }
-
-  LogicalResult check(Operation *Op, Type T) {
-    if (isSmallFloat(T) && !isa<CastOp>(Op))
-      return Op->emitError("only casts compute with ") << T << "; cast it";
-    if (!isSupported(Target, T))
-      return Op->emitError("this device has no instructions for ") << T;
-    if (Target.IsGPU && T.isF64() && isMathFunction(Op))
-      return Op->emitError("the GPU cannot compute this function with "
-                           "F64");
-
-    return success();
-  }
-};
-
 } // namespace
 
 bool isSupported(const TargetInfo &Target, Type T) {
   return computes(Target, T) || (isSmallFloat(T) && converts(Target, T));
 }
 
-std::unique_ptr<Pass> createCheckTypesPass(const TargetInfo &Target) {
-  return std::make_unique<CheckTypes>(Target);
+/// Check that \p Target can run \p Op with numbers of type \p T.
+static LogicalResult check(Operation *Op, Type T, const TargetInfo &Target) {
+  if (isSmallFloat(T) && !isa<CastOp>(Op))
+    return Op->emitError("only casts compute with ") << T << "; cast it";
+  if (!isSupported(Target, T))
+    return Op->emitError("this device has no instructions for ") << T;
+  if (Target.IsGPU && T.isF64() && isMathFunction(Op))
+    return Op->emitError("the GPU cannot compute this function with F64");
+  return success();
+}
+
+LogicalResult checkTypes(ModuleOp Mod, const TargetInfo &Target) {
+  WalkResult Done = Mod.walk([&](Operation *Op) {
+    if (!isa<Elementwise, ReduceOp, UpdateOp>(Op) || isa<SelectOp, BitsOp>(Op))
+      return WalkResult::advance();
+
+    // Without an operation, an update only stores.
+    if (auto Update = dyn_cast<UpdateOp>(Op); Update && !Update.getKind())
+      return WalkResult::advance();
+
+    for (Type T :
+         llvm::concat<const Type>(llvm::to_vector(Op->getOperandTypes()),
+                                  llvm::to_vector(Op->getResultTypes()))) {
+      if (failed(check(Op, getElementTypeOrSelf(T), Target)))
+        return WalkResult::interrupt();
+    }
+
+    return WalkResult::advance();
+  });
+  return failure(Done.wasInterrupted());
 }
 
 } // namespace yo

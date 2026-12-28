@@ -55,70 +55,6 @@ linalg::LinalgOp dropUnitLoops(IRRewriter &B, linalg::LinalgOp Op) {
   return cast<linalg::LinalgOp>(Less->resultOp.getOperation());
 }
 
-struct VectorizeLoops
-    : PassWrapper<VectorizeLoops, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(VectorizeLoops)
-
-  StringRef getArgument() const final { return "yo-vector"; }
-  StringRef getDescription() const final { return "Make vectors"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<vector::VectorDialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    MLIRContext *C = &getContext();
-    IRRewriter B(C);
-    SmallVector<Operation *> All;
-
-    Func.walk([&](linalg::LinalgOp Op) {
-      if (Op->hasAttr(mark::Small))
-        All.push_back(Op);
-    });
-    if (All.empty())
-      return;
-
-    // What cannot become a vector stays, and becomes loops later.
-    for (Operation *Op : All) {
-      Op->removeAttr(mark::Small);
-      if (cast<linalg::LinalgOp>(Op).hasDynamicShape())
-        continue;
-      B.setInsertionPoint(Op);
-      linalg::LinalgOp Less = dropUnitLoops(B, cast<linalg::LinalgOp>(Op));
-      auto Done = linalg::vectorize(B, Less);
-      if (succeeded(Done))
-        B.replaceOp(Less, Done->replacements);
-    }
-
-    RewritePatternSet Parts(C);
-    tensor::populateFoldTensorSubsetIntoVectorTransferPatterns(Parts);
-    vector::TransferReadOp::getCanonicalizationPatterns(Parts, C);
-    vector::TransferWriteOp::getCanonicalizationPatterns(Parts, C);
-    if (failed(applyPatternsGreedily(Func, std::move(Parts))))
-      return signalPassFailure();
-
-    // Keep sums in registers. A distributed loop may have no iteration in this
-    // call. Then it must not write, so that results stay inside. These loops do
-    // not start with a constant.
-    Func.walk([&](scf::ForOp Loop) {
-      moveLoopInvariantCode(Loop);
-      if (getConstantIntValue(Loop.getLowerBound()))
-        hoistLoopInvariantSubsets(B, Loop);
-    });
-
-    // Conversions move before the copies of a number to all lanes, so that what
-    // is left are products.
-    RewritePatternSet Set(C);
-    vector::MultiDimReductionOp::getCanonicalizationPatterns(Set, C);
-    vector::populateVectorTransferPermutationMapLoweringPatterns(Set);
-    vector::populateSinkVectorOpsPatterns(Set);
-    vector::populateVectorReductionToContractPatterns(Set);
-    if (failed(applyPatternsGreedily(Func, std::move(Set))))
-      signalPassFailure();
-  }
-};
-
 /// Combine the lanes of each row on their own. MLIR would turn the rows into
 /// columns first, which takes longer than the sums.
 struct ReduceRows : OpRewritePattern<vector::MultiDimReductionOp> {
@@ -193,75 +129,98 @@ void unrollSums(func::FuncOp Func) {
     (void)loopUnrollByFactor(Loop, Factor);
 }
 
-struct SplitVectors : PassWrapper<SplitVectors, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SplitVectors)
-
-  bool IsX86, IsGPU;
-
-  SplitVectors(bool IsX86, bool IsGPU) : IsX86(IsX86), IsGPU(IsGPU) {}
-
-  StringRef getArgument() const final { return "yo-lanes"; }
-  StringRef getDescription() const final { return "Lower vectors"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<LLVM::LLVMDialect, ub::UBDialect, vector::VectorDialect,
-             x86::X86Dialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    MLIRContext *C = &getContext();
-    if (IsGPU)
-      unrollSums(Func);
-
-    RewritePatternSet Products(C);
-    vector::populateVectorContractLoweringPatterns(
-        Products, vector::VectorContractLowering::OuterProduct);
-    vector::populateVectorOuterProductLoweringPatterns(Products);
-    if (failed(applyPatternsGreedily(Func, std::move(Products))))
-      return signalPassFailure();
-
-    RewritePatternSet Sums(C);
-    Sums.add<ReduceRows>(C, /*benefit=*/10);
-    auto Inner = vector::VectorMultiReductionLowering::InnerParallel;
-    vector::populateVectorMultiReductionReorderPatterns(Sums, Inner);
-    vector::populateVectorMultiReductionFlatteningPatterns(Sums, Inner);
-    vector::populateVectorMultiReductionUnrollingPatterns(Sums, Inner);
-    vector::populateVectorTransferPermutationMapLoweringPatterns(Sums);
-    if (failed(applyPatternsGreedily(Func, std::move(Sums))))
-      return signalPassFailure();
-
-    RewritePatternSet Set(C);
-    Set.add<ReadOnce>(C, /*benefit=*/10);
-    VectorTransferToSCFOptions Options;
-    Options.enableFullUnroll();
-    populateVectorToSCFConversionPatterns(Set, Options);
-    vector::populateVectorTransferLoweringPatterns(Set, 1);
-    vector::populateVectorTransposeLoweringPatterns(
-        Set, vector::VectorTransposeLowering::Shuffle1D);
-    vector::populateVectorBroadcastLoweringPatterns(Set);
-    vector::populateVectorShapeCastLoweringPatterns(Set);
-
-    if (IsX86) {
-      auto Squares = x86::avx2::LoweringOptions().setTransposeOptions(
-          x86::avx2::TransposeLoweringOptions().lower8x8xf32());
-      x86::avx2::populateSpecializedTransposeLoweringPatterns(Set, Squares);
-    }
-
-    if (failed(applyPatternsGreedily(Func, std::move(Set))))
-      signalPassFailure();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createVectorizePass() {
-  return std::make_unique<VectorizeLoops>();
+LogicalResult vectorizeLoops(func::FuncOp Func, const TargetInfo &) {
+  MLIRContext *C = Func.getContext();
+  IRRewriter B(C);
+  SmallVector<Operation *> All;
+
+  Func.walk([&](linalg::LinalgOp Op) {
+    if (Op->hasAttr(mark::Small))
+      All.push_back(Op);
+  });
+  if (All.empty())
+    return success();
+
+  // What cannot become a vector stays, and becomes loops later.
+  for (Operation *Op : All) {
+    Op->removeAttr(mark::Small);
+    if (cast<linalg::LinalgOp>(Op).hasDynamicShape())
+      continue;
+    B.setInsertionPoint(Op);
+    linalg::LinalgOp Less = dropUnitLoops(B, cast<linalg::LinalgOp>(Op));
+    auto Done = linalg::vectorize(B, Less);
+    if (succeeded(Done))
+      B.replaceOp(Less, Done->replacements);
+  }
+
+  RewritePatternSet Parts(C);
+  tensor::populateFoldTensorSubsetIntoVectorTransferPatterns(Parts);
+  vector::TransferReadOp::getCanonicalizationPatterns(Parts, C);
+  vector::TransferWriteOp::getCanonicalizationPatterns(Parts, C);
+  if (failed(applyPatternsGreedily(Func, std::move(Parts))))
+    return failure();
+
+  // Keep sums in registers. A distributed loop may have no iteration in this
+  // call. Then it must not write, so that results stay inside. These loops do
+  // not start with a constant.
+  Func.walk([&](scf::ForOp Loop) {
+    moveLoopInvariantCode(Loop);
+    if (getConstantIntValue(Loop.getLowerBound()))
+      hoistLoopInvariantSubsets(B, Loop);
+  });
+
+  // Conversions move before the copies of a number to all lanes, so that what
+  // is left are products.
+  RewritePatternSet Set(C);
+  vector::MultiDimReductionOp::getCanonicalizationPatterns(Set, C);
+  vector::populateVectorTransferPermutationMapLoweringPatterns(Set);
+  vector::populateSinkVectorOpsPatterns(Set);
+  vector::populateVectorReductionToContractPatterns(Set);
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
-std::unique_ptr<Pass> createSplitVectorsPass(const TargetInfo &Target) {
-  return std::make_unique<SplitVectors>(llvm::Triple(Target.Triple).isX86(),
-                                        Target.IsGPU);
+LogicalResult splitVectors(func::FuncOp Func, const TargetInfo &Target) {
+  MLIRContext *C = Func.getContext();
+  if (Target.IsGPU)
+    unrollSums(Func);
+
+  RewritePatternSet Products(C);
+  vector::populateVectorContractLoweringPatterns(
+      Products, vector::VectorContractLowering::OuterProduct);
+  vector::populateVectorOuterProductLoweringPatterns(Products);
+  if (failed(applyPatternsGreedily(Func, std::move(Products))))
+    return failure();
+
+  RewritePatternSet Sums(C);
+  Sums.add<ReduceRows>(C, /*benefit=*/10);
+  auto Inner = vector::VectorMultiReductionLowering::InnerParallel;
+  vector::populateVectorMultiReductionReorderPatterns(Sums, Inner);
+  vector::populateVectorMultiReductionFlatteningPatterns(Sums, Inner);
+  vector::populateVectorMultiReductionUnrollingPatterns(Sums, Inner);
+  vector::populateVectorTransferPermutationMapLoweringPatterns(Sums);
+  if (failed(applyPatternsGreedily(Func, std::move(Sums))))
+    return failure();
+
+  RewritePatternSet Set(C);
+  Set.add<ReadOnce>(C, /*benefit=*/10);
+  VectorTransferToSCFOptions Options;
+  Options.enableFullUnroll();
+  populateVectorToSCFConversionPatterns(Set, Options);
+  vector::populateVectorTransferLoweringPatterns(Set, 1);
+  vector::populateVectorTransposeLoweringPatterns(
+      Set, vector::VectorTransposeLowering::Shuffle1D);
+  vector::populateVectorBroadcastLoweringPatterns(Set);
+  vector::populateVectorShapeCastLoweringPatterns(Set);
+
+  if (llvm::Triple(Target.Triple).isX86()) {
+    auto Squares = x86::avx2::LoweringOptions().setTransposeOptions(
+        x86::avx2::TransposeLoweringOptions().lower8x8xf32());
+    x86::avx2::populateSpecializedTransposeLoweringPatterns(Set, Squares);
+  }
+
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

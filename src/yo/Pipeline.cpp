@@ -132,6 +132,32 @@ std::string getKey(ModuleOp Mod, const TargetInfo &Target) {
   return Key;
 }
 
+/// Runs a stage as a pass of MLIR.
+template <typename OpT>
+class StagePass : public PassWrapper<StagePass<OpT>, OperationPass<OpT>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(StagePass)
+
+  using RunFn = LogicalResult(OpT, const TargetInfo &);
+
+  StagePass(RunFn *Run, const TargetInfo &Target) : Run(Run), Target(Target) {}
+
+  void runOnOperation() final {
+    if (failed(Run(this->getOperation(), Target)))
+      this->signalPassFailure();
+  }
+
+private:
+  RunFn *Run;
+  const TargetInfo &Target;
+};
+
+template <typename OpT>
+std::unique_ptr<Pass> createStage(LogicalResult (*Run)(OpT, const TargetInfo &),
+                                  const TargetInfo &Target) {
+  return std::make_unique<StagePass<OpT>>(Run, Target);
+}
+
 /// Run the passes that \p Add adds.
 LogicalResult runPasses(ModuleOp Mod, const char *Stage,
                         llvm::function_ref<void(OpPassManager &)> Add) {
@@ -169,49 +195,50 @@ private:
 LogicalResult compile(ModuleOp Mod, const TargetInfo &Target,
                       CompiledKernel &P) {
   dump(Mod, "yo");
+  Mod.getContext()->loadAllAvailableDialects();
 
+  auto Stage = [&](auto *Run) { return createStage(Run, Target); };
   auto High = [&](OpPassManager &PM) {
     PM.addPass(createInlinerPass());
     PM.addPass(createSymbolDCEPass());
     addCleanup(PM);
-    PM.addPass(createCheckTypesPass(Target));
-    PM.addPass(createLowerToLinalgPass(Target));
+    PM.addPass(Stage(checkTypes));
+    PM.addPass(Stage(lowerToLinalg));
     addCleanup(PM);
     OpPassManager &F = PM.nest<func::FuncOp>();
-    F.addPass(createFusePass(Target));
+    F.addPass(Stage(fuseLoops));
     if (!Target.IsGPU)
-      F.addPass(createCountBitsPass());
-    F.addPass(createPackOperandsPass(Target));
-    F.addPass(createSplitSumsPass(Target));
+      F.addPass(Stage(countBits));
+    F.addPass(Stage(packOperands));
+    F.addPass(Stage(splitSums));
     if (!Target.IsGPU)
-      F.addPass(createWidenSumsPass());
+      F.addPass(Stage(widenSums));
     addCleanup(PM);
   };
   auto Steps = [&](OpPassManager &PM) {
-    PM.addPass(createCutStepsPass(Target));
-    PM.addPass(createBufferizeKernelsPass());
+    PM.addPass(Stage(cutSteps));
+    PM.addPass(Stage(bufferizeKernels));
     PM.addPass(createCSEPass());
-    PM.addNestedPass<func::FuncOp>(Target.IsGPU
-                                       ? createDistributeItemsPass(Target)
-                                       : createTileLoopsPass(Target));
+    PM.addNestedPass<func::FuncOp>(
+        Stage(Target.IsGPU ? distributeItems : tileLoops));
   };
   auto Low = [&](OpPassManager &PM) {
     OpPassManager &F = PM.nest<func::FuncOp>();
     addCleanup(F);
-    F.addPass(createVectorizePass());
+    F.addPass(Stage(vectorizeLoops));
     addCleanup(F);
-    F.addPass(createBufferizeStepsPass());
+    F.addPass(Stage(bufferizeSteps));
     addCleanup(F);
-    F.addPass(createFlattenPass(Target));
+    F.addPass(Stage(flattenLoops));
     addCleanup(F);
-    F.addPass(createLowerMathPass(Target));
+    F.addPass(Stage(lowerMath));
     F.addPass(createLoopInvariantCodeMotionPass());
     if (!Target.IsGPU)
-      F.addPass(createPrefetchPass());
-    F.addPass(createPackBitsPass());
+      F.addPass(Stage(prefetchRows));
+    F.addPass(Stage(packBits));
     if (!Target.IsGPU)
-      F.addPass(createPairProductsPass(Target));
-    F.addPass(createSplitVectorsPass(Target));
+      F.addPass(Stage(pairProducts));
+    F.addPass(Stage(splitVectors));
   };
 
   if (failed(runPasses(Mod, "linalg", High)) ||

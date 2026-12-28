@@ -303,37 +303,15 @@ LogicalResult PrepareOperand::prepare(linalg::GenericOp Op, OpOperand *X,
   return success();
 }
 
-struct PackOperands : PassWrapper<PackOperands, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PackOperands)
-
-  TargetInfo Target;
-
-  explicit PackOperands(const TargetInfo &Target) : Target(Target) {}
-
-  StringRef getArgument() const final { return "yo-pack"; }
-  StringRef getDescription() const final {
-    return "Copy what products read often";
-  }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<linalg::LinalgDialect, tensor::TensorDialect>();
-  }
-
-  void runOnOperation() final {
-    RewritePatternSet Set(&getContext());
-    Set.add<PrepareOperand>(&getContext());
-    if (!Target.IsGPU)
-      Set.add<MakePanels>(&getContext(), Target);
-
-    if (failed(applyPatternsGreedily(getOperation(), std::move(Set))))
-      signalPassFailure();
-  }
-};
-
 } // namespace
 
-std::unique_ptr<Pass> createPackOperandsPass(const TargetInfo &Target) {
-  return std::make_unique<PackOperands>(Target);
+LogicalResult packOperands(func::FuncOp Func, const TargetInfo &Target) {
+  RewritePatternSet Set(Func.getContext());
+  Set.add<PrepareOperand>(Func.getContext());
+  if (!Target.IsGPU)
+    Set.add<MakePanels>(Func.getContext(), Target);
+
+  return applyPatternsGreedily(Func, std::move(Set));
 }
 
 } // namespace yo

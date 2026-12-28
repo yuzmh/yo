@@ -43,7 +43,6 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Pass/Pass.h"
 #include "yo/Runtime/CompiledKernel.h"
 #include "yo/Runtime/Device.h"
 #include "llvm/IR/Function.h"
@@ -123,26 +122,42 @@ constexpr int64_t MaxStackBytes = 256 << 10;
 /// Return all dialects and interfaces that the compiler uses.
 const mlir::DialectRegistry &getDialects();
 
-/// The stages. Those with a target depend on the device.
-std::unique_ptr<mlir::Pass> createCheckTypesPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createLowerToLinalgPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createFusePass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createCountBitsPass();
-std::unique_ptr<mlir::Pass> createPackOperandsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createSplitSumsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createWidenSumsPass();
-std::unique_ptr<mlir::Pass> createCutStepsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createBufferizeKernelsPass();
-std::unique_ptr<mlir::Pass> createTileLoopsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createDistributeItemsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createVectorizePass();
-std::unique_ptr<mlir::Pass> createBufferizeStepsPass();
-std::unique_ptr<mlir::Pass> createFlattenPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createPrefetchPass();
-std::unique_ptr<mlir::Pass> createLowerMathPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createPackBitsPass();
-std::unique_ptr<mlir::Pass> createPairProductsPass(const TargetInfo &Target);
-std::unique_ptr<mlir::Pass> createSplitVectorsPass(const TargetInfo &Target);
+/// The stages, in their order. Each changes a kernel for the device \p Target,
+/// or a function of it. They fail after an error that they emit.
+llvm::LogicalResult checkTypes(mlir::ModuleOp Mod, const TargetInfo &Target);
+llvm::LogicalResult lowerToLinalg(mlir::ModuleOp Mod, const TargetInfo &Target);
+llvm::LogicalResult fuseLoops(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult countBits(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult packOperands(mlir::func::FuncOp Func,
+                                 const TargetInfo &Target);
+llvm::LogicalResult splitSums(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult widenSums(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult cutSteps(mlir::ModuleOp Mod, const TargetInfo &Target);
+llvm::LogicalResult bufferizeKernels(mlir::ModuleOp Mod,
+                                     const TargetInfo &Target);
+llvm::LogicalResult tileLoops(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult distributeItems(mlir::func::FuncOp Func,
+                                    const TargetInfo &Target);
+llvm::LogicalResult vectorizeLoops(mlir::func::FuncOp Func,
+                                   const TargetInfo &Target);
+llvm::LogicalResult bufferizeSteps(mlir::func::FuncOp Func,
+                                   const TargetInfo &Target);
+llvm::LogicalResult flattenLoops(mlir::func::FuncOp Func,
+                                 const TargetInfo &Target);
+llvm::LogicalResult lowerMath(mlir::func::FuncOp Func,
+                              const TargetInfo &Target);
+llvm::LogicalResult prefetchRows(mlir::func::FuncOp Func,
+                                 const TargetInfo &Target);
+llvm::LogicalResult packBits(mlir::func::FuncOp Func, const TargetInfo &Target);
+llvm::LogicalResult pairProducts(mlir::func::FuncOp Func,
+                                 const TargetInfo &Target);
+llvm::LogicalResult splitVectors(mlir::func::FuncOp Func,
+                                 const TargetInfo &Target);
 
 /// Return whether \p Target can compute with \p T, or at least convert it if it
 /// is a small float.

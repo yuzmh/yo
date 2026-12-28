@@ -43,58 +43,29 @@ struct BitPlace {
   Value Shift;
 };
 
-struct PackBits : PassWrapper<PackBits, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PackBits)
+/// Changes the accesses to memory of small elements.
+struct BitPacker {
+  MemRefType Ty;
 
-  StringRef getArgument() const final { return "yo-bits"; }
-  StringRef getDescription() const final { return "Pack small elements"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<vector::VectorDialect>();
-  }
-
-  void runOnOperation() final {
-    func::FuncOp Func = getOperation();
-    SmallVector<Value> All;
-
-    for (Value Arg : Func.getArguments()) {
-      if (isa<MemRefType>(Arg.getType()) && getBitWidth(Arg) < 8)
-        All.push_back(Arg);
-    }
-    Func.walk([&](memref::AllocaOp Op) {
-      if (getBitWidth(Op) < 8)
-        All.push_back(Op);
-    });
-    if (All.empty())
-      return;
-
-    unroll(Func);
-
-    for (Value V : All) {
-      if (failed(convert(V)))
-        return signalPassFailure();
-    }
-    Func.setFunctionType(FunctionType::get(
-        &getContext(), Func.getBody().getArgumentTypes(), {}));
-  }
-
-  /// The lengths of the memory that is converted.
+  /// The lengths of the memory, which may be dynamic.
   SmallVector<OpFoldResult> Lengths;
 
-  void unroll(func::FuncOp Func);
-  BitPlace find(OpBuilder &B, Location Loc, MemRefType Ty, ValueRange At);
   LogicalResult convert(Value Memory);
-  void load(memref::LoadOp Op, MemRefType Ty);
-  void store(memref::StoreOp Op, MemRefType Ty);
-  void update(memref::GenericAtomicRMWOp Op, MemRefType Ty);
-  LogicalResult read(vector::TransferReadOp Op, MemRefType Ty);
-  LogicalResult write(vector::TransferWriteOp Op, MemRefType Ty);
-  void words(WordsOp Op, MemRefType Ty);
-  Value turn(OpBuilder &B, Location Loc, Value Rows);
+
+private:
+  BitPlace find(OpBuilder &B, Location Loc, ValueRange At);
+  Value extract(OpBuilder &B, Location Loc, Value Byte, BitPlace Part);
+  Value insert(OpBuilder &B, Location Loc, Value Byte, Value V, BitPlace Part);
+  void load(memref::LoadOp Op);
+  void store(memref::StoreOp Op);
+  void update(memref::GenericAtomicRMWOp Op);
+  LogicalResult read(vector::TransferReadOp Op);
+  LogicalResult write(vector::TransferWriteOp Op);
+  void words(WordsOp Op);
 };
 
 /// Let each iteration of the innermost loops handle all parts of a byte.
-void PackBits::unroll(func::FuncOp Func) {
+void unroll(func::FuncOp Func) {
   SmallVector<std::pair<scf::ForOp, unsigned>> All;
 
   Func.walk([&](scf::ForOp Loop) {
@@ -119,8 +90,7 @@ void PackBits::unroll(func::FuncOp Func) {
 }
 
 /// Return where the element \p At of memory with \p Ty is, in bytes.
-BitPlace PackBits::find(OpBuilder &B, Location Loc, MemRefType Ty,
-                        ValueRange At) {
+BitPlace BitPacker::find(OpBuilder &B, Location Loc, ValueRange At) {
   auto Number = [&](int64_t N) -> Value {
     return arith::ConstantIndexOp::create(B, Loc, N);
   };
@@ -144,16 +114,16 @@ BitPlace PackBits::find(OpBuilder &B, Location Loc, MemRefType Ty,
 }
 
 /// Return the element \p Part of \p Byte.
-Value extract(OpBuilder &B, Location Loc, Value Byte, BitPlace Part,
-              MemRefType Ty) {
+Value BitPacker::extract(OpBuilder &B, Location Loc, Value Byte,
+                         BitPlace Part) {
   Value V = arith::ShRUIOp::create(B, Loc, Byte, Part.Shift);
 
   return arith::TruncIOp::create(B, Loc, Ty.getElementType(), V);
 }
 
 /// Return \p Byte with \p V as its element \p Part.
-Value insert(OpBuilder &B, Location Loc, Value Byte, Value V, BitPlace Part,
-             MemRefType Ty) {
+Value BitPacker::insert(OpBuilder &B, Location Loc, Value Byte, Value V,
+                        BitPlace Part) {
   unsigned Bits = Ty.getElementTypeBitWidth();
 
   Value Mask = arith::ConstantIntOp::create(B, Loc, (1 << Bits) - 1, 8);
@@ -168,32 +138,32 @@ Value insert(OpBuilder &B, Location Loc, Value Byte, Value V, BitPlace Part,
   return arith::OrIOp::create(B, Loc, Byte, V);
 }
 
-void PackBits::load(memref::LoadOp Op, MemRefType Ty) {
+void BitPacker::load(memref::LoadOp Op) {
   OpBuilder B(Op);
-  BitPlace Part = find(B, Op.getLoc(), Ty, Op.getIndices());
+  BitPlace Part = find(B, Op.getLoc(), Op.getIndices());
   Value Byte =
       memref::LoadOp::create(B, Op.getLoc(), Op.getMemRef(), Part.Unit);
 
-  Op.replaceAllUsesWith(extract(B, Op.getLoc(), Byte, Part, Ty));
+  Op.replaceAllUsesWith(extract(B, Op.getLoc(), Byte, Part));
   Op.erase();
 }
 
-void PackBits::store(memref::StoreOp Op, MemRefType Ty) {
+void BitPacker::store(memref::StoreOp Op) {
   OpBuilder B(Op);
   Location Loc = Op.getLoc();
-  BitPlace Part = find(B, Loc, Ty, Op.getIndices());
+  BitPlace Part = find(B, Loc, Op.getIndices());
   Value Byte = memref::LoadOp::create(B, Loc, Op.getMemRef(), Part.Unit);
 
-  memref::StoreOp::create(B, Loc, insert(B, Loc, Byte, Op.getValue(), Part, Ty),
+  memref::StoreOp::create(B, Loc, insert(B, Loc, Byte, Op.getValue(), Part),
                           Op.getMemRef(), Part.Unit);
   Op.erase();
 }
 
 /// The same for an operation that nothing comes between.
-void PackBits::update(memref::GenericAtomicRMWOp Op, MemRefType Ty) {
+void BitPacker::update(memref::GenericAtomicRMWOp Op) {
   OpBuilder B(Op);
   Location Loc = Op.getLoc();
-  BitPlace Part = find(B, Loc, Ty, Op.getIndices());
+  BitPlace Part = find(B, Loc, Op.getIndices());
   Value Memory = Op.getMemref();
 
   auto All = memref::GenericAtomicRMWOp::create(B, Loc, Memory, Part.Unit);
@@ -201,11 +171,11 @@ void PackBits::update(memref::GenericAtomicRMWOp Op, MemRefType Ty) {
 
   Value Old = All.getCurrentValue();
   IRMapping Map;
-  Map.map(Op.getCurrentValue(), extract(B, Loc, Old, Part, Ty));
+  Map.map(Op.getCurrentValue(), extract(B, Loc, Old, Part));
   for (Operation &X : Op.getBody()->without_terminator())
     B.clone(X, Map);
   Value V = Map.lookupOrDefault(Op.getBody()->getTerminator()->getOperand(0));
-  memref::AtomicYieldOp::create(B, Loc, insert(B, Loc, Old, V, Part, Ty));
+  memref::AtomicYieldOp::create(B, Loc, insert(B, Loc, Old, V, Part));
 
   Op.erase();
 }
@@ -219,14 +189,14 @@ template <class TransferOp> bool isRow(TransferOp Op) {
 }
 
 /// Read a vector of bits, which begins with a byte.
-LogicalResult PackBits::read(vector::TransferReadOp Op, MemRefType Ty) {
+LogicalResult BitPacker::read(vector::TransferReadOp Op) {
   if (!isRow(Op))
     return Op.emitError("cannot read these bits as a vector");
   OpBuilder B(Op);
   Location Loc = Op.getLoc();
   int64_t Size = Op.getVectorType().getNumElements();
   int64_t Bytes = int64_t(llvm::divideCeil(Size, 8));
-  BitPlace Part = find(B, Loc, Ty, Op.getIndices());
+  BitPlace Part = find(B, Loc, Op.getIndices());
   Value V = vector::LoadOp::create(
       B, Loc, VectorType::get({Bytes}, B.getI8Type()), Op.getBase(), Part.Unit);
   V = vector::BitCastOp::create(B, Loc,
@@ -242,14 +212,14 @@ LogicalResult PackBits::read(vector::TransferReadOp Op, MemRefType Ty) {
 }
 
 /// The same for a write. Bits after the end of a tensor become 0.
-LogicalResult PackBits::write(vector::TransferWriteOp Op, MemRefType Ty) {
+LogicalResult BitPacker::write(vector::TransferWriteOp Op) {
   if (!isRow(Op))
     return Op.emitError("cannot write these bits as a vector");
   OpBuilder B(Op);
   Location Loc = Op.getLoc();
   int64_t Size = Op.getVectorType().getNumElements();
   int64_t Bytes = int64_t(llvm::divideCeil(Size, 8));
-  BitPlace Part = find(B, Loc, Ty, Op.getIndices());
+  BitPlace Part = find(B, Loc, Op.getIndices());
   Value V = Op.getVector();
   auto Flat = VectorType::get({Size}, B.getI1Type());
   if (V.getType() != Flat)
@@ -269,7 +239,7 @@ LogicalResult PackBits::write(vector::TransferWriteOp Op, MemRefType Ty) {
 }
 
 /// Return the transpose of the 64 x 64 bits \p Rows, a vector of words.
-Value PackBits::turn(OpBuilder &B, Location Loc, Value Rows) {
+Value turn(OpBuilder &B, Location Loc, Value Rows) {
   auto Half = VectorType::get({32}, B.getI64Type());
   // Each round exchanges two quarters of all squares of twice the size.
   uint64_t Mask = 0xffffffff;
@@ -301,7 +271,7 @@ Value PackBits::turn(OpBuilder &B, Location Loc, Value Rows) {
 
 /// Read the bits of \p Op as words, which are in the order of the memory or
 /// have to be turned.
-void PackBits::words(WordsOp Op, MemRefType Ty) {
+void BitPacker::words(WordsOp Op) {
   OpBuilder B(Op);
   Location Loc = Op.getLoc();
   Value From = Op.getSource(), To = Op.getDest();
@@ -401,9 +371,10 @@ void PackBits::words(WordsOp Op, MemRefType Ty) {
 }
 
 /// Make \p Memory consist of bytes, and change all accesses.
-LogicalResult PackBits::convert(Value Memory) {
-  auto Ty = cast<MemRefType>(Memory.getType());
-  Lengths = getAsIndexOpFoldResult(&getContext(), Ty.getShape());
+LogicalResult BitPacker::convert(Value Memory) {
+  MLIRContext *C = Memory.getContext();
+  Ty = cast<MemRefType>(Memory.getType());
+  Lengths = getAsIndexOpFoldResult(C, Ty.getShape());
 
   // With dynamic lengths, there is a cast of the start of the memory.
   for (Operation *User : llvm::to_vector(Memory.getUsers())) {
@@ -429,22 +400,22 @@ LogicalResult PackBits::convert(Value Memory) {
           : llvm::divideCeil(Ty.getNumElements() * Ty.getElementTypeBitWidth(),
                              8);
 
-  Memory.setType(MemRefType::get({Bytes}, IntegerType::get(&getContext(), 8)));
+  Memory.setType(MemRefType::get({Bytes}, IntegerType::get(C, 8)));
 
   for (Operation *User : llvm::to_vector(Memory.getUsers())) {
     if (auto Op = dyn_cast<memref::LoadOp>(User))
-      load(Op, Ty);
+      load(Op);
     else if (auto Op = dyn_cast<memref::StoreOp>(User))
-      store(Op, Ty);
+      store(Op);
     else if (auto Op = dyn_cast<memref::GenericAtomicRMWOp>(User))
-      update(Op, Ty);
+      update(Op);
     else if (auto Op = dyn_cast<WordsOp>(User))
-      words(Op, Ty);
+      words(Op);
     else if (auto Op = dyn_cast<vector::TransferReadOp>(User)) {
-      if (failed(read(Op, Ty)))
+      if (failed(read(Op)))
         return failure();
     } else if (auto Op = dyn_cast<vector::TransferWriteOp>(User)) {
-      if (failed(write(Op, Ty)))
+      if (failed(write(Op)))
         return failure();
     } else
       return User->emitError("cannot access elements smaller than a byte"
@@ -456,8 +427,29 @@ LogicalResult PackBits::convert(Value Memory) {
 
 } // namespace
 
-std::unique_ptr<Pass> createPackBitsPass() {
-  return std::make_unique<PackBits>();
+LogicalResult packBits(func::FuncOp Func, const TargetInfo &) {
+  SmallVector<Value> All;
+
+  for (Value Arg : Func.getArguments()) {
+    if (isa<MemRefType>(Arg.getType()) && getBitWidth(Arg) < 8)
+      All.push_back(Arg);
+  }
+  Func.walk([&](memref::AllocaOp Op) {
+    if (getBitWidth(Op) < 8)
+      All.push_back(Op);
+  });
+  if (All.empty())
+    return success();
+
+  unroll(Func);
+
+  for (Value V : All) {
+    if (failed(BitPacker().convert(V)))
+      return failure();
+  }
+  Func.setFunctionType(FunctionType::get(
+      Func.getContext(), Func.getBody().getArgumentTypes(), {}));
+  return success();
 }
 
 } // namespace yo

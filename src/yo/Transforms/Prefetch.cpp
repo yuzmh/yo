@@ -80,24 +80,6 @@ std::optional<RowRead> getFarRead(Operation *Op) {
   return Read;
 }
 
-struct PrefetchRows : PassWrapper<PrefetchRows, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrefetchRows)
-
-  StringRef getArgument() const final { return "yo-fetch"; }
-  StringRef getDescription() const final { return "Load rows early"; }
-
-  void getDependentDialects(DialectRegistry &R) const final {
-    R.insert<arith::ArithDialect, memref::MemRefDialect>();
-  }
-
-  void runOnOperation() final {
-    getOperation().walk([&](scf::ForOp Loop) { visit(Loop); });
-  }
-
-  void visit(scf::ForOp Loop);
-  void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read);
-};
-
 /// Return whether the row of \p Read changes with \p Loop.
 bool isStep(scf::ForOp Loop, const RowRead &Read) {
   Value Line = Read.At[Read.Far];
@@ -116,7 +98,7 @@ bool isStep(scf::ForOp Loop, const RowRead &Read) {
 }
 
 /// Ask for what \p Op will \p Read some iterations of \p Loop later.
-void PrefetchRows::fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
+void fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
   auto Inner = dyn_cast<scf::ForOp>(Op->getParentOp());
   OpBuilder B(Loop.getBody(), Loop.getBody()->begin());
   Location Loc = Op->getLoc();
@@ -156,7 +138,7 @@ void PrefetchRows::fetch(scf::ForOp Loop, Operation *Op, const RowRead &Read) {
   }
 }
 
-void PrefetchRows::visit(scf::ForOp Loop) {
+void visit(scf::ForOp Loop) {
   if (!getConstantIntValue(Loop.getStep()))
     return;
 
@@ -176,8 +158,9 @@ void PrefetchRows::visit(scf::ForOp Loop) {
 
 } // namespace
 
-std::unique_ptr<Pass> createPrefetchPass() {
-  return std::make_unique<PrefetchRows>();
+LogicalResult prefetchRows(func::FuncOp Func, const TargetInfo &) {
+  Func.walk([&](scf::ForOp Loop) { visit(Loop); });
+  return success();
 }
 
 } // namespace yo
