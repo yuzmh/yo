@@ -1,2 +1,3 @@
 * text=auto eol=lf
+*.h linguist-language=C
 *.td linguist-language=TableGen

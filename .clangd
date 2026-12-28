@@ -1,3 +1,12 @@
-# The flags of all files are in the build folder of the preset release.
+# The build of the preset release says how to compile each file.
 CompileFlags:
   CompilationDatabase: build
+Diagnostics:
+  UnusedIncludes: Strict
+  MissingIncludes: None
+---
+# These headers are in C, also when a file in C++ includes them.
+If:
+  PathMatch: (include/yo|src/yo/core)\.h
+CompileFlags:
+  Add: [-xc, -std=gnu17]

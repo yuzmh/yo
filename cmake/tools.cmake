@@ -9,12 +9,11 @@ find_program(YO_CLANG_TIDY NAMES clang-tidy HINTS "${LLVM_TOOLS_BINARY_DIR}")
 find_program(YO_MKDOCS NAMES mkdocs)
 
 file(GLOB_RECURSE YO_STYLED CONFIGURE_DEPENDS
+  "${PROJECT_SOURCE_DIR}/include/*.h" "${PROJECT_SOURCE_DIR}/src/*.h"
+  "${PROJECT_SOURCE_DIR}/src/*.c" "${PROJECT_SOURCE_DIR}/src/*.cc"
   "${PROJECT_SOURCE_DIR}/test/*.h" "${PROJECT_SOURCE_DIR}/test/*.c"
   "${PROJECT_SOURCE_DIR}/test/*.cc" "${PROJECT_SOURCE_DIR}/bench/*.h"
-  "${PROJECT_SOURCE_DIR}/bench/*.cc")
-file(GLOB YOTHON_STYLED CONFIGURE_DEPENDS
-  "${PROJECT_SOURCE_DIR}/src/yothon/*.cc")
-list(APPEND YO_STYLED ${YOTHON_STYLED} ${YO_SOURCES} ${YO_HEADERS})
+  "${PROJECT_SOURCE_DIR}/bench/*.c")
 
 if(YO_CLANG_FORMAT)
   add_custom_target(format COMMAND "${YO_CLANG_FORMAT}" -i ${YO_STYLED}

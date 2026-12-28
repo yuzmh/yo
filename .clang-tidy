@@ -1,17 +1,20 @@
-# `cmake --build build -t lint` runs these. They look for mistakes, and leave the
-# layout to clang-format. Left out is what the code does on purpose: narrow
-# parameters that can be swapped, sizes multiplied in int, implicit conversions,
-# and the idioms of MLIR.
+# `cmake --build build -t lint` runs these. They look for mistakes, for work that
+# is not needed and for names of another form. The layout is up to clang-format.
+# Left out is what the code does on purpose: narrow parameters that can be
+# swapped, sizes multiplied in int, implicit conversions, and the idioms of MLIR.
 Checks: >
   -*,
   bugprone-*,
+  -bugprone-assignment-in-if-condition,
   -bugprone-easily-swappable-parameters,
   -bugprone-implicit-widening-of-multiplication-result,
   -bugprone-macro-parentheses,
+  -bugprone-multi-level-implicit-pointer-conversion,
   -bugprone-narrowing-conversions,
   -bugprone-reserved-identifier,
   -bugprone-signed-bitwise,
   -bugprone-suspicious-string-compare,
+  -bugprone-switch-missing-default-case,
   -bugprone-unchecked-optional-access,
   clang-analyzer-*,
   -clang-analyzer-optin.core.EnumCastOutOfRange,
@@ -23,8 +26,25 @@ Checks: >
   -performance-enum-size,
   -performance-no-int-to-ptr,
   portability-*,
+  readability-avoid-const-params-in-decls,
   readability-container-size-empty,
   readability-duplicate-include,
+  readability-identifier-naming,
+  readability-non-const-parameter,
   readability-redundant-*,
-WarningsAsErrors: ''
 HeaderFilterRegex: '/(src|include|test|bench)/.*\.h$'
+CheckOptions:
+  readability-identifier-naming.ClassCase: lower_case
+  readability-identifier-naming.EnumCase: lower_case
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.StructCase: lower_case
+  readability-identifier-naming.TypedefCase: lower_case
+  readability-identifier-naming.UnionCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  # Names that MLIR looks for, and the classes that TableGen declares.
+  readability-identifier-naming.ClassIgnoredRegexp: '[A-Z].*'
+  readability-identifier-naming.FunctionIgnoredRegexp: '[a-z]+[A-Z].*'
+  # The type of the pointers that performance-* would like to see as values.
+  performance-unnecessary-value-param.AllowedTypes: 'mlir::.*;llvm::.*'
