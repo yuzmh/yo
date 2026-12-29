@@ -1,6 +1,6 @@
 # Changes
 
-## Not released
+## 0.4.1
 
 **Changed**
 
