@@ -28,7 +28,7 @@ namespace
 struct writer
 {
     draft_t &d;
-    bool is_gpu;
+    const yo_target_t &target;
 
     /* The slot of each memory, and the flag of each condition.  */
     llvm::DenseMap<Value, uint32_t> numbers{};
@@ -162,7 +162,7 @@ visit_step (writer_t &w, StepOp op)
 
     yo_cmd_t &c = add (d, yo_cmdstep, d.steps.size ());
 
-    d.steps.push_back (op.getCallee ());
+    d.steps.push_back ({ { op.getCallee (), {} } });
     c.work = get_number (step, mark::work);
     c.size = get_number (step, mark::units);
     c.most = get_number (step, mark::most_units, 96);
@@ -549,7 +549,7 @@ visit_copy (writer_t &w, memref::CopyOp op)
        all of it faster than many parts.  */
     auto step = dyn_cast_or_null<StepOp> (op->getNextNode ());
 
-    if (w.is_gpu || !step || step.getOutputs ()[0] != target
+    if (w.target.isgpu || !step || step.getOutputs ()[0] != target
         || llvm::is_contained (step.getInputs (), target))
         return;
 
@@ -561,11 +561,169 @@ visit_copy (writer_t &w, memref::CopyOp op)
     llvm::append_range (w.d.words, pieces);
 }
 
+/* A step that may share a launch with others.  */
+struct row_step
+{
+    func::FuncOp func;
+    ArrayRef<int64_t> slots;
+
+    /* The arguments that a unit only uses in its own row.  The last argument is
+       the output.  */
+    ArrayRef<int64_t> own;
+
+    /* The rows, and the units of each.  */
+    int64_t rows = 0, units = 0;
+};
+
+typedef struct row_step row_step_t;
+
+/* Return what is known about the command C.  It has no rows if it cannot share
+   a launch.  */
+row_step_t
+get_row_step (writer_t &w, func::FuncOp kern, const yo_cmd_t &c)
+{
+    row_step_t step;
+
+    if (c.kind != yo_cmdstep || c.nnums)
+        return step;
+
+    step.func = SymbolTable::lookupNearestSymbolFrom<func::FuncOp> (
+        kern, StringAttr::get (kern.getContext (), w.d.steps[c.a][0].name));
+
+    step.slots = ArrayRef (w.d.words).slice (c.words, c.nslots);
+    step.own = get_list (step.func, mark::own_rows);
+    step.units = get_number (step.func, mark::row_units);
+
+    if (step.units && step.func->hasAttr (mark::own_rows))
+        step.rows = c.size / step.units;
+
+    return step;
+}
+
+/* Return whether the steps A and B can run for one row after another: what one
+   of them writes, both only use in their own row.  */
+bool
+can_join (const row_step_t &a, const row_step_t &b)
+{
+    if (a.rows != b.rows)
+        return false;
+
+    for (auto [i, x] : llvm::enumerate (a.slots))
+    {
+        for (auto [j, y] : llvm::enumerate (b.slots))
+        {
+            bool is_written
+                = i + 1 == a.slots.size () || j + 1 == b.slots.size ();
+
+            if (x == y && is_written
+                && (!llvm::is_contained (a.own, i)
+                    || !llvm::is_contained (b.own, j)))
+                return false;
+        }
+    }
+
+    return true;
+}
+
+/* Return whether STEPS are faster if each group runs all of them for one row.
+   Then what several of them read stays in the cache.  */
+bool
+should_join (ArrayRef<row_step_t> steps, const yo_target_t &target)
+{
+    llvm::SmallDenseMap<int64_t, int64_t> sizes;
+    int64_t rows = steps[0].rows, all = 0, again = 0, serial = 0;
+
+    for (row_step_t step : steps)
+    {
+        for (auto [slot, arg] :
+             llvm::zip (step.slots, step.func.getArguments ()))
+        {
+            auto ty = cast<RankedTensorType> (arg.getType ());
+            int64_t bytes = ty.getNumElements ()
+                            * get_storage_width (ty.getElementType ()) / 8;
+
+            (sizes.try_emplace (slot, bytes).second ? all : again) += bytes;
+        }
+
+        /* What the busiest item of a group does, in elements.  The work is in
+           vectors of 32.  */
+        serial += get_number (step.func, mark::work) * 32 / (rows * step.units)
+                  * llvm::divideCeil (step.units, yo_groupsize);
+    }
+
+    /* The memory has to be slower than an item, which has others to wait for,
+       and the cache smaller than all, but not than the rows that all groups
+       work on.  */
+    constexpr int64_t bytes_per_element = 4;
+    int64_t cache = std::max (target.l2, target.l3);
+
+    return again >= bytes_per_element * serial * rows && 2 * all > 3 * cache
+           && all / rows * target.cores <= cache && rows >= 4 * target.cores;
+}
+
+/* Let steps that follow each other from the command FIRST on share a launch,
+   where this is faster.  KERN is the kernel.  */
+void
+join_steps (writer_t &w, func::FuncOp kern, size_t first)
+{
+    draft_t &d = w.d;
+
+    for (size_t i = first; i < d.cmds.size (); i++)
+    {
+        SmallVector<row_step_t> steps;
+
+        for (size_t j = i; j < d.cmds.size (); j++)
+        {
+            row_step_t step = get_row_step (w, kern, d.cmds[j]);
+
+            if (!step.rows
+                || !llvm::all_of (steps, [&] (const row_step_t &other)
+                                  { return can_join (other, step); }))
+                break;
+
+            steps.push_back (step);
+        }
+
+        if (steps.size () < 2 || !should_join (steps, w.target))
+            continue;
+
+        phases_t phases;
+        llvm::SmallSetVector<int64_t, 8> slots;
+        yo_cmd_t &c = d.cmds[i];
+
+        for (row_step_t step : steps)
+        {
+            phase_t &phase
+                = phases.emplace_back (phase_t{ step.func.getSymName (), {} });
+
+            for (int64_t slot : step.slots)
+            {
+                slots.insert (slot);
+                phase.args.push_back (llvm::find (slots, slot)
+                                      - slots.begin ());
+            }
+        }
+
+        for (size_t j = 1; j < steps.size (); j++)
+            c.work += d.cmds[i + j].work;
+
+        d.steps[c.a] = phases;
+        c.size = steps[0].rows * yo_groupsize;
+        c.words = d.words.size ();
+        c.nslots = slots.size ();
+        llvm::append_range (d.words, slots);
+        d.cmds.erase (d.cmds.begin () + i + 1,
+                      d.cmds.begin () + i + steps.size ());
+    }
+}
+
 /* Write the commands for the operations of BLK.  This fails after an error for
    an operation that is no command.  */
 LogicalResult
 visit (writer_t &w, Block &blk)
 {
+    size_t first = w.d.cmds.size ();
+
     for (Operation &op : blk.without_terminator ())
     {
         LogicalResult result = success ();
@@ -595,6 +753,10 @@ visit (writer_t &w, Block &blk)
         if (failed (result))
             return failure ();
     }
+
+    if (w.target.isgpu)
+        join_steps (w, blk.getParent ()->getParentOfType<func::FuncOp> (),
+                    first);
 
     return success ();
 }
@@ -707,30 +869,38 @@ share_steps (func::FuncOp func, draft_t &d)
 {
     SymbolTable all (func->getParentOp ());
     SmallVector<func::FuncOp> kept;
-    SmallVector<uint32_t> number;
-
-    for (StringRef name : d.steps)
-    {
-        auto step = all.lookup<func::FuncOp> (name);
-        auto *same = llvm::find_if (kept, [&] (func::FuncOp other)
-                                    { return is_same_step (step, other); });
-
-        number.push_back (same - kept.begin ());
-
-        if (same == kept.end ())
-            kept.push_back (step);
-        else
-            step.erase ();
-    }
-
-    d.steps.clear ();
-
-    for (func::FuncOp step : kept)
-        d.steps.push_back (step.getSymName ());
+    SmallVector<phases_t, 0> steps;
 
     for (yo_cmd_t &c : d.cmds)
-        if (c.kind == yo_cmdstep)
-            c.a = number[c.a];
+    {
+        if (c.kind != yo_cmdstep)
+            continue;
+
+        phases_t &step = d.steps[c.a];
+
+        for (phase_t &phase : step)
+        {
+            auto own = all.lookup<func::FuncOp> (phase.name);
+            auto *same = llvm::find_if (kept, [&] (func::FuncOp other)
+                                        { return is_same_step (own, other); });
+
+            if (same == kept.end ())
+            {
+                kept.push_back (own);
+                continue;
+            }
+
+            phase.name = same->getSymName ();
+            own.erase ();
+        }
+
+        c.a = llvm::find (steps, step) - steps.begin ();
+
+        if (c.a == steps.size ())
+            steps.push_back (step);
+    }
+
+    d.steps = std::move (steps);
 }
 
 }
@@ -740,7 +910,7 @@ share_steps (func::FuncOp func, draft_t &d)
 LogicalResult
 write_commands (func::FuncOp func, const yo_target_t &target, draft_t &d)
 {
-    writer_t w = { d, target.isgpu };
+    writer_t w = { d, target };
 
     resolve_lengths (func);
 

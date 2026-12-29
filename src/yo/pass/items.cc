@@ -503,6 +503,82 @@ run_own_tile (IRRewriter &b, scf::ForOp loop, const tile_loop_t &tile)
     loop->removeAttr (short_loop);
 }
 
+/* Return whether the first dimension of WHOLE is that of a tensor in
+   another shape, which has the dimensions GROUPS for each of its own.  The
+   others of the first group have one element then.  */
+bool
+keeps_rows (RankedTensorType whole, ArrayRef<ReassociationIndices> groups)
+{
+    return !groups.empty ()
+           && llvm::all_of (ArrayRef (groups[0]).drop_front (),
+                            [&] (int64_t dim)
+                            { return whole.getDimSize (dim) == 1; });
+}
+
+/* Return whether all operations of FUNC only use the elements of the tensor V
+   that are in their own row, which is the index of the first loop.  */
+bool
+is_in_row (Value v)
+{
+    return llvm::all_of (
+        v.getUses (),
+        [] (OpOperand &use)
+        {
+            Operation *op = use.getOwner ();
+
+            if (auto expand = dyn_cast<tensor::ExpandShapeOp> (op))
+                return keeps_rows (expand.getResultType (),
+                                   expand.getReassociationIndices ())
+                       && is_in_row (expand);
+
+            if (auto collapse = dyn_cast<tensor::CollapseShapeOp> (op))
+                return keeps_rows (collapse.getSrcType (),
+                                   collapse.getReassociationIndices ())
+                       && is_in_row (collapse);
+
+            /* Only dimensions with one element go away.  */
+            if (auto part = dyn_cast<tensor::ExtractSliceOp> (op))
+                return part.getSourceType ().getNumElements ()
+                           == part.getType ().getNumElements ()
+                       && !part.getDroppedDims ()[0] && is_in_row (part);
+
+            auto nest = dyn_cast<LinalgOp> (op);
+
+            if (!nest)
+                return isa<func::ReturnOp> (op);
+
+            AffineMap map = nest.getMatchingIndexingMap (&use);
+
+            return map.getNumResults () && get_dim_of (map.getResult (0)) == 0;
+        });
+}
+
+/* Note at FUNC, whose operations are LOOPS, which arguments a unit only uses in
+   its own row, if all operations have the same rows.  */
+void
+note_rows (func::FuncOp func, ArrayRef<LinalgOp> loops)
+{
+    SmallVector<int64_t> own;
+
+    for (LinalgOp op : loops)
+    {
+        AffineMap map = get_output_map (op);
+
+        if (op->getNumResults () != 1 || !map.getNumResults ()
+            || get_dim_of (map.getResult (0)) != 0
+            || !is_in_row (op->getResult (0)))
+            return;
+    }
+
+    for (BlockArgument arg : func.getArguments ())
+    {
+        if (isa<RankedTensorType> (arg.getType ()) && is_in_row (arg))
+            own.push_back (arg.getArgNumber ());
+    }
+
+    set_list (func, mark::own_rows, own);
+}
+
 /* Cut the parallel loops of ROOT in the step FUNC, so that each UNIT of work
    is one tile, for a GPU with CORES cores.  */
 LogicalResult
@@ -595,7 +671,15 @@ cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
               lengths[dim], ispartial, can_move && ispartial && size > 1 });
     }
 
-    set_number (func, mark::units, place_tiles (b, func, unit, tile, loops));
+    int64_t units = place_tiles (b, func, unit, tile, loops);
+
+    set_number (func, mark::units, units);
+
+    /* The first loop has the highest digit of the number of a unit.  */
+    if (order[0] == 0 && sizes[0] == 1
+        && (tile.tall < 0 || (tile.tall && tile.wide)))
+        set_number (func, mark::row_units, units / loops[0].count);
+
     split_ends (b, func, loops);
 
     for (auto loop : collect<scf::ForOp> (func))
@@ -689,7 +773,12 @@ cut_step (func::FuncOp func, int64_t cores)
     auto loops = collect<LinalgOp> (func);
 
     if (!loops.empty ())
+    {
+        if (!isdynamic)
+            note_rows (func, loops);
+
         return cut_root (func, loops.back (), unit, cores);
+    }
 
     set_number (func, mark::units, 1);
 

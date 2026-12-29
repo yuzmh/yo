@@ -44,6 +44,21 @@
 namespace yo
 {
 
+/* A function that is a step, or a phase of one that several share.  ARGS has
+   the argument of the step for each of its own.  */
+struct phase
+{
+    llvm::StringRef name;
+    llvm::SmallVector<uint32_t, 8> args;
+
+    bool operator== (const phase &) const = default;
+};
+
+typedef struct phase phase_t;
+
+/* The phases of a step, of which most have one.  */
+typedef llvm::SmallVector<phase_t, 1> phases_t;
+
 /* What a compiled kernel consists of, before it becomes an image.  */
 struct draft
 {
@@ -54,9 +69,9 @@ struct draft
     llvm::SmallVector<yo_derived_t, 0> derived;
     llvm::SmallVector<char, 0> data;
 
-    /* The names of the steps, and their object files.  If ISTEXT is set, these
-       are assembly instead.  */
-    llvm::SmallVector<llvm::StringRef, 0> steps;
+    /* The steps, and their object files.  If ISTEXT is set, these are assembly
+       instead.  */
+    llvm::SmallVector<phases_t, 0> steps;
     std::vector<llvm::SmallVector<char, 0>> objects;
     bool istext = false;
 
@@ -127,6 +142,12 @@ constexpr llvm::StringLiteral same = "yo.same";
 /* On steps of a GPU that update memory: how many updates each item does in
    a copy that its group shares, before this is added to the memory.  */
 constexpr llvm::StringLiteral batch = "yo.batch";
+
+/* On steps of a GPU: how many units follow each other for each index of the
+   first dimension, which is a row, and which arguments a unit only uses in its
+   own row.  */
+constexpr llvm::StringLiteral row_units = "yo.rowunits";
+constexpr llvm::StringLiteral own_rows = "yo.ownrows";
 
 /* On operations of linalg: they were cut to the size of registers.  */
 constexpr llvm::StringLiteral small = "yo.small";
@@ -275,6 +296,21 @@ void wrap_for_cpu (llvm::Function &body, const std::string &name);
    argument before them tells it.  */
 void wrap_for_gpu (llvm::Function &body, const yo_target_t &target,
                    const std::string &name, int64_t units);
+
+/* A phase as LLVM sees it, with the units that it has for each row.  */
+struct row_phase
+{
+    llvm::Function *body;
+    llvm::ArrayRef<uint32_t> args;
+    int64_t units;
+};
+
+typedef struct row_phase row_phase_t;
+
+/* Add the kernel NAME for a GPU, where each group runs all PHASES for one row,
+   one after another.  */
+void join_for_gpu (llvm::ArrayRef<row_phase_t> phases,
+                   const yo_target_t &target, const std::string &name);
 
 /* Whether results of dynamic length are too large for the caches is only
    known at the launch.  So add a copy of BODY, which comes from FUNC, that

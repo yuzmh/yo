@@ -550,10 +550,10 @@ write (llvm::Module &mod, llvm::TargetMachine &machine,
     return success ();
 }
 
-/* Compile the step FUNC to OBJECT, a file of the kind TY, where it is called
-   NAME.  */
+/* Compile the step with PHASES, whose functions are in PART, to OBJECT, a file
+   of the kind TY, where it is called NAME.  */
 LogicalResult
-compile_step (LLVM::LLVMFuncOp func, const std::string &name,
+compile_step (ModuleOp part, ArrayRef<phase_t> phases, const std::string &name,
               const yo_target_t &target, llvm::CodeGenFileType ty,
               SmallVectorImpl<char> &object)
 {
@@ -563,7 +563,7 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
         return failure ();
 
     llvm::LLVMContext context;
-    auto mod = translateModuleToLLVMIR (func->getParentOp (), context);
+    auto mod = translateModuleToLLVMIR (part, context);
 
     if (!mod)
         return yo_fail ("internal: MLIR cannot translate a step to LLVM"),
@@ -572,12 +572,26 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
     mod->setTargetTriple (machine->getTargetTriple ());
     mod->setDataLayout (machine->createDataLayout ());
 
-    llvm::Function *body = mod->getFunction (func.getSymName ());
+    SmallVector<row_phase_t> bodies;
 
-    body->setName (name + ".body");
-    body->setLinkage (llvm::Function::InternalLinkage);
+    for (const phase_t &phase : phases)
+    {
+        llvm::Function *body = mod->getFunction (phase.name);
 
-    if (target.isgpu)
+        body->setLinkage (llvm::Function::InternalLinkage);
+        bodies.push_back (
+            { body, phase.args,
+              get_number (part.lookupSymbol (phase.name), mark::row_units) });
+    }
+
+    llvm::Function *body = bodies[0].body;
+    Operation *func = part.lookupSymbol (phases[0].name);
+
+    if (phases.size () > 1)
+    {
+        join_for_gpu (bodies, target, name);
+    }
+    else if (target.isgpu)
     {
         bool isopen = func->hasAttr (mark::unit_terms);
 
@@ -646,11 +660,10 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 
     for (int64_t i = first; i < last; i++)
     {
-        auto func = job.mods[i].lookupSymbol<LLVM::LLVMFuncOp> (job.d.steps[i]);
-
         /* Each thread has a last error of its own.  */
-        if (failed (compile_step (func, "step" + std::to_string (i), job.target,
-                                  ty, job.d.objects[i])))
+        if (failed (compile_step (job.mods[i], job.d.steps[i],
+                                  "step" + std::to_string (i), job.target, ty,
+                                  job.d.objects[i])))
             job.errors[i] = yo_lasterr ();
     }
 }
@@ -671,19 +684,30 @@ emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
 
     /* Each step gets a module of its own, and the passes run on all of them
        at the same time.  */
-    for (StringRef symbol : d.steps)
-    {
-        auto func = mod.lookupSymbol<func::FuncOp> (symbol);
-        auto part = ModuleOp::create (func.getLoc ());
+    auto steps = llvm::to_vector (mod.getOps<func::FuncOp> ());
 
+    for (func::FuncOp func : steps)
         add_hints (func);
+
+    for (const phases_t &phases : d.steps)
+    {
+        auto part = ModuleOp::create (mod.getLoc ());
+
+        for (const phase_t &phase : phases)
+        {
+            if (!part.lookupSymbol (phase.name))
+                part.push_back (mod.lookupSymbol (phase.name)->clone ());
+        }
+
         mod.push_back (part);
-        func->moveBefore (part.getBody (), part.getBody ()->end ());
         job.mods.push_back (part);
 
         if (failed (expand_math (part, target.isgpu)))
             return failure ();
     }
+
+    for (func::FuncOp func : steps)
+        func.erase ();
 
     if (failed (lower_to_llvm (mod, target)))
         return failure ();

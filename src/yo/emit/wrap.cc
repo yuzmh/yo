@@ -7,6 +7,7 @@
    - On GPUs, it is a kernel with the slots and numbers as arguments, and the
      number of the work item is the unit.  */
 
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsNVPTX.h"
@@ -65,6 +66,23 @@ wrap_for_cpu (llvm::Function &body, const std::string &name)
 
     /* What is known about the pointers is only written at the body.  */
     body.addFnAttr (llvm::Attribute::NoInline);
+}
+
+/* Let TARGET, a GPU, launch FUNC.  */
+static void
+make_kernel (llvm::Function &func, const yo_target_t &target)
+{
+    if (is_nvidia (target))
+    {
+        func.setCallingConv (llvm::CallingConv::PTX_Kernel);
+
+        return;
+    }
+
+    func.setCallingConv (llvm::CallingConv::AMDGPU_KERNEL);
+    func.setVisibility (llvm::GlobalValue::ProtectedVisibility);
+    func.addFnAttr ("amdgpu-flat-work-group-size",
+                    "1," + std::to_string (yo_groupsize));
 }
 
 /* Return the number of the work item that runs B on a GPU of AMD.  The items of
@@ -131,17 +149,7 @@ wrap_for_gpu (llvm::Function &body, const yo_target_t &target,
 
     llvm::Function *func = add_function (body, name, types);
 
-    if (is_nvidia (target))
-    {
-        func->setCallingConv (llvm::CallingConv::PTX_Kernel);
-    }
-    else
-    {
-        func->setCallingConv (llvm::CallingConv::AMDGPU_KERNEL);
-        func->setVisibility (llvm::GlobalValue::ProtectedVisibility);
-        func->addFnAttr ("amdgpu-flat-work-group-size",
-                         "1," + std::to_string (yo_groupsize));
-    }
+    make_kernel (*func, target);
 
     auto *start = llvm::BasicBlock::Create (c, "", func);
     auto *work = llvm::BasicBlock::Create (c, "", func);
@@ -180,6 +188,124 @@ wrap_for_gpu (llvm::Function &body, const yo_target_t &target,
     b.SetInsertPoint (end);
     b.CreateRetVoid ();
     body.addFnAttr (llvm::Attribute::AlwaysInline);
+}
+
+/* Let the items of the group that runs B wait for each other, and see what the
+   others wrote.  */
+static void
+wait_for_others (llvm::IRBuilder<> &b, const yo_target_t &target)
+{
+    if (is_nvidia (target))
+    {
+        b.CreateIntrinsic (llvm::Intrinsic::nvvm_barrier_cta_sync_aligned_all,
+                           {}, { b.getInt32 (0) });
+
+        return;
+    }
+
+    auto scope = b.getContext ().getOrInsertSyncScopeID ("workgroup");
+
+    b.CreateFence (llvm::AtomicOrdering::Release, scope);
+    b.CreateIntrinsic (llvm::Intrinsic::amdgcn_s_barrier, {});
+    b.CreateFence (llvm::AtomicOrdering::Acquire, scope);
+}
+
+/* Add code to B that runs PHASE with the arguments ARGS for all units of the
+   row that belong to an item, whose number in all groups is UNIT.  */
+static void
+run_phase (llvm::IRBuilder<> &b, const row_phase_t &phase,
+           llvm::ArrayRef<llvm::Value *> args, llvm::Value *unit)
+{
+    llvm::LLVMContext &c = b.getContext ();
+    llvm::Function *func = b.GetInsertBlock ()->getParent ();
+    llvm::BasicBlock *before = b.GetInsertBlock ();
+    auto *work = llvm::BasicBlock::Create (c, "", func);
+    auto *end = llvm::BasicBlock::Create (c, "", func);
+    SmallVector<llvm::Value *> own;
+
+    for (uint32_t i : phase.args)
+    {
+        llvm::Type *t = phase.body->getArg (own.size ())->getType ();
+
+        own.push_back (b.CreateAddrSpaceCast (args[i], t));
+    }
+
+    llvm::Value *row = b.CreateUDiv (unit, b.getInt64 (yo_groupsize));
+    llvm::Value *item = b.CreateURem (unit, b.getInt64 (yo_groupsize));
+    llvm::Value *first = b.CreateNUWMul (row, b.getInt64 (phase.units));
+    llvm::Value *count = b.getInt64 (phase.units);
+
+    b.CreateCondBr (b.CreateICmpULT (item, count), work, end);
+    b.SetInsertPoint (work);
+
+    llvm::PHINode *at = b.CreatePHI (b.getInt64Ty (), 2);
+    llvm::Value *now = b.CreateNUWAdd (first, at);
+    llvm::Value *next = b.CreateNUWAdd (at, b.getInt64 (yo_groupsize));
+
+    own.append ({ now, b.CreateNUWAdd (now, b.getInt64 (1)) });
+    b.CreateCall (phase.body, own);
+    at->addIncoming (item, before);
+    at->addIncoming (next, work);
+
+    b.CreateCondBr (b.CreateICmpULT (next, count), work, end);
+    b.SetInsertPoint (end);
+}
+
+void
+join_for_gpu (llvm::ArrayRef<row_phase_t> phases, const yo_target_t &target,
+              const std::string &name)
+{
+    llvm::Function &body = *phases[0].body;
+    llvm::LLVMContext &c = body.getContext ();
+    size_t count = 0;
+
+    for (const row_phase_t &phase : phases)
+        for (uint32_t i : phase.args)
+            count = std::max<size_t> (count, i + 1);
+
+    SmallVector<llvm::Type *> types (count, llvm::PointerType::get (c, 1));
+    llvm::Function *func = add_function (body, name, types);
+    llvm::SmallBitVector is_written (count);
+
+    make_kernel (*func, target);
+
+    for (const row_phase_t &phase : phases)
+    {
+        is_written.set (phase.args.back ());
+
+        for (auto [i, arg] : llvm::enumerate (phase.args))
+            for (auto kind :
+                 { llvm::Attribute::Alignment, llvm::Attribute::Dereferenceable,
+                   llvm::Attribute::NonNull, llvm::Attribute::NoUndef })
+                if (!func->hasParamAttribute (arg, kind)
+                    && phase.body->hasParamAttribute (i, kind))
+                    func->addParamAttr (
+                        arg, phase.body->getParamAttribute (i, kind));
+
+        phase.body->addFnAttr (llvm::Attribute::AlwaysInline);
+    }
+
+    /* LLVM thinks that nobody else changes such memory, not even while an item
+       waits for others.  */
+    for (llvm::Argument &arg : func->args ())
+        if (!is_written[arg.getArgNo ()])
+            arg.addAttr (llvm::Attribute::NoAlias);
+
+    llvm::IRBuilder<> b (llvm::BasicBlock::Create (c, "", func));
+    llvm::Value *unit
+        = is_nvidia (target) ? get_unit_of_nvidia (b) : get_unit_of_amd (b);
+
+    SmallVector<llvm::Value *> args (llvm::make_pointer_range (func->args ()));
+
+    for (const row_phase_t &phase : phases)
+    {
+        if (&phase != phases.begin ())
+            wait_for_others (b, target);
+
+        run_phase (b, phase, args, unit);
+    }
+
+    b.CreateRetVoid ();
 }
 
 }
