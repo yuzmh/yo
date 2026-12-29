@@ -542,6 +542,10 @@ def halves():
     for dtype in ("f16", "bf16"):
         same(times(dev.ones(3, dtype), 0.25).astype("f32"), [0.25] * 3)
 
+    # Processors have no instructions for BF16, and calls would be slow.
+    asm = times.compile(dev.ones(3, "bf16"), 0.25).asm
+    assert "bf2" not in asm
+
     # F32 cannot tell these from the middle of two neighbors.
     middle = 1 + np.arange(1, 512, 2) / 256
     x = np.concatenate([middle * (1 + d) for d in (-1e-12, 0, 1e-12)] + [reals(500)])
@@ -1019,7 +1023,7 @@ def saved():
 
     # Rounds of a sort are equal steps, which have one function.
     ready = yo.jit(lambda x: x.sort()).compile(dev.zeros(1000, "u32"))
-    names = {line for line in ready.asm.split("\n") if re.fullmatch(r"step\d+:.*", line)}
+    names = set(re.findall(r"\bstep\d+(?=[:(])", ready.asm))
     assert 0 < len(names) < ready.steps
     assert f.__name__ == "f"
 

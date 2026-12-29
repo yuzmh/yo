@@ -27,6 +27,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -126,6 +127,62 @@ narrow_to_bf16 (arith::TruncFOp op, PatternRewriter &b)
     return success ();
 }
 
+/* Let OP compute with F32 instead of BF16, and add the conversions to FRESH.
+   Processors can only convert BF16, and LLVM would call a function for each
+   number.  */
+void
+widen_bf16 (Operation *op, SmallVectorImpl<Operation *> &fresh)
+{
+    OpBuilder b (op);
+    auto widen = [&] (Value v) -> Type
+    {
+        auto shaped = dyn_cast<ShapedType> (v.getType ());
+
+        if (!getElementTypeOrSelf (v).isBF16 ())
+            return {};
+
+        return shaped ? shaped.clone (b.getF32Type ()) : Type (b.getF32Type ());
+    };
+
+    for (OpOperand &x : op->getOpOperands ())
+        if (Type wide = widen (x.get ()))
+        {
+            auto more
+                = arith::ExtFOp::create (b, op->getLoc (), wide, x.get ());
+
+            x.set (more);
+            fresh.push_back (more);
+        }
+
+    b.setInsertionPointAfter (op);
+
+    for (Value v : op->getResults ())
+        if (Type wide = widen (v))
+        {
+            Type narrow = v.getType ();
+
+            v.setType (wide);
+            auto less = arith::TruncFOp::create (b, op->getLoc (), narrow, v);
+
+            v.replaceAllUsesExcept (less, less);
+            fresh.push_back (less);
+        }
+}
+
+/* Return whether OP computes with floats, and does not only move their
+   bits.  */
+bool
+is_calculation (Operation *op)
+{
+    return isa<arith::ArithDialect, math::MathDialect, vector::VectorDialect> (
+               op->getDialect ())
+           && (op->hasTrait<OpTrait::Elementwise> ()
+               || isa<vector::ReductionOp> (op))
+           && !isa<arith::ExtFOp, arith::TruncFOp, arith::BitcastOp,
+                   arith::SelectOp, arith::NegFOp, math::AbsFOp,
+                   math::CopySignOp> (op);
+}
+
 /* Expand what LLVM does not know, or what MLIR would build from other
    functions, which loses all digits for small numbers.  Processors call the C
    library for these.  */
@@ -137,6 +194,9 @@ expand_math (ModuleOp mod, bool isgpu)
     mod.walk (
         [&] (Operation *op)
         {
+            if (!isgpu && is_calculation (op))
+                widen_bf16 (op, all);
+
             bool isfn
                 = isa<math::ExpM1Op, math::Log1pOp, math::CbrtOp, math::AsinhOp,
                       math::AcoshOp, math::AtanhOp, math::ErfOp, math::ErfcOp> (
@@ -503,10 +563,10 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
 
     if (target.isgpu)
     {
-        auto units = func->getAttrOfType<IntegerAttr> (mark::units);
-        bool has_more = func->hasAttr (mark::unit_terms);
+        bool isopen = func->hasAttr (mark::unit_terms);
 
-        wrap_for_gpu (*body, target, name, has_more ? 0 : units.getInt ());
+        wrap_for_gpu (*body, target, name,
+                      isopen ? 0 : get_number (func, mark::units));
     }
     else
     {
@@ -552,10 +612,8 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
 struct emit_job
 {
     const yo_target_t &target;
-    llvm::CodeGenFileType ty;
+    draft_t &d;
     SmallVector<ModuleOp> mods;
-    ArrayRef<StringRef> steps;
-    MutableArrayRef<SmallVector<char, 0>> objects;
     SmallVector<std::string> errors;
 };
 
@@ -566,14 +624,17 @@ void
 compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 {
     auto &job = *static_cast<emit_job_t *> (slots[0]);
+    auto ty = job.d.istext || is_nvidia (job.target)
+                  ? llvm::CodeGenFileType::AssemblyFile
+                  : llvm::CodeGenFileType::ObjectFile;
 
-    for (size_t i = size_t (first); i < size_t (last); i++)
+    for (int64_t i = first; i < last; i++)
     {
-        auto func = job.mods[i].lookupSymbol<LLVM::LLVMFuncOp> (job.steps[i]);
+        auto func = job.mods[i].lookupSymbol<LLVM::LLVMFuncOp> (job.d.steps[i]);
 
         /* Each thread has a last error of its own.  */
         if (failed (compile_step (func, "step" + std::to_string (i), job.target,
-                                  job.ty, job.objects[i])))
+                                  ty, job.d.objects[i])))
             job.errors[i] = yo_lasterr ();
     }
 }
@@ -585,18 +646,11 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 LogicalResult
 emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
 {
-    size_t count = d.steps.size ();
+    int64_t count = d.steps.size ();
+    emit_job_t job = { target, d, {}, {} };
+    void *slot = &job;
 
     d.objects.resize (count);
-    emit_job job{ target,
-                  d.istext || is_nvidia (target)
-                      ? llvm::CodeGenFileType::AssemblyFile
-                      : llvm::CodeGenFileType::ObjectFile,
-                  {},
-                  d.steps,
-                  d.objects,
-                  {} };
-
     job.errors.resize (count);
 
     /* Each step gets a module of its own, and the passes run on all of them
@@ -621,14 +675,11 @@ emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
     dump (mod, "llvm");
     yo_startllvm ();
 
-    void *slot = &job;
-    int64_t units = int64_t (count);
-
     /* What is printed must not mix.  */
     if (should_dump ("ir") || should_dump ("asm"))
-        compile_steps (&slot, nullptr, 0, units);
+        compile_steps (&slot, nullptr, 0, count);
     else
-        yo_parallel (compile_steps, &slot, nullptr, units, units * 5'000'000,
+        yo_parallel (compile_steps, &slot, nullptr, count, count * 5'000'000,
                      target.isgpu ? yo_numcores () : target.cores);
 
     for (const std::string &error : job.errors)

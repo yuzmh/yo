@@ -195,10 +195,14 @@ whole (yo_kern_t *f, const yo_value_t &v)
     return v.place < 0 ? v.v : f->body->places[v.place];
 }
 
-/* Return the value V of F, or NULL after a mistake.  */
+/* Return the value V of F, or NULL after a mistake.  This is one too if nothing
+   can be added to F.  */
 static const yo_value_t *
 find (yo_kern_t *f, yo_val_t v)
 {
+    if (!isopen (f))
+        return nullptr;
+
     yo_body_t &k = *f->body;
     uint32_t i = indexof (v);
     const yo_value_t *found = nullptr;
@@ -239,35 +243,27 @@ use (yo_kern_t *f, yo_val_t v)
     return now;
 }
 
-/* Append the COUNT values IN to OUT, and return whether all are good.  */
+/* Append the values IN to OUT, and return whether all are good.  */
 static bool
-useall (yo_kern_t *f, int count, const yo_val_t *in, values_t &out)
+useall (yo_kern_t *f, ArrayRef<yo_val_t> in, values_t &out)
 {
-    for (yo_val_t v : ArrayRef (in, count))
-    {
+    for (yo_val_t v : in)
         out.push_back (use (f, v));
 
-        if (!out.back ())
-            return false;
-    }
-
-    return true;
+    return isopen (f) && !llvm::is_contained (out, Value ());
 }
 
 /* The same for positions.  */
 static bool
-useplaces (yo_kern_t *f, int count, const yo_val_t *in, values_t &out)
+useplaces (yo_kern_t *f, ArrayRef<yo_val_t> in, values_t &out)
 {
-    if (!useall (f, count, in, out))
+    if (!useall (f, in, out))
         return false;
 
     for (Value v : out)
         if (!isa<IndexType> (v.getType ()))
-        {
-            fail (f, "a position needs the type of an index; cast it");
-
-            return false;
-        }
+            return fail (f, "a position needs the type of an index; cast it"),
+                   false;
 
     return true;
 }
@@ -471,21 +467,16 @@ tensortype (yo_kern_t *f, yo_type_t type, int rank, const int64_t *shape)
         return {};
 
     if (rank < 0 || rank > yo_maxrank)
-    {
-        fail (f, "a tensor cannot have %d dimensions", rank);
-
-        return {};
-    }
+        return fail (f, "a tensor cannot have %d dimensions", rank),
+               RankedTensorType ();
 
     ArrayRef dims (shape, rank);
 
     if (!llvm::all_of (dims, [&] (int64_t n) { return islength (f, n); })
         || !yo_shapesize (type, rank, shape))
-    {
-        fail (f, "a dimension is not positive, or the tensor is too large");
-
-        return {};
-    }
+        return fail (f,
+                     "a dimension is not positive, or the tensor is too large"),
+               RankedTensorType ();
 
     return get_tensor_type (dims, element);
 }
@@ -650,7 +641,7 @@ yo_real (yo_kern_t *f, yo_type_t type, double n)
 yo_val_t
 yo_num (yo_kern_t *f, yo_val_t v, double n)
 {
-    if (!isopen (f) || !find (f, v))
+    if (!find (f, v))
         return {};
 
     yo_type_t type = yo_typeof (f, v);
@@ -717,7 +708,7 @@ yo_len (yo_kern_t *f, int64_t n)
 void
 yo_return (yo_kern_t *f, yo_val_t v)
 {
-    Value result = isopen (f) ? use (f, v) : Value ();
+    Value result = use (f, v);
 
     if (!result)
         return;
@@ -755,7 +746,7 @@ yo_callv (yo_kern_t *f, yo_kern_t *callee, int count, const yo_val_t *args)
 {
     values_t in;
 
-    if (!isopen (f) || !useall (f, count, args, in))
+    if (!useall (f, ArrayRef (args, count), in))
         return {};
 
     if (!callee || !callee->body)
@@ -1104,11 +1095,7 @@ yo_else (yo_kern_t *f)
         return;
 
     if (o->haselse)
-    {
-        fail (f, "a condition has only one other block");
-
-        return;
-    }
+        return (void)fail (f, "a condition has only one other block");
 
     yo_body_t &k = *f->body;
 
@@ -1210,7 +1197,7 @@ yo_unary (yo_kern_t *f, yo_unop_t op, yo_val_t a)
 {
     values_t in;
 
-    if (!isopen (f) || !useall (f, 1, &a, in))
+    if (!useall (f, a, in))
         return {};
 
     if (op < 0 || op >= std::size (unops))
@@ -1259,10 +1246,9 @@ floordiv (yo_kern_t *f, yo_type_t type, yo_val_t a, yo_val_t b,
 yo_val_t
 yo_binary (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 {
-    const yo_val_t list[] = { a, b };
     values_t in;
 
-    if (!isopen (f) || !useall (f, 2, list, in))
+    if (!useall (f, { a, b }, in))
         return {};
 
     if (op < 0 || op >= std::size (binops))
@@ -1285,10 +1271,9 @@ yo_binary (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 yo_val_t
 yo_select (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t b)
 {
-    const yo_val_t list[] = { cond, a, b };
     values_t in;
 
-    if (!isopen (f) || !useall (f, 3, list, in))
+    if (!useall (f, { cond, a, b }, in))
         return {};
 
     yo_type_t type = yo_typeof (f, a);
@@ -1302,10 +1287,9 @@ yo_select (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t b)
 yo_val_t
 yo_fma (yo_kern_t *f, yo_val_t a, yo_val_t b, yo_val_t c)
 {
-    const yo_val_t list[] = { a, b, c };
     values_t in;
 
-    if (!isopen (f) || !useall (f, 3, list, in))
+    if (!useall (f, { a, b, c }, in))
         return {};
 
     yo_type_t type = yo_typeof (f, a);
@@ -1321,7 +1305,7 @@ yo_cast (yo_kern_t *f, yo_val_t v, yo_type_t type)
 {
     values_t in;
 
-    if (!isopen (f) || !useall (f, 1, &v, in) || !elementtype (f, type))
+    if (!useall (f, v, in) || !elementtype (f, type))
         return {};
 
     return addop (f, "yo.cast", type, in);
@@ -1332,7 +1316,7 @@ yo_bitcast (yo_kern_t *f, yo_val_t v, yo_type_t type)
 {
     values_t in;
 
-    if (!isopen (f) || !useall (f, 1, &v, in) || !elementtype (f, type))
+    if (!useall (f, v, in) || !elementtype (f, type))
         return {};
 
     yo_type_t from = yo_typeof (f, v);
@@ -1369,7 +1353,7 @@ addlimit (yo_kern_t *f, Value i, int64_t n)
 yo_val_t
 yo_loadv (yo_kern_t *f, yo_val_t a, int count, const yo_val_t *at)
 {
-    const yo_value_t *x = isopen (f) ? find (f, a) : nullptr;
+    const yo_value_t *x = find (f, a);
     values_t in;
 
     if (!x)
@@ -1381,7 +1365,7 @@ yo_loadv (yo_kern_t *f, yo_val_t a, int count, const yo_val_t *at)
     if (!count)
         return add (f, type, all);
 
-    if (!useplaces (f, count, at, in))
+    if (!useplaces (f, ArrayRef (at, count), in))
         return {};
 
     ArrayRef<int64_t> shape = shapeof (all);
@@ -1402,9 +1386,9 @@ yo_bindv (yo_kern_t *f, yo_val_t v, int count, const yo_val_t *axes)
 {
     values_t at;
     SmallVector<int64_t> shape;
-    Value scalar = isopen (f) ? use (f, v) : Value ();
+    Value scalar = use (f, v);
 
-    if (!scalar || !useplaces (f, count, axes, at))
+    if (!scalar || !useplaces (f, ArrayRef (axes, count), at))
         return {};
 
     if (isa<ShapedType> (scalar.getType ()))
@@ -1452,9 +1436,9 @@ yo_reducev (yo_kern_t *f, yo_binop_t op, yo_val_t v, int count,
             const yo_val_t *axes)
 {
     values_t at;
-    Value scalar = isopen (f) ? use (f, v) : Value ();
+    Value scalar = use (f, v);
 
-    if (!scalar || !useplaces (f, count, axes, at))
+    if (!scalar || !useplaces (f, ArrayRef (axes, count), at))
         return {};
 
     if (isa<ShapedType> (scalar.getType ()))
@@ -1526,24 +1510,17 @@ storepart (yo_kern_t *f, const change_t &c, yo_type_t type, Value &now)
     Value v = use (f, c.v), mask;
     values_t in;
 
-    if (!v || !useplaces (f, c.count, c.at, in))
+    if (!v || !useplaces (f, ArrayRef (c.at, c.count), in))
         return;
 
     if (shapeof (now).size () != in.size ())
-    {
-        fail (f, "the memory needs %zu positions, not %d",
-              shapeof (now).size (), c.count);
-
-        return;
-    }
+        return (void)fail (f, "the memory needs %zu positions, not %d",
+                           shapeof (now).size (), c.count);
 
     if (isa<ShapedType> (v.getType ()))
-    {
-        fail (f, "a tensor does not fit into one element; use an element of "
-                 "it");
-
-        return;
-    }
+        return (void)fail (
+            f, "a tensor does not fit into one element; use an element of "
+               "it");
 
     if (c.cond && !(mask = condition (f, *c.cond)))
         return;
@@ -1551,12 +1528,9 @@ storepart (yo_kern_t *f, const change_t &c, yo_type_t type, Value &now)
     bool covered = iscovered (v, in) && (!mask || iscovered (mask, in));
 
     if (!c.isupdate && !covered)
-    {
-        fail (f, "the value depends on an axis that the place does not have; "
-                 "use a reduction or an update");
-
-        return;
-    }
+        return (void)fail (
+            f, "the value depends on an axis that the place does not have; "
+               "use a reduction or an update");
 
     /* This also checks the positions.  */
     yo_val_t old = yo_loadv (f, c.to, c.count, c.at), fresh = c.v;
@@ -1595,7 +1569,7 @@ storepart (yo_kern_t *f, const change_t &c, yo_type_t type, Value &now)
 static void
 apply (yo_kern_t *f, const change_t &c)
 {
-    const yo_value_t *to = isopen (f) ? find (f, c.to) : nullptr;
+    const yo_value_t *to = find (f, c.to);
 
     if (!to || !find (f, c.v))
         return;

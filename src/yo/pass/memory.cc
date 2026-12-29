@@ -164,6 +164,17 @@ store (OpBuilder &b, Value v, Value memory)
         /*writable=*/true);
 }
 
+/* Let FUNC, whose arguments became memory, return nothing.  */
+void
+drop_results (func::FuncOp func)
+{
+    Block &entry = func.getBody ().front ();
+
+    entry.getTerminator ()->setOperands ({});
+    func.setFunctionType (
+        FunctionType::get (func.getContext (), entry.getArgumentTypes (), {}));
+}
+
 /* Make the arguments of the kernel FUNC memory, into which it stores its
    results.  */
 void
@@ -176,20 +187,15 @@ take_kernel (func::FuncOp func)
     add_copies (entry);
 
     /* The lengths come last.  */
-    for (unsigned i = 0; i < end->getNumOperands (); i++)
+    for (auto [v, arg] : llvm::zip (end->getOperands (), entry.getArguments ()))
     {
-        BlockArgument arg = entry.getArgument (i);
-        bool is_changed = end->getOperand (i) != arg;
+        take (b, arg, get_memory_type (arg.getType ()), v != arg);
 
-        take (b, arg, get_memory_type (arg.getType ()), is_changed);
-
-        if (is_changed)
-            store (last, end->getOperand (i), arg);
+        if (v != arg)
+            store (last, v, arg);
     }
 
-    end->setOperands ({});
-
-    func.setFunctionType (b.getFunctionType (entry.getArgumentTypes (), {}));
+    drop_results (func);
 }
 
 /* Make the tensors that the step FUNC takes memory.  Return the output,
@@ -221,9 +227,7 @@ take_step (func::FuncOp func)
             store (last, end->getOperand (0), memory);
     }
 
-    end->setOperands ({});
-
-    func.setFunctionType (b.getFunctionType (entry.getArgumentTypes (), {}));
+    drop_results (func);
 
     return out;
 }
@@ -310,11 +314,8 @@ move_to_stack (func::FuncOp func)
         MemRefType ty = op.getType (), room = ty;
         SmallVector<OpFoldResult> lengths = op.getMixedSizes ();
 
-        if (!ty.hasStaticShape ())
-        {
-            if (auto most = find_room (lengths, ty.getElementType ()))
-                room = get_memory_type (most);
-        }
+        if (auto most = find_room (lengths, ty.getElementType ()))
+            room = get_memory_type (most);
 
         /* A loop only reads the length of some operands.  */
         if (!has_elements (op))
