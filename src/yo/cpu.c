@@ -112,34 +112,6 @@ cpusync (yo_dev_t *d)
     return 0;
 }
 
-/* Return 1, as no launch goes on.  */
-static int
-cpuidle (yo_dev_t *d)
-{
-    return 1;
-}
-
-/* Return NULL, as there is no queue.  */
-static void *
-cpuqueue (yo_dev_t *d)
-{
-    return NULL;
-}
-
-/* Load the code of IMAGE, or return NULL.  */
-static yo_code_t *
-cpunewcode (yo_dev_t *d, const yo_image_t *image)
-{
-    return yo_jitcode (&d->driver, image);
-}
-
-/* Unload CODE.  */
-static void
-cpufreecode (yo_dev_t *d, yo_code_t *code)
-{
-    yo_jitcodefree (d->driver, code);
-}
-
 /* Run the step of C with ARGS, on some threads if it pays.  */
 static int
 cpurun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
@@ -150,16 +122,8 @@ cpurun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
     return 0;
 }
 
-/* Free the device.  */
-static void
-cpuclose (yo_dev_t *d)
-{
-    yo_jitfree (d->driver);
-    free (d);
-}
-
 static const yo_devops_t ops = {
-    .close = cpuclose,
+    .close = yo_jitclose,
     .newmem = cpunewmem,
     .freemem = cpufreemem,
     .write = cpucopy,
@@ -167,10 +131,8 @@ static const yo_devops_t ops = {
     .copy = cpucopy,
     .fill = cpufill,
     .sync = cpusync,
-    .idle = cpuidle,
-    .queue = cpuqueue,
-    .newcode = cpunewcode,
-    .freecode = cpufreecode,
+    .newcode = yo_jitcode,
+    .freecode = yo_jitcodefree,
     .run = cpurun,
 };
 

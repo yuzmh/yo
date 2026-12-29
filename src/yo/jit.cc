@@ -109,7 +109,7 @@ load (orc::LLJIT &jit, const char *name, const yo_image_t *image,
 }
 
 yo_code_t *
-yo_jitcode (void **jit, const yo_image_t *image)
+yo_jitcode (yo_dev_t *d, const yo_image_t *image)
 {
     static unsigned loaded;
     unsigned i = __atomic_fetch_add (&loaded, 1, __ATOMIC_RELAXED);
@@ -120,11 +120,11 @@ yo_jitcode (void **jit, const yo_image_t *image)
     if (!code)
         return yo_fail ("there is no memory for a kernel"), nullptr;
 
-    if (!*jit)
-        error = openjit (jit);
+    if (!d->driver)
+        error = openjit (&d->driver);
 
     if (!error)
-        error = load (*static_cast<orc::LLJIT *> (*jit),
+        error = load (*static_cast<orc::LLJIT *> (d->driver),
                       ("kernel" + utostr (i)).c_str (), image, code);
 
     if (!error)
@@ -133,18 +133,18 @@ yo_jitcode (void **jit, const yo_image_t *image)
     yo_fail ("LLVM cannot load a kernel: %s",
              toString (std::move (error)).c_str ());
 
-    yo_jitcodefree (*jit, code);
+    yo_jitcodefree (d, code);
 
     return nullptr;
 }
 
 void
-yo_jitcodefree (void *jit, yo_code_t *code)
+yo_jitcodefree (yo_dev_t *d, yo_code_t *code)
 {
     auto *library = static_cast<orc::JITDylib *> (code->library);
 
     if (library)
-        consumeError (static_cast<orc::LLJIT *> (jit)
+        consumeError (static_cast<orc::LLJIT *> (d->driver)
                           ->getExecutionSession ()
                           .removeJITDylib (*library));
 
@@ -152,9 +152,10 @@ yo_jitcodefree (void *jit, yo_code_t *code)
 }
 
 void
-yo_jitfree (void *jit)
+yo_jitclose (yo_dev_t *d)
 {
-    delete static_cast<orc::LLJIT *> (jit);
+    delete static_cast<orc::LLJIT *> (d->driver);
+    free (d);
 }
 
 /* Return the features of this processor as LLVM writes them.  The loops that

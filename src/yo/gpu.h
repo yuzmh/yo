@@ -55,11 +55,19 @@ struct yo_gpuapi
                    unsigned itemsz, unsigned shared, void *stream, void **args,
                    void **extra);
 
-    /* What Yo adds: the name of the driver, the text of an error, and what ends
-       the list EXTRA of a launch.  */
-    const char *name;
+    /* What Yo adds: the name of the driver, what to look at if it does not
+       start, the triple of its GPUs for LLVM, the text of an error, and what
+       ends the list EXTRA of a launch.  */
+    const char *name, *hint, *triple;
     const char *(*errortext) (int code);
     void *end;
+
+    /* The numbers of attributes: the most work items of a group, those that run
+       in step, and the units that run groups.  */
+    int mostitems, wave, cores;
+
+    /* Set the names in G, and all else that only this driver can tell.  */
+    int (*describe) (yo_gpu_t *g);
 
     /* Make G the current GPU of this thread, as most functions need it, and
        return the old one for leave, or -1 if nothing has to be undone.  Other
@@ -71,7 +79,8 @@ struct yo_gpuapi
        tell.  Or this is NULL.  */
     int (*failure) (void);
 
-    /* Free what the context of G needs, or this is NULL.  */
+    /* Get a context for G, and give it back.  Or these are NULL.  */
+    int (*open) (yo_gpu_t *g);
     void (*close) (yo_gpu_t *g);
 
     /* Link the COUNT files FILES.  Return the result of SIZE bytes, which the
@@ -100,7 +109,7 @@ struct yo_gpu
 {
     yo_dev_t d;
     const yo_gpuapi_t *api;
-    int i, wave;
+    int i;
     void *context, *stream;
     yo_ring_t up, down;
 
@@ -113,12 +122,15 @@ struct yo_gpu
 /* Set the function AT to NAME of LIBRARY, or set ERROR.  */
 void yo_gpufind (void *library, const char *name, void *at, char error[512]);
 
-/* Fail with the text of the driver unless CODE is 0.  */
-int yo_gpucheck (const yo_gpuapi_t *api, int code, const char *what);
+/* Start the driver of API, whose functions were found, and count its GPUs.  Set
+   its error if this fails.  */
+void yo_gpustart (yo_gpuapi_t *api);
 
-/* Open GPU number I of API, for which DESCRIBE sets the target and the
-   information.  Return NULL after an error.  */
-yo_dev_t *yo_gpuopen (const yo_gpuapi_t *api, int i,
-                      int (*describe) (yo_gpu_t *g));
+/* Fail with the text of the driver unless CODE, which it returned when it had
+   to do WHAT, is 0.  */
+int yo_gpucheck (const yo_gpu_t *g, int code, const char *what);
+
+/* Open GPU number I of API, or return NULL after an error.  */
+yo_dev_t *yo_gpuopen (const yo_gpuapi_t *api, int i);
 
 #endif

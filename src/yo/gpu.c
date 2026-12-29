@@ -25,23 +25,25 @@ yo_gpufind (void *library, const char *name, void *at, char error[512])
     memcpy (at, &found, sizeof found);
 }
 
-int
-yo_gpucheck (const yo_gpuapi_t *api, int code, const char *what)
+void
+yo_gpustart (yo_gpuapi_t *api)
 {
-    if (!code)
-        return 0;
+    int code = 0;
 
-    const char *text = api->errortext (code);
+    if (!*api->error && !(code = api->init (0)))
+        code = api->devicecount (&api->count);
 
-    return yo_fail ("%s cannot %s: %s", api->name, what,
-                    text ? text : "unknown error");
+    if (code)
+        snprintf (api->error, sizeof api->error, "it does not start: %s%s",
+                  api->errortext (code), api->hint);
 }
 
-/* Fail unless CODE, which the driver of G returned, is 0.  */
-static int
-check (const yo_gpu_t *g, int code, const char *what)
+int
+yo_gpucheck (const yo_gpu_t *g, int code, const char *what)
 {
-    return yo_gpucheck (g->api, code, what);
+    return code ? yo_fail ("%s cannot %s: %s", g->api->name, what,
+                           g->api->errortext (code))
+                : 0;
 }
 
 /* Make G the current GPU of this thread, and return the old one for leave.  */
@@ -81,7 +83,8 @@ mark (yo_gpu_t *g, yo_ring_t *q, size_t i)
 {
     q->busy[i] = true;
 
-    return check (g, g->api->record (q->events[i], g->stream), "mark a copy");
+    return yo_gpucheck (g, g->api->record (q->events[i], g->stream),
+                        "mark a copy");
 }
 
 /* Wait until the GPU does not use piece I any more.  */
@@ -93,7 +96,8 @@ finish (yo_gpu_t *g, yo_ring_t *q, size_t i)
 
     q->busy[i] = false;
 
-    return check (g, g->api->syncevent (q->events[i]), "finish earlier work");
+    return yo_gpucheck (g, g->api->syncevent (q->events[i]),
+                        "finish earlier work");
 }
 
 /* Return piece I of Q when the GPU does not use it, or NULL.  */
@@ -106,10 +110,10 @@ piece (yo_gpu_t *g, yo_ring_t *q, size_t i)
         return finish (g, q, i) ? NULL : q->pieces[i];
 
     if ((!q->events[i]
-         && check (g, g->api->newevent (&q->events[i], plainevent),
-                   "create an event"))
-        || check (g, g->api->hostmalloc (&bytes, piecesize, 0),
-                  "reserve memory for copies"))
+         && yo_gpucheck (g, g->api->newevent (&q->events[i], plainevent),
+                         "create an event"))
+        || yo_gpucheck (g, g->api->hostmalloc (&bytes, piecesize, 0),
+                        "reserve memory for copies"))
         return NULL;
 
     return q->pieces[i] = bytes;
@@ -163,8 +167,8 @@ sendpiece (yo_gpu_t *g, char *restrict to, const char *restrict from,
     g->taken += yo_roundup (*size, 64);
     memcpy (room, from, *size);
 
-    return check (g, g->api->upload (to, room, *size, g->stream),
-                  "copy to the GPU");
+    return yo_gpucheck (g, g->api->upload (to, room, *size, g->stream),
+                        "copy to the GPU");
 }
 
 /* Copy SIZE bytes from the host to the GPU.  FROM can change after this.  */
@@ -197,7 +201,7 @@ gpusync (yo_dev_t *d)
     if (!code && g->api->failure)
         code = g->api->failure ();
 
-    return leave (g, old, check (g, code, "finish a launch"));
+    return leave (g, old, yo_gpucheck (g, code, "finish a launch"));
 }
 
 /* Return the smaller one of A and B.  */
@@ -228,11 +232,12 @@ gpuread (yo_dev_t *d, void *restrict to, const void *restrict from, size_t size)
             char *room = piece (g, q, i);
 
             bad = !room
-                  || check (g,
-                            g->api->download (room, source + sent,
-                                              least (piecesize, size - sent),
-                                              g->stream),
-                            "copy from the GPU")
+                  || yo_gpucheck (
+                      g,
+                      g->api->download (room, source + sent,
+                                        least (piecesize, size - sent),
+                                        g->stream),
+                      "copy from the GPU")
                   || mark (g, q, i);
         }
 
@@ -256,9 +261,9 @@ gpucopy (yo_dev_t *d, void *restrict to, const void *restrict from, size_t size)
     yo_gpu_t *g = d->driver;
     intptr_t old = enter (g);
 
-    return leave (
-        g, old,
-        check (g, g->api->copy (to, from, size, g->stream), "copy on the GPU"));
+    return leave (g, old,
+                  yo_gpucheck (g, g->api->copy (to, from, size, g->stream),
+                               "copy on the GPU"));
 }
 
 /* Set SIZE bytes on the GPU to BYTE.  */
@@ -269,8 +274,8 @@ gpufill (yo_dev_t *d, void *to, uint8_t byte, size_t size)
     intptr_t old = enter (g);
 
     return leave (g, old,
-                  check (g, g->api->fill (to, byte, size, g->stream),
-                         "fill memory of the GPU"));
+                  yo_gpucheck (g, g->api->fill (to, byte, size, g->stream),
+                               "fill memory of the GPU"));
 }
 
 /* Return 1 if the GPU has done all work, and 0 if not.  */
@@ -322,7 +327,7 @@ gpunewcode (yo_dev_t *d, const yo_image_t *image)
 
     intptr_t old = enter (g);
 
-    int bad = check (
+    int bad = yo_gpucheck (
         g, g->api->loadmodule (&code->library, yo_get (image, yo_partcode)),
         "load a kernel");
 
@@ -331,7 +336,7 @@ gpunewcode (yo_dev_t *d, const yo_image_t *image)
         char name[16];
 
         snprintf (name, sizeof name, "step%u", i);
-        bad = check (
+        bad = yo_gpucheck (
             g,
             g->api->getfunction (&code->steps[i].kernel, code->library, name),
             "find a step of a kernel");
@@ -370,10 +375,10 @@ gpurun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
     intptr_t old = enter (g);
 
     return leave (g, old,
-                  check (g,
-                         g->api->launch (kernel, groups, 1, 1, items, 1, 1, 0,
-                                         g->stream, NULL, extra),
-                         "launch a kernel"));
+                  yo_gpucheck (g,
+                               g->api->launch (kernel, groups, 1, 1, items, 1,
+                                               1, 0, g->stream, NULL, extra),
+                               "launch a kernel"));
 }
 
 /* Return the code of FILES as one file.  */
@@ -430,8 +435,48 @@ static const yo_devops_t ops = {
     .link = gpulink,
 };
 
+/* Tell the compiler and the user about G.  The sizes of caches that the driver
+   does not know are the smallest ones that such chips have.  */
+static int
+describe (yo_gpu_t *g)
+{
+    const yo_gpuapi_t *api = g->api;
+    yo_target_t *t = &g->d.target;
+    yo_info_t *info = &g->d.info;
+    const char *what = "read the properties of the GPU";
+    int items = 0, wave = 0, cores = 0;
+
+    t->isgpu = true;
+    info->isgpu = 1;
+    t->triple = api->triple;
+    t->cpu = g->cpu;
+    t->features = g->features;
+
+    /* Each work item has registers of one number.  */
+    t->vectorbits = 32;
+    t->registers = 256;
+    t->l1 = 16 << 10;
+    t->l2 = 2 << 20;
+
+    if (api->describe (g)
+        || yo_gpucheck (g, api->attribute (&items, api->mostitems, g->i), what)
+        || yo_gpucheck (g, api->attribute (&wave, api->wave, g->i), what)
+        || yo_gpucheck (g, api->attribute (&cores, api->cores, g->i), what)
+        || yo_gpucheck (g, api->totalmem (&info->memory, g->i), what))
+        return -1;
+
+    if (items < yo_groupsize)
+        return yo_fail ("the GPU only has groups of %d work items", items);
+
+    info->cores = t->cores = cores;
+    info->vector = wave * t->vectorbits;
+    info->l2 = t->l2;
+
+    return 0;
+}
+
 yo_dev_t *
-yo_gpuopen (const yo_gpuapi_t *api, int i, int (*describe) (yo_gpu_t *g))
+yo_gpuopen (const yo_gpuapi_t *api, int i)
 {
     if (i >= api->count)
         return yo_none ("there is no GPU number %d; this computer has %d, "
@@ -448,31 +493,25 @@ yo_gpuopen (const yo_gpuapi_t *api, int i, int (*describe) (yo_gpu_t *g))
     g->d.ops = &ops;
     g->d.driver = g;
     g->d.keepmost = SIZE_MAX;
-    g->d.target.cpu = g->cpu;
-    g->d.target.features = g->features;
-    g->d.target.isgpu = true;
-    g->d.info.isgpu = 1;
 
-    /* This also sets the context, without which nothing can be entered.  */
-    if (describe (g))
+    int bad = describe (g);
+
+    /* Without a context, nothing can be entered.  */
+    if (!bad && api->open)
+        bad = yo_gpucheck (g, api->open (g), "open a context");
+
+    if (bad)
     {
-        if (api->close)
-            api->close (g);
-
         free (g);
 
         return NULL;
     }
 
-    if (api->totalmem (&g->d.info.memory, g->i))
-        g->d.info.memory = 0;
-
     intptr_t old = enter (g);
-    int bad = check (g, api->newstream (&g->stream, 0), "create a stream");
 
-    leave (g, old, 0);
+    bad = yo_gpucheck (g, api->newstream (&g->stream, 0), "create a stream");
 
-    if (!bad)
+    if (!leave (g, old, bad))
         return &g->d;
 
     gpuclose (&g->d);

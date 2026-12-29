@@ -342,6 +342,8 @@ struct yo_devops
     int (*copy) (yo_dev_t *d, void *to, const void *from, size_t size);
     int (*fill) (yo_dev_t *d, void *to, uint8_t byte, size_t size);
     int (*sync) (yo_dev_t *d);
+
+    /* These are NULL if launches have finished when they return.  */
     int (*idle) (yo_dev_t *d);
     void *(*queue) (yo_dev_t *d);
 
@@ -514,15 +516,15 @@ void yo_describecpu (yo_target_t *t);
    only the first call does something.  */
 void yo_startllvm (void);
 
-/* Load the code of IMAGE for the processor, or return NULL after an error.  The
-   first call makes the loader JIT.  */
-yo_code_t *yo_jitcode (void **jit, const yo_image_t *image);
+/* Load the code of IMAGE for the processor D, or return NULL after an error.
+   The first call makes the loader, which is the driver of D.  */
+yo_code_t *yo_jitcode (yo_dev_t *d, const yo_image_t *image);
 
 /* Unload CODE.  */
-void yo_jitcodefree (void *jit, yo_code_t *code);
+void yo_jitcodefree (yo_dev_t *d, yo_code_t *code);
 
-/* Free the loader JIT, which may be NULL.  */
-void yo_jitfree (void *jit);
+/* Free the processor D and its loader.  */
+void yo_jitclose (yo_dev_t *d);
 
 #ifdef __cplusplus
 }

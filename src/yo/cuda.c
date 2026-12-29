@@ -70,30 +70,15 @@ static struct
 #undef x
 /* clang-format on */
 
-static const char *errortext (int code);
-static intptr_t enter (const yo_gpu_t *g);
-static void leave (intptr_t old);
-static void closecontext (yo_gpu_t *g);
-static char *linkfiles (yo_gpu_t *g, int count, const yo_block_t *files,
-                        size_t *size);
-
-static yo_gpuapi_t cuda = {
-    .name = "the driver of NVIDIA",
-    .errortext = errortext,
-    .end = NULL,
-    .enter = enter,
-    .leave = leave,
-    .close = closecontext,
-    .link = linkfiles,
-};
+static yo_gpuapi_t cuda;
 
 /* Numbers from the header of the driver.  */
 enum
 {
-    cudamostitems = 1, /* The most threads of a block.  */
-    cudawarp = 10,     /* The threads that run in step.  */
-    cudaunits = 16,    /* The multiprocessors.  */
-    cudamajor = 75,    /* The version of the chip.  */
+    cudamostitems = 1, /* See yo_gpuapi_t.  */
+    cudawave = 10,
+    cudacores = 16,
+    cudamajor = 75, /* The version of the chip.  */
     cudaminor = 76,
     cudalog = 5, /* Options of a link: the text of errors, and its room.  */
     cudalogsize = 6,
@@ -123,17 +108,7 @@ start (void)
     ownfuncs (x);
 #undef x
 
-    if (*cuda.error)
-        return;
-
-    int code = cuda.init (0);
-
-    if (!code)
-        code = cuda.devicecount (&cuda.count);
-
-    if (code)
-        snprintf (cuda.error, sizeof cuda.error, "it does not start: %s",
-                  errortext (code));
+    yo_gpustart (&cuda);
 }
 
 /* Return 0 if the driver is ready.  */
@@ -185,12 +160,18 @@ leave (intptr_t old)
     own.setcontext ((void *)old);
 }
 
+/* Get the first context of G, which other libraries use too.  */
+static int
+opencontext (yo_gpu_t *g)
+{
+    return own.retain (&g->context, g->i);
+}
+
 /* Give the context of G back.  */
 static void
 closecontext (yo_gpu_t *g)
 {
-    if (g->context)
-        own.release (g->i);
+    own.release (g->i);
 }
 
 /* Links.  */
@@ -235,12 +216,6 @@ linkfiles (yo_gpu_t *g, int count, const yo_block_t *files, size_t *size)
 
 /* Devices.  */
 
-int
-yo_countcuda (void)
-{
-    return opendriver () ? 0 : cuda.count;
-}
-
 /* Return the newest chip that LLVM knows and whose code a chip of the version
    HAVE runs, or 0.  Code for one chip also runs on all later ones.  */
 static int
@@ -258,57 +233,56 @@ findchip (int have)
     return best;
 }
 
-/* Find out what the compiler has to know, and open the context.  */
+/* Read the names of the GPU, whose number the driver may change.  */
 static int
 describe (yo_gpu_t *g)
 {
-    int major = 0, minor = 0, items = 0, units = 0;
-    yo_target_t *t = &g->d.target;
+    int major = 0, minor = 0;
     yo_info_t *info = &g->d.info;
     const char *what = "read the properties of the GPU";
 
-    if (yo_gpucheck (&cuda, own.getdevice (&g->i, g->i), what)
-        || yo_gpucheck (&cuda,
-                        own.getname (info->name, sizeof info->name, g->i), what)
-        || yo_gpucheck (&cuda, cuda.attribute (&major, cudamajor, g->i), what)
-        || yo_gpucheck (&cuda, cuda.attribute (&minor, cudaminor, g->i), what)
-        || yo_gpucheck (&cuda, cuda.attribute (&g->wave, cudawarp, g->i), what)
-        || yo_gpucheck (&cuda, cuda.attribute (&items, cudamostitems, g->i),
+    if (yo_gpucheck (g, own.getdevice (&g->i, g->i), what)
+        || yo_gpucheck (g, own.getname (info->name, sizeof info->name, g->i),
                         what)
-        || yo_gpucheck (&cuda, cuda.attribute (&units, cudaunits, g->i), what))
+        || yo_gpucheck (g, cuda.attribute (&major, cudamajor, g->i), what)
+        || yo_gpucheck (g, cuda.attribute (&minor, cudaminor, g->i), what))
         return -1;
 
     int chip = findchip (major * 10 + minor);
 
     snprintf (info->chip, sizeof info->chip, "sm_%d%d", major, minor);
-
-    if (!chip || g->wave != 32 || items < yo_groupsize)
-        return yo_fail ("Yo needs a GPU with the chip sm_60 or a later one, "
-                        "and this is %s",
-                        info->chip);
-
     snprintf (g->cpu, sizeof g->cpu, "sm_%d", chip);
 
-    /* The driver does not tell the sizes of the caches.  No chip has less than
-       these.  */
-    t->triple = "nvptx64-nvidia-cuda";
-    t->vectorbits = 32;
-    t->registers = 256;
-    t->l1 = 16 << 10;
-    t->l2 = 2 << 20;
-    t->cores = units > 0 ? units : 1;
+    return chip ? 0
+                : yo_fail ("Yo needs a GPU with the chip sm_60 or a later one, "
+                           "and this is %s",
+                           info->chip);
+}
 
-    info->cores = t->cores;
-    info->vector = g->wave * 32;
-    info->l2 = t->l2;
+static yo_gpuapi_t cuda = {
+    .name = "the driver of NVIDIA",
+    .hint = "",
+    .triple = "nvptx64-nvidia-cuda",
+    .errortext = errortext,
+    .mostitems = cudamostitems,
+    .wave = cudawave,
+    .cores = cudacores,
+    .describe = describe,
+    .enter = enter,
+    .leave = leave,
+    .open = opencontext,
+    .close = closecontext,
+    .link = linkfiles,
+};
 
-    /* The first context of a GPU is the one that other libraries use too.  */
-    return yo_gpucheck (&cuda, own.retain (&g->context, g->i),
-                        "open a context");
+int
+yo_countcuda (void)
+{
+    return opendriver () ? 0 : cuda.count;
 }
 
 yo_dev_t *
 yo_opencuda (int i)
 {
-    return opendriver () ? NULL : yo_gpuopen (&cuda, i, describe);
+    return opendriver () ? NULL : yo_gpuopen (&cuda, i);
 }

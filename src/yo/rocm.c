@@ -79,22 +79,6 @@ static struct
 #undef x
 /* clang-format on */
 
-static intptr_t enter (const yo_gpu_t *g);
-static void leave (intptr_t old);
-static int failure (void);
-static char *linkfiles (yo_gpu_t *g, int count, const yo_block_t *files,
-                        size_t *size);
-
-/* The numbers at the end of the list of a launch are not those of NVIDIA.  */
-static yo_gpuapi_t hip = {
-    .name = "HIP",
-    .end = (void *)3,
-    .enter = enter,
-    .leave = leave,
-    .failure = failure,
-    .link = linkfiles,
-};
-
 /* Functions that only HIP has.  */
 static int (*getdevice) (int *i);
 static int (*setdevice) (int i);
@@ -103,11 +87,10 @@ static int (*properties) (void *all, int i);
 /* Numbers from the headers of HIP and amd_comgr.  */
 enum
 {
-    hipnodevice = 100,
     hipl2 = 19,        /* The bytes of the second cache.  */
-    hipmostitems = 56, /* The most work items of a group.  */
-    hipunits = 63,     /* The compute units.  */
-    hipwave = 87,      /* The work items that run in step.  */
+    hipmostitems = 56, /* See yo_gpuapi_t.  */
+    hipcores = 63,
+    hipwave = 87,
     comgrlog = 5,
     comgrrelocatable = 7,
     comgrexecutable = 8,
@@ -141,6 +124,8 @@ openlibrary (const char *name)
     return library ? library : dlopen (name, RTLD_NOW | RTLD_LOCAL);
 }
 
+static yo_gpuapi_t hip;
+
 /* Load HIP, and count the GPUs.  Set hip.error if this fails.  */
 static void
 starthip (void)
@@ -164,20 +149,7 @@ starthip (void)
     yo_gpufind (library, "hipSetDevice", &setdevice, hip.error);
     yo_gpufind (library, "hipGetDevicePropertiesR0600", &properties, hip.error);
 
-    if (*hip.error)
-        return;
-
-    int code = hip.init (0);
-
-    if (!code)
-        code = hip.devicecount (&hip.count);
-
-    if (code)
-        snprintf (hip.error, sizeof hip.error, "HIP does not start: %s%s",
-                  hip.errortext (code),
-                  code == hipnodevice
-                      ? "; is there a GPU, and may this user open /dev/kfd?"
-                      : "");
+    yo_gpustart (&hip);
 }
 
 /* Load amd_comgr.  Set comgr.error if this fails.  */
@@ -385,20 +357,36 @@ linkfiles (yo_gpu_t *g, int count, const yo_block_t *files, size_t *size)
 
 /* Devices.  */
 
-int
-yo_countrocm (void)
+/* Read the names of the GPU.  That of the chip may end with settings, such as
+   "gfx90a:sramecc+:xnack-".  One like ":xnack-" is the feature "-xnack".  */
+static int
+describe (yo_gpu_t *g)
 {
-    return openhip () ? 0 : hip.count;
-}
+    /* The structure hipDeviceProp_tR0600 has 1472 bytes.  The product is at its
+       start, and the chip at byte 1160.  A new layout would get a new name.  */
+    _Alignas (16) char all[8192] = { 0 };
+    const char *chip = all + 1160, *what = "read the properties of the GPU";
+    int l2 = 0, wave = 0;
 
-/* Write the features of the CHIP, whose name may end with settings: one like
-   ":xnack-" is the feature "-xnack".  */
-static void
-describechip (yo_gpu_t *g, const char *chip)
-{
+    if (yo_gpucheck (g, properties (all, g->i), what)
+        || yo_gpucheck (g, hip.attribute (&l2, hipl2, g->i), what)
+        || yo_gpucheck (g, hip.attribute (&wave, hipwave, g->i), what))
+        return -1;
+
+    snprintf (g->d.info.name, sizeof g->d.info.name, "%.255s", all);
+    snprintf (g->d.info.chip, sizeof g->d.info.chip, "%.63s", chip);
+
+    if (strncmp (chip, "gfx", 3) || (wave != 32 && wave != 64))
+        return yo_fail ("Yo does not know the GPU \"%s\" with waves of %d "
+                        "work items",
+                        g->d.info.chip, wave);
+
+    if (l2 > 0)
+        g->d.target.l2 = l2;
+
     size_t end = strcspn (chip, ":");
-    int n = snprintf (g->features, sizeof g->features, "+wavefrontsize%d",
-                      g->wave);
+    int n
+        = snprintf (g->features, sizeof g->features, "+wavefrontsize%d", wave);
 
     snprintf (g->cpu, sizeof g->cpu, "%.*s", (int)end, chip);
 
@@ -410,58 +398,33 @@ describechip (yo_gpu_t *g, const char *chip)
             n += snprintf (g->features + n, sizeof g->features - n, ",%c%.*s",
                            chip[end - 1], (int)end - 1, chip);
     }
-}
-
-/* Find out what the compiler has to know.  */
-static int
-describe (yo_gpu_t *g)
-{
-    /* The structure hipDeviceProp_tR0600 has 1472 bytes.  The product is at its
-       start, and the name of the chip with its settings, such as
-       "gfx90a:sramecc+:xnack-", at byte 1160.  A new layout would get a new
-       name.  */
-    _Alignas (16) char all[8192] = { 0 };
-    int items = 0, l2 = 0, units = 0;
-    yo_target_t *t = &g->d.target;
-    yo_info_t *info = &g->d.info;
-    const char *what = "read the properties of the GPU";
-
-    if (yo_gpucheck (&hip, properties (all, g->i), what)
-        || yo_gpucheck (&hip, hip.attribute (&g->wave, hipwave, g->i), what)
-        || yo_gpucheck (&hip, hip.attribute (&items, hipmostitems, g->i), what)
-        || yo_gpucheck (&hip, hip.attribute (&l2, hipl2, g->i), what)
-        || yo_gpucheck (&hip, hip.attribute (&units, hipunits, g->i), what))
-        return -1;
-
-    snprintf (info->name, sizeof info->name, "%.255s", all);
-    snprintf (info->chip, sizeof info->chip, "%.63s", all + 1160);
-
-    if (strncmp (info->chip, "gfx", 3) || (g->wave != 32 && g->wave != 64)
-        || items < yo_groupsize)
-        return yo_fail ("Yo does not know the GPU \"%s\" with waves of %d "
-                        "work items",
-                        info->chip, g->wave);
-
-    describechip (g, info->chip);
-
-    /* Each work item has registers of one number.  HIP does not tell the size
-       of the first cache, and no chip has less than this.  */
-    t->triple = "amdgcn-amd-amdhsa";
-    t->vectorbits = 32;
-    t->registers = 256;
-    t->l1 = 16 << 10;
-    t->l2 = l2 > 0 ? l2 : 2 << 20;
-    t->cores = units > 0 ? units : 1;
-
-    info->cores = t->cores;
-    info->vector = g->wave * 32;
-    info->l2 = t->l2;
 
     return 0;
+}
+
+static yo_gpuapi_t hip = {
+    .name = "HIP",
+    .hint = "; is there a GPU, and may this user open /dev/kfd?",
+    .triple = "amdgcn-amd-amdhsa",
+    .end = (void *)3, /* The driver of NVIDIA has another number here.  */
+    .mostitems = hipmostitems,
+    .wave = hipwave,
+    .cores = hipcores,
+    .describe = describe,
+    .enter = enter,
+    .leave = leave,
+    .failure = failure,
+    .link = linkfiles,
+};
+
+int
+yo_countrocm (void)
+{
+    return openhip () ? 0 : hip.count;
 }
 
 yo_dev_t *
 yo_openrocm (int i)
 {
-    return openhip () ? NULL : yo_gpuopen (&hip, i, describe);
+    return openhip () ? NULL : yo_gpuopen (&hip, i);
 }

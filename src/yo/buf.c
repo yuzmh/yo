@@ -149,7 +149,7 @@ yo_sync (yo_ctx_t *c)
 int
 yo_idle (yo_ctx_t *c)
 {
-    return c->dev->ops->idle (c->dev);
+    return !c->dev->ops->idle || c->dev->ops->idle (c->dev);
 }
 
 void
@@ -186,7 +186,7 @@ yo_supports (yo_ctx_t *c, yo_type_t type)
 void *
 yo_queue (yo_ctx_t *c)
 {
-    return c->dev->ops->queue (c->dev);
+    return c->dev->ops->queue ? c->dev->ops->queue (c->dev) : NULL;
 }
 
 /* Buffers.  */
