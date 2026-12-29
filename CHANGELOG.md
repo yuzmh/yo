@@ -1,6 +1,6 @@
 # Changes
 
-## Not released
+## 0.5.0
 
 **Changed**
 
@@ -29,6 +29,11 @@
 - On processors, large arrays no longer all begin at the same place of a page, where loads had to
   wait for stores. Scans take a third of the time, and steps with large results no longer slow down
   by up to 8 times.
+- `sort` and `argsort` of integers only do the rounds that their range needs. Those of small or close
+  numbers are up to 3 times as fast.
+- A loop that runs as often as a value says no longer copies the memory that it begins with.
+- `x[None]`, `x[:]`, `squeeze` and all other views that move nothing share the memory of an array
+  that is computed. They copied it.
 - Equal steps of a kernel are compiled once. A `sort` compiles in a fifth less time on processors.
 
 ## 0.4.1

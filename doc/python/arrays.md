@@ -99,6 +99,9 @@ assert bits.view("u64").shape == (4, 2)
   64, and the view must not reach out of the memory.
 - A part such as `x[first : first + count]` has no such limits, but is computed.
 
+`x[None]`, `x[:]`, `reshape`, `squeeze` and a `transpose` that only moves axes of length 1 are views
+too if `x` is computed, as all elements keep their order.
+
 Views save a copy for _reading_. They are values like all other arrays, so a write to a view does
 not change `x`, and a write to `x` does not change a view. The one that is written gets new memory
 then:

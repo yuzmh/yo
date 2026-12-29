@@ -275,38 +275,48 @@ add_users (Value v, SmallVectorImpl<Operation *> &out)
 bool
 is_free (Value v, scf::ForOp loop)
 {
-    Block *blk = loop->getBlock ();
     SmallVector<Operation *> users;
 
     v = strip (v);
     add_users (v, users);
 
-    /* A loop around this one would need the elements again.  */
-    if (v.getParentBlock () != blk)
-        return false;
-
-    for (Operation *user : users)
+    /* The loop, and then the conditions that it is in.  Their other blocks do
+       not run if the loop does.  */
+    for (Operation *op = loop;; op = op->getParentOp ())
     {
-        Operation *here = blk->findAncestorOpInBlock (*user);
+        Block *blk = op->getBlock ();
 
-        if (user != here && !here->isBeforeInBlock (loop))
+        for (Operation *user : users)
+        {
+            if (op == loop && user != loop && loop->isProperAncestor (user))
+                return false;
+        }
+
+        /* The first use after this has to overwrite all elements.  */
+        for (Operation *next = op->getNextNode (); next;
+             next = next->getNextNode ())
+        {
+            if (llvm::none_of (users, [&] (Operation *user)
+                               { return next->isAncestor (user); }))
+                continue;
+
+            auto copy = dyn_cast<memref::CopyOp> (next);
+
+            return copy && strip (copy.getTarget ()) == v
+                   && strip (copy.getSource ()) != v;
+        }
+
+        if (v.getParentBlock () == blk)
+            break;
+
+        /* A loop around this one would need the elements again.  */
+        if (!isa<scf::IfOp> (blk->getParentOp ()))
             return false;
     }
 
-    /* The first use after the loop has to overwrite all elements.  */
-    for (Operation *op = loop->getNextNode (); op; op = op->getNextNode ())
-    {
-        if (!llvm::is_contained (users, op))
-            continue;
-
-        auto copy = dyn_cast<memref::CopyOp> (op);
-
-        return copy && strip (copy.getTarget ()) == v
-               && strip (copy.getSource ()) != v;
-    }
-
     /* An argument may only be written if the kernel stores into it.  */
-    return !isa<BlockArgument> (v) || !isa<func::FuncOp> (blk->getParentOp ());
+    return !isa<BlockArgument> (v)
+           || !isa<func::FuncOp> (v.getParentBlock ()->getParentOp ());
 }
 
 /* Bring VALUES, which a block of OP yields for its results, to the slots TO:

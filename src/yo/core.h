@@ -62,7 +62,7 @@ typedef struct yo_body yo_body_t;
    first size on, which would all begin with a page, are moved apart by the
    second.  */
 #define yo_large (1 << 20)
-#define yo_apart 128
+#define yo_apart 576
 
 /* Return the smallest multiple of TO that is not below N.  */
 static inline size_t

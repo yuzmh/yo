@@ -915,6 +915,81 @@ def given():
 
 
 @test
+def unmoved():
+    """Views that move nothing share memory, and still are values of their own."""
+    a = np.arange(24, dtype="f4").reshape(2, 3, 4)
+    x = dev.array(a).eval()
+    views = [
+        lambda x: x[None],
+        lambda x: x[:, None, :, :, None],
+        lambda x: x[:],
+        lambda x: x[1:],
+        lambda x: x[:, ::-1],
+        lambda x: x[:, :2],
+        lambda x: x[:1][0],
+        lambda x: x.transpose(0, 1, 2),
+        lambda x: x.transpose(1, 0, 2),
+        lambda x: x.reshape(24, 1).transpose(1, 0),
+        lambda x: x.reshape(2, 1, 12).transpose(1, 0, 2),
+        lambda x: x.reshape(1, 24)[0],
+    ]
+    for f in views:
+        same(f(x), f(a))
+
+    y, z = x[None], x[:]
+    y[0, 0, 0, 0] = 99
+    same(x, a)
+    x[...] = 5
+    same(z, a)
+    assert y[0, 0, 0, 0].item() == 99 and y[0, 0, 0, 1].item() == 1
+
+
+@test
+def nested():
+    """Loops inside of conditions, which begin with memory from outside."""
+    @yo.jit
+    def f(x, n: yo.i32, flag):
+        y, z = yo.var(x.shape, x.dtype), yo.var(x.shape, x.dtype)
+        i = yo.axes(x)[0]
+        last = x.shape[0] - 1 - i
+        y[...] = x * 2
+        old = yo.bind(y[i] + 0, i)
+        with yo.when(flag):
+            for _ in yo.loop(n):
+                z[i] = y[last] + 1
+                y[i] = z[last] * 3
+        with yo.other():
+            y[...] = y - 1
+        return y, old, y + x
+
+    a = np.arange(100, dtype="f4")
+    for n in range(4):
+        for flag in (False, True):
+            y = a * 2
+            for _ in range(n if flag else 0):
+                y = (y + 1) * 3
+            y = y if flag else y - 1
+            for out, want in zip(f(dev.array(a), n, flag), (y, a * 2, y + a)):
+                same(out, want)
+
+
+@test
+def near():
+    """Sorts of integers that are close to each other, and of the furthest ones."""
+    r = np.random.default_rng(3)
+    for kind in ("i16", "i32", "i64", "u32", "u64"):
+        info = np.iinfo({"i": "int", "u": "uint"}[kind[0]] + kind[1:])
+        ranges = [(7, 8), (0, 200), (info.max - 300, info.max), (info.min, info.max)]
+        if info.min:
+            ranges.append((-5, 5))
+        for low, high in ranges:
+            a = r.integers(low, high, 70001, dtype=info.dtype, endpoint=True)
+            x = dev.array(a)
+            same(x.sort(), np.sort(a))
+            same(x.argsort(), np.argsort(a, kind="stable"))
+
+
+@test
 def saved():
     """Compiled kernels as bytes, and what is known about them."""
     @yo.jit

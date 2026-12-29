@@ -329,6 +329,7 @@ def cumsum(x, axis=None):
 # many numbers as a word has bits, so that a word tells which of them have a bit.
 
 _KEYS = 64
+_FEW = 1 << 16
 
 
 def _sign(key):
@@ -365,6 +366,18 @@ def _sort_rows(x, want_places):
     key = _encode(x[r, i])
     if want_places and x.dtype.is_float:
         key = where(x[r, i] == 0, _sign(key), key)
+
+    # Integers are often close to each other. Those from 0 on need less rounds, but on a
+    # GPU, reading their number takes longer than all rounds of a few.
+    least, rounds = var((), key.dtype), key.dtype.bits // 8
+    is_short = isinstance(rows, int) and isinstance(n, int) and rows * n < _FEW
+    if not x.dtype.is_float and rounds > 1 and not is_short:
+        least[...] = reduce("min", key, (r, i))
+        span, count = reduce("max", key, (r, i)) - least[...], var((), "i32")
+        count[...] = builtins.sum((span >> 8 * k != 0).astype("i32") for k in range(rounds))
+        key, rounds = key - least[...], count[...]
+    else:
+        least = None
 
     # What fills the last block comes after all others.
     old = var((rows, size), key.dtype), var((rows, size), "i32") if want_places else None
@@ -405,13 +418,16 @@ def _sort_rows(x, want_places):
             if y is not None:
                 z[r, to] = y[r, block * _KEYS + i]
 
-    for n_round in loop(key.dtype.bits // 8):
+    for n_round in loop(rounds):
         shift = n_round.astype(key.dtype) * 8
         move(old, new, shift)
         move(new, old, shift + 4)
 
     r, i = axes(rows, n)
-    return old[1][r, i] if want_places else _decode(old[0][r, i], x.dtype)
+    if want_places:
+        return old[1][r, i]
+    key = old[0][r, i]
+    return _decode(key if least is None else key + least[...], x.dtype)
 
 
 def _sort(x, want_places):

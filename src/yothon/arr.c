@@ -393,6 +393,48 @@ isfar (const op_t *op, const yo_val_t *in)
     return far;
 }
 
+/* Return whether the view OP of FROM has all elements in the same order.  */
+static bool
+issame (const op_t *op, const fact_t *from)
+{
+    int last = -1;
+
+    for (int i = 0; i < op->nitems; i++)
+    {
+        const item_t *item = &op->items[i];
+
+        if (item->in || item->base)
+            return false;
+
+        if (from->dims[i] == 1)
+            continue;
+
+        if (item->step != 1 || item->axis <= last
+            || op->out.dims[item->axis] != from->dims[i])
+            return false;
+
+        /* Between two axes, there are only those of length 1.  */
+        while (++last < item->axis)
+            if (op->out.dims[last] != 1)
+                return false;
+    }
+
+    while (++last < op->out.rank)
+        if (op->out.dims[last] != 1)
+            return false;
+
+    return true;
+}
+
+/* Return the memory of N in the shape OUT, which has as many elements.  */
+static PyObject *
+share (node_t *n, const fact_t *out)
+{
+    yo_buf_t *buf = yo_bufviewv (n->buf, 0, out->type, out->rank, out->dims);
+
+    return newarr (newleaf (n->dev, out, buf, n));
+}
+
 /* Return the result of OP for the COUNT arrays IN: a node that is computed
    later, or a value of the open kernel.  This takes all references, and fails
    if one of them is NULL.  */
@@ -425,6 +467,9 @@ apply (op_t *op, int count, PyObject **in)
         now.iswide |= isfar (op, vals);
         out = newval (emit (opened (), op, count, vals));
     }
+    else if (op->kind == opview && asarr (in[0])->node->buf
+             && issame (op, &facts[0]))
+        out = share (asarr (in[0])->node, &op->out);
     else
         out = newarr (newnode (op, count, in));
 
@@ -1437,9 +1482,7 @@ reshape (PyObject *self, PyObject *shape)
 
     out.type = n->op.out.type;
 
-    yo_buf_t *buf = yo_bufviewv (n->buf, 0, out.type, out.rank, out.dims);
-
-    return newarr (newleaf (n->dev, &out, buf, n));
+    return share (n, &out);
 }
 
 /* Functions.  */

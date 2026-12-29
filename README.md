@@ -5,7 +5,7 @@
 # Yo
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Version 0.4](https://img.shields.io/badge/version-0.4-blue)](CHANGELOG.md)
+[![Version 0.5](https://img.shields.io/badge/version-0.5-blue)](CHANGELOG.md)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13%20%7C%203.14-blue)](doc/python/index.md)
 [![C17](https://img.shields.io/badge/C-17-blue)](doc/c/index.md)
 [![LLVM 23](https://img.shields.io/badge/LLVM-23-blue)](doc/install.md)
@@ -39,7 +39,7 @@ An _axis_ stands for all positions below a length. The kernel only says what eac
 Yo decides about the order, threads, vectors, tiles and the memory between. It compiles the kernel
 at the first call, and later calls with the same types and shapes start the compiled code.
 
-This is version 0.4. The interface is not stable yet and may still change, but large changes before
+This is version 0.5. The interface is not stable yet and may still change, but large changes before
 the stable version are not expected. The [changes](CHANGELOG.md) of each version are listed.
 
 [Installation](#installation) | [Quick start](doc/start.md) | [Python](doc/python/index.md) |
@@ -191,7 +191,7 @@ A release has wheels for Linux with glibc 2.39 or newer. They contain what Yo us
 so nothing else is needed:
 
 ```sh
-pip install yothon-0.4.1-*.whl
+pip install yothon-0.5.0-*.whl
 ```
 
 To build Yo from its source takes CMake 3.25, Ninja, LLVM 23 with MLIR, and the compiler that built
