@@ -41,7 +41,7 @@ name takes any number of arguments.
 | `d.is_idle`                                      | Whether all work is done, without waiting.                                                                                                                     |
 | `d.memused`                                      | The bytes that arrays, kernels and the memory kept for later take.                                                                                             |
 | `d.trim()`                                       | Gives unused memory back, and forgets the kernels of lazy expressions.                                                                                         |
-| `d.queue`                                        | The address of the `hipStream_t` of a GPU, or 0.                                                                                                               |
+| `d.queue`                                        | The address of the `hipStream_t` or `CUstream` of a GPU, or 0.                                                                                                  |
 
 More in [Devices](devices.md) and [Arrays and NumPy](arrays.md).
 

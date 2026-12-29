@@ -86,7 +86,7 @@ types](devices.md#supported-types) tells which of them a device computes with.
 | `yo_memused`  | `size_t yo_memused (const yo_ctx_t *c)`                                   | The bytes of the buffers and kernels of `c`, and of the memory that it keeps for later.                                                                               |
 | `yo_device`   | `const yo_info_t *yo_device (const yo_ctx_t *c)`                          | What is known about the device, for as long as `c` is open.                                                                                                           |
 | `yo_supports` | `int yo_supports (yo_ctx_t *c, yo_type_t type)`                           | 1 if kernels can compute with `type`, or at least cast it if it is a small float, and else 0. Buffers can have all types.                                             |
-| `yo_queue`    | `void *yo_queue (yo_ctx_t *c)`                                            | The `hipStream_t` of a GPU, or `NULL` for a processor.                                                                                                                |
+| `yo_queue`    | `void *yo_queue (yo_ctx_t *c)`                                            | The `hipStream_t` or `CUstream` of a GPU, or `NULL` for a processor.                                                                                                  |
 
 The fields of a `yo_info_t`, where sizes are in bytes, and 0 if they are not known:
 

@@ -79,7 +79,7 @@ class Device:
         """Whether all work is done, without waiting."""
     @property
     def queue(self) -> int:
-        """The address of the hipStream_t of a GPU, or 0."""
+        """The address of the hipStream_t or CUstream of a GPU, or 0."""
     @property
     def memused(self) -> int:
         """The bytes that arrays, kernels and the memory kept for later take now."""

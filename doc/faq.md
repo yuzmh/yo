@@ -2,8 +2,8 @@
 
 ## Limits
 
-- **`cuda` is new.** It was tested with all kernels of the tests, but only with a driver that does
-  not run them. Please [report](https://github.com/yuzmh/yo/issues) what goes wrong on a real GPU.
+- **`cuda` is new.** All tests pass on a Tesla T4. No other GPU of NVIDIA was tried yet. Of the
+  functions such as `exp` and `sin`, it has none for `f64`.
 - **Kernels are traced.** Python runs the body once for each compiled form, not for each call. So
   `print` in it shows up once, and a later change of a Python variable around it has no effect until
   `kernel.clear()`.

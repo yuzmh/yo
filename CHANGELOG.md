@@ -5,13 +5,20 @@
 **Added**
 
 - The device `cuda`, for GPUs of NVIDIA from Pascal on. It needs the driver, but not the CUDA
-  toolkit. It has not run on a real GPU yet.
+  toolkit. All tests pass on a Tesla T4.
+
+**Fixed**
+
+- Lists become `f64` without a detour through `f32` where this is the wanted type, as in
+  `dev.array([0.1], "f64")` and `x + [0.1]`. They lost digits before.
 
 **Changed**
 
 - The libraries are optimized as a whole when they are linked, with GCC and with Clang. This makes
   them up to 9 % smaller. `-DYO_LTO=OFF` turns it off.
 - Updates on a GPU of AMD take up to 18 % less time.
+- Processors compute with `bf16` in place, in half the time, and the rest of a division of `f64`
+  too.
 - Wheels need glibc 2.35 in place of 2.39, so they also work on Ubuntu 22.04.
 
 ## 0.5.0

@@ -237,8 +237,9 @@ The number of threads may differ. Keep the code that builds the kernel, for when
 
 Other libraries can work on the same GPU, in one order with Yo and without waiting in between:
 
-- `yo_queue (c)` is the `hipStream_t` that all work of the context goes through. What is added to it
-  runs after all launches so far, and before all later ones. It belongs to the context.
+- `yo_queue (c)` is the `hipStream_t` or `CUstream` that all work of the context goes through. What
+  is added to it runs after all launches so far, and before all later ones. It belongs to the
+  context.
 - `yo_bufptr (b)` is the address of a buffer on the device.
 - `yo_bufwrap` makes a buffer of an address that others have reserved.
 

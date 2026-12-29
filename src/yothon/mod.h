@@ -8,7 +8,7 @@
      arr.c     arrays: operators, keys and buffers
      graph.c   arrays that are computed when they are needed
      emit.c    operations as parts of a kernel
-     kern.c      kernels, and what builds them
+     kern.c    kernels, and what builds them
 
    Functions that return an int return -1 after they set an error of Python, and
    those that return a pointer NULL.  */

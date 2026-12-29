@@ -1712,19 +1712,19 @@ addarr (PyObject *module)
     static PyMethodDef unops[] = { yo_unops (x) };
 #undef x
 
-    static PyMethodDef binops[]
-        = { { "min", callbinary, METH_VARARGS, NULL },
-            { "max", callbinary, METH_VARARGS, NULL },
-            { "quot", callbinary, METH_VARARGS, NULL },
-            { "rem", callbinary, METH_VARARGS, NULL },
-            { "mulhi", callbinary, METH_VARARGS, NULL },
-            { "power", callbinary, METH_VARARGS, NULL },
-            { "atan2", callbinary, METH_VARARGS, NULL },
-            { "copysign", callbinary, METH_VARARGS, NULL } };
-
-    static const uint8_t codes[]
-        = { yo_op_min,   yo_op_max, yo_op_div,   yo_op_rem,
-            yo_op_mulhi, yo_op_pow, yo_op_atan2, yo_op_copysign };
+    static struct
+    {
+        PyMethodDef def;
+        yo_binop_t code;
+    } binops[] = { { { "min", callbinary, METH_VARARGS, NULL }, yo_op_min },
+                   { { "max", callbinary, METH_VARARGS, NULL }, yo_op_max },
+                   { { "quot", callbinary, METH_VARARGS, NULL }, yo_op_div },
+                   { { "rem", callbinary, METH_VARARGS, NULL }, yo_op_rem },
+                   { { "mulhi", callbinary, METH_VARARGS, NULL }, yo_op_mulhi },
+                   { { "power", callbinary, METH_VARARGS, NULL }, yo_op_pow },
+                   { { "atan2", callbinary, METH_VARARGS, NULL }, yo_op_atan2 },
+                   { { "copysign", callbinary, METH_VARARGS, NULL },
+                     yo_op_copysign } };
 
     PyType_Spec spec
         = { .name = "yothon.Array",
@@ -1741,8 +1741,8 @@ addarr (PyObject *module)
         if (addcode (module, &unops[i], i))
             return -1;
 
-    for (size_t i = 0; i < sizeof codes; i++)
-        if (addcode (module, &binops[i], codes[i]))
+    for (size_t i = 0; i < Py_ARRAY_LENGTH (binops); i++)
+        if (addcode (module, &binops[i].def, binops[i].code))
             return -1;
 
     return 0;

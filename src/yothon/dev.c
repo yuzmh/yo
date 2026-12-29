@@ -330,7 +330,7 @@ getidle (PyObject *self, void *user)
     return PyBool_FromLong (yo_idle (asdev (self)->ctx));
 }
 
-/* Return the address of the hipStream_t, or 0.  */
+/* Return the address of the hipStream_t or CUstream, or 0.  */
 static PyObject *
 getqueue (PyObject *self, void *user)
 {
@@ -362,17 +362,17 @@ getinfo (PyObject *self, void *user)
 int
 adddev (PyObject *module)
 {
-    static PyGetSetDef properties[]
-        = { { "name", getname, NULL, "The name, such as \"rocm:0\".", NULL },
-            { "is_idle", getidle, NULL,
-              "Whether all work is done, without waiting.", NULL },
-            { "queue", getqueue, NULL,
-              "The address of the hipStream_t of a GPU, or 0.", NULL },
-            { "memused", getused, NULL,
-              "The bytes that arrays, kernels and kept memory take now.",
-              NULL },
-            { "info", getinfo, NULL, "What is known about it.", NULL },
-            { 0 } };
+    static PyGetSetDef properties[] = {
+        { "name", getname, NULL, "The name, such as \"rocm:0\".", NULL },
+        { "is_idle", getidle, NULL,
+          "Whether all work is done, without waiting.", NULL },
+        { "queue", getqueue, NULL,
+          "The address of the hipStream_t or CUstream of a GPU, or 0.", NULL },
+        { "memused", getused, NULL,
+          "The bytes that arrays, kernels and kept memory take now.", NULL },
+        { "info", getinfo, NULL, "What is known about it.", NULL },
+        { 0 }
+    };
 
     static PyMethodDef methods[]
         = { { "_copy", copydata, METH_VARARGS, NULL },
