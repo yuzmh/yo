@@ -29,7 +29,7 @@ info ()
     CHECK (isgpu () == (yo_queue (ctx) != nullptr));
 
     CHECK (yo_count ("cpu") == 1 && !yo_count ("toaster"));
-    CHECK (!isgpu () || yo_count ("rocm") > 0);
+    CHECK (yo_count (std::string (device, strcspn (device, ":")).c_str ()) > 0);
 
     CHECK (yo_supports (ctx, yo_f32) && yo_supports (ctx, yo_i64)
            && yo_supports (ctx, yo_bool));

@@ -2,7 +2,8 @@
 
 ## Limits
 
-- **GPUs of AMD only.** The devices are `cpu`, and `rocm` for GPUs of AMD on Linux.
+- **`cuda` is new.** It was tested with all kernels of the tests, but only with a driver that does
+  not run them. Please [report](https://github.com/yuzmh/yo/issues) what goes wrong on a real GPU.
 - **Kernels are traced.** Python runs the body once for each compiled form, not for each call. So
   `print` in it shows up once, and a later change of a Python variable around it has no effect until
   `kernel.clear()`.
@@ -27,7 +28,7 @@ These are undefined: they can give any result, or stop the process.
 
 ## FAQ
 
-**Which device should I use?** `rocm` for large arrays with much arithmetic, and `cpu` for small
+**Which device should I use?** A GPU for large arrays with much arithmetic, and `cpu` for small
 ones: a launch on a GPU costs some microseconds, whatever it computes.
 
 **Why does my kernel compile again?** Another type, shape or constant is another compiled form. Give

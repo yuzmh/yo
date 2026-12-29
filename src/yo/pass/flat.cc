@@ -136,9 +136,20 @@ update (OpBuilder &b, const yo_target_t &target, ScatterOp op, Value memory,
 /* Let all items of a group wait until each of them is here, and see what
    the others wrote.  */
 void
-wait_for_group (OpBuilder &b, Location loc)
+wait_for_group (OpBuilder &b, const yo_target_t &target, Location loc)
 {
     constexpr llvm::StringLiteral scope = "workgroup";
+
+    if (is_nvidia (target))
+    {
+        Value number = arith::ConstantIntOp::create (b, loc, 0, 32);
+
+        LLVM::CallIntrinsicOp::create (
+            b, loc, b.getStringAttr ("llvm.nvvm.barrier.cta.sync.aligned.all"),
+            ValueRange (number));
+
+        return;
+    }
 
     LLVM::FenceOp::create (b, loc, LLVM::AtomicOrdering::release, scope);
     LLVM::CallIntrinsicOp::create (
@@ -232,7 +243,7 @@ run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, num_t unit,
     for_own ([&] (ValueRange at)
              { memref::StoreOp::create (b, loc, start, own, at); });
 
-    wait_for_group (b, loc);
+    wait_for_group (b, target, loc);
 
     int64_t updates = ShapedType::getNumElements (op.getSizes ());
 
@@ -254,7 +265,7 @@ run_batch (OpBuilder &b, const yo_target_t &target, ScatterOp op, num_t unit,
 
     run (b, target, op, get_indices (b, loc, i, op.getMixedSizes ()), own);
     b.setInsertionPointAfter (loop);
-    wait_for_group (b, loc);
+    wait_for_group (b, target, loc);
 
     /* Many elements may have had no update.  */
     for_own (

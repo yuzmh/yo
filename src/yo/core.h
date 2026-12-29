@@ -11,7 +11,9 @@
      run.c    launches
      disk.c   the cache of compiled kernels
      cpu.c    the processor as a device
-     rocm.c   GPUs of AMD
+     gpu.c    GPUs, with the functions of a driver
+     rocm.c   what is special for those of AMD
+     cuda.c   what is special for those of NVIDIA
 
    These need LLVM or MLIR:
 
@@ -349,6 +351,12 @@ struct yo_devops
     /* Run the step of C, whose pointers and numbers are ARGS.  */
     int (*run) (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c,
                 yo_word_t *args);
+
+    /* Make one file for newcode of the COUNT files of the compiler, each with a
+       zero behind it.  Return its SIZE bytes, which the caller frees, or NULL
+       after an error.  Processors take them as they are, so this is NULL.  */
+    char *(*link) (yo_dev_t *d, int count, const yo_block_t *files,
+                   size_t *size);
 };
 
 /* A block of memory, or a file in memory.  */
@@ -378,11 +386,13 @@ struct yo_dev
    is 0.  Return NULL after an error.  */
 yo_dev_t *yo_opencpu (unsigned threads);
 
-/* Open GPU number I, or return NULL after an error.  */
+/* Open GPU number I of AMD or NVIDIA, or return NULL after an error.  */
 yo_dev_t *yo_openrocm (int i);
+yo_dev_t *yo_opencuda (int i);
 
-/* Return the number of GPUs, or 0 if ROCm does not work.  */
+/* Return the number of these GPUs, or 0 if the driver does not work.  */
 int yo_countrocm (void);
+int yo_countcuda (void);
 
 /* Return SIZE bytes of D, or NULL.  */
 void *yo_devnew (yo_dev_t *d, size_t size);
@@ -393,11 +403,6 @@ void yo_devfree (yo_dev_t *d, void *ptr, size_t size);
 
 /* Give blocks of D back until it keeps at most SIZE bytes.  */
 void yo_devshrink (yo_dev_t *d, size_t size);
-
-/* Link the COUNT object files FILES for the GPU CHIP.  Return the result of
-   SIZE bytes, which the caller frees, or NULL after an error.  */
-char *yo_link (const char *chip, int count, const yo_block_t *files,
-               size_t *size);
 
 /* Objects.  */
 

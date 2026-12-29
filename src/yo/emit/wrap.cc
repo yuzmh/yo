@@ -9,6 +9,7 @@
 
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/IR/IntrinsicsNVPTX.h"
 #include "pass/pass.h"
 
 using llvm::SmallVector;
@@ -66,38 +67,15 @@ wrap_for_cpu (llvm::Function &body, const std::string &name)
     body.addFnAttr (llvm::Attribute::NoInline);
 }
 
-/* Add the kernel NAME, whose items call BODY for one unit each.  There are
-   UNITS of them, or as many as the argument before the units says if this
-   is 0.  */
-void
-wrap_for_gpu (llvm::Function &body, const std::string &name, int64_t units)
+/* Return the number of the work item that runs B on a GPU of AMD.  The items of
+   a wave run in step and have consecutive numbers.  So this is written as a
+   number that all of them share, and one of the lane.  LLVM can then do
+   everything once for the wave that does not depend on the lane.  */
+static llvm::Value *
+get_unit_of_amd (llvm::IRBuilder<> &b)
 {
-    llvm::LLVMContext &c = body.getContext ();
-    SmallVector<llvm::Type *> types;
-
-    for (llvm::Argument &arg : llvm::drop_end (body.args (), 2))
-        types.push_back (arg.getType ()->isPointerTy ()
-                             ? llvm::PointerType::get (c, 1)
-                             : arg.getType ());
-
-    llvm::Function *func = add_function (body, name, types);
-
-    func->setCallingConv (llvm::CallingConv::AMDGPU_KERNEL);
-    func->setVisibility (llvm::GlobalValue::ProtectedVisibility);
-    func->addFnAttr ("amdgpu-flat-work-group-size",
-                     "1," + std::to_string (yo_groupsize));
-
-    auto *start = llvm::BasicBlock::Create (c, "", func);
-    auto *work = llvm::BasicBlock::Create (c, "", func);
-    auto *end = llvm::BasicBlock::Create (c, "", func);
-
-    llvm::IRBuilder<> b (start);
     llvm::Type *i64 = b.getInt64Ty ();
 
-    /* The items of a wave run in step and have consecutive numbers.  So the
-       unit is written as a number that all of them share, and one of the
-       lane.  LLVM can then do everything once for the wave that does not
-       depend on the lane.  */
     llvm::Value *group
         = b.CreateIntrinsic (llvm::Intrinsic::amdgcn_workgroup_id_x, {});
 
@@ -117,7 +95,61 @@ wrap_for_gpu (llvm::Function &body, const std::string &name, int64_t units)
         b.CreateNUWMul (b.CreateZExt (group, i64), b.getInt64 (yo_groupsize)),
         b.CreateZExt (wave, i64));
 
-    llvm::Value *unit = b.CreateDisjointOr (first, b.CreateZExt (lane, i64));
+    return b.CreateDisjointOr (first, b.CreateZExt (lane, i64));
+}
+
+/* Return the number of the thread that runs B on a GPU of NVIDIA.  */
+static llvm::Value *
+get_unit_of_nvidia (llvm::IRBuilder<> &b)
+{
+    llvm::Type *i64 = b.getInt64Ty ();
+    llvm::Value *group
+        = b.CreateIntrinsic (llvm::Intrinsic::nvvm_read_ptx_sreg_ctaid_x, {});
+
+    llvm::Value *item
+        = b.CreateIntrinsic (llvm::Intrinsic::nvvm_read_ptx_sreg_tid_x, {});
+
+    return b.CreateDisjointOr (
+        b.CreateNUWMul (b.CreateZExt (group, i64), b.getInt64 (yo_groupsize)),
+        b.CreateZExt (item, i64));
+}
+
+/* Add the kernel NAME for TARGET, whose items call BODY for one unit each.
+   There are UNITS of them, or as many as the argument before the units says if
+   this is 0.  */
+void
+wrap_for_gpu (llvm::Function &body, const yo_target_t &target,
+              const std::string &name, int64_t units)
+{
+    llvm::LLVMContext &c = body.getContext ();
+    SmallVector<llvm::Type *> types;
+
+    for (llvm::Argument &arg : llvm::drop_end (body.args (), 2))
+        types.push_back (arg.getType ()->isPointerTy ()
+                             ? llvm::PointerType::get (c, 1)
+                             : arg.getType ());
+
+    llvm::Function *func = add_function (body, name, types);
+
+    if (is_nvidia (target))
+    {
+        func->setCallingConv (llvm::CallingConv::PTX_Kernel);
+    }
+    else
+    {
+        func->setCallingConv (llvm::CallingConv::AMDGPU_KERNEL);
+        func->setVisibility (llvm::GlobalValue::ProtectedVisibility);
+        func->addFnAttr ("amdgpu-flat-work-group-size",
+                         "1," + std::to_string (yo_groupsize));
+    }
+
+    auto *start = llvm::BasicBlock::Create (c, "", func);
+    auto *work = llvm::BasicBlock::Create (c, "", func);
+    auto *end = llvm::BasicBlock::Create (c, "", func);
+
+    llvm::IRBuilder<> b (start);
+    llvm::Value *unit
+        = is_nvidia (target) ? get_unit_of_nvidia (b) : get_unit_of_amd (b);
     llvm::Value *count = b.getInt64 (units);
 
     if (!units)

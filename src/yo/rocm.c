@@ -6,7 +6,7 @@
    The libraries of ROCm are opened when they are needed, so that Yo works
    without them.  HIP runs kernels, and amd_comgr links them.  */
 
-#include "core.h"
+#include "gpu.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -14,44 +14,34 @@
 #include <string.h>
 
 /* clang-format off */
-/* The functions of HIP that return 0, or the code of an error.  They are the
-     same from HIP 6 on.  */
+/* The functions of HIP that are in yo_gpuapi_t.  They are the same from HIP 6
+   on.  */
 #define hipfuncs(x)                                                           \
-    x (init, "hipInit", (unsigned flags))                                     \
-    x (devicecount, "hipGetDeviceCount", (int *count))                        \
-    x (getdevice, "hipGetDevice", (int *i))                                   \
-    x (setdevice, "hipSetDevice", (int i))                                    \
-    x (attribute, "hipDeviceGetAttribute", (int *value, int which, int i))    \
-    x (properties, "hipGetDevicePropertiesR0600", (void *all, int i))         \
-    x (totalmem, "hipDeviceTotalMem", (size_t *bytes, int i))                 \
-    x (malloc, "hipMalloc", (void **ptr, size_t size))                        \
-    x (free, "hipFree", (void *ptr))                                          \
-    x (hostmalloc, "hipHostMalloc", (void **ptr, size_t size, unsigned flags))\
-    x (hostfree, "hipHostFree", (void *ptr))                                  \
-    x (upload, "hipMemcpyHtoDAsync",                                          \
-       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
-    x (download, "hipMemcpyDtoHAsync",                                        \
-       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
-    x (copy, "hipMemcpyDtoDAsync",                                            \
-       (void *restrict to, const void *restrict from, size_t size, void *stream))               \
-    x (fill, "hipMemsetAsync",                                                \
-       (void *to, int byte, size_t size, void *stream))                       \
-    x (newstream, "hipStreamCreateWithFlags", (void **stream, unsigned flags))\
-    x (freestream, "hipStreamDestroy", (void *stream))                        \
-    x (syncstream, "hipStreamSynchronize", (void *stream))                    \
-    x (askstream, "hipStreamQuery", (void *stream))                           \
-    x (newevent, "hipEventCreateWithFlags", (void **event, unsigned flags))   \
-    x (freeevent, "hipEventDestroy", (void *event))                           \
-    x (record, "hipEventRecord", (void *event, void *stream))                 \
-    x (syncevent, "hipEventSynchronize", (void *event))                       \
-    x (loadmodule, "hipModuleLoadData", (void **module, const void *bytes))   \
-    x (freemodule, "hipModuleUnload", (void *module))                         \
-    x (getfunction, "hipModuleGetFunction",                                   \
-       (void **function, void *module, const char *name))                     \
-    x (launch, "hipModuleLaunchKernel",                                       \
-       (void *function, unsigned groupsx, unsigned groupsy, unsigned groupsz, \
-        unsigned itemsx, unsigned itemsy, unsigned itemsz, unsigned shared,   \
-        void *stream, void **args, void **extra))
+    x (init, "hipInit")                                                       \
+    x (devicecount, "hipGetDeviceCount")                                      \
+    x (attribute, "hipDeviceGetAttribute")                                    \
+    x (totalmem, "hipDeviceTotalMem")                                         \
+    x (malloc, "hipMalloc")                                                   \
+    x (free, "hipFree")                                                       \
+    x (hostmalloc, "hipHostMalloc")                                           \
+    x (hostfree, "hipHostFree")                                               \
+    x (upload, "hipMemcpyHtoDAsync")                                          \
+    x (download, "hipMemcpyDtoHAsync")                                        \
+    x (copy, "hipMemcpyDtoDAsync")                                            \
+    x (fill, "hipMemsetAsync")                                                \
+    x (newstream, "hipStreamCreateWithFlags")                                 \
+    x (freestream, "hipStreamDestroy")                                        \
+    x (syncstream, "hipStreamSynchronize")                                    \
+    x (askstream, "hipStreamQuery")                                           \
+    x (newevent, "hipEventCreateWithFlags")                                   \
+    x (freeevent, "hipEventDestroy")                                          \
+    x (record, "hipEventRecord")                                              \
+    x (syncevent, "hipEventSynchronize")                                      \
+    x (loadmodule, "hipModuleLoadData")                                       \
+    x (freemodule, "hipModuleUnload")                                         \
+    x (getfunction, "hipModuleGetFunction")                                   \
+    x (launch, "hipModuleLaunchKernel")                                       \
+    x (errortext, "hipGetErrorString")
 
 /* Those of amd_comgr, whose objects are numbers.  */
 #define comgrfuncs(x)                                                         \
@@ -81,14 +71,6 @@
 
 static struct
 {
-    hipfuncs (x)
-    const char *(*errortext) (int code);
-    int count; /* The number of GPUs.  */
-    char error[512];
-} hip;
-
-static struct
-{
     comgrfuncs (x)
     void (*version) (size_t *major, size_t *minor);
     char error[512];
@@ -96,6 +78,27 @@ static struct
 
 #undef x
 /* clang-format on */
+
+static intptr_t enter (const yo_gpu_t *g);
+static void leave (intptr_t old);
+static int failure (void);
+static char *linkfiles (yo_gpu_t *g, int count, const yo_block_t *files,
+                        size_t *size);
+
+/* The numbers at the end of the list of a launch are not those of NVIDIA.  */
+static yo_gpuapi_t hip = {
+    .name = "HIP",
+    .end = (void *)3,
+    .enter = enter,
+    .leave = leave,
+    .failure = failure,
+    .link = linkfiles,
+};
+
+/* Functions that only HIP has.  */
+static int (*getdevice) (int *i);
+static int (*setdevice) (int i);
+static int (*properties) (void *all, int i);
 
 /* Numbers from the headers of HIP and amd_comgr.  */
 enum
@@ -105,7 +108,6 @@ enum
     hipmostitems = 56, /* The most work items of a group.  */
     hipunits = 63,     /* The compute units.  */
     hipwave = 87,      /* The work items that run in step.  */
-    hipplainevent = 2,
     comgrlog = 5,
     comgrrelocatable = 7,
     comgrexecutable = 8,
@@ -139,18 +141,6 @@ openlibrary (const char *name)
     return library ? library : dlopen (name, RTLD_NOW | RTLD_LOCAL);
 }
 
-/* Set the function AT, or the error.  */
-static void
-find (void *library, const char *name, void *at, char error[512])
-{
-    void *found = dlsym (library, name);
-
-    if (!found)
-        snprintf (error, 512, "this version of ROCm has no %s", name);
-
-    memcpy (at, &found, sizeof found);
-}
-
 /* Load HIP, and count the GPUs.  Set hip.error if this fails.  */
 static void
 starthip (void)
@@ -167,10 +157,12 @@ starthip (void)
         return;
     }
 
-#define x(name, symbol, args) find (library, symbol, &hip.name, hip.error);
+#define x(name, symbol) yo_gpufind (library, symbol, &hip.name, hip.error);
     hipfuncs (x);
 #undef x
-    find (library, "hipGetErrorString", &hip.errortext, hip.error);
+    yo_gpufind (library, "hipGetDevice", &getdevice, hip.error);
+    yo_gpufind (library, "hipSetDevice", &setdevice, hip.error);
+    yo_gpufind (library, "hipGetDevicePropertiesR0600", &properties, hip.error);
 
     if (*hip.error)
         return;
@@ -202,10 +194,11 @@ startcomgr (void)
         return;
     }
 
-#define x(name, symbol, args) find (library, symbol, &comgr.name, comgr.error);
+#define x(name, symbol, args)                                                  \
+    yo_gpufind (library, symbol, &comgr.name, comgr.error);
     comgrfuncs (x);
 #undef x
-    find (library, "amd_comgr_get_version", &comgr.version, comgr.error);
+    yo_gpufind (library, "amd_comgr_get_version", &comgr.version, comgr.error);
 
     if (*comgr.error)
         return;
@@ -231,16 +224,38 @@ openhip (void)
                : 0;
 }
 
-/* Fail unless CODE is 0.  */
-static int
-check (int code, const char *what)
+/* Make the GPU the current one.  A single GPU always is.  */
+static intptr_t
+enter (const yo_gpu_t *g)
 {
-    if (!code)
-        return 0;
+    int old = -1;
 
-    const char *text = hip.errortext (code);
+    if (hip.count == 1)
+        return -1;
 
-    return yo_fail ("HIP cannot %s: %s", what, text ? text : "unknown error");
+    if (getdevice (&old) || old == g->i)
+        old = -1;
+
+    setdevice (g->i);
+
+    return old;
+}
+
+/* Make the GPU number OLD the current one again.  */
+static void
+leave (intptr_t old)
+{
+    setdevice (old);
+}
+
+/* The function that waits does not tell when a kernel has failed, but all
+   others do.  */
+static int
+failure (void)
+{
+    int now;
+
+    return getdevice (&now);
 }
 
 /* Links.  */
@@ -328,8 +343,9 @@ linkset (uint64_t action, uint64_t input, uint64_t output, size_t *size)
     return NULL;
 }
 
-char *
-yo_link (const char *chip, int count, const yo_block_t *files, size_t *size)
+/* Link the object files FILES with amd_comgr.  */
+static char *
+linkfiles (yo_gpu_t *g, int count, const yo_block_t *files, size_t *size)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     uint64_t input = 0, output = 0, action = 0;
@@ -341,7 +357,7 @@ yo_link (const char *chip, int count, const yo_block_t *files, size_t *size)
         return yo_none ("cannot use amd_comgr, the linker of ROCm: %s",
                         comgr.error);
 
-    snprintf (name, sizeof name, "amdgcn-amd-amdhsa--%s", chip);
+    snprintf (name, sizeof name, "amdgcn-amd-amdhsa--%s", g->d.info.chip);
 
     int bad = checklink (comgr.newset (&input))
               || checklink (comgr.newset (&output))
@@ -369,411 +385,6 @@ yo_link (const char *chip, int count, const yo_block_t *files, size_t *size)
 
 /* Devices.  */
 
-/* Copies go through memory of the host that the system cannot move, since the
-   GPU is slow with other memory.  It is a row of pieces that are used in
-   turns: while the GPU copies some, the host works with another.  Such memory
-   takes long to reserve, so each piece is made when it is first used.  */
-#define npieces 4
-#define piecesize ((size_t)2 << 20)
-
-struct ring
-{
-    char *pieces[npieces];
-    void *events[npieces];
-    bool busy[npieces];
-};
-
-typedef struct ring ring_t;
-
-struct rocm
-{
-    yo_dev_t d;
-    int i, wave;
-    void *stream;
-    ring_t up, down;
-
-    /* The piece of UP that is filled now, and how much of it is taken.  */
-    size_t now, taken;
-
-    char triple[24], cpu[64], features[128];
-};
-
-typedef struct rocm rocm_t;
-
-/* Make the GPU the current one of this thread, as HIP needs for most calls.
-   Return the old one for leave, since other parts of the process may use HIP
-   too.  A single GPU always is the current one.  */
-static int
-enter (const rocm_t *r)
-{
-    int old = -1;
-
-    if (hip.count == 1)
-        return -1;
-
-    if (hip.getdevice (&old) || old == r->i)
-        old = -1;
-
-    hip.setdevice (r->i);
-
-    return old;
-}
-
-/* Make the GPU number OLD the current one again, and return RESULT.  */
-static int
-leave (int old, int result)
-{
-    if (old >= 0)
-        hip.setdevice (old);
-
-    return result;
-}
-
-/* Free all pieces of G.  */
-static void
-closering (ring_t *g)
-{
-    for (int i = 0; i < npieces; i++)
-    {
-        if (g->events[i])
-            hip.freeevent (g->events[i]);
-
-        if (g->pieces[i])
-            hip.hostfree (g->pieces[i]);
-    }
-}
-
-/* Note that the work so far uses piece I.  */
-static int
-mark (rocm_t *r, ring_t *g, size_t i)
-{
-    g->busy[i] = true;
-
-    return check (hip.record (g->events[i], r->stream), "mark a copy");
-}
-
-/* Wait until the GPU does not use piece I any more.  */
-static int
-finish (ring_t *g, size_t i)
-{
-    if (!g->busy[i])
-        return 0;
-
-    g->busy[i] = false;
-
-    return check (hip.syncevent (g->events[i]), "finish earlier work");
-}
-
-/* Return piece I of G when the GPU does not use it, or NULL.  */
-static char *
-piece (ring_t *g, size_t i)
-{
-    void *bytes = NULL;
-
-    if (g->pieces[i])
-        return finish (g, i) ? NULL : g->pieces[i];
-
-    if ((!g->events[i]
-         && check (hip.newevent (&g->events[i], hipplainevent),
-                   "create an event"))
-        || check (hip.hostmalloc (&bytes, piecesize, 0),
-                  "reserve memory for copies"))
-        return NULL;
-
-    return g->pieces[i] = bytes;
-}
-
-/* Return SIZE bytes of the GPU, or NULL.  */
-static void *
-rocmnewmem (yo_dev_t *d, size_t size)
-{
-    void *ptr = NULL;
-    int old = enter (d->driver);
-
-    return leave (old, hip.malloc (&ptr, size)) ? NULL : ptr;
-}
-
-/* Free memory of rocmnewmem.  The GPU must not use it any more.  */
-static void
-rocmfreemem (yo_dev_t *d, void *ptr, size_t size)
-{
-    int old = enter (d->driver);
-
-    leave (old, hip.free (ptr));
-}
-
-/* Send at most a piece, and set SIZE to what was sent.  */
-static int
-sendpiece (rocm_t *r, char *restrict to, const char *restrict from,
-           size_t *restrict size)
-{
-    if (r->taken == piecesize)
-    {
-        if (mark (r, &r->up, r->now))
-            return -1;
-
-        r->now = (r->now + 1) % npieces;
-        r->taken = 0;
-    }
-
-    char *room = piece (&r->up, r->now);
-
-    if (!room)
-        return -1;
-
-    room += r->taken;
-
-    if (*size > piecesize - r->taken)
-        *size = piecesize - r->taken;
-
-    r->taken += yo_roundup (*size, 64);
-    memcpy (room, from, *size);
-
-    return check (hip.upload (to, room, *size, r->stream), "copy to the GPU");
-}
-
-/* Copy SIZE bytes from the host to the GPU.  FROM can change after this.  */
-static int
-rocmwrite (yo_dev_t *d, void *restrict to, const void *restrict from,
-           size_t size)
-{
-    rocm_t *r = d->driver;
-    const char *source = from;
-    char *target = to;
-    int old = enter (r), bad = 0;
-
-    for (size_t done = 0, part; done < size && !bad; done += part)
-    {
-        part = size - done;
-        bad = sendpiece (r, target + done, source + done, &part);
-    }
-
-    return leave (old, bad);
-}
-
-/* Wait for all work, and fail if some of it failed.  */
-static int
-rocmsync (yo_dev_t *d)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r), now;
-    const char *what = "finish a launch";
-
-    /* The first function does not tell when a kernel has failed, but all
-       others do.  */
-    int bad = check (hip.syncstream (r->stream), what)
-              || check (hip.getdevice (&now), what);
-
-    return leave (old, bad ? -1 : 0);
-}
-
-/* Return the smaller one of A and B.  */
-static size_t
-least (size_t a, size_t b)
-{
-    return a < b ? a : b;
-}
-
-/* Copy SIZE bytes from the GPU to the host, and wait for them.  */
-static int
-rocmread (yo_dev_t *d, void *restrict to, const void *restrict from,
-          size_t size)
-{
-    rocm_t *r = d->driver;
-    ring_t *g = &r->down;
-    const char *source = from;
-    char *target = to;
-    size_t sent = 0;
-    int old = enter (r), bad = 0;
-
-    for (size_t done = 0; done < size && !bad; done += piecesize)
-    {
-        /* Keep the GPU busy with all pieces.  */
-        for (; sent < size && sent < done + npieces * piecesize && !bad;
-             sent += piecesize)
-        {
-            size_t i = sent / piecesize % npieces;
-            char *room = piece (g, i);
-
-            bad = !room
-                  || check (hip.download (room, source + sent,
-                                          least (piecesize, size - sent),
-                                          r->stream),
-                            "copy from the GPU")
-                  || mark (r, g, i);
-        }
-
-        size_t i = done / piecesize % npieces;
-
-        bad = bad || finish (g, i);
-
-        if (!bad)
-            memcpy (target + done, g->pieces[i],
-                    least (piecesize, size - done));
-    }
-
-    /* This tells whether a launch failed.  */
-    return leave (old, bad) ? -1 : rocmsync (d);
-}
-
-/* Copy SIZE bytes on the GPU.  */
-static int
-rocmcopy (yo_dev_t *d, void *restrict to, const void *restrict from,
-          size_t size)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r);
-
-    return leave (
-        old, check (hip.copy (to, from, size, r->stream), "copy on the GPU"));
-}
-
-/* Set SIZE bytes on the GPU to BYTE.  */
-static int
-rocmfill (yo_dev_t *d, void *to, uint8_t byte, size_t size)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r);
-
-    return leave (old, check (hip.fill (to, byte, size, r->stream),
-                              "fill memory of the GPU"));
-}
-
-/* Return 1 if the GPU has done all work, and 0 if not.  */
-static int
-rocmidle (yo_dev_t *d)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r);
-
-    return leave (old, !hip.askstream (r->stream));
-}
-
-/* Return the stream of all work.  */
-static void *
-rocmqueue (yo_dev_t *d)
-{
-    rocm_t *r = d->driver;
-
-    return r->stream;
-}
-
-/* Unload CODE, also if only a part of it was loaded.  */
-static void
-rocmfreecode (yo_dev_t *d, yo_code_t *code)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r);
-
-    /* The GPU may still run a step.  */
-    hip.syncstream (r->stream);
-
-    if (code->library)
-        hip.freemodule (code->library);
-
-    leave (old, 0);
-    free (code);
-}
-
-/* Load the code of IMAGE, and find its steps.  Return NULL after an error.  */
-static yo_code_t *
-rocmnewcode (yo_dev_t *d, const yo_image_t *image)
-{
-    yo_code_t *code
-        = calloc (1, sizeof *code + image->nsteps * sizeof *code->steps);
-
-    if (!code)
-        return yo_none ("there is no memory for a kernel");
-
-    int old = enter (d->driver);
-
-    int bad
-        = check (hip.loadmodule (&code->library, yo_get (image, yo_partcode)),
-                 "load a kernel");
-
-    for (uint32_t i = 0; i < image->nsteps && !bad; i++)
-    {
-        char name[16];
-
-        snprintf (name, sizeof name, "step%u", i);
-        bad = check (
-            hip.getfunction (&code->steps[i].kernel, code->library, name),
-            "find a step of a kernel");
-    }
-
-    if (!leave (old, bad))
-        return code;
-
-    rocmfreecode (d, code);
-
-    return NULL;
-}
-
-/* Launch the step of C with ARGS, one work item for each unit.  */
-static int
-rocmrun (yo_dev_t *d, yo_code_t *code, const yo_cmd_t *c, yo_word_t *args)
-{
-    rocm_t *r = d->driver;
-    void *kernel = code->steps[c->a].kernel;
-    size_t size = (c->nslots + c->nnums) * sizeof *args;
-
-    if (c->size < 1)
-        return 0;
-
-    if (c->size > UINT32_MAX - yo_groupsize)
-        return yo_fail ("a step has %" PRId64 " units, which are too many for "
-                        "the GPU",
-                        c->size);
-
-    unsigned groups = (c->size + yo_groupsize - 1) / yo_groupsize;
-    unsigned items = least (c->size, yo_groupsize);
-
-    /* Pairs of a name and a value: 1 is the memory with the arguments, which
-       HIP copies, 2 is its size, and 3 is the end.  */
-    void *extra[] = { (void *)1, args, (void *)2, &size, (void *)3 };
-    int old = enter (r);
-
-    return leave (old, check (hip.launch (kernel, groups, 1, 1, items, 1, 1, 0,
-                                          r->stream, NULL, extra),
-                              "launch a kernel"));
-}
-
-/* Errors have no meaning here: the GPU is lost then, and so is its memory.  */
-static void
-rocmclose (yo_dev_t *d)
-{
-    rocm_t *r = d->driver;
-    int old = enter (r);
-
-    if (r->stream)
-        hip.syncstream (r->stream);
-
-    closering (&r->up);
-    closering (&r->down);
-
-    if (r->stream)
-        hip.freestream (r->stream);
-
-    leave (old, 0);
-    free (r);
-}
-
-static const yo_devops_t ops = {
-    .close = rocmclose,
-    .newmem = rocmnewmem,
-    .freemem = rocmfreemem,
-    .write = rocmwrite,
-    .read = rocmread,
-    .copy = rocmcopy,
-    .fill = rocmfill,
-    .sync = rocmsync,
-    .idle = rocmidle,
-    .queue = rocmqueue,
-    .newcode = rocmnewcode,
-    .freecode = rocmfreecode,
-    .run = rocmrun,
-};
-
 int
 yo_countrocm (void)
 {
@@ -783,27 +394,27 @@ yo_countrocm (void)
 /* Write the features of the CHIP, whose name may end with settings: one like
    ":xnack-" is the feature "-xnack".  */
 static void
-describechip (rocm_t *r, const char *chip)
+describechip (yo_gpu_t *g, const char *chip)
 {
     size_t end = strcspn (chip, ":");
-    int n = snprintf (r->features, sizeof r->features, "+wavefrontsize%d",
-                      r->wave);
+    int n = snprintf (g->features, sizeof g->features, "+wavefrontsize%d",
+                      g->wave);
 
-    snprintf (r->cpu, sizeof r->cpu, "%.*s", (int)end, chip);
+    snprintf (g->cpu, sizeof g->cpu, "%.*s", (int)end, chip);
 
     for (chip += end; *chip; chip += end)
     {
         end = strcspn (++chip, ":");
 
         if (end)
-            n += snprintf (r->features + n, sizeof r->features - n, ",%c%.*s",
+            n += snprintf (g->features + n, sizeof g->features - n, ",%c%.*s",
                            chip[end - 1], (int)end - 1, chip);
     }
 }
 
 /* Find out what the compiler has to know.  */
 static int
-describe (rocm_t *r)
+describe (yo_gpu_t *g)
 {
     /* The structure hipDeviceProp_tR0600 has 1472 bytes.  The product is at its
        start, and the name of the chip with its settings, such as
@@ -811,48 +422,40 @@ describe (rocm_t *r)
        name.  */
     _Alignas (16) char all[8192] = { 0 };
     int items = 0, l2 = 0, units = 0;
-    yo_target_t *t = &r->d.target;
-    yo_info_t *info = &r->d.info;
+    yo_target_t *t = &g->d.target;
+    yo_info_t *info = &g->d.info;
     const char *what = "read the properties of the GPU";
 
-    if (check (hip.properties (all, r->i), what)
-        || check (hip.attribute (&r->wave, hipwave, r->i), what)
-        || check (hip.attribute (&items, hipmostitems, r->i), what)
-        || check (hip.attribute (&l2, hipl2, r->i), what)
-        || check (hip.attribute (&units, hipunits, r->i), what))
+    if (yo_gpucheck (&hip, properties (all, g->i), what)
+        || yo_gpucheck (&hip, hip.attribute (&g->wave, hipwave, g->i), what)
+        || yo_gpucheck (&hip, hip.attribute (&items, hipmostitems, g->i), what)
+        || yo_gpucheck (&hip, hip.attribute (&l2, hipl2, g->i), what)
+        || yo_gpucheck (&hip, hip.attribute (&units, hipunits, g->i), what))
         return -1;
 
     snprintf (info->name, sizeof info->name, "%.255s", all);
     snprintf (info->chip, sizeof info->chip, "%.63s", all + 1160);
 
-    if (strncmp (info->chip, "gfx", 3) || (r->wave != 32 && r->wave != 64)
+    if (strncmp (info->chip, "gfx", 3) || (g->wave != 32 && g->wave != 64)
         || items < yo_groupsize)
         return yo_fail ("Yo does not know the GPU \"%s\" with waves of %d "
                         "work items",
-                        info->chip, r->wave);
+                        info->chip, g->wave);
 
-    strcpy (r->triple, "amdgcn-amd-amdhsa");
-    describechip (r, info->chip);
+    describechip (g, info->chip);
 
     /* Each work item has registers of one number.  HIP does not tell the size
        of the first cache, and no chip has less than this.  */
-    t->triple = r->triple;
-    t->cpu = r->cpu;
-    t->features = r->features;
-    t->isgpu = true;
+    t->triple = "amdgcn-amd-amdhsa";
     t->vectorbits = 32;
     t->registers = 256;
     t->l1 = 16 << 10;
     t->l2 = l2 > 0 ? l2 : 2 << 20;
     t->cores = units > 0 ? units : 1;
 
-    info->isgpu = 1;
     info->cores = t->cores;
-    info->vector = r->wave * 32;
+    info->vector = g->wave * 32;
     info->l2 = t->l2;
-
-    if (hip.totalmem (&info->memory, r->i))
-        info->memory = 0;
 
     return 0;
 }
@@ -860,34 +463,5 @@ describe (rocm_t *r)
 yo_dev_t *
 yo_openrocm (int i)
 {
-    if (openhip ())
-        return NULL;
-
-    if (i >= hip.count)
-        return yo_none ("there is no GPU number %d; this computer has %d, "
-                        "counted from 0",
-                        i, hip.count);
-
-    rocm_t *r = calloc (1, sizeof *r);
-
-    if (!r)
-        return yo_none ("there is no memory for a context");
-
-    r->i = i;
-    r->d.ops = &ops;
-    r->d.driver = r;
-    r->d.keepmost = SIZE_MAX;
-
-    int old = enter (r);
-    int bad = describe (r)
-              || check (hip.newstream (&r->stream, 0), "create a stream");
-
-    leave (old, 0);
-
-    if (!bad)
-        return &r->d;
-
-    rocmclose (&r->d);
-
-    return NULL;
+    return openhip () ? NULL : yo_gpuopen (&hip, i, describe);
 }

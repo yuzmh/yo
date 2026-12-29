@@ -9,13 +9,30 @@
 
 /* Contexts.  */
 
+/* The kinds of GPUs.  */
+static const struct
+{
+    const char *name;
+    yo_dev_t *(*open) (int i);
+    int (*count) (void);
+} gpus[] = {
+    { "rocm", yo_openrocm, yo_countrocm },
+    { "cuda", yo_opencuda, yo_countcuda },
+};
+
+#define ngpus (sizeof gpus / sizeof *gpus)
+
 unsigned
 yo_count (const char *kind)
 {
     if (!kind)
         return 0;
 
-    return strcmp (kind, "rocm") ? !strcmp (kind, "cpu") : yo_countrocm ();
+    for (size_t i = 0; i < ngpus; i++)
+        if (!strcmp (kind, gpus[i].name))
+            return gpus[i].count ();
+
+    return !strcmp (kind, "cpu");
 }
 
 /* Open the device NAME for yo_openx, or return NULL.  */
@@ -28,19 +45,29 @@ opendevice (const char *name, unsigned threads)
     if (!strcmp (name, "cpu"))
         return yo_opencpu (threads);
 
-    if (!strcmp (name, "rocm"))
-        return yo_openrocm (0);
-
-    if (!strncmp (name, "rocm:", 5) && name[5] >= '0' && name[5] <= '9')
+    for (size_t i = 0; i < ngpus; i++)
     {
+        size_t size = strlen (gpus[i].name);
+        const char *rest = name + size;
         char *end;
-        unsigned long i = strtoul (name + 5, &end, 10);
 
-        if (!*end && i < 1024)
-            return yo_openrocm (i);
+        if (strncmp (name, gpus[i].name, size))
+            continue;
+
+        if (!*rest)
+            return gpus[i].open (0);
+
+        if (*rest != ':' || rest[1] < '0' || rest[1] > '9')
+            continue;
+
+        unsigned long number = strtoul (rest + 1, &end, 10);
+
+        if (!*end && number < 1024)
+            return gpus[i].open (number);
     }
 
-    return yo_none ("there is no device \"%s\"; use \"cpu\" or \"rocm:0\"",
+    return yo_none ("there is no device \"%s\"; use \"cpu\", \"rocm:0\" or "
+                    "\"cuda:0\"",
                     name);
 }
 
@@ -65,7 +92,9 @@ yo_openx (const char *name, unsigned threads, unsigned flags)
 
     t->hash = yo_hash (t->triple, strlen (t->triple)) * 3
               + yo_hash (t->cpu, strlen (t->cpu)) * 5
-              + yo_hash (t->features, strlen (t->features)) * 7 + t->vectormath;
+              + yo_hash (t->features, strlen (t->features)) * 7
+              + yo_hash (dev->info.chip, strlen (dev->info.chip)) * 11
+              + t->vectormath;
 
     c->dev = dev;
     c->epoch = 1;

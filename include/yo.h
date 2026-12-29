@@ -199,12 +199,14 @@ enum
     yo_nocache = 1 /* Neither read nor keep compiled kernels on disk.  */
 };
 
-/* Return the number of devices of the kind KIND, which is "cpu" or "rocm".  */
+/* Return the number of devices of the kind KIND, which is "cpu", "rocm" or
+   "cuda".  */
 yo_api unsigned yo_count (const char *kind);
 
-/* Open the device NAME: "cpu", "rocm" or "rocm:N" for GPU number N.  Kernels
-   for a processor use at most THREADS threads, or one for each core if it is
-   0.  FLAGS is 0 or yo_nocache.  */
+/* Open the device NAME: "cpu", "rocm" for a GPU of AMD, or "cuda" for one of
+   NVIDIA.  "rocm:N" and "cuda:N" are GPU number N.  Kernels for a processor use
+   at most THREADS threads, or one for each core if it is 0.  FLAGS is 0 or
+   yo_nocache.  */
 yo_api yo_ctx_t *yo_openx (const char *name, unsigned threads, unsigned flags);
 #define yo_open(name) yo_openx (name, 0, 0)
 
@@ -232,8 +234,8 @@ yo_api size_t yo_memused (const yo_ctx_t *c);
    have all types.  */
 yo_api int yo_supports (yo_ctx_t *c, yo_type_t type);
 
-/* Return the hipStream_t of a GPU, so that work of other libraries takes its
-   place among the launches, or NULL for a processor.  */
+/* Return the hipStream_t or CUstream of a GPU, so that work of other libraries
+   takes its place among the launches, or NULL for a processor.  */
 yo_api void *yo_queue (yo_ctx_t *c);
 
 /* Buffers.  Rows lie one after another without gaps, and the first one is

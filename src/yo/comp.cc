@@ -426,7 +426,7 @@ assemble (yo_kern_t *f, draft_t &d, ArrayRef<yo_block_t> files)
 yo_image_t *
 build (yo_kern_t *f, ModuleOp mod)
 {
-    const yo_dev_t &dev = *f->c->dev;
+    yo_dev_t &dev = *f->c->dev;
     SmallVector<yo_block_t> files;
     draft_t d;
 
@@ -434,16 +434,21 @@ build (yo_kern_t *f, ModuleOp mod)
         return nullptr;
 
     for (auto &object : d.objects)
+    {
+        /* A zero behind it, for drivers that read text.  */
+        object.push_back (0);
+        object.pop_back ();
         files.push_back ({ object.data (), object.size () });
+    }
 
-    if (!dev.target.isgpu || files.empty ())
+    if (!dev.ops->link || files.empty ())
         return assemble (f, d, files);
 
     /* A GPU needs a single file.  */
     yo_block_t linked = {};
 
     linked.ptr
-        = yo_link (dev.info.chip, files.size (), files.data (), &linked.size);
+        = dev.ops->link (&dev, files.size (), files.data (), &linked.size);
 
     yo_image_t *image = linked.ptr ? assemble (f, d, linked) : nullptr;
 

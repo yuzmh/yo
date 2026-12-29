@@ -131,7 +131,8 @@ One text is no mistake of the kernel, which still works:
 | the GPU cannot compute this function with F64 | Compute `exp` and its like with `yo_f32`.          |
 | a step needs too much memory of its own       | Report it as a problem of Yo.                      |
 
-`cannot use amd_comgr, the linker of ROCm` means that a part of ROCm is missing. A text that begins
+`cannot use amd_comgr, the linker of ROCm` means that a part of ROCm is missing.
+`cannot use the driver of NVIDIA` means the same for `cuda`. A text that begins
 with `internal:` is a problem of Yo itself. Please report it, with the output of `yo_ktext`.
 
 ## Launches

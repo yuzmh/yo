@@ -15,7 +15,7 @@
 
 using namespace llvm;
 
-/* Start the parts of LLVM for GPUs of AMD and for this processor.  */
+/* Start the parts of LLVM for GPUs and for this processor.  */
 static void
 start (void)
 {
@@ -23,6 +23,11 @@ start (void)
     LLVMInitializeAMDGPUTarget ();
     LLVMInitializeAMDGPUTargetMC ();
     LLVMInitializeAMDGPUAsmPrinter ();
+
+    LLVMInitializeNVPTXTargetInfo ();
+    LLVMInitializeNVPTXTarget ();
+    LLVMInitializeNVPTXTargetMC ();
+    LLVMInitializeNVPTXAsmPrinter ();
 
     InitializeNativeTarget ();
     InitializeNativeTargetAsmPrinter ();

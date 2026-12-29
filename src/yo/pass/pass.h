@@ -67,6 +67,13 @@ struct draft
 
 typedef struct draft draft_t;
 
+/* Return whether TARGET is a GPU of NVIDIA.  */
+inline bool
+is_nvidia (const yo_target_t &target)
+{
+    return target.isgpu && llvm::StringRef (target.triple).starts_with ("nv");
+}
+
 /* Names of attributes that one stage leaves for a later one.  */
 namespace mark
 {
@@ -233,8 +240,8 @@ void wrap_for_cpu (llvm::Function &body, const std::string &name);
 
 /* The same for a GPU.  The step has UNITS units of work.  If this is 0, the
    argument before them tells it.  */
-void wrap_for_gpu (llvm::Function &body, const std::string &name,
-                   int64_t units);
+void wrap_for_gpu (llvm::Function &body, const yo_target_t &target,
+                   const std::string &name, int64_t units);
 
 /* Whether results of dynamic length are too large for the caches is only
    known at the launch.  So add a copy of BODY, which comes from FUNC, that

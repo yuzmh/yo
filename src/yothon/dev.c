@@ -387,7 +387,8 @@ adddev (PyObject *module)
     static PyMethodDef functions[]
         = { { "_open", opendev, METH_VARARGS, NULL },
             { "device_count", countdevs, METH_O,
-              "Return the number of devices of a kind, \"cpu\" or \"rocm\"." },
+              "Return the number of devices of a kind: \"cpu\", \"rocm\" or "
+              "\"cuda\"." },
             { 0 } };
 
     PyType_Spec spec

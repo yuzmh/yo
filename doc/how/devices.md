@@ -137,10 +137,11 @@ A GPU runs 32 or 64 work items together as a _wave_, which computes and loads in
 ### The queue
 
 A launch puts the steps into the queue of the context, and returns. HIP runs the kernels, and
-`amd_comgr` links them. Yo opens these libraries when they are first needed, so it works without
-ROCm on a computer that has none.
+`amd_comgr` links them. For a GPU of NVIDIA, both is work of its driver, which also compiles the PTX
+of LLVM for the chip. Yo opens these libraries when they are first needed, so it works on a computer
+without them.
 
-- The queue is one stream of HIP, which runs its work in order. Each step waits for the one before.
+- The queue is one stream of the driver, which runs its work in order. Each step waits for the one before.
 - Copies between the program and the GPU go through memory that the system cannot move: 8 MiB for
   each direction, in four pieces. While the GPU copies one, the program fills another. So
   `yo_bufwrite` returns as soon as the last bytes are in this memory.

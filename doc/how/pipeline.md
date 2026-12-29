@@ -229,7 +229,8 @@ jne      .LBB0_4
 ```
 
 The result is an object file for each step. The files are linked in memory for a processor, and by
-`amd_comgr`, the linker of ROCm, for a GPU.
+`amd_comgr`, the linker of ROCm, for a GPU of AMD. For one of NVIDIA, the files are PTX, which its
+driver compiles and links. The cache on disk keeps the result.
 
 ## 6. The image
 
@@ -363,7 +364,9 @@ The interface is `include/yo.h`, and the rest is in `src/yo`:
 | -------------------------- | -------------------------------------------------------------------- |
 | `core.c`, `buf.c`, `run.c` | errors, types and memory; contexts and buffers; kernels and launches |
 | `pool.c`, `disk.c`         | the threads; the cache on disk                                       |
-| `cpu.c`, `rocm.c`          | the two devices                                                      |
+| `cpu.c`                    | the processor                                                        |
+| `gpu.c`                    | GPUs, with the functions of a driver                                 |
+| `rocm.c`, `cuda.c`         | the drivers of AMD and NVIDIA                                        |
 | `kern.cc`                  | builds kernels and functions                                         |
 | `comp.cc`                  | runs the stages in their order                                       |
 | `jit.cc`                   | loads code for the processor                                         |

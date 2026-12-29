@@ -504,9 +504,13 @@ _open_devices = {}
 
 
 def device(name="cpu", threads=None, cache=True):
-    """Open "cpu", or "rocm" or "rocm:N" for a GPU of AMD."""
+    """Open "cpu", "rocm" for a GPU of AMD, or "cuda" for one of NVIDIA.
+
+    With several GPUs, "rocm:1" or "cuda:1" is the second one.
+    """
     # The same device is opened once. It stays open, like the kernels for it.
-    key = "rocm:0" if name == "rocm" else name, threads or 0, bool(cache)
+    name = f"{name}:0" if name in ("rocm", "cuda") else name
+    key = name, threads or 0, bool(cache)
     if key not in _open_devices:
         _open_devices[key] = _core._open(*key)
     return _open_devices[key]

@@ -272,6 +272,51 @@ compute_cbrt (num_t x)
     return select (x != x, x, y);
 }
 
+/* The logarithm with a base: log (2) in two parts, of which the first one has
+   few digits, and the logarithm of e.  */
+struct base
+{
+    double two, rest, e;
+};
+
+typedef struct base base_t;
+
+constexpr base_t natural = { 0.693359375, -2.12194440e-4, 1 };
+constexpr base_t binary = { 1, 0, 1.4426950408889634 };
+constexpr base_t decimal
+    = { 0.301025390625, 4.6050389811952e-6, 0.4342944819032518 };
+
+/* Return the logarithm of X = 2^n (1 + f), where 1 + f is between the roots of
+   1/2 and 2.  */
+template <base_t base>
+num_t
+compute_log (num_t x)
+{
+    /* Numbers with less digits get all of them.  */
+    num_t is_tiny = x < 0x1p-126;
+    num_t bits = to_bits (select (is_tiny, x * 0x1p23, x)) - 0x3f3504f3;
+    num_t k = bits >> 23;
+    num_t f = to_float (bits - (k << 23) + 0x3f3504f3) - 1;
+    num_t n = convert<arith::SIToFPOp> (k, getElementTypeOrSelf (x.v));
+
+    n = select (is_tiny, n - 23, n);
+
+    num_t p = polynomial (
+        f, { 7.0376836292e-2, -1.1514610310e-1, 1.1676998740e-1,
+             -1.2420140846e-1, 1.4249322787e-1, -1.6668057665e-1,
+             2.0000714765e-1, -2.4999993993e-1, 3.3333331174e-1 });
+
+    /* The smallest parts come first, so that they keep their digits.  */
+    num_t square = f * f;
+    num_t low = p * f * square - square * 0.5;
+    num_t y = low * base.e + n * base.rest + f * base.e + n * base.two;
+
+    y = select (x == 0, -HUGE_VAL, y);
+    y = select (x == HUGE_VAL, x, y);
+
+    return select ((x < 0) | (x != x), NAN, y);
+}
+
 /* Return sinh (X) from expm1, so that small numbers keep their digits.  */
 num_t
 compute_sinh (num_t x)
@@ -504,6 +549,14 @@ lower_math (func::FuncOp func, const yo_target_t &target)
         set.add (lower<math::SinOp, compute_sincos<0>>)
             .add (lower<math::CosOp, compute_sincos<1>>)
             .add (lower<math::PowFOp, compute_pow>);
+
+        /* LLVM has no logarithms for GPUs of NVIDIA, and only a rough rest of
+           a division.  */
+        if (is_nvidia (target))
+            set.add (lower<math::LogOp, compute_log<natural>>)
+                .add (lower<math::Log2Op, compute_log<binary>>)
+                .add (lower<math::Log10Op, compute_log<decimal>>)
+                .add (lower<arith::RemFOp, compute_rem>);
 
         math::populateExpansionPatterns (
             set, { "tan", "cosh", "acosh", "atanh", "rsqrt" });

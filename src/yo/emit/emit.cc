@@ -139,7 +139,7 @@ expand_math (ModuleOp mod, bool isgpu)
 /* Give memory of a group a global, and let the stack of a work item be in the
    address space that the GPU has for it.  */
 void
-move_stack (ModuleOp mod)
+move_stack (ModuleOp mod, const yo_target_t &target)
 {
     constexpr int64_t stack_space = 5;
 
@@ -164,6 +164,11 @@ move_stack (ModuleOp mod)
             SymbolTable (part).insert (shared);
             memory = memref::GetGlobalOp::create (b, loc, ty,
                                                   shared.getSymName ());
+        }
+        else if (is_nvidia (target))
+        {
+            /* LLVM moves this itself.  */
+            continue;
         }
         else
         {
@@ -190,7 +195,7 @@ lower_to_llvm (ModuleOp mod, const yo_target_t &target)
     OpPassManager &pm = all.nest<ModuleOp> ();
 
     if (target.isgpu)
-        move_stack (mod);
+        move_stack (mod, target);
 
     /* Some accelerators convert small floats.  */
     if (StringRef (target.cpu).starts_with ("gfx9"))
@@ -367,6 +372,28 @@ optimize (llvm::Module &mod, llvm::TargetMachine &machine,
         .run (mod, modules);
 }
 
+/* Let the atomic operation X, of a GPU, only be one for the GPU itself.  Yo has
+   updates of single numbers, and nobody looks at others because of them.  */
+void
+relax_update (llvm::Instruction &x, const yo_target_t &target)
+{
+    constexpr auto order = llvm::AtomicOrdering::Monotonic;
+    auto scope = x.getContext ().getOrInsertSyncScopeID (
+        is_nvidia (target) ? "device" : "agent");
+
+    if (auto *update = dyn_cast<llvm::AtomicRMWInst> (&x))
+    {
+        update->setOrdering (order);
+        update->setSyncScopeID (scope);
+    }
+    else if (auto *swap = dyn_cast<llvm::AtomicCmpXchgInst> (&x))
+    {
+        swap->setSuccessOrdering (order);
+        swap->setFailureOrdering (order);
+        swap->setSyncScopeID (scope);
+    }
+}
+
 /* Set the properties that all functions of MOD have.  */
 void
 add_attributes (llvm::Module &mod, const yo_target_t &target)
@@ -386,6 +413,9 @@ add_attributes (llvm::Module &mod, const yo_target_t &target)
          */
         for (llvm::Instruction &x : llvm::instructions (f))
         {
+            if (target.isgpu)
+                relax_update (x, target);
+
             auto *call = dyn_cast<llvm::CallInst> (&x);
 
             if (call && call->isInlineAsm ())
@@ -443,7 +473,7 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
         auto units = func->getAttrOfType<IntegerAttr> (mark::units);
         bool has_more = func->hasAttr (mark::unit_terms);
 
-        wrap_for_gpu (*body, name, has_more ? 0 : units.getInt ());
+        wrap_for_gpu (*body, target, name, has_more ? 0 : units.getInt ());
     }
     else
     {
@@ -526,8 +556,9 @@ emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
 
     d.objects.resize (count);
     emit_job job{ target,
-                  d.istext ? llvm::CodeGenFileType::AssemblyFile
-                           : llvm::CodeGenFileType::ObjectFile,
+                  d.istext || is_nvidia (target)
+                      ? llvm::CodeGenFileType::AssemblyFile
+                      : llvm::CodeGenFileType::ObjectFile,
                   {},
                   d.steps,
                   d.objects,

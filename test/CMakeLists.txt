@@ -57,6 +57,20 @@ foreach(SOURCE ${YO_TESTS})
 endforeach()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cache")
 
+# The device for GPUs of NVIDIA works with a driver that has no GPU here. The
+# numbers are the versions of chips, of which the first one is too old.
+add_library(fake-cuda SHARED driver/cuda.c)
+set_target_properties(fake-cuda PROPERTIES OUTPUT_NAME cuda SOVERSION 1
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/driver")
+add_executable(test-driver driver/check.c)
+target_link_libraries(test-driver PRIVATE Yo::Yo)
+add_dependencies(test-driver fake-cuda)
+foreach(CHIP 52 60 75 90 120)
+  yo_add_test("cpu.driver.${CHIP}" cpu COMMAND $<TARGET_FILE:test-driver>
+    ENVIRONMENT "YO_VERIFY=1" "FAKE_CHIP=${CHIP}"
+      "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}/driver:$ENV{LD_LIBRARY_PATH}")
+endforeach()
+
 # The module for Python, which is compared with NumPy.
 if(TARGET yothon)
   execute_process(COMMAND "${Python_EXECUTABLE}" -c "import numpy"

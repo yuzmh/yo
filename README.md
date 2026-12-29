@@ -13,7 +13,7 @@
 </div>
 
 Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs, and to
-code for GPUs of AMD. It also has arrays with the operators of NumPy, whose expressions become
+code for GPUs of AMD and NVIDIA. It also has arrays with the operators of NumPy, whose expressions become
 kernels. The library is small, has an interface in C, and uses MLIR and LLVM.
 
 ```python
@@ -176,7 +176,7 @@ main (void)
 
 |          |                                                                                      |
 | -------- | ------------------------------------------------------------------------------------ |
-| Devices  | `cpu`, and `rocm` for GPUs of AMD on Linux                                           |
+| Devices  | `cpu`, `rocm` for GPUs of AMD, and `cuda` for those of NVIDIA                        |
 | Systems  | Linux                                                                                |
 | Python   | 3.13 or newer                                                                        |
 | Integers | 1 to 128 bits, with and without a sign; those of 1, 2 or 4 bits are packed in memory |
@@ -187,7 +187,7 @@ instructions for it computes with `f32` and rounds.
 
 ## Installation
 
-A release has wheels for Linux with glibc 2.39 or newer. They contain what Yo uses of LLVM and MLIR,
+A release has wheels for Linux with glibc 2.35 or newer. They contain what Yo uses of LLVM and MLIR,
 so nothing else is needed:
 
 ```sh

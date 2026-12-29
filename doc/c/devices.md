@@ -45,9 +45,11 @@ main (void)
 | `"cpu"`    | the processor                         |
 | `"rocm"`   | the first GPU of AMD                  |
 | `"rocm:N"` | GPU number `N` of AMD, counted from 0 |
+| `"cuda"`   | the first GPU of NVIDIA               |
+| `"cuda:N"` | GPU number `N` of NVIDIA              |
 
-`yo_count ("rocm")` is the number of GPUs. It is 0 if ROCm or its driver is missing, and
-`yo_open ("rocm")` tells why. `yo_count ("cpu")` is 1, and other names give 0.
+`yo_count ("rocm")` is the number of GPUs of AMD. It is 0 if ROCm or its driver is missing, and
+`yo_open ("rocm")` tells why. `"cuda"` does the same with the driver of NVIDIA. `yo_count ("cpu")` is 1, and other names give 0.
 
 `yo_openx (name, threads, flags)` opens a device with settings, and `yo_open (name)` is
 `yo_openx (name, 0, 0)`:
@@ -64,7 +66,8 @@ assert (two && yo_device (two)->cores <= 2);
 yo_close (two);
 ```
 
-- The result is `NULL` after an error, such as `there is no device "gpu"; use "cpu" or "rocm:0"`.
+- The result is `NULL` after an error, such as `there is no device "gpu"; use "cpu", "rocm:0" or
+  "cuda:0"`.
 - A process can open a device several times. Contexts share nothing but the threads.
 - The environment variable `YO_THREADS` replaces the number of cores for the whole process. Set it
   before the program starts. More in [Threads](threads.md).
@@ -81,7 +84,7 @@ if they are not known.
 | Field    | Processor                                | GPU                                       |
 | -------- | ---------------------------------------- | ----------------------------------------- |
 | `name`   | the name that compilers use, as `znver3` | the product, as `AMD Radeon RX 6600`      |
-| `chip`   | the same                                 | the name that compilers use, as `gfx1032` |
+| `chip`   | the same                                 | the architecture, as `gfx1032` or `sm_90` |
 | `isgpu`  | 0                                        | 1                                         |
 | `cores`  | the threads that run a kernel            | the compute units                         |
 | `vector` | the bits of a vector                     | 32 bits for each work item of a wave      |
@@ -116,6 +119,7 @@ GPU cannot use at all. They only compute with those that they have instructions 
   `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`,
   `acosh`, `atanh`, `erf`, `erfc`, `cbrt`, `pow` and `atan2`.
 - A processor without instructions for `yo_bf16` computes with `yo_f32` and rounds.
+- A GPU of NVIDIA has the types of one of AMD, but no casts of small floats.
 - `yo_bitcast` gives the bits of a small float as an integer, on all devices.
 
 ```c

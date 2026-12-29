@@ -11,7 +11,7 @@ readme = "README.md"
 license = "MIT AND Apache-2.0 WITH LLVM-exception"
 license-files = ["LICENSE", "cmake/llvm.txt"]
 requires-python = ">=3.13"
-keywords = ["arrays", "compiler", "gpu", "kernels", "llvm", "mlir", "rocm", "simd"]
+keywords = ["arrays", "compiler", "cuda", "gpu", "kernels", "llvm", "mlir", "rocm", "simd"]
 classifiers = [
   "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",

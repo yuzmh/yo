@@ -1,11 +1,12 @@
 # Devices
 
-A device holds arrays and runs kernels. There are two kinds:
+A device holds arrays and runs kernels. There are three kinds:
 
 | Name     | What it is                                         |
 | -------- | -------------------------------------------------- |
 | `"cpu"`  | the processor, with one thread for each core       |
 | `"rocm"` | the first GPU of AMD. `"rocm:1"` is the second one |
+| `"cuda"` | the first GPU of NVIDIA, and `"cuda:1"` the second |
 
 ```python
 import yothon as yo
@@ -18,7 +19,7 @@ assert x.device is dev
 The same name gives the same device. It stays open as long as it, one of its arrays or one of its
 kernels exists. Other values of `threads` or `cache` give another one, whose arrays do not mix with
 the first. A device that is not there raises `yo.Error`, which says what is missing.
-`yo.device_count("rocm")` is the number of GPUs.
+`yo.device_count("rocm")` and `yo.device_count("cuda")` are the numbers of GPUs.
 
 `yo.device("cpu", threads=2)` uses at most two threads, and `cache=False` does not keep compiled
 kernels on disk.
@@ -46,7 +47,8 @@ print(info["name"], info["cores"], info["vector_bits"], info["memory_bytes"])
 
 `dev.supports(dtype)` tells whether kernels can compute with a type. If not, such a kernel raises
 `yo.Error` when it is compiled. Yo does not replace a type by another one that is slower, with one
-exception: `bf16` on a processor without instructions for it.
+exception: `bf16` on a processor without instructions for it. `cuda` has the types of `rocm`, apart
+from the conversions of floats with 8 bits.
 
 | Type                                             | `cpu`                        | `rocm`                                                         |
 | ------------------------------------------------ | ---------------------------- | -------------------------------------------------------------- |
@@ -98,6 +100,6 @@ assert dev.memused < used
 
 ## Other libraries on the GPU
 
-`dev.queue` is the address of the `hipStream_t` that all work of a GPU goes through, and 0 for
-`cpu`. Work that another library puts there runs in order with the kernels of Yo. `x.ptr` is the
+`dev.queue` is the address of the `hipStream_t` or `CUstream` that all work of a GPU goes through,
+and 0 for `cpu`. Work that another library puts there runs in order with the kernels of Yo. `x.ptr` is the
 address of an array, and [`dev.wrap`](arrays.md#without-a-copy) uses memory of the other library.

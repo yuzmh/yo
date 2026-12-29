@@ -6,14 +6,14 @@ or to change it.
 ## Wheels
 
 Each [release](https://github.com/yuzmh/yo/releases) has wheels for Python 3.13 and 3.14, on x86-64
-and ARM64. They work on Linux with glibc 2.39 or newer, as in Ubuntu 24.04, and contain what Yo uses
-of LLVM and MLIR, for that processor and for GPUs of AMD:
+and ARM64. They work on Linux with glibc 2.35 or newer, as in Ubuntu 22.04, and contain what Yo uses
+of LLVM and MLIR, for that processor and for GPUs:
 
 ```sh
-pip install ./yothon-0.5.0-cp313-cp313-manylinux_2_39_x86_64.whl
+pip install ./yothon-0.5.0-cp313-cp313-manylinux_2_35_x86_64.whl
 ```
 
-Only a GPU needs more: the [runtime of ROCm](#gpus).
+Only a GPU needs more: the [runtime of ROCm, or the driver of NVIDIA](#gpus).
 
 A wheel can also be built from the source, with the requirements below:
 
@@ -28,7 +28,7 @@ pip wheel . --no-deps
 | building          | CMake 3.25, Ninja, and LLVM 23 with MLIR: headers, shared libraries, `mlir-tblgen` |
 | building          | GCC or Clang with C17 and C++20: the one that built MLIR                           |
 | the Python module | Python 3.13 or newer with its headers                                              |
-| kernels on GPUs   | an AMD card, and ROCm with `amdhip64` 6 or 7 and `amd_comgr` 3; optional           |
+| kernels on GPUs   | ROCm with `amdhip64` 6 or 7 and `amd_comgr` 3, or the driver of NVIDIA; optional   |
 | arrays from NumPy | `numpy`, optional: arrays can be made from lists without it                        |
 
 | System         | Packages                                                                                  |
@@ -74,8 +74,16 @@ libraries. The user needs access to `/dev/kfd`, often through the group `render`
 python -c 'import yothon as yo; print(yo.device("rocm"))'
 ```
 
-Nothing of ROCm is needed to build Yo. Without it, `yo.device("rocm")` raises an error that says
-what is missing, and all else works.
+The device `cuda` needs a card of NVIDIA with the architecture Pascal or a later one (`sm_60`), and
+its driver, with the library `libcuda.so.1`. The CUDA toolkit is not needed: Yo writes PTX, and the
+driver makes the code of the GPU of it.
+
+Nothing of both is needed to build Yo. Without them, `yo.device` raises an error that says what is
+missing, and all else works.
+
+A notebook for Google Colab,
+[`test/python/cuda.ipynb`](https://github.com/yuzmh/yo/blob/main/test/python/cuda.ipynb), runs the
+tests of the module on a GPU of NVIDIA.
 
 ## Settings of the build
 

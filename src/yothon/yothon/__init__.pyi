@@ -127,10 +127,10 @@ class Device:
 def device(
     name: str = "cpu", threads: int | None = None, cache: bool = True
 ) -> Device:
-    """Open "cpu", or "rocm" or "rocm:N" for a GPU of AMD."""
+    """Open "cpu", "rocm" for a GPU of AMD, or "cuda" for one of NVIDIA."""
 
 def device_count(kind: str) -> int:
-    """Return the number of devices of a kind, "cpu" or "rocm"."""
+    """Return the number of devices of a kind: "cpu", "rocm" or "cuda"."""
 
 # Arrays
 

@@ -25,7 +25,8 @@ assert y.tolist() == [10.0, 20.0, 30.0, 40.0]
 ```
 
 - `@yo.jit` makes a kernel of the function. Nothing runs yet.
-- `yo.device("cpu")` is the processor, and `yo.device("rocm")` a GPU. Its methods make arrays.
+- `yo.device("cpu")` is the processor, and `yo.device("rocm")` a GPU of AMD. `"cuda"` is one of
+  NVIDIA. Its methods make arrays.
 - `yo.axis(x)` is an _axis_ with the length of `x`: it stands for the positions 0, 1, 2 and 3 at
   once.
 - `y[i] = x[i] * by` stores an element for each position of the axis, in any order and in parallel.
