@@ -146,7 +146,18 @@ assert memory.tolist() == [2.0] * 4
 ## Copies
 
 `x.copy()` is a copy on the same device, and `x.to(device)` one on another device. If the device is
-the same, `to` returns `x`. A kernel takes arrays of one device only.
+the same, `to` returns `x`. Arrays of two devices never meet in an operation or a kernel, and
+nothing is copied behind your back. This raises `ValueError`, which names both devices:
+
+```python
+other = yo.device("cpu", threads=1)
+try:
+    dev.ones(4) + other.ones(4)
+except ValueError as error:
+    print(error)
+
+assert (dev.ones(4) + other.ones(4).to(dev)).tolist() == [2.0] * 4
+```
 
 These copy bytes between memory and a buffer of Python:
 

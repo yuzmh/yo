@@ -739,6 +739,36 @@ def waiting():
 
 
 @test
+def meeting():
+    """Arrays of two devices never meet, and the error is always the same."""
+    far = yo.device("cpu", threads=1)
+    x, y, z = dev.ones(4), far.ones(4), dev.ones(4)
+    add = yo.kernel(lambda x, y: x + y)
+    total = yo.kernel(lambda x, y: (x * y).sum())
+    both = yo.kernel(lambda x, y: (x + 1, y + 1))
+    uses = yo.kernel(lambda y: y + x)
+
+    @yo.kernel
+    def copy(x, y):
+        y[...] = x
+
+    for call in (
+        lambda: x + y, lambda: yo.where(x > 0, y, y), lambda: yo.concat([x, y]),
+        lambda: x[far.array([0, 1])], lambda: x.__setitem__(slice(1, 3), far.ones(2)),
+        lambda: x.__setitem__(far.array([0, 1]), 2), lambda: x.copy_from(y),
+        lambda: add(x, y), lambda: total(x, y), lambda: both(x, y), lambda: copy(x, y),
+        lambda: uses(y), lambda: add(x, x, out=far.empty(4)),
+        lambda: total(x, x, out=far.empty(())), lambda: add.compile(x, x)(x, y),
+        lambda: add.compile(x, x)(y, y), lambda: copy.compile(x, z)(x, y),
+    ):  # fmt: skip
+        assert "two devices" in fails(ValueError, call)
+    fails(TypeError, add, 1.0, 2.0)
+    same(add(x, y.to(dev)), [2] * 4)
+    same(x, [1] * 4)
+    same(y, [1] * 4)
+
+
+@test
 def given():
     """Arrays that a call gets for its results."""
     scale = yo.kernel(lambda x, by: x * by)

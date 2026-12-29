@@ -1378,7 +1378,11 @@ copybytes (PyObject *self, PyObject *args)
         return NULL;
 
     node_t *from = tomemory (o);
-    yo_buf_t *to = from ? ownbuf (self) : NULL;
+
+    if (!from || samedev (asarr (self)->node->dev, from->dev))
+        return NULL;
+
+    yo_buf_t *to = ownbuf (self);
 
     return to ? finish (yo_bufcopy (to, at, from->buf, fromat, size)) : NULL;
 }

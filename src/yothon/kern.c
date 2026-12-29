@@ -57,13 +57,7 @@ toval (PyObject *o, yo_val_t *v)
             return *v = cap->val, 0;
     }
 
-    if (evaluate (n))
-        return -1;
-
-    if (n->dev != now.dev)
-        PyErr_SetString (PyExc_ValueError,
-                         "an array of another device is used in a kernel");
-    else
+    if (!samedev (now.dev, n->dev) && !evaluate (n))
     {
         /* A new array still has these elements after a write to O.  */
         n->refs++;
@@ -119,6 +113,19 @@ end (PyObject *self, PyObject *args)
     Py_XDECREF (now.dev);
     Py_XDECREF (now.caps);
     now = (trace_t){ .id = now.id };
+
+    Py_RETURN_NONE;
+}
+
+/* Check that two arrays, whose devices these are, can meet in a kernel.  */
+static PyObject *
+checkdevs (PyObject *self, PyObject *args)
+{
+    PyObject *a, *b;
+
+    if (!PyArg_ParseTuple (args, "O!O!", devtype, &a, devtype, &b)
+        || samedev (a, b))
+        return NULL;
 
     Py_RETURN_NONE;
 }
@@ -527,9 +534,8 @@ memoryfor (PyObject *dev, const fact_t *fact, PyObject *out)
                                                "than the result"),
                NULL;
 
-    if (n->dev && n->dev != dev)
-        return PyErr_Format (PyExc_ValueError, "out= is on another device"),
-               NULL;
+    if (samedev (dev, n->dev))
+        return NULL;
 
     if (!n->buf || !issole (n))
         return newmem (dev, fact);
@@ -582,9 +588,8 @@ readarray (const form_t *form, int i, PyObject *o)
     if (!n)
         return -1;
 
-    if (n->dev != form->dev)
-        return fail (PyExc_ValueError,
-                     "the arrays are on different devices; use to()");
+    if (samedev (form->dev, n->dev))
+        return -1;
 
     return yo_argisout (form->kern, i) ? makeown (asarr (o)) : 0;
 }
@@ -744,9 +749,8 @@ callform (form_t *form, Py_ssize_t count, PyObject *const *args, PyObject *out)
     if (!v->dev)
         v->dev = Py_NewRef (form->dev);
 
-    if (v->dev != form->dev)
-        PyErr_SetString (PyExc_ValueError,
-                         "the arrays are on different devices; use to()");
+    if (samedev (form->dev, v->dev))
+        result = NULL;
     else if (out)
     {
         node_t *mem = memoryfor (form->dev, &op.out, out);
@@ -1335,6 +1339,7 @@ addkern (PyObject *module)
             { "_endif", endif, METH_NOARGS, NULL },
             { "_else", beginelse, METH_NOARGS, NULL },
             { "_axis", axis, METH_O, NULL },
+            { "_samedevice", checkdevs, METH_VARARGS, NULL },
             { "in_kernel", inkernel, METH_NOARGS,
               "Whether a kernel is being built." },
             { 0 } };

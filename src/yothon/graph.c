@@ -126,13 +126,8 @@ newnode (const op_t *op, int count, PyObject *const *in)
         if (x->depth >= mostdepth && evaluate (x))
             return nodefree (n), NULL;
 
-        if (x->dev && n->dev && x->dev != n->dev)
-        {
-            PyErr_SetString (PyExc_ValueError,
-                             "the arrays are on different devices; use to()");
-
+        if (samedev (n->dev, x->dev))
             return nodefree (n), NULL;
-        }
 
         if (x->dev && !n->dev)
             n->dev = Py_NewRef (x->dev);
@@ -591,7 +586,7 @@ settle (PyObject *o, PyObject *dev)
     if (!n->dev)
         n->dev = Py_NewRef (dev);
 
-    return evaluate (n);
+    return samedev (dev, n->dev) ? -1 : evaluate (n);
 }
 
 /* Store V to the view PART of the array IN[0].  The other COUNT - 1 inputs of

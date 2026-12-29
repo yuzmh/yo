@@ -212,6 +212,7 @@ isfloat (yo_type_t type)
 
 /* mod.c  */
 void *yofail (void);
+int samedev (PyObject *a, PyObject *b);
 PyTypeObject *newtype (PyObject *module, PyType_Spec *spec);
 int tosize (PyObject *o, void *size);
 int toshape (PyObject *o, void *fact);

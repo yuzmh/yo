@@ -1,5 +1,10 @@
 # Changes
 
+## Not released
+
+- Arrays of two devices in one operation, kernel or copy always raise the same `ValueError`, which
+  names both devices. Some of these were `TypeError` or `yo.Error`.
+
 ## 0.4.1
 
 **Changed**

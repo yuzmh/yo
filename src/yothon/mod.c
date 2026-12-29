@@ -16,6 +16,19 @@ yofail (void)
     return NULL;
 }
 
+/* Check that A and B are one device.  Either may be NULL, which fits all.  */
+int
+samedev (PyObject *a, PyObject *b)
+{
+    if (!a || !b || a == b)
+        return 0;
+
+    return fail (PyExc_ValueError,
+                 "the arrays are on two devices, %U and %U; copy one with "
+                 "x.to(device)",
+                 asdev (a)->name, asdev (b)->name);
+}
+
 /* Create the type SPEC, and add it to MODULE.  */
 PyTypeObject *
 newtype (PyObject *module, PyType_Spec *spec)

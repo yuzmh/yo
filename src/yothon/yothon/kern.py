@@ -329,10 +329,12 @@ class Function(_core._Function):
 
     def _build(self, *args):
         """Return the compiled form for some arguments. The core calls this."""
-        devices = {x.device for x in args if isinstance(x, Array)} - {None}
-        if len(devices) != 1:
-            raise TypeError(f"{self.__name__}() needs arrays of one device")
-        device = devices.pop()
+        devices = [x.device for x in args if isinstance(x, Array) and x.device]
+        if not devices:
+            raise TypeError(f"{self.__name__}() needs an array of a device")
+        device = devices[0]
+        for other in devices[1:]:
+            _core._samedevice(device, other)
         shapes = [x.shape if isinstance(x, Array) else None for x in args]
         types = [x.dtype if isinstance(x, Array) else None for x in args]
 
