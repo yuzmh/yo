@@ -308,7 +308,7 @@ constant (yo_type_t t, int64_t x)
     long double real = x;
 
     n->value = { wrap (t, x), real };
-    n->most = fabs (real);
+    n->most = std::abs (real);
 
     return n;
 }

@@ -58,19 +58,27 @@ add_compile_options(-Wall -Wextra
   "$<$<CONFIG:Release>:${YO_RELEASE}>" "$<$<CONFIG:Debug>:${YO_DEBUG}>")
 add_link_options("$<$<CONFIG:Debug>:-fsanitize=address,undefined>")
 
-# What only the library has.
-set(YO_LIBRARY_FLAGS
-    -Wno-unused-parameter "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  list(APPEND YO_LIBRARY_FLAGS -Wno-maybe-uninitialized)
-endif()
-
 # Linker.
 
 find_program(YO_LLD NAMES ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}")
+option(YO_LTO "Optimize the libraries as a whole" ON)
+
+# LLD cannot read what GCC writes for this, so its own linker does it.
+if(YO_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(YO_LLD "")
+  set(YO_LTO_FLAGS "$<$<CONFIG:Release>:-flto=auto>")
+elseif(YO_LTO AND YO_LLD)
+  set(YO_LTO_FLAGS "$<$<CONFIG:Release>:-flto=full>")
+endif()
+
+# What only the library has.
+set(YO_LIBRARY_FLAGS
+    -Wno-unused-parameter "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>"
+    ${YO_LTO_FLAGS})
 
 # Make the shared library TARGET export only the interface, and small.
 function(yo_link_library TARGET)
+  target_link_options(${TARGET} PRIVATE ${YO_LTO_FLAGS})
   if(YO_LLD)
     target_link_options(${TARGET} PRIVATE -fuse-ld=lld)
   endif()

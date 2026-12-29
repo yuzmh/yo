@@ -14,7 +14,8 @@ else()
   target_link_libraries(yothon PRIVATE Yo::Yo)
 endif()
 # Python passes more to functions than some of them need.
-target_compile_options(yothon PRIVATE -Wno-unused-parameter)
+target_compile_options(yothon PRIVATE -Wno-unused-parameter ${YO_LTO_FLAGS})
+target_link_options(yothon PRIVATE ${YO_LTO_FLAGS})
 if(YO_LLD)
   target_link_options(yothon PRIVATE
     -fuse-ld=lld "$<$<CONFIG:Release>:-Wl,--icf=all>")

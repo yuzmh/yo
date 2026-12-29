@@ -85,6 +85,7 @@ what is missing, and all else works.
 | `-DLLVM_DIR=/path`             |           | the folder with `LLVMConfig.cmake` of LLVM 23 |
 | `-DCMAKE_CXX_COMPILER=clang++` |           | another compiler                              |
 | `-DYO_STATIC_LLVM=ON`          | `OFF`     | put what Yo uses of LLVM and MLIR into it     |
+| `-DYO_LTO=OFF`                 | `ON`      | link faster, for libraries that are larger    |
 | `-DYO_PYTHON=OFF`              | `ON`      | do not build the module for Python            |
 | `-DYO_DEVICES="cpu;rocm:0"`    | `cpu`     | the devices of the tests and measurements     |
 | `-DCMAKE_INSTALL_PREFIX=/path` |           | where to install                              |

@@ -1,5 +1,12 @@
 # Changes
 
+## Not released
+
+**Changed**
+
+- The libraries are optimized as a whole when they are linked, with GCC and with Clang. This makes
+  them up to 9 % smaller. `-DYO_LTO=OFF` turns it off.
+
 ## 0.5.0
 
 **Changed**

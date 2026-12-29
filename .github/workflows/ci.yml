@@ -52,5 +52,8 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
       # One of the builds has the parts of LLVM in it, like a wheel.
-      - run: cmake --preset ${{ matrix.preset }} -DYO_STATIC_LLVM=${{ matrix.static || 'OFF' }}
+      - run: >
+          cmake --preset ${{ matrix.preset }}
+          -DYO_STATIC_LLVM=${{ matrix.static || 'OFF' }}
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - run: cmake --workflow --preset ${{ matrix.preset }}
