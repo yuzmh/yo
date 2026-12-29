@@ -34,6 +34,10 @@ struct step
     /* The insertion of the result into a larger tensor, or null.  */
     tensor::InsertSliceOp tail;
 
+    /* The changes of the shape after which the result is what the kernel
+       or the tail needs, in their order.  */
+    SmallVector<Operation *> views;
+
     /* The tensor of the kernel that the step writes.  */
     Value output;
 
@@ -53,6 +57,16 @@ struct step
 };
 
 typedef struct step step_t;
+
+/* Return the last operation that STEP takes the place of.  */
+Operation *
+get_last (const step_t &step)
+{
+    if (step.tail)
+        return step.tail;
+
+    return step.views.empty () ? step.root : step.views.back ();
+}
 
 /* Return whether OP names a part of a tensor, or another shape of it.  OP may
    be null.  */
@@ -128,6 +142,29 @@ is_product (linalg::GenericOp op)
     return false;
 }
 
+/* Return whether V is the result of a new linalg operation in another shape,
+   and only END needs it.  */
+bool
+is_new_shape (Value v, Operation *end)
+{
+    bool is_changed = false;
+
+    while (v.hasOneUse ()
+           && cast<RankedTensorType> (v.getType ()).hasStaticShape ()
+           && isa_and_nonnull<tensor::ExpandShapeOp, tensor::CollapseShapeOp> (
+               v.getDefiningOp ()))
+    {
+        v = v.getDefiningOp ()->getOperand (0);
+        is_changed = true;
+    }
+
+    auto root = v.getDefiningOp<linalg::LinalgOp> ();
+
+    return is_changed && root && v.hasOneUse ()
+           && root->getBlock () == end->getBlock ()
+           && is_new (root.getDpsInits ()[0].getDefiningOp ());
+}
+
 /* Add copies where the kernel itself uses a part of a tensor, or inserts
    something that is not from a linalg operation.  Then all work belongs to
    steps.  */
@@ -153,6 +190,10 @@ add_copies (Block &blk)
                           : !is_part (maker))
                 continue;
 
+            if ((is_source || op.hasTrait<OpTrait::IsTerminator> ())
+                && is_new_shape (v, &op))
+                continue;
+
             OpBuilder b (&op);
             unsigned rank = cast<ShapedType> (v.getType ()).getRank ();
 
@@ -171,7 +212,7 @@ is_aligned_use (step_t &step, OpOperand &use)
     auto root = dyn_cast<linalg::LinalgOp> (step.root);
     auto part = dyn_cast<tensor::ExtractSliceOp> (use.getOwner ());
 
-    if (!root)
+    if (!root || !step.views.empty ())
         return false;
 
     if (!part || !step.tail)
@@ -339,11 +380,26 @@ find_step (Operation *root, bool is_gpu)
 
     step.root = root;
 
-    if (root->hasOneUse ())
-        step.tail = dyn_cast<tensor::InsertSliceOp> (*root->user_begin ());
+    /* Shapes only change between steps where add_copies left this.  */
+    SmallVector<Operation *> views;
+    Operation *last = root;
 
-    if (step.tail && step.tail.getSource ().getDefiningOp () != root)
-        step.tail = nullptr;
+    while (last->hasOneUse ()
+           && isa<tensor::ExpandShapeOp, tensor::CollapseShapeOp> (
+               *last->user_begin ()))
+    {
+        last = *last->user_begin ();
+        views.push_back (last);
+    }
+
+    Operation *user = last->hasOneUse () ? *last->user_begin () : nullptr;
+    auto tail = dyn_cast_or_null<tensor::InsertSliceOp> (user);
+
+    if (tail && tail.getSource ().getDefiningOp () == last)
+        step.tail = tail;
+
+    if (step.tail || (user && user->hasTrait<OpTrait::IsTerminator> ()))
+        step.views = views;
 
     if (step.tail)
     {
@@ -355,9 +411,12 @@ find_step (Operation *root, bool is_gpu)
 
         /* An update needs the old elements, whatever they are.  */
         step.output
-            = cast<DestinationStyleOpInterface> (root).getDpsInits ()[0];
+            = step.views.empty ()
+                  ? cast<DestinationStyleOpInterface> (root).getDpsInits ()[0]
+                  : last->getResult (0);
 
-        if (!isa<ScatterOp> (root) && is_new (step.output.getDefiningOp ()))
+        if (!isa<ScatterOp> (root)
+            && (!step.views.empty () || is_new (step.output.getDefiningOp ())))
             step.output = create_like (b, step.output);
     }
 
@@ -504,6 +563,20 @@ fill (OpBuilder &b, step_t &step, IRMapping &map, Value out)
             tail.getMixedStrides ());
     }
 
+    for (Operation *op : llvm::reverse (step.views))
+    {
+        auto from = cast<RankedTensorType> (op->getOperand (0).getType ());
+
+        if (auto collapse = dyn_cast<tensor::CollapseShapeOp> (op))
+            target = tensor::ExpandShapeOp::create (
+                b, op->getLoc (), from, target,
+                collapse.getReassociationIndices ());
+        else
+            target = tensor::CollapseShapeOp::create (
+                b, op->getLoc (), from, target,
+                cast<tensor::ExpandShapeOp> (op).getReassociationIndices ());
+    }
+
     for (Operation *op : step.members)
         b.clone (*op, map);
 
@@ -526,6 +599,12 @@ fill (OpBuilder &b, step_t &step, IRMapping &map, Value out)
 
     init->set (target);
 
+    for (Operation *op : step.views)
+    {
+        map.map (op->getOperand (0), result);
+        result = b.clone (*op, map)->getResult (0);
+    }
+
     if (!tail)
         return result;
 
@@ -538,7 +617,7 @@ fill (OpBuilder &b, step_t &step, IRMapping &map, Value out)
 void
 outline (step_t &step, const std::string &name)
 {
-    Operation *last = step.tail ? step.tail.getOperation () : step.root;
+    Operation *last = get_last (step);
     Location loc = last->getLoc ();
 
     OpBuilder b (last);
@@ -607,6 +686,9 @@ outline (step_t &step, const std::string &name)
     if (step.tail)
         step.tail.erase ();
 
+    for (Operation *op : llvm::reverse (step.views))
+        op->erase ();
+
     for (Operation *op : llvm::reverse (step.members))
     {
         if (op->use_empty ())
@@ -626,8 +708,7 @@ cut_block (Block &blk, func::FuncOp kern, bool is_gpu, unsigned &count)
         if (isa<linalg::LinalgOp, ScatterOp, WordsOp> (op) && !op->use_empty ())
         {
             step_t step = find_step (op, is_gpu);
-            Operation *last = step.tail ? step.tail.getOperation () : op;
-            Operation *next = last->getNextNode ();
+            Operation *next = get_last (step)->getNextNode ();
 
             outline (step, (kern.getName () + "_" + Twine (count++)).str ());
             op = next->getPrevNode ();

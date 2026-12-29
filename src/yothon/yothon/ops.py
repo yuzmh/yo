@@ -257,8 +257,11 @@ def stack(arrays, axis=0):
     )
 
 
-# Scans. Each round adds up blocks, and the next one scans what these give. This needs
-# more additions than a loop, but all of them run at once.
+# Scans. Each round combines blocks, and the next one scans what these give. This needs
+# more additions than a loop, but all blocks run at once.
+
+# The elements of a block, which are in one line of the cache.
+_BLOCK = 16
 
 # How a scan combines two values.
 _COMBINE = {
@@ -269,37 +272,68 @@ _COMBINE = {
 }
 
 
-@jit
-def _scan_blocks(op, x, carry, size):
-    """Scan each block of the rows, after what comes before it."""
-    n = x.shape[1]
-    m, i, t = axes(*x.shape, size)
-    start = i // size * size
-    nothing = {"add": 0, "mul": 1}.get(op, x[m, start])
-    at = start + t
-    if not isinstance(n, int) or n % size:
-        at = _minimum(at, n - 1)  # The last block is shorter.
-    out = reduce(op, where(start + t <= i, x[m, at], nothing), t)
-    if carry is not None:
-        before = carry[m, _maximum(i // size - 1, 0)]
-        both = _COMBINE[op](out, before)
-        out = where(i >= size, both, out)
-    return bind(out, m, i)
+def _neutral(op, t):
+    """Return the number of a type that changes nothing in a scan."""
+    if op == "add":
+        return -0.0 if t.is_float else 0
+    if op == "mul":
+        return 1
+    if t.is_float:
+        return math.inf if op == "min" else -math.inf
+    bits = t.bits - t.is_signed
+    return (1 << bits) - 1 if op == "min" else -(1 << bits) if t.is_signed else 0
+
+
+def _block(op, x, size, r, k, t):
+    """Return the element ``t`` of a block, or what changes nothing behind the last one."""
+    n, at = x.shape[1], k * size + t
+    if n % size == 0:
+        return x[r, at]
+    return where(at < n, x[r, _minimum(at, n - 1)], _neutral(op, x.dtype))
 
 
 @jit
 def _reduce_blocks(op, x, size):
-    """Combine the elements of each block but the last one."""
-    m, k, t = axes(x.shape[0], (x.shape[1] - 1) // size, size)
-    return bind(reduce(op, x[m, k * size + t], t), m, k)
+    """Combine the elements of each block."""
+    r, k, t = axes(x.shape[0], -(-x.shape[1] // size), size)
+    return bind(reduce(op, _block(op, x, size, r, k, t), t), r, k)
 
 
-def _scan(op, x):
+@jit
+def _scan_blocks(op, x, before, size, with_own):
+    """Scan each block on top of what comes before it, with or without an element."""
+    rows, n = x.shape
+    r, k, i, t = axes(rows, -(-n // size), size, size)
+    known = t <= i if with_own else t < i
+    out = where(known, _block(op, x, size, r, k, t), _neutral(op, x.dtype))
+    out = reduce(op, out, t)
+    if before is not None:
+        out = _COMBINE[op](before[r, k], out)
+    return bind(out, r, k, i).reshape(rows, -1)[:, :n]
+
+
+def _scan(op, x, with_own=True):
     """Scan the rows with blocks."""
-    size = 16 if x.device.is_gpu else 8
-    if x.shape[1] <= size:
-        return _scan_blocks(op, x, None, size)
-    return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x, size)), size)
+    before = None
+    if x.shape[1] > _BLOCK:
+        before = _scan(op, _reduce_blocks(op, x, _BLOCK), False)
+    return _scan_blocks(op, x, before, _BLOCK, with_own)
+
+
+@jit
+def _scan_odd(op, x):
+    """Scan rows whose last block is shorter, so that only this one takes longer."""
+    rows, n = x.shape
+    blocks = n // _BLOCK
+    n = blocks * _BLOCK
+    sums = var((rows, blocks + 1), x.dtype)
+    sums[:, :blocks] = _reduce_blocks(op, x[:, :n], _BLOCK)
+    sums[:, blocks:] = _neutral(op, x.dtype)
+    before = _scan(op, sums, False)
+    out = var(x.shape, x.dtype)
+    out[:, :n] = _scan_blocks(op, x[:, :n], before[:, :blocks], _BLOCK, True)
+    out[:, n:] = _scan_blocks(op, x[:, n:], before[:, blocks:], _BLOCK, True)
+    return out
 
 
 def scan(op, x, axis=None):
@@ -311,7 +345,9 @@ def scan(op, x, axis=None):
     if axis is None:
         x, axis = x.reshape(-1), 0
     rows, back = _last(x, axis)
-    return back(_scan(op, rows))
+    n = rows.shape[1]
+    is_odd = n % _BLOCK and n > _BLOCK**2
+    return back(_scan_odd(op, rows) if is_odd else _scan(op, rows))
 
 
 def cumprod(x, axis=None):

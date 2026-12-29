@@ -104,10 +104,24 @@ reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
     return success ();
 }
 
-/* Do a few iterations of the innermost sums at once, so that one
-   instruction reads neighbors of all of them, and at least 64 bits.  */
+/* Return whether LOOP is so short that all iterations can follow one another,
+   and compares its index.  Then most of these comparisons go away.  */
+bool
+is_decided (scf::ForOp loop)
+{
+    auto count = loop.getStaticTripCount ();
+
+    return count && count->ule (64)
+           && llvm::any_of (
+               loop.getInductionVar ().getUsers (), [] (Operation *x)
+               { return isa<arith::CmpIOp, vector::BroadcastOp> (x); });
+}
+
+/* Unroll the innermost sums that compare their index.  On a GPU, do a few
+   iterations of the others at once, so that one instruction reads neighbors of
+   all of them, and at least 64 bits.  */
 void
-unroll_sums (func::FuncOp func)
+unroll_sums (func::FuncOp func, bool is_gpu)
 {
     auto is_innermost = [] (scf::ForOp loop)
     {
@@ -121,6 +135,15 @@ unroll_sums (func::FuncOp func)
 
         if (!loop.getNumRegionIterArgs ()
             || !getConstantIntValue (loop.getStep ()))
+            continue;
+
+        if (is_decided (loop))
+        {
+            (void)loopUnrollFull (loop);
+            continue;
+        }
+
+        if (!is_gpu)
             continue;
 
         for (Operation &op : *loop.getBody ())
@@ -197,8 +220,7 @@ split_vectors (func::FuncOp func, const yo_target_t &target)
 {
     MLIRContext *c = func.getContext ();
 
-    if (target.isgpu)
-        unroll_sums (func);
+    unroll_sums (func, target.isgpu);
 
     RewritePatternSet products (c);
     vector::populateVectorContractLoweringPatterns (
@@ -230,6 +252,7 @@ split_vectors (func::FuncOp func, const yo_target_t &target)
     vector::populateVectorTransposeLoweringPatterns (
         set, vector::VectorTransposeLowering::Shuffle1D);
 
+    vector::populateVectorStepLoweringPatterns (set);
     vector::populateVectorBroadcastLoweringPatterns (set);
     vector::populateVectorShapeCastLoweringPatterns (set);
 

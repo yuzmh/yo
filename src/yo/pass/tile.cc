@@ -415,6 +415,26 @@ run_elements (tiler_t &t, int64_t rows = 0)
     return cut_loops (t, is_root, cuts);
 }
 
+/* Compute the short rows of the loop ROW at once.  */
+static LogicalResult
+run_rows (tiler_t &t, int row)
+{
+    cuts_t cuts = cut_singles (t.root, row), terms;
+
+    for (int dim : get_dims (t.core).reduced)
+        terms.push_back ({ dim, 1 });
+
+    choose_spread (t, cuts);
+
+    if (failed (cut_loops (t, is_root, cuts))
+        || failed (cut_loops (t, is_core, terms)))
+        return failure ();
+
+    mark_small (t.func);
+
+    return success ();
+}
+
 /* Updates run one after another, unless each unit has its own part.  */
 static void
 set_update_units (tiler_t &t)
@@ -452,6 +472,13 @@ run_loops (tiler_t &t)
 
         if (int row = find_shared_row (t); row >= 0)
             return run_sums (t, row);
+
+        /* The loops of the results are the first ones of the sums.  */
+        int row = get_last_dim (get_output_map (t.core));
+
+        if (row >= 0 && row == get_last_dim (get_output_map (t.root))
+            && get_loop_sizes (t.core)[row] >= 8 && shares_reads (t.core, row))
+            return run_rows (t, row);
 
         return run_elements (t);
     }

@@ -11,6 +11,7 @@
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Tensor/Transforms/Transforms.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
@@ -272,6 +273,74 @@ drop_result (linalg::GenericOp op, PatternRewriter &b)
     return success ();
 }
 
+/* A part that has all elements is only another shape.  */
+LogicalResult
+turn_to_shape (tensor::ExtractSliceOp op, PatternRewriter &b)
+{
+    RankedTensorType from = op.getSourceType (), to = op.getType ();
+
+    if (!from.hasStaticShape () || from == to
+        || from.getNumElements () != to.getNumElements ())
+        return failure ();
+
+    auto groups
+        = getReassociationIndicesForCollapse (from.getShape (), to.getShape ());
+
+    if (!groups)
+        return failure ();
+
+    b.replaceOpWithNewOp<tensor::CollapseShapeOp> (op, to, op.getSource (),
+                                                   *groups);
+
+    return success ();
+}
+
+/* Drop lengths of 1 before a part is inserted, and not after this.  Then the
+   part goes directly to where the result will be.  */
+LogicalResult
+insert_later (tensor::CollapseShapeOp op, PatternRewriter &b)
+{
+    auto insert = op.getSrc ().getDefiningOp<tensor::InsertSliceOp> ();
+
+    if (!insert || !insert->hasOneUse () || !op.getSrcType ().hasStaticShape ()
+        || insert.getSourceType ().getRank () != op.getSrcType ().getRank ())
+        return failure ();
+
+    SmallVector<OpFoldResult> offsets, sizes, strides;
+    SmallVector<ReassociationIndices> groups = op.getReassociationIndices ();
+
+    for (const ReassociationIndices &group : groups)
+    {
+        int64_t kept = group.back ();
+
+        for (int64_t dim : group)
+        {
+            if (op.getSrcType ().getDimSize (dim) != 1)
+                kept = dim;
+        }
+
+        for (int64_t dim : group)
+        {
+            if (dim != kept && op.getSrcType ().getDimSize (dim) != 1)
+                return failure ();
+        }
+
+        offsets.push_back (insert.getMixedOffsets ()[kept]);
+        sizes.push_back (insert.getMixedSizes ()[kept]);
+        strides.push_back (insert.getMixedStrides ()[kept]);
+    }
+
+    Value part = tensor::CollapseShapeOp::create (b, op.getLoc (),
+                                                  insert.getSource (), groups);
+    Value rest = tensor::CollapseShapeOp::create (b, op.getLoc (),
+                                                  insert.getDest (), groups);
+
+    b.replaceOpWithNewOp<tensor::InsertSliceOp> (op, part, rest, offsets, sizes,
+                                                 strides);
+
+    return success ();
+}
+
 }
 
 LogicalResult
@@ -305,7 +374,8 @@ fuse_loops (func::FuncOp func, const yo_target_t &target)
         return failure ();
 
     RewritePatternSet rest (c);
-    rest.add (drop_result);
+    rest.add (drop_result).add (turn_to_shape).add (insert_later);
+    tensor::populateFoldTensorEmptyPatterns (rest);
     linalg::populateEraseUnusedOperandsAndResultsPatterns (rest);
 
     return applyPatternsGreedily (func, std::move (rest));

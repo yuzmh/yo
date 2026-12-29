@@ -654,7 +654,7 @@ should_join (ArrayRef<row_step_t> steps, const yo_target_t &target)
     /* The memory has to be slower than an item, which has others to wait for,
        and the cache smaller than all, but not than the rows that all groups
        work on.  */
-    constexpr int64_t bytes_per_element = 4;
+    constexpr int64_t bytes_per_element = 2;
     int64_t cache = std::max (target.l2, target.l3);
 
     return again >= bytes_per_element * serial * rows && 2 * all > 3 * cache

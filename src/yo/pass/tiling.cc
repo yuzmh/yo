@@ -108,25 +108,56 @@ yo::cut_loops (IRRewriter &b, LinalgOp op, const scf::SCFTilingOptions &options,
     return SmallVector<LoopLikeOpInterface> (done->loops);
 }
 
+/* Return whether X reads a tensor at any position, or is a function that is no
+   instruction.  */
+static bool
+is_complex (Operation &x)
+{
+    return isa<tensor::ExtractOp> (x)
+           || (isa<math::MathDialect> (x.getDialect ())
+               && !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp> (x));
+}
+
 bool
 yo::has_plain_body (LinalgOp op)
 {
     return llvm::none_of (
-        *op.getBlock (),
-        [] (Operation &x)
-        {
-            return isa<tensor::ExtractOp, linalg::IndexOp> (x)
-                   || (isa<math::MathDialect> (x.getDialect ())
-                       && !isa<math::AbsFOp, math::SqrtOp, math::CtPopOp> (x));
-        });
+        *op.getBlock (), [] (Operation &x)
+        { return is_complex (x) || isa<linalg::IndexOp> (x); });
 }
 
 bool
 yo::is_plain (LinalgOp op)
 {
-    return has_plain_body (op)
+    return has_plain_body (op) && can_be_vectors (op);
+}
+
+bool
+yo::can_be_vectors (LinalgOp op)
+{
+    return llvm::none_of (*op.getBlock (), is_complex)
            && llvm::all_of (op->getOperands (),
                             [] (Value v) { return get_bit_width (v) >= 8; });
+}
+
+bool
+yo::shares_reads (LinalgOp op, int row)
+{
+    /* More than a line of the cache would be read in several rounds, between
+       which others need the cache.  */
+    constexpr int64_t most = 32, line_bits = 1024;
+    SmallVector<int64_t> sizes = get_loop_sizes (op);
+
+    if (row < 0 || sizes[row] > most || !has_known_loops (op)
+        || !can_be_vectors (op))
+        return false;
+
+    int64_t terms = count_iterations (sizes, get_dims (op).reduced);
+
+    return terms * get_bit_width (op.getDpsInputs ()[0]) <= line_bits
+           && llvm::any_of (
+               op.getDpsInputOperands (), [&] (OpOperand *x)
+               { return !has_dim (op.getMatchingIndexingMap (x), row); });
 }
 
 LogicalResult
@@ -161,7 +192,7 @@ yo::mark_small (func::FuncOp func)
                 count = ShapedType::isDynamic (n) || count > most ? most + 1
                                                                   : count * n;
 
-            if (count <= most && is_plain (op))
+            if (count <= most && can_be_vectors (op))
                 op->setAttr (mark::small, UnitAttr::get (func.getContext ()));
         });
 }

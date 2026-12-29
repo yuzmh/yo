@@ -28,8 +28,8 @@ namespace
 
 using linalg::LinalgOp;
 
-/* The part of the result that one work item computes.  Dimensions are -1
-   if there are none, and then the item computes one element.  */
+/* The part of the result that one work item computes.  Dimensions are -1 if
+   there are none.  Without a wide one, the item computes one element.  */
 struct item_tile
 {
     /* The dimension that is contiguous in the result.  */
@@ -113,7 +113,7 @@ has_plain_loops (func::FuncOp func, LinalgOp core)
                [&] (LinalgOp op)
                {
                    return !isa<linalg::FillOp> (op)
-                          && (!is_plain (op) || op.getNumDpsInits () != 1
+                          && (!can_be_vectors (op) || op.getNumDpsInits () != 1
                               || (op.getNumReductionLoops () && op != core)
                               || !llvm::all_of (
                                   op.getIndexingMapsArray (), [] (AffineMap map)
@@ -134,6 +134,9 @@ find_turned_tile (LinalgOp root, item_tile_t &tile)
         if (last >= 0 && last != tile.wide && has_dim (map, tile.wide))
             tile.tall = last;
     }
+
+    if (tile.tall < 0)
+        return;
 
     /* Two items, or few more, write a line of the cache together.  */
     constexpr int64_t row_bits = 512;
@@ -184,7 +187,12 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
     }
 
     if (tall < 0)
+    {
+        if (shares_reads (core, wide))
+            tile.width = loops[wide];
+
         return;
+    }
 
     /* Tiles save nothing if most of what they read is for one result only.
        Then the items of a wave are better off with neighbors.  */
@@ -255,14 +263,11 @@ find_tile (func::FuncOp func, LinalgOp root, int64_t cores)
     else
         find_turned_tile (root, tile);
 
-    if (tile.tall < 0)
-        return {};
-
     SmallVector<int64_t> loops = get_loop_sizes (root);
     int64_t columns = loops[tile.wide];
-    int64_t rows = loops[tile.tall];
+    int64_t rows = tile.tall < 0 ? 1 : loops[tile.tall];
 
-    if (columns < 2 || rows < 2)
+    if (columns < 2 || (tile.tall < 0 ? tile.width : rows) < 2)
         return {};
 
     while (tile.width > columns)
@@ -359,7 +364,7 @@ place_tiles (IRRewriter &b, func::FuncOp func, Value unit,
     {
         for (auto [i, loop] : llvm::enumerate (loops))
         {
-            if (tile.tall < 0 || loop.dim != dim)
+            if (loop.dim != dim)
                 continue;
 
             int64_t n = get_items_in_row (loop.count, most);
@@ -628,16 +633,18 @@ cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
         tile = find_tile (func, root, cores);
     }
 
-    if (tile.tall >= 0)
+    if (tile.wide >= 0)
     {
         sizes[tile.wide] = tile.width;
-        sizes[tile.tall] = tile.height;
+
+        if (tile.tall >= 0)
+            sizes[tile.tall] = tile.height;
 
         if (LinalgOp core = find_core (func))
             core->setAttr (is_core, b.getUnitAttr ());
     }
 
-    const bool can_move = tile.tall >= 0 && can_repeat (func);
+    const bool can_move = tile.wide >= 0 && can_repeat (func);
     scf::SCFTilingOptions options;
 
     options.setTileSizes (getAsIndexOpFoldResult (b.getContext (), sizes));
@@ -676,8 +683,7 @@ cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
     set_number (func, mark::units, units);
 
     /* The first loop has the highest digit of the number of a unit.  */
-    if (order[0] == 0 && sizes[0] == 1
-        && (tile.tall < 0 || (tile.tall && tile.wide)))
+    if (order[0] == 0 && sizes[0] == 1 && tile.wide && tile.tall)
         set_number (func, mark::row_units, units / loops[0].count);
 
     split_ends (b, func, loops);
@@ -688,7 +694,7 @@ cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
             run_own_tile (b, loop, *own);
     }
 
-    if (tile.tall < 0)
+    if (tile.wide < 0)
         return success ();
 
     if (failed (clean_tiles (func)) || failed (cut_sums (b, func)))

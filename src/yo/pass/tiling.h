@@ -36,6 +36,13 @@ bool has_plain_body (mlir::linalg::LinalgOp op);
    good.  */
 bool is_plain (mlir::linalg::LinalgOp op);
 
+/* The same, but the elements may depend on the indices of the loops.  */
+bool can_be_vectors (mlir::linalg::LinalgOp op);
+
+/* Return whether the few results of OP along the loop ROW read the same few
+   elements, as in a scan.  Then they are best computed at once.  */
+bool shares_reads (mlir::linalg::LinalgOp op, int row);
+
 /* On the operation of linalg that takes the time of a step.  */
 constexpr llvm::StringLiteral is_core = "yo.core";
 

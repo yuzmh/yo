@@ -4,6 +4,8 @@
    SPDX-License-Identifier: MIT.  */
 
 #include "ir/ir.h"
+#include "llvm/ADT/TypeSwitch.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -12,12 +14,14 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/num.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
+#include "pass/tiling.h"
 
 using namespace mlir;
 
@@ -315,6 +319,54 @@ lower (OpBuilder &b, const yo_target_t &target, ScatterOp op)
                         { run (b, target, op, indices, op.getDest ()); });
 }
 
+/* If OP reaches MEMORY at the digits of a number, as after a change of the
+   shape, let it use the number itself.  Else it would be divided, only to be
+   put together again.  Bits need their own shape until they are packed.  */
+void
+join_digits (IRRewriter &b, Operation *op, OpOperand &memory,
+             MutableOperandRange indices)
+{
+    auto ty = cast<MemRefType> (memory.get ().getType ());
+    auto shape = ty.getShape ();
+
+    if (!ty.hasStaticShape () || !ty.getLayout ().isIdentity ()
+        || get_bit_width (memory.get ()) < 8)
+        return;
+
+    SmallVector<ReassociationIndices> groups;
+    SmallVector<Value> now;
+
+    for (int64_t i = 0, rank = ty.getRank (); i < rank;)
+    {
+        Value at = indices[i].get ();
+        auto digits = at.getDefiningOp<affine::AffineDelinearizeIndexOp> ();
+        int64_t count = digits ? digits.getNumResults () : 0;
+
+        bool is_number = count > 1 && i + count <= rank
+                         && digits.getDynamicBasis ().empty ()
+                         && digits.getStaticBasis ().take_back (count - 1)
+                                == shape.slice (i + 1, count - 1);
+
+        for (int64_t k = 0; is_number && k < count; k++)
+            is_number = indices[i + k].get () == digits.getResult (k);
+
+        if (!is_number)
+            count = 1;
+
+        now.push_back (is_number ? digits.getLinearIndex () : at);
+        groups.push_back (llvm::to_vector (llvm::seq<int64_t> (i, i + count)));
+        i += count;
+    }
+
+    if (int64_t (now.size ()) == ty.getRank ())
+        return;
+
+    b.setInsertionPoint (op);
+    memory.set (memref::CollapseShapeOp::create (b, op->getLoc (),
+                                                 memory.get (), groups));
+    indices.assign (now);
+}
+
 }
 
 /* Turn all copies, linalg operations and updates of FUNC into loops for
@@ -361,7 +413,28 @@ flatten_loops (func::FuncOp func, const yo_target_t &target)
     RewritePatternSet set (func.getContext ());
     memref::populateFoldMemRefAliasOpPatterns (set);
 
-    return applyPatternsGreedily (func, std::move (set));
+    if (failed (applyPatternsGreedily (func, std::move (set))))
+        return failure ();
+
+    func.walk (
+        [&] (Operation *op)
+        {
+            llvm::TypeSwitch<Operation *> (op)
+                .Case<memref::LoadOp, memref::StoreOp> (
+                    [&] (auto x)
+                    {
+                        join_digits (b, x, x.getMemrefMutable (),
+                                     x.getIndicesMutable ());
+                    })
+                .Case<vector::LoadOp, vector::StoreOp> (
+                    [&] (auto x)
+                    {
+                        join_digits (b, x, x.getBaseMutable (),
+                                     x.getIndicesMutable ());
+                    });
+        });
+
+    return success ();
 }
 
 }
