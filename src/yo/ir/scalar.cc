@@ -208,14 +208,14 @@ emit_compare (OpBuilder &b, Value a, ValueRange in, arith::CmpFPredicate real,
         b, a.getLoc (), is_signed (a.getType ()) ? sign : nosign, in[0], in[1]);
 }
 
-/* Return the rest of a division.  It is exact, so that BF16, for which there is
-   no function, can use the one for F32.  */
+/* Return the rest of a division.  It is exact, so that floats with 16 bits can
+   use the one for F32.  */
 Value
 RemOp::emit (OpBuilder &b, ValueRange in)
 {
     Type t = in[0].getType ();
 
-    if (!t.isBF16 ())
+    if (!isa<FloatType> (t) || t.getIntOrFloatBitWidth () != 16)
         return emit_same (b, *this, in, "arith.remf", "arith.remsi",
                           "arith.remui");
 

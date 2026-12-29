@@ -17,7 +17,7 @@ yo_store (f, r, yo_floordiv (f, a, b));
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 4), yo_bufwrap (c, y, yo_i32, 4),
                yo_bufwrap (c, zero, yo_i32, 4),
                yo_bufwrap (c, down, yo_i32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (zero[0] == -3 && zero[1] == 3 && zero[2] == 3 && zero[3] == -3);
 assert (down[0] == -4 && down[1] == 3 && down[2] == 3 && down[3] == -4);
@@ -100,7 +100,7 @@ yo_val_t before = yo_sub (f, i, yo_num (f, i, 1));
 yo_store (f, a, yo_load (f, a, yo_mod (f, before, yo_num (f, i, 4))), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 4 && x[1] == 1 && x[2] == 2 && x[3] == 3);
 ```
@@ -184,8 +184,10 @@ NaN, infinities and whole numbers stay as they are. The `round` of C moves halve
   above 1, `yo_pow` of a negative number to a power that is not whole. This is no error.
 - A NaN gives a NaN, apart from the cases of `yo_pow` in the table. Which bits a NaN has is
   undefined.
-- What Yo computes in place has errors below 5 units in the last place. This is `exp` and `tanh` of
-  `yo_f32` on processors, and all functions on GPUs. The others come from the C library.
+- What Yo computes in place has errors below 5 units in the last place. These are all functions on
+  GPUs, and most of `yo_f32` on processors. There, the logarithms, `yo_sin`, `yo_cos`, `yo_tan`,
+  `yo_pow` and some others come from the C library, and so do all functions of `yo_f64`.
+- `yo_rem` is exact, for numbers of any size.
 - Floats with 16 bits are computed as `yo_f32`, and then rounded.
 - `yo_sin`, `yo_cos` and `yo_tan` are right for angles of any size.
 - A GPU has no functions for `yo_f64`; see [Supported types](devices.md#supported-types).

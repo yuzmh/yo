@@ -1,6 +1,6 @@
 # Kernels
 
-A kernel is a Python function with the decorator `@yo.kernel`. It stores into its arguments, or
+A kernel is a Python function with the decorator `@yo.jit`. It stores into its arguments, or
 [returns](#kernels-that-return) new arrays. Its body says what each element is, and Yo decides how
 to compute them.
 
@@ -8,7 +8,7 @@ to compute them.
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def scale(x, y, by):
     """Multiplies the elements of x by a number."""
     i = yo.axis(x)
@@ -42,7 +42,7 @@ axes in it, in any order, on many threads and in vectors.
 Two axes of the same length are still two axes:
 
 ```python
-@yo.kernel
+@yo.jit
 def outer(x, y, out):
     i, j = yo.axes(out)
     out[i, j] = x[i] * y[j]
@@ -59,7 +59,7 @@ An axis on the right side that is not on the left one is an error, since it is n
 its numbers to store. Use a [reduction](reductions.md) or an [update](memory.md#updates):
 
 ```python
-@yo.kernel
+@yo.jit
 def wrong(x, y):
     i, j = yo.axes(4, 4)
     y[i] = x[i] * x[j]
@@ -78,7 +78,7 @@ Statements take effect in their order: each one sees what those before it stored
 everything on the right side is read before anything is written. So this reverses an array in place:
 
 ```python
-@yo.kernel
+@yo.jit
 def flip(x):
     i = yo.axis(x)
     x[i] = x[x.shape[0] - 1 - i]
@@ -93,7 +93,7 @@ assert z.tolist() == [3.0, 2.0, 1.0]
 kernels. Yo joins such statements where it can, so splitting a formula into steps costs nothing:
 
 ```python
-@yo.kernel
+@yo.jit
 def twice(x, y):
     y[...] = x + 1
     y[...] = y * y
@@ -107,7 +107,7 @@ A name for an argument stands for its memory, and sees later stores. An element 
 value, which keeps what it was. `x[...]` is the value of all elements now:
 
 ```python
-@yo.kernel
+@yo.jit
 def swap(x, y):
     old = x[...]
     x[...] = y
@@ -127,7 +127,7 @@ A kernel can return new arrays instead of storing. A tuple returns several, and 
 out:
 
 ```python
-@yo.kernel
+@yo.jit
 def minmax(x):
     return x.min(), x.max()
 
@@ -140,7 +140,7 @@ A result may still depend on axes. It becomes an array with these axes, in the o
 `yo.axes` made them:
 
 ```python
-@yo.kernel
+@yo.jit
 def matmul(a, b):
     i, j, k = yo.axes(a.shape[0], b.shape[1], b.shape[0])
     return yo.sum(a[i, k] * b[k, j], k)
@@ -161,12 +161,12 @@ run at once. It is an operation like `+`, and [waits](tensors.md#lazy-expression
 needs the elements. Then it becomes one kernel together with all that waits before it:
 
 ```python
-@yo.kernel
+@yo.jit
 def times(x, by):
     return x * by
 
 
-@yo.kernel
+@yo.jit
 def plus(x, by):
     return x + by
 
@@ -219,12 +219,12 @@ def square(v):
     return v * v
 
 
-@yo.kernel
+@yo.jit
 def length(x):
     return yo.sqrt(square(x).sum(-1))
 
 
-@yo.kernel
+@yo.jit
 def lengths(points, out):
     out[...] = length(points)
 
@@ -249,7 +249,7 @@ and are not copied into it. Lists, numbers and arrays of NumPy become constants:
 table = dev.array([10.0, 20.0, 30.0])
 
 
-@yo.kernel
+@yo.jit
 def lookup(places):
     return table[places] + [0.0, 0.5]
 
@@ -319,4 +319,4 @@ kernels [on disk](../how/pipeline.md#caches) by itself.
 
 A kernel keeps the name and the docstring of its function. `scale.__name__` is `"scale"`, which is
 also in error messages, and `scale.__wrapped__` is the original function. A lambda works as well, as
-in `yo.kernel(lambda x: x + 1)`.
+in `yo.jit(lambda x: x + 1)`.

@@ -16,7 +16,7 @@ from yothon.arr import (
     where,
     widen,
 )
-from yothon.kern import axes, bind, kernel, loop, var
+from yothon.kern import axes, bind, jit, loop, var
 
 _maximum, _minimum = _core.max, _core.min
 
@@ -90,7 +90,7 @@ def std(x, *axes, axis=None, keepdims=False):
     return _core.sqrt(mean(d * d, axis=axes, keepdims=keepdims))
 
 
-@kernel
+@jit
 def _find(op, x, axis, keepdims):
     """Return the first position of the least or the greatest element of an axis."""
     best = reduce(op, x, axis, True)
@@ -124,7 +124,7 @@ argmax = _finder("max", "Return the position of the greatest element, as i32.")
 # Products and joins
 
 
-@kernel
+@jit
 def einsum(formula, *xs):
     """Return the sum of products that a formula such as "ik,kj->ij" describes."""
     left, arrow, right = formula.replace(" ", "").partition("->")
@@ -157,7 +157,7 @@ def _differs(name, x):
     return len(name) != x.ndim
 
 
-@kernel
+@jit
 def _concat(axis, *xs):
     """Join arrays of one type."""
     n = builtins.sum(x.shape[axis] for x in xs)
@@ -205,14 +205,17 @@ _COMBINE = {
 }
 
 
-@kernel
+@jit
 def _scan_blocks(op, x, carry, size):
     """Scan each block of the rows, after what comes before it."""
     n = x.shape[1]
     m, i, t = axes(*x.shape, size)
     start = i // size * size
     nothing = {"add": 0, "mul": 1}.get(op, x[m, start])
-    out = reduce(op, where(start + t <= i, x[m, _minimum(start + t, n - 1)], nothing), t)
+    at = start + t
+    if not isinstance(n, int) or n % size:
+        at = _minimum(at, n - 1)  # The last block is shorter.
+    out = reduce(op, where(start + t <= i, x[m, at], nothing), t)
     if carry is not None:
         before = carry[m, _maximum(i // size - 1, 0)]
         both = _COMBINE[op](out, before)
@@ -220,7 +223,7 @@ def _scan_blocks(op, x, carry, size):
     return bind(out, m, i)
 
 
-@kernel
+@jit
 def _reduce_blocks(op, x, size):
     """Combine the elements of each block but the last one."""
     m, k, t = axes(x.shape[0], (x.shape[1] - 1) // size, size)
@@ -287,7 +290,7 @@ def _decode(key, to):
     return key.bitcast(to)
 
 
-@kernel
+@jit
 def _sort_rows(x, want_places):
     """Return the sorted rows, or the positions that sort them."""
     rows, n = x.shape

@@ -6,7 +6,7 @@ These functions work on each element, on arrays and in kernels alike:
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def gelu(x):
     return x * 0.5 * yo.erfc(-x * yo.rsqrt(yo.f32(2)))
 
@@ -100,7 +100,7 @@ number.
 An array of `yo.u1` has 8 elements in a byte. Yo computes with whole words of them where it can:
 
 ```python
-@yo.kernel
+@yo.jit
 def common(a, b):
     return yo.sum(a & b, -1)
 

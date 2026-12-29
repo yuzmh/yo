@@ -12,7 +12,7 @@ size_t size = sizeof row;
 if (yo_buffill (table, 0) || yo_bufwrite (table, 7 * size, row, size)
     || yo_bufcopy (table, 8 * size, table, 7 * size, size)
     || yo_bufread (table, 8 * size, back, size))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (back[0] == 1 && back[2] == 3 && back[3] == 0);
 assert (yo_bufsize (table) == 100 * size && yo_bufdim (table, 0) == 100);
@@ -101,7 +101,7 @@ while (!yo_idle (c))
     other_work ();
 
 if (yo_sync (c))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 ```
 
 If a kernel fails on the GPU, for example by a position out of bounds, the launch itself succeeds.
@@ -135,7 +135,7 @@ float *mine = aligned_alloc (64, 1024 * sizeof *mine);
 yo_buf_t *b = yo_bufwrap (c, mine, yo_f32, 1024);
 
 if (!b || yo_buffill (b, 0) || yo_sync (c))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 yo_buffree (b);
 free (mine);
@@ -177,7 +177,7 @@ for (int64_t first = 0; first < 320 && !failed; first += 32)
 int32_t last = 0;
 
 if (failed || yo_bufread (all, 319 * 16 * sizeof last, &last, sizeof last))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (last == 1);
 ```
@@ -210,7 +210,7 @@ yo_buf_t *flat = yo_bufview (b, 0, yo_f32, 64);
 if (!row || !flat || yo_buffill (b, 0)
     || yo_bufwrite (row, 0, &bits, sizeof bits)
     || yo_bufread (flat, 16 * sizeof back, &back, sizeof back))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (back == 1 && yo_bufptr (flat) == yo_bufptr (b));
 

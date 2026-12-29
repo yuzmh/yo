@@ -67,7 +67,7 @@ yo_roundup (size_t n, size_t to)
 
 /* Errors.  */
 
-/* Set the text of yo_error, and return -1.  */
+/* Set the text of yo_lasterr, and return -1.  */
 int yo_fail (const char *format, ...) yo_cold
     __attribute__ ((format (printf, 1, 2)));
 /* The same with a list of arguments.  */
@@ -459,6 +459,7 @@ struct yo_ctx
     /* This grows when memory goes away that a kernel may have used.  */
     uint64_t epoch;
     bool nocache;
+    bool istimed; /* Print how long each step takes.  */
 };
 
 /* Bring IMAGE to the device of C.  It belongs to the new program then, also if

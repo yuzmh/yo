@@ -8,7 +8,7 @@ kernels. The library has an interface in C, uses MLIR and LLVM, and works from C
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def matmul(a, b, y):
     i, j, k = yo.axes(y, b.shape[0])
     y[i, j] = yo.sum(a[i, k] * b[k, j], k)

@@ -15,7 +15,7 @@ A Python `if` or `while` on a value of the kernel raises `TypeError`.
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def power(x, n):
     out = 1.0
     for _ in range(n):
@@ -34,7 +34,7 @@ Use this when the count is a constant and small. The code grows with it.
 `yo.loop(n)` runs its body `n` times. It gives the number of the iteration, from 0 on:
 
 ```python
-@yo.kernel
+@yo.jit
 def grow(x, n: yo.i32):
     for t in yo.loop(n):
         x[...] = x + yo.f32(t)
@@ -57,7 +57,7 @@ steps of a simulation. For single elements, use an axis: a loop over them would 
 `yo.until` ends the loop after the iteration in which its condition is true:
 
 ```python
-@yo.kernel
+@yo.jit
 def solve(a, b, x):
     i, j = yo.axes(a)
     for _ in yo.loop(1000):
@@ -81,7 +81,7 @@ innermost loop, and does not work in a block of `yo.when`.
 `when` is computed before each iteration, also before the first one:
 
 ```python
-@yo.kernel
+@yo.jit
 def halve(x, limit: yo.f32):
     for _ in yo.loop(when=x.max() > limit):
         x[...] = x / 2
@@ -100,7 +100,7 @@ The condition has to read memory that the loop changes, or else it would never e
 `yo.when` runs a block only if one condition is true, and `yo.other` the block after it if not:
 
 ```python
-@yo.kernel
+@yo.jit
 def fix(x, bad):
     bad[...] = yo.any(yo.isnan(x))
     with yo.when(bad):

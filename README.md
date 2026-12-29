@@ -20,7 +20,7 @@ kernels. The library is small, has an interface in C, and uses MLIR and LLVM.
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def matmul(a, b, y):
     i, j, k = yo.axes(y, b.shape[0])
     y[i, j] = yo.sum(a[i, k] * b[k, j], k)
@@ -50,7 +50,7 @@ the stable version are not expected. The [changes](CHANGELOG.md) of each version
 An element can be updated from many positions at once. Nothing gets lost between threads:
 
 ```python
-@yo.kernel
+@yo.jit
 def histogram(x, counts):
     i = yo.axis(x)
     counts[x[i]] += 1
@@ -64,7 +64,7 @@ assert counts.tolist() == [2, 3, 0, 1]
 Elements next to an array have a value too, and a loop can end when the result is good enough:
 
 ```python
-@yo.kernel
+@yo.jit
 def relax(x, most):
     old = yo.var(x)
     i = yo.axis(x)
@@ -87,13 +87,13 @@ A kernel can also return new arrays. Such a call waits until its result is neede
 needs it. So small kernels cost no more than one large one:
 
 ```python
-@yo.kernel
+@yo.jit
 def softmax(x):
     e = yo.exp(x - x.max(-1, keepdims=True))
     return e / e.sum(-1, keepdims=True)
 
 
-@yo.kernel
+@yo.jit
 def attention(q, k, v):
     return softmax(q @ k.T / q.shape[-1] ** 0.5) @ v
 
@@ -108,7 +108,7 @@ Type parameters leave a type or a length open. A name in quotes is a _dynamic_ l
 kernel serves all of them.
 
 ```python
-@yo.kernel
+@yo.jit
 def polynomial[T: yo.Float, N](x: yo.Array[T, "n"], c: yo.Array[T, N]):
     out = T(0)
     for i in range(N):
@@ -149,7 +149,7 @@ main (void)
     yo_ctx_t *c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     /* b[i] = 2 * a[i] + b[i] for all i from 0 to 3.  */
     yo_kern_t *f = yo_kernel (c, "axpy");
@@ -163,7 +163,7 @@ main (void)
 
     if (yo_bufwrite (in, 0, x, sizeof x) || yo_bufwrite (out, 0, y, sizeof y)
         || yo_launch (f, in, out) || yo_bufread (out, 0, y, sizeof y))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     printf ("%g %g %g %g\n", y[0], y[1], y[2], y[3]); /* 12 24 36 48 */
     yo_close (c);

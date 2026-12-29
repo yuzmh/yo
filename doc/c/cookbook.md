@@ -32,7 +32,7 @@ main (void)
     yo_ctx_t *c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     yo_kern_t *f = axpy (c, 5);
     yo_buf_t *ab = yo_bufnew (c, yo_f32);
@@ -41,7 +41,7 @@ main (void)
     if (yo_bufwrite (ab, 0, &a, sizeof a) || yo_bufwrite (xb, 0, x, sizeof x)
         || yo_bufwrite (yb, 0, y, sizeof y) || yo_launch (f, ab, xb, yb)
         || yo_bufread (yb, 0, y, sizeof y))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     assert (y[0] == 11 && y[1] == 21 && y[4] == 51);
     yo_close (c);

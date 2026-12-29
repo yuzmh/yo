@@ -5,9 +5,11 @@
 
 #include "core.h"
 #include "stamp.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 
 /* Functions.  */
 
@@ -727,6 +729,32 @@ struct loop
 
 typedef struct loop loop_t;
 
+/* Run the step C alone, and print how long it takes.  */
+static yo_cold int
+timestep (yo_kern_t *f, const yo_cmd_t *c, yo_word_t *args)
+{
+    yo_dev_t *d = f->c->dev;
+    struct timespec from, to;
+
+    if (d->ops->sync (d))
+        return -1;
+
+    clock_gettime (CLOCK_MONOTONIC, &from);
+
+    if (d->ops->run (d, f->prog->code, c, args) || d->ops->sync (d))
+        return -1;
+
+    clock_gettime (CLOCK_MONOTONIC, &to);
+
+    double ms
+        = (to.tv_sec - from.tv_sec) * 1e3 + (to.tv_nsec - from.tv_nsec) * 1e-6;
+
+    fprintf (stderr, "yo: %s, step %u: %.3f ms for %lld units\n",
+             *f->name ? f->name : "kernel", c->a, ms, (long long)c->size);
+
+    return 0;
+}
+
 /* Run the step C.  */
 static int
 runstep (yo_kern_t *f, const yo_cmd_t *c, void *const *ptrs,
@@ -741,7 +769,10 @@ runstep (yo_kern_t *f, const yo_cmd_t *c, void *const *ptrs,
     for (uint32_t i = 0; i < c->nnums; i++, words += 2)
         (arg++)->num = words[0] == yo_numloop ? loops[words[1]].i : words[1];
 
-    return f->c->dev->ops->run (f->c->dev, f->prog->code, c, args);
+    yo_dev_t *d = f->c->dev;
+
+    return f->c->istimed ? timestep (f, c, args)
+                         : d->ops->run (d, f->prog->code, c, args);
 }
 
 /* Run all commands.  */

@@ -15,7 +15,7 @@ yo_val_t low = yo_num (f, a, -128), high = yo_num (f, a, 127);
 yo_store (f, r, yo_cast (f, yo_clamp (f, a, low, high), yo_i8));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 4), yo_bufwrap (c, y, yo_i8, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 1 && y[1] == -1 && y[2] == 2 && y[3] == 127);
 assert (yo_width (yo_i8) == 8 && !strcmp (yo_typename (yo_i8, name), "i8"));
@@ -108,7 +108,7 @@ yo_store (f, r, yo_cast (f, a, yo_i32));
 
 if (yo_launch (f, yo_bufwrap (c, bits, yo_bool, 5),
                yo_bufwrap (c, y, yo_i32, 5)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 1 && y[1] == 0 && y[2] == 1 && y[3] == 1 && y[4] == 0);
 assert (yo_typesize (yo_bool, 5) == 1 && yo_typesize (yo_uint (3), 5) == 3);
@@ -158,7 +158,7 @@ yo_store (f, b, yo_bitcast (f, a, yo_u32));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2),
                yo_bufwrap (c, bits, yo_u32, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (bits[0] == 0x3f800000 && bits[1] == 0xc0300000);
 ```

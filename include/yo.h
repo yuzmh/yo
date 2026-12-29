@@ -20,13 +20,13 @@
      yo_store (f, y, yo_sum (f, ab, k), i, j);
 
      if (yo_launch (f, abuf, bbuf, ybuf))
-         puts (yo_error ());
+         puts (yo_lasterr ());
 
      yo_close (c);
 
    Functions that return an int return 0 on success and -1 on errors, unless
    they answer a question.  Functions that return a pointer return NULL on
-   errors.  yo_error tells what went wrong.
+   errors.  yo_lasterr tells what went wrong.
 
    A mistake in a kernel makes a value with the id 0, which all functions
    accept.  So it is enough to check yo_compile or yo_launch, which report the
@@ -156,7 +156,7 @@ yo_api unsigned yo_version (void);
 
 /* Return the text of the last error of this thread, or "" if there was none.
    The next error overwrites it.  */
-yo_api const char *yo_error (void);
+yo_api const char *yo_lasterr (void);
 
 /* Write the name of TYPE, such as "f32" or "u7", to NAME, and return NAME.  A
    wrong type is "invalid".  */

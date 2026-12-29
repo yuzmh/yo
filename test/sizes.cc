@@ -75,7 +75,7 @@ both (const char *what, build_t *build, const std::vector<lengths_t> &all,
 
     if (!CHECK (!yo_compile (open.f)))
     {
-        printf ("  %s: %s\n", what, yo_error ());
+        printf ("  %s: %s\n", what, yo_lasterr ());
 
         return;
     }
@@ -122,7 +122,7 @@ both (const char *what, build_t *build, const std::vector<lengths_t> &all,
             long long p = now.n, q = now.m, r = now.l;
 
             printf ("  %s with lengths %lld, %lld, %lld: %s\n", what, p, q, r,
-                    yo_error ());
+                    yo_lasterr ());
 
             return;
         }
@@ -686,8 +686,8 @@ launched (yo_kern_t *f, int64_t a, int64_t b, int64_t c, const char *text)
     bool good
         = launch (f, { newbuf (yo_i32, { a }), newbuf (yo_i32, { b, c }) });
 
-    if (!CHECK (text ? !good && strstr (yo_error (), text) : good))
-        printf ("  %s\n", yo_error ());
+    if (!CHECK (text ? !good && strstr (yo_lasterr (), text) : good))
+        printf ("  %s\n", yo_lasterr ());
 }
 
 typedef void mistake_t (yo_kern_t *f, int64_t n, val_t x);
@@ -701,8 +701,8 @@ refused (const char *text, mistake_t *build)
 
     build (f, n, arg (f, yo_i32, { n }));
 
-    if (!CHECK (yo_compile (f) && strstr (yo_error (), text)))
-        printf ("  %s\n", yo_error ());
+    if (!CHECK (yo_compile (f) && strstr (yo_lasterr (), text)))
+        printf ("  %s\n", yo_lasterr ());
 }
 
 /* A position beyond the end.  */

@@ -70,6 +70,7 @@ yo_openx (const char *name, unsigned threads, unsigned flags)
     c->dev = dev;
     c->epoch = 1;
     c->nocache = flags & yo_nocache;
+    c->istimed = yo_flag ("YO_TIME");
 
     return c;
 }

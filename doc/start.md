@@ -9,7 +9,7 @@ This page goes through the main parts of Yo with one small example each. It need
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def scale(x, y, by):
     i = yo.axis(x)
     y[i] = x[i] * by
@@ -24,7 +24,7 @@ print(y)
 assert y.tolist() == [10.0, 20.0, 30.0, 40.0]
 ```
 
-- `@yo.kernel` makes a kernel of the function. Nothing runs yet.
+- `@yo.jit` makes a kernel of the function. Nothing runs yet.
 - `yo.device("cpu")` is the processor, and `yo.device("rocm")` a GPU. Its methods make arrays.
 - `yo.axis(x)` is an _axis_ with the length of `x`: it stands for the positions 0, 1, 2 and 3 at
   once.
@@ -39,7 +39,7 @@ functions](python/kernels.md).
 An axis that is only on the right side has to go away again, by a _reduction_:
 
 ```python
-@yo.kernel
+@yo.jit
 def matvec(a, x, y):
     i, j = yo.axes(a)
     y[i] = yo.sum(a[i, j] * x[j], j)
@@ -58,7 +58,7 @@ More in [Reductions, scans and sorting](python/reductions.md).
 `+=` adds all values that go to the same element, and none gets lost between threads:
 
 ```python
-@yo.kernel
+@yo.jit
 def count(x, bins):
     i = yo.axis(x)
     bins[x[i]] += 1
@@ -76,7 +76,7 @@ More in [Memory access](python/memory.md), also about elements next to an array.
 A kernel can return new arrays instead of storing, and works on whole arrays as on elements:
 
 ```python
-@yo.kernel
+@yo.jit
 def normalize(x):
     return x / yo.sqrt((x * x).sum(-1, keepdims=True))
 
@@ -93,7 +93,7 @@ A number without an annotation is a constant of the compiled code. If it changes
 give it a type:
 
 ```python
-@yo.kernel
+@yo.jit
 def step(w, grad, rate: yo.f32):
     w[...] = w - rate * grad
 
@@ -111,7 +111,7 @@ More in [Parameters](python/params.md).
 `yo.loop`, `yo.until` and `yo.when` work on values that only the running kernel knows:
 
 ```python
-@yo.kernel
+@yo.jit
 def root(x, y):
     y[...] = x
     for _ in yo.loop(50):
@@ -129,7 +129,7 @@ More in [Loops and conditions](python/flow.md).
 ## Any type and length
 
 ```python
-@yo.kernel
+@yo.jit
 def halve[T: yo.Float](x: yo.Array[T, "n"]):
     return x * 0.5
 

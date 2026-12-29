@@ -25,7 +25,7 @@ yo_store (f, heat, next, mid);
 yo_endloop (f);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 5)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[1] == 4 && x[2] == 6 && x[3] == 4 && x[4] == 0);
 ```
@@ -71,7 +71,7 @@ for (int distance = 1; distance < 4; distance *= 2)
 }
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 1 && x[1] == 3 && x[2] == 6 && x[3] == 10);
 ```
@@ -101,7 +101,7 @@ yo_store (f, n, yo_add (f, n, yo_num (f, n, 1)));
 yo_endloop (f);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3), yo_bufwrap (c, times, yo_i32)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (times[0] == 4 && x[1] == 0.625f);
 ```
@@ -134,7 +134,7 @@ yo_store (f, a, half);
 yo_endwhile (f, yo_ge (f, half, yo_num (f, half, 10)));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 6);
 ```
@@ -156,7 +156,7 @@ yo_store (f, a, yo_add (f, a, yo_num (f, a, 2)));
 yo_endwhile (f, yo_lt (f, t, yo_num (f, t, 3)));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 8);
 ```
@@ -185,7 +185,7 @@ yo_store (f, a, yo_add (f, a, yo_num (f, a, 1)));
 yo_endloop (f);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 5)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 5 && x[4] == 5);
 ```
@@ -215,7 +215,7 @@ yo_store (f, a, yo_add (f, a, a));
 yo_endif (f);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 6 && x[1] == 8 && x[2] == 10);
 ```

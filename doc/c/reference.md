@@ -38,7 +38,7 @@ All names of `yo.h`. The [C guide](index.md) explains them with examples.
 
 | Name         | Signature                     | Meaning                                                                                                                                    |
 | ------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `yo_error`   | `const char *yo_error (void)` | The text of the last error of this thread, or `""` if there was none. The next error overwrites it, and a call that succeeds may clear it. |
+| `yo_lasterr`   | `const char *yo_lasterr (void)` | The text of the last error of this thread, or `""` if there was none. The next error overwrites it, and a call that succeeds may clear it. |
 | `yo_version` | `unsigned yo_version (void)`  | The version of the library, as `major * 10000 + minor * 100 + patch`: 300 for 0.3.0.                                                       |
 
 ## Types of elements

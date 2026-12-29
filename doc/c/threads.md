@@ -29,7 +29,7 @@ work (void *arg)
 
     if (yo_bufwrite (b, 0, number, sizeof *number) || yo_launch (f, b)
         || yo_bufread (b, 0, number, sizeof *number))
-        puts (yo_error ()); /* The error of this thread.  */
+        puts (yo_lasterr ()); /* The error of this thread.  */
 
     yo_close (c);
 
@@ -64,9 +64,9 @@ main (void)
 - Threads have a context each, or share one with a lock around every call that uses it.
 
 Any thread can call these at any time, as they use no context: `yo_open`, `yo_openx`, `yo_count`,
-`yo_error`, `yo_version`, `yo_typename`, `yo_typeby`, `yo_typesize` and `yo_isdyn`.
+`yo_lasterr`, `yo_version`, `yo_typename`, `yo_typeby`, `yo_typesize` and `yo_isdyn`.
 
-`yo_error` has a text for each thread of the program. An error of one thread cannot be read in
+`yo_lasterr` has a text for each thread of the program. An error of one thread cannot be read in
 another one.
 
 ## The threads of Yo

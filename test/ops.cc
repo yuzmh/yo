@@ -275,13 +275,13 @@ runlist (yo_type_t t, const entry_t *const *list, int n, const bufs_t &in,
     bool good = launch (k, b);
 
     if (!good && n == 1 && isgpu () && t == yo_f64 && list[0]->tol > 0
-        && strstr (yo_error (), "cannot compute this function"))
+        && strstr (yo_lasterr (), "cannot compute this function"))
     {
         skip (list[0]->name);
     }
     else if (!good && n == 1)
     {
-        printf ("%s of type 0x%x: %s\n", list[0]->name, t, yo_error ());
+        printf ("%s of type 0x%x: %s\n", list[0]->name, t, yo_lasterr ());
         failures++;
     }
 
@@ -438,7 +438,7 @@ castfrom (yo_type_t from)
 
     if (!launch (k, b))
     {
-        printf ("casts from 0x%x: %s\n", from, yo_error ());
+        printf ("casts from 0x%x: %s\n", from, yo_lasterr ());
         failures++;
 
         return;
@@ -700,7 +700,7 @@ f80 ()
 
     if (yo_compile (k))
     {
-        CHECK (strstr (yo_error (), "no instructions"));
+        CHECK (strstr (yo_lasterr (), "no instructions"));
         skip ("yo_f80");
 
         return;
@@ -765,18 +765,18 @@ small ()
         EXPECT (d, u, size, turned);
 
         if (yo_compile (caster (t, yo_f32)))
-            CHECK (strstr (yo_error (), "no instructions"));
+            CHECK (strstr (yo_lasterr (), "no instructions"));
 
         k = yo_kernel (ctx, nullptr);
         x = arg (k, t, { size });
 
         store (x, x + x);
-        CHECK (yo_compile (k) && strstr (yo_error (), "only casts"));
+        CHECK (yo_compile (k) && strstr (yo_lasterr (), "only casts"));
     }
 
     /* No device here computes with 128 bits.  */
     if (yo_compile (caster (yo_f128, yo_f64)))
-        CHECK (strstr (yo_error (), "no instructions"));
+        CHECK (strstr (yo_lasterr (), "no instructions"));
 }
 
 /* A product and a sum with a single rounding, and bounds.  */

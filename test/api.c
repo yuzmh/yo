@@ -18,7 +18,7 @@ static int failures;
         if (!(x))                                                              \
         {                                                                      \
             printf ("%s:%d: failed: %s (%s)\n", __FILE__, __LINE__, #x,        \
-                    yo_error ());                                              \
+                    yo_lasterr ());                                            \
             failures++;                                                        \
         }                                                                      \
     } while (0)

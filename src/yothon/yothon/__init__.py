@@ -2,7 +2,7 @@
 
     import yothon as yo
 
-    @yo.kernel
+    @yo.jit
     def matmul(a, b, y):
         i, j, k = yo.axes(y, b.shape[0])
         y[i, j] = yo.sum(a[i, k] * b[k, j], k)
@@ -14,7 +14,8 @@
 
 A kernel stores into its arguments, or returns new arrays. Arrays also compute on their
 own, with the operators and methods of NumPy. Results are computed when somebody needs
-them, and what waits becomes one kernel. The same functions work on arrays and on the values of a kernel.
+them, and what waits becomes one kernel. The same functions work on arrays and on the
+values of a kernel.
 """
 
 from yothon import _core
@@ -26,7 +27,7 @@ from yothon.kern import (
     axis,
     bind,
     constant,
-    kernel,
+    jit,
     loop,
     other,
     store,

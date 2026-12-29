@@ -246,7 +246,7 @@ class Array(Generic[_T, *_Dims]):
 # Kernels
 
 class Function:
-    """What ``kernel`` returns. There is one form for each combination of types, shapes
+    """What ``jit`` returns. There is one form for each combination of types, shapes
     and constants."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -273,7 +273,7 @@ class Compiled:
     def save(self) -> bytes: ...
     def __call__(self, *args: Any) -> Any: ...
 
-def kernel(f: Callable[..., Any]) -> Function:
+def jit(f: Callable[..., Any]) -> Function:
     """Turn a function into a kernel, which stores into its arguments, returns new
     arrays, or both. A single result is computed when it is needed, like those of
     operators, so that kernels become a part of each other. ``out=`` in a call is an

@@ -124,7 +124,7 @@ def aligned(count):
     return whole[start : start + count]
 
 
-@yo.kernel
+@yo.jit
 def double(x):
     x[...] = x * 2
 

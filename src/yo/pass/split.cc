@@ -40,12 +40,13 @@ struct cut
 
 typedef struct cut cut_t;
 
-/* Return the loop of SUM that adds the neighbors of a row, if no operand
-   is read along the rows of the result.  */
+/* Return the loop of SUM that adds the neighbors of a row, if it reads no
+   operand along the rows of the result.  */
 std::optional<unsigned>
 find_row_sum (linalg::GenericOp sum)
 {
     AffineMap out = get_output_map (sum);
+    SmallVector<unsigned> reduced = get_dims (sum).reduced;
     std::optional<unsigned> along;
 
     for (AffineMap map : sum.getIndexingMapsArray ())
@@ -60,6 +61,11 @@ find_row_sum (linalg::GenericOp sum)
 
         if (!map.getNumResults ())
             return {};
+
+        /* What has one number for each result is the same for the whole sum. */
+        if (llvm::none_of (reduced, [&] (unsigned dim)
+                           { return map.isFunctionOfDim (dim); }))
+            continue;
 
         AffineExpr last = map.getResults ().back ();
 
@@ -379,7 +385,14 @@ choose_cut (linalg::GenericOp sum, bool is_gpu, int64_t &length, int64_t &lanes)
 
     auto row = is_gpu ? find_row_sum (sum) : std::nullopt;
 
-    if (row && (is_dynamic (*row) || (is_known && loops[*row] >= least)))
+    /* A short row pays too if the sum goes over many of them.  */
+    auto is_long = [&] (unsigned dim)
+    {
+        return loops[dim] >= 2 * width
+               && get_num_iterations (sum) / results >= least;
+    };
+
+    if (row && (is_known ? is_long (*row) : is_dynamic (*row)))
     {
         lanes = width;
 
@@ -411,8 +424,14 @@ choose_cut (linalg::GenericOp sum, bool is_gpu, int64_t &length, int64_t &lanes)
 
     int64_t n = loops[dim];
 
+    int64_t inner = 1;
+
+    for (unsigned other : reduced)
+        inner *= other == dim ? 1 : loops[other];
+
+    /* About 256 elements for each item, over all axes of the sum.  */
     if (is_gpu)
-        length = n >= least ? 256 : 0;
+        length = n * inner >= least ? std::max<int64_t> (256 / inner, 1) : 0;
     else if (get_num_iterations (sum) >= 1 << 17 && n >= 32)
         length = n >= 64 * 4096 ? n / 64 / 256 * 256 : (n + 31) / 32;
 
@@ -457,7 +476,7 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
     }
 
     /* What is left over is still long for one item.  */
-    if (lanes && getConstantIntValue (rest).value_or (512) >= 512)
+    if (lanes && (!length || getConstantIntValue (rest).value_or (512) >= 512))
     {
         OpFoldResult rows = derive (sum, rest, lanes, 1, 0);
         OpFoldResult whole = derive (sum, rest, lanes, lanes, 0);

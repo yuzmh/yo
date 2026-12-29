@@ -120,7 +120,7 @@ An axis has the type `yo.index`. With an integer, the result is a position again
 convert it first to choose the type:
 
 ```python
-@yo.kernel
+@yo.jit
 def ramp(x):
     i = yo.axis(x)
     x[i] = yo.f32(i) * 0.5

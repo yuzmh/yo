@@ -318,7 +318,7 @@ def memory():
     z = dev.wrap(data)
     assert z.ptr == data.ctypes.data
 
-    @yo.kernel
+    @yo.jit
     def change(x):
         x += 1
 
@@ -340,7 +340,7 @@ def scans():
         same(yo.scan("min", x), np.minimum.accumulate(a))
     # In a kernel, a scan consists of blocks.
     a = reals(100000)
-    f = yo.kernel(lambda x: yo.cumsum(x))
+    f = yo.jit(lambda x: yo.cumsum(x))
     same(f(dev.array(a)), a.cumsum(dtype="f8"), 1e-2)
     same(dev.ones(70000, "f16").astype("i32").cumsum()[-1], 70000)
     same(yo.scan("max", dev.array(a.astype("f2"))), np.maximum.accumulate(a.astype("f2")))
@@ -397,7 +397,7 @@ def large():
     same(dev.array(a).sort(), np.sort(a))
     same(dev.array(few).cumsum(), few.cumsum())
     same(yo.scan("max", dev.array(few.reshape(2, -1))), np.maximum.accumulate(few))
-    f = yo.kernel(lambda x: (x.sort(), x.argsort()))
+    f = yo.jit(lambda x: (x.sort(), x.argsort()))
     y, i = f(dev.array(holes[:5000]))
     same(y, np.sort(holes[:5000]))
     same(i, np.argsort(holes[:5000], kind="stable"))
@@ -409,7 +409,7 @@ def large():
 @test
 def kernels():
     """Kernels that store and update."""
-    @yo.kernel
+    @yo.jit
     def matmul(a, b, y):
         i, j, k = yo.axes(*y.shape, b.shape[0])
         y[i, j] = yo.sum(a[i, k] * b[k, j], k)
@@ -421,7 +421,7 @@ def kernels():
         same(y, a @ b, 1e-5)
 
     # An update adds up what a store would have to choose from.
-    @yo.kernel
+    @yo.jit
     def add_up(a, b, y, h, c):
         i, j, k = yo.axes(*y.shape, b.shape[0])
         y[i, j] += a[i, k] * b[k, j]
@@ -435,7 +435,7 @@ def kernels():
     same(y, 2 * (a @ b), 1e-5)
     assert h.tolist() == [2, 1, 1, -1]
 
-    @yo.kernel
+    @yo.jit
     def local(x, y):
         s = x[0]
         s += 5
@@ -447,7 +447,7 @@ def kernels():
     local(x, y)
     assert x.tolist() == [0, 5, 2] and y.tolist() == [2, 5, 0]
 
-    @yo.kernel
+    @yo.jit
     def outer(x):
         local(x, x_copy := yo.var(3, "i32"))
         x[...] = x_copy * 2
@@ -459,7 +459,7 @@ def kernels():
 @test
 def flow():
     """Loops and conditions."""
-    @yo.kernel
+    @yo.jit
     def run(x, c, steps):
         for t in yo.loop(steps):
             x[0] += t.astype("i32")
@@ -476,21 +476,21 @@ def flow():
     run(x, c, 5)
     assert x.tolist() == [10, 505, 1] and c.item() == 10
 
-    @yo.kernel
+    @yo.jit
     def wrong(x):
         if x[0] > 0:
             x[0] = 1
 
     assert "yo.when" in fails(TypeError, wrong, x)
 
-    @yo.kernel
+    @yo.jit
     def left(x):
         for _ in yo.loop(3):
             break
 
     fails(yo.Error, left, x)
 
-    @yo.kernel
+    @yo.jit
     def nested(x):
         out = yo.var((), "i32")
         out[...] = 0
@@ -513,7 +513,7 @@ def numbers():
     """Numbers that change, and constants."""
     seen = []
 
-    @yo.kernel
+    @yo.jit
     def scale(x, by: yo.f32, plus: yo.i64, power):
         seen.append(power)
         x[...] = x**power * by + plus
@@ -534,7 +534,7 @@ def numbers():
 def halves():
     """Numbers of 64 bits that become F16 or BF16, which needs functions of libgcc."""
 
-    @yo.kernel
+    @yo.jit
     def times[T: yo.Float](x: yo.Array[T, "n"], by: T):
         return x * by
 
@@ -545,7 +545,7 @@ def halves():
 @test
 def generics():
     """Parameters of types and lengths."""
-    @yo.kernel
+    @yo.jit
     def fill[T: yo.Float, N](x: yo.Array[T, "n", N], y: yo.Array[T, "n"], b: T):
         assert isinstance(N, int) and isinstance(T, yo.DType)
         n = x.shape[0]
@@ -565,23 +565,23 @@ def generics():
 
     T = TypeVar("T")
 
-    @yo.kernel
+    @yo.jit
     def halves(x: yo.Array[T, ...]):
         return x[: x.shape[0] // 2], x.astype(T)
 
     a, b = halves(dev.arange(6))
     assert a.tolist() == [0, 1, 2] and b.dtype is yo.i32
 
-    @yo.kernel
+    @yo.jit
     def middle(x: yo.f32["n"]):
         n = x.shape[0]
         return x[1 : n - 1], x[-1], yo.mean(x)
 
-    @yo.kernel
+    @yo.jit
     def inner(x: yo.f32["n"], y: yo.f32["n"]):
         return x * y + x.shape[0]
 
-    @yo.kernel
+    @yo.jit
     def outer(x: yo.f32["n"], y: yo.f32["n"]):
         n = x.shape[0]
         return inner(x, y).reshape(n, 1), x[None] @ y[:, None], x * (n * 2)
@@ -603,7 +603,7 @@ def results():
     """Functions that return arrays."""
     weights = dev.array([1.0, 2.0, 3.0])
 
-    @yo.kernel
+    @yo.jit
     def f(x):
         total = yo.var((), "f32")
         total[...] = 0
@@ -616,14 +616,14 @@ def results():
     weights[0] = 100
     assert f(dev.ones(3))[1].tolist() == [2, 3, 4]
 
-    @yo.kernel
+    @yo.jit
     def twice(g, x):
         return g(g(x))
 
-    square = yo.kernel(lambda x: x * x)
+    square = yo.jit(lambda x: x * x)
     assert twice(square, dev.array([2.0])).tolist() == [16]
 
-    @yo.kernel
+    @yo.jit
     def everything(x):
         y = x.cumsum(1)
         z = x.sort(1)
@@ -642,12 +642,12 @@ def waiting():
     """Kernels that return one array become a part of what needs it."""
     seen = []
 
-    @yo.kernel
+    @yo.jit
     def scale(x, by: yo.f32, plus: yo.i64):
         seen.append(0)
         return x * by + plus
 
-    @yo.kernel
+    @yo.jit
     def total(x):
         return x.sum()
 
@@ -678,7 +678,7 @@ def waiting():
     # Variables, loops and other arrays also become a part of the kernel.
     weights = dev.array([1.0, 2.0, 3.0])
 
-    @yo.kernel
+    @yo.jit
     def power(x, n: yo.i32):
         y = yo.var(x)
         for _ in yo.loop(n):
@@ -692,23 +692,23 @@ def waiting():
 
     # The body runs in a kernel that needs an array which waits.
     late = scale(dev.ones(3), 2, 0)
-    uses = yo.kernel(lambda x: x + late)
+    uses = yo.jit(lambda x: x + late)
     same(uses(dev.ones(3)), [3] * 3)
 
     # Its axes become those of the result in a kernel too.
-    @yo.kernel
+    @yo.jit
     def turned(x):
         j, i = yo.axes(x.shape[1], x.shape[0])
         return x[i, j]
 
-    @yo.kernel
+    @yo.jit
     def rows(x):
         j, i = yo.axes(x.shape[1], x.shape[0])
         return turned(x)[j, i] * yo.f32(j)
 
     a = x.numpy()
     same(rows(x), a.T * np.arange(7)[:, None], 1e-6)
-    same(yo.kernel(lambda x: turned(x) @ x)(x), a.T @ a, 1e-5)
+    same(yo.jit(lambda x: turned(x) @ x)(x), a.T @ a, 1e-5)
 
     # A value that a long formula reads twice is computed once.
     def waves(x):
@@ -716,13 +716,13 @@ def waiting():
             x = yo.sin(x) * 0.5 + x
         return x
 
-    assert yo.kernel(waves).compile(x).steps == 1
-    same(yo.kernel(waves)(x), waves(x), 1e-5)
+    assert yo.jit(waves).compile(x).steps == 1
+    same(yo.jit(waves)(x), waves(x), 1e-5)
 
     # Long chains and loops end.
-    turn = yo.kernel(lambda x: (x + x.T) * 0.5)
+    turn = yo.jit(lambda x: (x + x.T) * 0.5)
     
-    @yo.kernel
+    @yo.jit
     def move(x):
         i = yo.axis(x)
         return x[(i + 1) % x.shape[0]] + x[i]
@@ -743,12 +743,12 @@ def meeting():
     """Arrays of two devices never meet, and the error is always the same."""
     far = yo.device("cpu", threads=1)
     x, y, z = dev.ones(4), far.ones(4), dev.ones(4)
-    add = yo.kernel(lambda x, y: x + y)
-    total = yo.kernel(lambda x, y: (x * y).sum())
-    both = yo.kernel(lambda x, y: (x + 1, y + 1))
-    uses = yo.kernel(lambda y: y + x)
+    add = yo.jit(lambda x, y: x + y)
+    total = yo.jit(lambda x, y: (x * y).sum())
+    both = yo.jit(lambda x, y: (x + 1, y + 1))
+    uses = yo.jit(lambda y: y + x)
 
-    @yo.kernel
+    @yo.jit
     def copy(x, y):
         y[...] = x
 
@@ -769,11 +769,37 @@ def meeting():
 
 
 @test
+def shorts():
+    """Sums over short axes, rests of all sizes, and results in another shape."""
+    a = rng.random((40, 24, 96), "f4")
+    x = dev.array(a)
+    same(x.mean((0, 2)), a.mean((0, 2)), 1e-4)
+    same(x.sum((0, 1)), a.sum((0, 1)), 1e-4)
+    same(((x - x.mean(2, keepdims=True)) ** 2).sum(2), a.var(2) * 96, 1e-3)
+    same(x.reshape(1, -1).cumsum(1).reshape(-1), a.reshape(-1).cumsum(), 1e-3)
+
+    b = np.array([1e30, -1e30, 7, 5.5, 3e38, 1e-40, -0.0], "f4")
+    c = np.array([3, 0.7, 1e30, -2, 1.5e-38, 3e-41, 4], "f4")
+    rest = yo.jit(lambda x, y: (x % y, x - x))(dev.array(b), dev.array(c))[0]
+    same(rest, np.mod(b, c))
+
+    # The axis changes nothing, but it adds twice.
+    @yo.jit
+    def twice(y):
+        i = yo.axis(2)
+        yo.update("add", y[i // 4], 1)
+
+    y = dev.zeros(3)
+    twice(y)
+    same(y, [2, 0, 0])
+
+
+@test
 def given():
     """Arrays that a call gets for its results."""
-    scale = yo.kernel(lambda x, by: x * by)
+    scale = yo.jit(lambda x, by: x * by)
 
-    @yo.kernel
+    @yo.jit
     def both(x: yo.f32["n"]):
         return x + 1, x[x.shape[0] - 1 - yo.axis(x)]
 
@@ -803,14 +829,14 @@ def given():
     same(x, [4, 3, 2])
     same(y, [1, 2, 3])
 
-    @yo.kernel
+    @yo.jit
     def inside(x, y):
         scale(x, 3, out=y)
 
     inside(x, y)
     same(y, [12, 9, 6])
 
-    @yo.kernel
+    @yo.jit
     def named(x, out):
         out[...] = x
 
@@ -826,7 +852,7 @@ def given():
 @test
 def saved():
     """Compiled kernels as bytes, and what is known about them."""
-    @yo.kernel
+    @yo.jit
     def f(x: yo.f32["n"], by: yo.f32, plus):
         return x * by + plus
 
@@ -854,7 +880,7 @@ def rounding():
             same(dev.array(a) // dev.array(b), a // b)
             same(dev.array(a) % dev.array(b), a % b)
 
-    @yo.kernel
+    @yo.jit
     def turn(x, k):
         i = yo.axis(x)
         return x[(i - k) % x.shape[0]] + yo.f32((i - k) // 4) * 0
@@ -869,7 +895,7 @@ def edges():
     """Elements next to an array."""
     x = reals(5, 4)
 
-    @yo.kernel
+    @yo.jit
     def look(x, di, dj, edge):
         i, j = yo.axes(x)
         return x.at(i + di, j + dj, edge=edge)
@@ -882,7 +908,7 @@ def edges():
             want = wide[3 + di : 8 + di, 3 + dj : 7 + dj]
             same(look(dev.array(x), di, dj, edge), want)
 
-    @yo.kernel
+    @yo.jit
     def second(x: yo.f32["n"]):
         return x.at(yo.axis(x) + 1, edge=0)
 
@@ -898,14 +924,14 @@ def shorter():
     """What is there to write less: axes of arrays, axes of results, variables."""
     a, b = reals(3, 4, 5), reals(3, 5, 6)
 
-    @yo.kernel
+    @yo.jit
     def products(a, b):
         n, i, j, k = yo.axes(a.shape[0], a.shape[1], b.shape[2], b.shape[1])
         return yo.sum(a[n, i, k] * b[n, k, j], k)
 
     same(products(dev.array(a), dev.array(b)), a @ b, 1e-5)
 
-    @yo.kernel
+    @yo.jit
     def order(x):
         j, i = yo.axes(x.shape[1], x.shape[0])
         return x[i, j], yo.bind(x[i, j], i, j), x[0, 0]
@@ -915,7 +941,7 @@ def shorter():
     same(x, a[0])
     same(one, a[0, 0, 0])
 
-    @yo.kernel
+    @yo.jit
     def keep(x, y):
         old = yo.var(x)
         small = yo.var(x, "i8")
@@ -932,7 +958,7 @@ def shorter():
 @test
 def ends():
     """Loops whose end depends on the launch."""
-    @yo.kernel
+    @yo.jit
     def count(x, most: yo.i32, limit: yo.f32):
         for t in yo.loop(most):
             x[...] = x + 1
@@ -943,7 +969,7 @@ def ends():
         count(x, most, limit)
         same(x, [want] * 2)
 
-    @yo.kernel
+    @yo.jit
     def both(x, t):
         for i in yo.loop(50, when=x[1] < 20):
             x[...] = x + 1
@@ -957,7 +983,7 @@ def ends():
         assert x[0].item() == want
         assert t.item() == want - start[0] - 1
 
-    @yo.kernel
+    @yo.jit
     def nested(x):
         for _ in yo.loop(3):
             for _ in yo.loop(10):
@@ -968,7 +994,7 @@ def ends():
     nested(x)
     same(x, [12])
 
-    @yo.kernel
+    @yo.jit
     def outside(x):
         yo.until(x[0] > 1)
 
@@ -1067,7 +1093,7 @@ def traps():
     x[i[:2], j[:2]] = -1
     same(y, x)
 
-    @yo.kernel
+    @yo.jit
     def pairs(x, i, j):
         return x[i, j]
 
@@ -1131,7 +1157,7 @@ def far():
 def counts():
     """Loops run as often as a dynamic length says, and sums may read nothing."""
 
-    @yo.kernel
+    @yo.jit
     def loops(x: yo.f32["n"]):
         n = x.shape[0]
         for _ in yo.loop(n):
@@ -1141,7 +1167,7 @@ def counts():
         for _ in yo.loop(n, when=x.max() < 308):
             x[...] = x + 1
 
-    @yo.kernel
+    @yo.jit
     def places(x: yo.f32["n"]):
         i = yo.axis(x)
         return yo.sum(yo.i32(i), i)
@@ -1180,7 +1206,7 @@ def mistakes():
     """Errors, after which all still works."""
     leaked = []
 
-    @yo.kernel
+    @yo.jit
     def leak(x):
         leaked.append(x[0])
         x[0] = 1
@@ -1189,7 +1215,7 @@ def mistakes():
     fails(RuntimeError, lambda: leaked[0] + 1)
     fails(RuntimeError, yo.axis, 3)
 
-    @yo.kernel
+    @yo.jit
     def writes(x):
         y = x + 1
         y[0] = 1
@@ -1199,7 +1225,7 @@ def mistakes():
     fails(TypeError, leak, np.zeros(2))
     fails(TypeError, leak, 3)
 
-    @yo.kernel
+    @yo.jit
     def raises(x):
         raise KeyError("a")
 

@@ -330,7 +330,7 @@ compile_new (ModuleOp mod, const yo_target_t &target, draft_t &d)
 
     if (!text.empty ())
         yo_fail ("the kernel cannot be compiled: %s", text.c_str ());
-    else if (!*yo_error ())
+    else if (!*yo_lasterr ())
         yo_fail ("internal: the compiler failed without a reason");
 
     return failure ();
@@ -616,7 +616,7 @@ yo_compile (yo_kern_t *f)
         return 0;
 
     if (*f->name)
-        yo_fail ("%s: %s", f->name, yo_error ());
+        yo_fail ("%s: %s", f->name, yo_lasterr ());
 
     return -1;
 }

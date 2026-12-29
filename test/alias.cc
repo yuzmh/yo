@@ -229,7 +229,7 @@ twice ()
         b[s] = 2 * a[s];
 
     CHECK (!launch (f, { c, d, c }));
-    CHECK (strstr (yo_error (), "stores into buffer 2"));
+    CHECK (strstr (yo_lasterr (), "stores into buffer 2"));
     CHECK (!launch (f, { c, d, d }));
 
     if (EXPECT (d, yo_i32, n, a) && RUN (f, c, c, d))

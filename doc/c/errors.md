@@ -1,8 +1,8 @@
 # Errors
 
 An _error_ is a call that could not do its work. The return value tells that it happened, and
-`yo_error` tells why, as a text for people. A _mistake_ is an error in the description of a kernel,
-which the kernel remembers until it is compiled.
+`yo_lasterr` tells why, as a text for people. A _mistake_ is an error in the description of a
+kernel, which the kernel remembers until it is compiled.
 
 ```c
 yo_kern_t *f = yo_kernel (c, "bad");
@@ -15,7 +15,7 @@ yo_store (f, x, yo_load (f, x, next), i);
 const char *text
     = "bad: 'yo.load' op reaches position 4 of a dimension of length 4";
 
-assert (yo_compile (f) == -1 && !strcmp (yo_error (), text));
+assert (yo_compile (f) == -1 && !strcmp (yo_lasterr (), text));
 ```
 
 ## How functions report errors
@@ -28,8 +28,8 @@ assert (yo_compile (f) == -1 && !strcmp (yo_error (), text));
 | nothing, as `yo_store` | the kernel remembers the mistake                               |
 | an answer              | 0 or -1 for something that does not exist, without a text      |
 
-- `yo_error ()` is the text of the last error of the calling thread, or `""`. Read it right after a
-  call has failed: a call that succeeds may keep the old text or clear it.
+- `yo_lasterr ()` is the text of the last error of the calling thread, or `""`. Read it right after
+  a call has failed: a call that succeeds may keep the old text or clear it.
 - The text stays valid until the next error of the thread. Copy it to keep it longer. Texts longer
   than 1023 bytes are cut.
 - Yo prints nothing, and never ends the process on its own because of an error.
@@ -42,7 +42,8 @@ functions accept, and which leads to no new text. The kernel remembers its first
 later ones often follow from it. `yo_compile`, `yo_launch` and `yo_ksave` then fail with it, with
 the name of the kernel in front.
 
-- `yo_error` also has the text right after the call with the mistake, which helps to find the line.
+- `yo_lasterr` also has the text right after the call with the mistake, which helps to find the
+  line.
 - A mistake cannot be undone. Build the kernel anew.
 - A mistake in a function becomes one of each kernel that calls it.
 - `v.id` is 0 for a mistake, if a program wants to know at once.

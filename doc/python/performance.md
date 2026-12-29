@@ -14,7 +14,7 @@ import timeit
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def axpy(a: yo.f32, x, y):
     y[...] = y + a * x
 
@@ -44,7 +44,7 @@ result of another. Kernels that store, or that return several arrays, do not: ca
 larger one.
 
 ```python
-@yo.kernel
+@yo.jit
 def model(x, w):
     h = x @ w
     h = yo.max(h, 0)

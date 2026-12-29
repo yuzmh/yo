@@ -181,7 +181,7 @@ newbuf (yo_type_t t, const dims_t &shape, const void *from = nullptr)
 
     if (!b || (from && !bufput (b, from)))
     {
-        printf ("no buffer: %s\n", yo_error ());
+        printf ("no buffer: %s\n", yo_lasterr ());
         exit (1);
     }
 
@@ -199,7 +199,7 @@ run (const char *file, int line, yo_kern_t *k, const bufs_t &all)
     if (launch (k, all))
         return true;
 
-    printf ("%s:%d: cannot run: %s\n", file, line, yo_error ());
+    printf ("%s:%d: cannot run: %s\n", file, line, yo_lasterr ());
     failures++;
 
     return false;
@@ -258,7 +258,7 @@ expect (const char *file, int line, yo_buf_t *b, yo_type_t t, int64_t n,
     }
     else
     {
-        printf ("%s:%d: cannot read: %s\n", file, line, yo_error ());
+        printf ("%s:%d: cannot read: %s\n", file, line, yo_lasterr ());
         failures++;
     }
 
@@ -276,7 +276,7 @@ runhere (const test_t &t)
 
     if (!ctx)
     {
-        printf ("cannot open %s: %s\n", device, yo_error ());
+        printf ("cannot open %s: %s\n", device, yo_lasterr ());
 
         return true;
     }

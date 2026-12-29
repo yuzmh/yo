@@ -123,7 +123,7 @@ isgpu (void)
 static inline void
 die (const char *what)
 {
-    fprintf (stderr, "%s: %s\n", what, yo_error ());
+    fprintf (stderr, "%s: %s\n", what, yo_lasterr ());
     exit (1);
 }
 
@@ -463,7 +463,7 @@ finish (bench_t *c)
 
     if (yo_compile (c->f))
     {
-        printf ("# FAILED: %s %s: %s\n", c->name, c->sizes, yo_error ());
+        printf ("# FAILED: %s %s: %s\n", c->name, c->sizes, yo_lasterr ());
         failures++;
     }
     else

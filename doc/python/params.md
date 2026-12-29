@@ -7,7 +7,7 @@ they check an argument, or say that something may change without compiling again
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def blend(x: yo.f32["n", 3], y: yo.f32["n", 3], t: yo.f32, power=2):
     y[...] = x**power * t
 
@@ -54,7 +54,7 @@ instead. Arrays that are only read may be the same.
 `t: yo.f32` is a number. Each call sends its value to the compiled kernel:
 
 ```python
-@yo.kernel
+@yo.jit
 def add(x, n: yo.i32):
     x[...] = x + n
 
@@ -77,7 +77,7 @@ value is a part of the compiled form, so that the compiler can use it, and the b
 Python:
 
 ```python
-@yo.kernel
+@yo.jit
 def apply(x, y, f, times):
     v = x
     for _ in range(times):
@@ -99,7 +99,7 @@ the code, and an annotated number for what changes often.
 A name in quotes is a length that may change. The same name is the same length everywhere:
 
 ```python
-@yo.kernel
+@yo.jit
 def dot(x: yo.f32["n"], y: yo.f32["n"]):
     return yo.sum(x * y)
 
@@ -125,7 +125,7 @@ In the body, `x.shape[0]` is this length:
 | `sort`, `argsort`, `cumsum`, `scan`                  | no: they need known lengths                                         |
 
 ```python
-@yo.kernel
+@yo.jit
 def ramp(x: yo.f32["n"]):
     n = x.shape[0]
     i = yo.axis(n)
@@ -146,7 +146,7 @@ known columns are better than `"n"` rows of `"m"` columns.
 `*args` takes several arrays, and every number of them is another form:
 
 ```python
-@yo.kernel
+@yo.jit
 def total(out, *parts):
     out[...] = sum(parts)
 

@@ -274,7 +274,7 @@ saved ()
 
     if (!CHECK (again))
     {
-        printf ("%s\n", yo_error ());
+        printf ("%s\n", yo_lasterr ());
 
         return;
     }
@@ -347,7 +347,7 @@ queries ()
 
     store (arg (bad, yo_f32, { 2 }), num (bad, yo_i32, 1));
     CHECK (yo_compile (bad) && !strcmp (yo_kname (bad), "scale"));
-    CHECK (!strncmp (yo_error (), "scale: a value has", 18));
+    CHECK (!strncmp (yo_lasterr (), "scale: a value has", 18));
 
     named (yo_i32, "i32");
     named (yo_bool, "bool");

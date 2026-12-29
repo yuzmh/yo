@@ -19,7 +19,7 @@ Most mistakes in a kernel are found when it is called for the first time, before
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def shift(x, y):
     i = yo.axis(x)
     y[i] = x[i + 1]
@@ -71,7 +71,7 @@ of zeros.
 types and shapes:
 
 ```python
-@yo.kernel
+@yo.jit
 def f(x):
     y = x.sum(-1)
     print(y)
@@ -111,3 +111,19 @@ YO_CACHE=0 YO_DUMP=step,asm python program.py
 
 `YO_CACHE=0` is needed, as a kernel from the disk is not compiled again. [How it
 works](../how/pipeline.md) explains the stages.
+
+## Find what is slow
+
+`YO_TIME=1` prints how long each step takes, in every launch:
+
+```sh
+YO_TIME=1 python program.py
+```
+
+```text
+yo: softmax, step 0: 0.070 ms for 65536 units
+yo: softmax, step 1: 0.032 ms for 2048 units
+```
+
+The numbers of the steps are those in `c.asm`. A unit is what one thread, or one item of a GPU, does
+at once. Each step waits for the one before it, so the whole kernel takes longer than without this.

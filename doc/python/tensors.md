@@ -14,7 +14,7 @@ c = a * b + 1
 assert c.tolist() == [[2.0, 3.0, 4.0], [5.0, 6.0, 7.0]]
 ```
 
-The same operations work inside of `@yo.kernel`.
+The same operations work inside of `@yo.jit`.
 
 ## Lazy expressions
 

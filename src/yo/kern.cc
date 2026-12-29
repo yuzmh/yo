@@ -104,7 +104,7 @@ fail (yo_kern_t *f, const char *format, ...)
     va_end (args);
 
     if (f->body->fault.empty ())
-        f->body->fault = yo_error ();
+        f->body->fault = yo_lasterr ();
 
     return {};
 }

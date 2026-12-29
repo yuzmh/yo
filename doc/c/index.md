@@ -18,7 +18,7 @@ main (void)
     yo_ctx_t *c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     /* y[i] = the sum of x[i][j] over all j.  */
     yo_kern_t *f = yo_kernel (c, "rows");
@@ -31,7 +31,7 @@ main (void)
 
     if (yo_bufwrite (in, 0, data, sizeof data) || yo_launch (f, in, out)
         || yo_bufread (out, 0, sums, sizeof sums))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     assert (sums[0] == 6 && sums[1] == 15);
     yo_close (c);
@@ -117,7 +117,7 @@ yo_val_t a = yo_arg (f, yo_f32, 4);
 yo_store (f, a, yo_add (f, a, a));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 2 && x[3] == 8);
 ```
@@ -129,7 +129,7 @@ assert (x[0] == 2 && x[3] == 8);
 ## Errors
 
 A function that returns an `int` returns 0 on success and -1 on errors. A function that returns a
-pointer returns `NULL` on errors. `yo_error` is the text of the last error of the thread.
+pointer returns `NULL` on errors. `yo_lasterr` is the text of the last error of the thread.
 
 A mistake in a kernel does not have to be checked at each call. It gives a value with the id 0,
 which all functions accept, and the kernel remembers its first mistake. `yo_compile` and `yo_launch`
@@ -143,7 +143,7 @@ then fail with it. More in [Errors](errors.md), with the texts and what to do.
 - A `yo_val_t` belongs to its kernel, and is never freed. No other kernel can use it.
 - Arrays that a function takes, such as shapes and data, are only read during the call. The one
   exception is the memory of `yo_bufwrap`, which has to live longer than the buffer.
-- The text of `yo_error` belongs to the thread, until its next error.
+- The text of `yo_lasterr` belongs to the thread, until its next error.
 
 ## Threads
 
@@ -171,7 +171,7 @@ yo_buf_t *b = yo_bufnewv (c, yo_f32, 1, shape);
 
 if (yo_bufwrite (b, 0, data, sizeof data) || yo_launchv (f, 1, &b)
     || yo_bufread (b, 0, out, sizeof out))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (out[0] == 2 && out[3] == 8);
 ```

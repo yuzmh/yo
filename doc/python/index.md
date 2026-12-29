@@ -1,7 +1,7 @@
 # Python guide
 
 `yothon` is the module of Yo for Python. A kernel is a Python function with the decorator
-`@yo.kernel`. Python runs its body once for each combination of types, shapes and constants. Yo
+`@yo.jit`. Python runs its body once for each combination of types, shapes and constants. Yo
 records the operations, and compiles them. The [quick start](../start.md) shows the main parts on
 one page, and this guide explains each of them. Every page begins with its own import and can be
 read alone.

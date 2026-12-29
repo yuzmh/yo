@@ -64,8 +64,8 @@ CastOp::fold (FoldAdaptor)
     return getResult ();
 }
 
-/* Return V with the axes that DONE has replaced by the values there.  V has no
-   reductions, so that there are no axes that belong to a part of it.  */
+/* Return V with the axes that DONE has replaced by the values there.  If V has
+   reductions, nothing else may use it, as their axes stay the same.  */
 static Value
 replace_axes (RewriterBase &b, Value v, IRMapping &done)
 {
@@ -83,13 +83,28 @@ replace_axes (RewriterBase &b, Value v, IRMapping &done)
     return b.clone (*op, done)->getResult (0);
 }
 
-/* An element of a cheap tensor is computed where it is needed.  */
+/* Return whether LOAD is all that a tensor has, and its source is not used
+   again.  Then it only moves elements, each at most once.  */
+static bool
+is_move (LoadOp load)
+{
+    if (!load->hasOneUse () || !load.getSource ().hasOneUse ())
+        return false;
+
+    auto to = dyn_cast<BindOp> (*load->user_begin ());
+
+    return to && is_distinct (load.getIndices ())
+           && get_axes (load).size () == to.getAxes ().size ();
+}
+
+/* An element of a cheap tensor is computed where it is needed, and one that
+   only moves is computed in its last place.  */
 static LogicalResult
 inline_bind (LoadOp load, PatternRewriter &b)
 {
     auto bind = load.getSource ().getDefiningOp<BindOp> ();
 
-    if (!bind || !is_cheap (bind.getValue ()))
+    if (!bind || (!is_cheap (bind.getValue ()) && !is_move (load)))
         return failure ();
 
     IRMapping done;
@@ -125,6 +140,54 @@ forward_store (LoadOp load, PatternRewriter &b)
         return failure ();
 
     b.replaceOp (load, store.getValue ());
+
+    return success ();
+}
+
+/* Return whether an update depends on the number V.  It happens once for each
+   index of its axes, even if these change nothing else.  */
+static bool
+has_update (Value v)
+{
+    SmallVector<Value> open = { v };
+    llvm::SmallPtrSet<Operation *, 16> seen;
+
+    while (!open.empty ())
+        for (Operation *op : open.pop_back_val ().getUsers ())
+        {
+            if (isa<UpdateOp> (op))
+                return true;
+
+            if (seen.insert (op).second && op->getNumResults ()
+                && !isa<ShapedType> (op->getResult (0).getType ()))
+                open.push_back (op->getResult (0));
+        }
+
+    return false;
+}
+
+/* A position below N has no rest but itself, and N is not in it.  A new shape
+   divides like this.  */
+template <typename op_t>
+static LogicalResult
+fold_position (op_t op, PatternRewriter &b)
+{
+    if (!op.getType ().isIndex ())
+        return failure ();
+
+    auto range = get_index_range (op->getOperand (0));
+    auto by = getConstantIntValue (op->getOperand (1));
+
+    if (!range || !by || range->lo < 0 || yo_isdyn (range->hi)
+        || range->hi >= *by)
+        return failure ();
+
+    if constexpr (std::is_same_v<op_t, RemOp>)
+        b.replaceOp (op, op->getOperand (0));
+    else if (has_update (op))
+        return failure ();
+    else
+        b.replaceOpWithNewOp<ConstOp> (op, b.getIndexAttr (0));
 
     return success ();
 }
@@ -171,7 +234,11 @@ split_tensors (ModuleOp mod)
 
     RewritePatternSet set (mod.getContext ());
 
-    set.add (inline_bind).add (fold_splat).add (forward_store);
+    set.add (inline_bind)
+        .add (fold_splat)
+        .add (forward_store)
+        .add (fold_position<DivOp>)
+        .add (fold_position<RemOp>);
 
     return applyPatternsGreedily (mod, std::move (set));
 }

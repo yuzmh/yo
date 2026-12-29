@@ -18,7 +18,7 @@ yo_store (f, r, v, i, j);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2, 4),
                yo_bufwrap (c, s, yo_f32, 4), yo_bufwrap (c, y, yo_f32, 2, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0][0] == 11 && y[0][3] == 44 && y[1][0] == 15 && y[1][3] == 48);
 ```
@@ -89,7 +89,7 @@ yo_store (f, r, yo_mul (f, yo_load (f, a, i), yo_load (f, b, j)), i, j);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 3), yo_bufwrap (c, y, yo_i32, 2),
                yo_bufwrap (c, out, yo_i32, 3, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (out[0][0] == 10 && out[0][1] == 20 && out[2][1] == 60);
 ```
@@ -118,7 +118,7 @@ yo_val_t back = yo_sub (f, yo_num (f, i, 4), i);
 yo_store (f, a, yo_load (f, a, back), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 5)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 5 && x[2] == 3 && x[4] == 1);
 ```
@@ -133,7 +133,7 @@ error.
 ## Launches
 
 `yo_launch (f, in, out)` runs the kernel on one buffer for each argument, in the order in which the
-arguments were added. The launch fails, and `yo_error` tells why, if
+arguments were added. The launch fails, and `yo_lasterr` tells why, if
 
 - the kernel has a mistake, or the device cannot compile it;
 - the number of buffers is wrong, or one is `NULL` or belongs to another context;
@@ -173,7 +173,7 @@ v = yo_add (f, v, yo_num (f, v, 1));
 yo_store (f, y, yo_max (f, v, yo_num (f, v, 0)));
 
 if (yo_compile (f))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (yo_ksteps (f) == 1 && yo_ktmp (f) == 0);
 ```
@@ -225,7 +225,7 @@ yo_store (f, q, yo_call (f, mix, v, w, yo_num (f, v, 0.25)), i);
 yo_kfree (mix);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2), yo_bufwrap (c, y, yo_f32, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 2 && y[1] == 5);
 ```
@@ -297,7 +297,7 @@ main (void)
     yo_ctx_t *c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     yo_kern_t *f = yo_kernel (c, "twice");
     yo_val_t x = yo_arg (f, yo_f32, 4);
@@ -305,7 +305,7 @@ main (void)
     yo_store (f, x, yo_add (f, x, x));
 
     if (yo_ktext (f, print, stdout))
-        puts (yo_error ());
+        puts (yo_lasterr ());
 
     yo_close (c);
 

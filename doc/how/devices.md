@@ -15,7 +15,7 @@ yo_val_t ab = yo_mul (f, yo_load (f, a, i, k), yo_load (f, b, k, j));
 yo_store (f, r, yo_sum (f, ab, k), i, j);
 
 if (yo_compile (f))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (yo_ksteps (f) >= 1);
 ```

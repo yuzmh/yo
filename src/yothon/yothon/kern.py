@@ -251,7 +251,7 @@ def _same_size(old, n):
 
 
 class Function(_core._Function):
-    """What ``kernel`` returns. There is one form for each combination of types, shapes
+    """What ``jit`` returns. There is one form for each combination of types, shapes
     and constants."""
 
     def __init__(self, body):
@@ -387,7 +387,7 @@ class Function(_core._Function):
         return _core._compile(slots, len(places), is_one)
 
 
-def kernel(body):
+def jit(body):
     """Turn a function into a kernel, which stores into its arguments, returns new
     arrays, or both. A single result is computed when it is needed, like those of
     operators, so that kernels become a part of each other."""

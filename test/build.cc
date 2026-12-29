@@ -32,11 +32,12 @@ wrong (int line, const char *word)
 {
     bool good = !yo_compile (f);
 
-    if (!good && strstr (yo_error (), word))
+    if (!good && strstr (yo_lasterr (), word))
         return;
 
     printf ("%s:%d: %s with the text \"%s\", which should have \"%s\"\n",
-            __FILE__, line, good ? "no failure" : "failure", yo_error (), word);
+            __FILE__, line, good ? "no failure" : "failure", yo_lasterr (),
+            word);
 
     failures++;
 }
@@ -331,16 +332,16 @@ closed ()
     store (a, a.num (1));
     CHECK (!yo_compile (f));
     CHECK (!axis (f, 2));
-    CHECK (strstr (yo_error (), "first use"));
+    CHECK (strstr (yo_lasterr (), "first use"));
     CHECK (!neg (a));
-    CHECK (strstr (yo_error (), "first use"));
+    CHECK (strstr (yo_lasterr (), "first use"));
 
     /* A call closes a definition too.  */
     yo_return (d, neg (x).v);
     begin ();
     CHECK (call (d, { a (i) }));
     CHECK (!neg (x));
-    CHECK (strstr (yo_error (), "first use"));
+    CHECK (strstr (yo_lasterr (), "first use"));
 }
 
 /* Wrong uses of definitions.  */
@@ -447,16 +448,16 @@ launches ()
     store (a, a.num (1));
 
     CHECK (!launch (f, { x, x }));
-    CHECK (strstr (yo_error (), "1 arguments"));
+    CHECK (strstr (yo_lasterr (), "1 arguments"));
     CHECK (!launch (f, { nullptr }));
-    CHECK (strstr (yo_error (), "null"));
+    CHECK (strstr (yo_lasterr (), "null"));
     CHECK (!launch (f, { newbuf (yo_i32, { 8 }) }));
-    CHECK (strstr (yo_error (), "type"));
+    CHECK (strstr (yo_lasterr (), "type"));
     CHECK (!launch (f, { newbuf (yo_f32, { 2, 4 }) }));
-    CHECK (strstr (yo_error (), "shape"));
+    CHECK (strstr (yo_lasterr (), "shape"));
 
     CHECK (!launch (f, { bufnew (second, yo_f32, { 8 }) }));
-    CHECK (strstr (yo_error (), "context"));
+    CHECK (strstr (yo_lasterr (), "context"));
     yo_close (second);
 
     CHECK (launch (f, { x }));
@@ -474,7 +475,7 @@ buffers ()
     CHECK (!bufnew (ctx, yo_f32, { 0 }));
     CHECK (!bufnew (ctx, yo_f32, dims_t (9, 1)));
     CHECK (!bufnew (ctx, yo_f64, { INT64_MAX, INT64_MAX }));
-    CHECK (*yo_error ());
+    CHECK (*yo_lasterr ());
 
     /* 15 elements of 4 bits.  */
     CHECK (x && bufsize (x) == 8);
@@ -503,7 +504,7 @@ devices ()
 {
     CHECK (!yo_open (nullptr));
     CHECK (!yo_open ("toaster"));
-    CHECK (strstr (yo_error (), "toaster"));
+    CHECK (strstr (yo_lasterr (), "toaster"));
     CHECK (!yo_open ("rocm:x"));
     CHECK (!yo_open ("rocm:-1"));
 }
@@ -528,11 +529,11 @@ queries ()
 static void
 noerror ()
 {
-    CHECK (!*yo_error ());
+    CHECK (!*yo_lasterr ());
     begin ();
     store (a, neg (a));
     CHECK (!yo_compile (f));
-    CHECK (!*yo_error ());
+    CHECK (!*yo_lasterr ());
 }
 
 MAIN (TEST (null), TEST (nullvalue), TEST (storenull), TEST (updatenull),

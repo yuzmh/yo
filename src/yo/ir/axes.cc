@@ -97,7 +97,7 @@ get_index_range (Value v)
     if (auto axis = dyn_cast<AxisOp> (op))
         return index_range_t{ 0, int64_t (axis.getSize ()) - 1 };
 
-    if (!isa<AddOp, SubOp, MulOp> (op))
+    if (!isa<AddOp, SubOp, MulOp, DivOp, RemOp> (op))
         return std::nullopt;
 
     auto a = get_index_range (op->getOperand (0));
@@ -105,6 +105,18 @@ get_index_range (Value v)
 
     if (!a || !b)
         return std::nullopt;
+
+    if (isa<DivOp, RemOp> (op))
+    {
+        /* Only positions that are divided by a constant.  */
+        if (a->lo < 0 || b->lo < 1 || b->lo != b->hi || yo_isdyn (a->hi))
+            return std::nullopt;
+
+        if (isa<DivOp> (op))
+            return index_range_t{ a->lo / b->lo, a->hi / b->lo };
+
+        return a->hi < b->lo ? *a : index_range_t{ 0, b->lo - 1 };
+    }
 
     /* Only a dynamic length plus a constant has a form.  */
     bool x = yo_isdyn (a->hi), y = yo_isdyn (b->hi);

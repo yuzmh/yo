@@ -85,7 +85,7 @@ works (int32_t plus)
     bool good = b && bufput (b, a) && launch (f, { b }) && bufget (b, a);
 
     if (!good)
-        printf ("cannot run: %s\n", yo_error ());
+        printf ("cannot run: %s\n", yo_lasterr ());
 
     for (int i = 0; i < n; i++)
         good = good && a[i] == 3 * i + plus;

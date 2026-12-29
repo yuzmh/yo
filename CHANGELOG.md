@@ -2,8 +2,25 @@
 
 ## Not released
 
+**Changed**
+
+- The decorator is `@yo.jit` in place of `@yo.kernel`.
+- In C, `yo_error` is `yo_lasterr`.
 - Arrays of two devices in one operation, kernel or copy always raise the same `ValueError`, which
   names both devices. Some of these were `TypeError` or `yo.Error`.
+
+**Added**
+
+- `YO_TIME=1` prints how long each step of a kernel takes.
+
+**Faster**
+
+- On processors, `erf`, `erfc`, `cbrt`, `expm1`, `log1p`, `asin`, `acos`, `atan`, `atan2`, `sinh`,
+  `asinh` and the rest of a division of `f32` compute whole vectors in place.
+- On GPUs, sums over several short axes are cut into pieces, and those with one more number for each
+  result read whole rows. This helps `softmax`, `argmax`, `std` and `mean` over some axes.
+- A tensor that is only copied to another shape is computed in its last place. A scan writes its
+  result once.
 
 ## 0.4.1
 

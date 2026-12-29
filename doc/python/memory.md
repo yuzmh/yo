@@ -7,7 +7,7 @@ number, or a formula of both. It counts elements, not bytes.
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def pairs(x, y):
     i = yo.axis(y)
     y[i] = x[2 * i] + x[2 * i + 1]
@@ -27,7 +27,7 @@ it compiles, or at the launch for a [dynamic length](params.md#dynamic-lengths).
 all elements is an error:
 
 ```python
-@yo.kernel
+@yo.jit
 def shift(x, y):
     i = yo.axis(x)
     y[i] = x[i + 1]
@@ -54,7 +54,7 @@ A position that is not checked and wrong reads or writes other memory, and can s
 `x.at(...)` reads an element that may be out of bounds. `edge` says what is there:
 
 ```python
-@yo.kernel
+@yo.jit
 def blur(x, edge):
     i = yo.axis(x)
     return (x.at(i - 1, edge=edge) + x[i] + x.at(i + 1, edge=edge)) / 3
@@ -81,7 +81,7 @@ too, with an array of positions. There is nothing like it for stores: use a cond
 A position can be read from an array of integers:
 
 ```python
-@yo.kernel
+@yo.jit
 def take(x, places, y):
     i = yo.axis(places)
     y[i] = x[places[i]]
@@ -97,7 +97,7 @@ assert y.tolist() == [6.0, 6.0, 3.0]
 `yo.store` writes only where a condition is true, and leaves the other elements as they are:
 
 ```python
-@yo.kernel
+@yo.jit
 def limit(x):
     i = yo.axis(x)
     yo.store(x[i], 4.0, where=x[i] > 4)
@@ -121,7 +121,7 @@ accident; use `astype`.
 Nothing gets lost between threads:
 
 ```python
-@yo.kernel
+@yo.jit
 def count(x, bins):
     i = yo.axis(x)
     bins[x[i]] += 1
@@ -139,7 +139,7 @@ compute and store, which is only right if each position occurs once.
 `"xor"`. It takes a condition too:
 
 ```python
-@yo.kernel
+@yo.jit
 def highest(x, group, best):
     i = yo.axis(x)
     yo.update("max", best[group[i]], x[i], where=x[i] > 0)
@@ -163,7 +163,7 @@ certain.
 part:
 
 ```python
-@yo.kernel
+@yo.jit
 def border(x):
     x[0] = 0
     x[-1] = 0
@@ -193,7 +193,7 @@ An array without axes has one element. It can be used like a number, and `x[...]
 | `yo.var(yo.i32(0))`    | one number, which begins with 0                                 |
 
 ```python
-@yo.kernel
+@yo.jit
 def smooth(x, passes):
     old = yo.var(x)
     i = yo.axis(x.shape[0] - 2)

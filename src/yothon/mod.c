@@ -11,7 +11,7 @@ static PyObject *yoerror;
 void *
 yofail (void)
 {
-    PyErr_SetString (yoerror, yo_error ());
+    PyErr_SetString (yoerror, yo_lasterr ());
 
     return NULL;
 }

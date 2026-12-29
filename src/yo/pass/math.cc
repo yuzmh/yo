@@ -381,6 +381,62 @@ compute_pow (num_t x, num_t y)
     return select (y == 0, 1, out);
 }
 
+/* Return the rest of X / Y, with the sign of X.  F64 has all digits of the
+   whole part below 2^53.  Larger ones are rare, so they take a loop, which
+   removes as much as is exact in each round.  */
+num_t
+compute_rem (num_t x, num_t y)
+{
+    Location loc = x.v.getLoc ();
+    Type wide = x.b->getF64Type ();
+    num_t a = convert<arith::ExtFOp> (abs (x), wide);
+    num_t d = convert<arith::ExtFOp> (abs (y), wide);
+
+    /* Without these, the loop below ends at once.  */
+    num_t is_bad = (abs (y) == 0) | (abs (x) == HUGE_VAL) | (x != x) | (y != y);
+
+    a = select (is_bad, 0, a);
+    d = select (is_bad, 1, d);
+
+    /* Take the largest D 2^K that keeps the whole part exact.  */
+    auto reduce = [&] (num_t a, num_t scaled)
+    {
+        num_t whole = apply<math::TruncOp> (a / scaled);
+        num_t rest = fma (whole * -1, scaled, a);
+
+        return select (rest < 0, rest + scaled, rest);
+    };
+
+    auto loop = scf::WhileOp::create (
+        *x.b, loc, a.v.getType (), a.v,
+        [&] (OpBuilder &b, Location, ValueRange args)
+        {
+            num_t is_any = num_t (b, args[0]) >= num_t (b, d.v) * 0x1p50;
+
+            if (isa<VectorType> (is_any.v.getType ()))
+                is_any = { b, vector::ReductionOp::create (
+                                  b, loc, vector::CombiningKind::OR, is_any) };
+
+            scf::ConditionOp::create (b, loc, is_any, args);
+        },
+        [&] (OpBuilder &b, Location, ValueRange args)
+        {
+            num_t rest = { b, args[0] }, by = { b, d.v };
+            num_t gap = (to_bits (rest) >> 52) - (to_bits (by) >> 52) - 48;
+            num_t k = select (gap > 0, gap, 0);
+            num_t scaled = to_float (to_bits (by) + (k << 52));
+
+            scf::YieldOp::create (b, loc, reduce (rest, scaled).v);
+        });
+
+    num_t rest = reduce ({ *x.b, loop.getResult (0) }, d);
+    num_t out = convert<arith::TruncFOp> (rest, x.b->getF32Type ());
+
+    out = select (abs (y) == HUGE_VAL, abs (x), out);
+
+    return select (is_bad, NAN, sign (out, x));
+}
+
 /* Replace OP on F32 by the formula COMPUTE, with the help of
    REWRITER.  This fails for other types.  */
 template <typename op_t, auto compute>
@@ -424,9 +480,8 @@ lower_math (func::FuncOp func, const yo_target_t &target)
        as fast, and right for subnormal numbers too.  */
     auto is_used = [&] (StringRef name)
     {
-        if (!target.isgpu)
-            return name == "math.tanh"
-                   || (name == "math.log" && !target.vectormath);
+        if (name == "math.log")
+            return !target.isgpu && !target.vectormath;
 
         return llvm::is_contained<StringRef> (
             { "math.tanh", "math.atan", "math.asin", "math.acos", "math.erf",
@@ -438,21 +493,23 @@ lower_math (func::FuncOp func, const yo_target_t &target)
     populateMathF32ExpansionPatterns (set, is_function);
     populateMathPolynomialApproximationPatterns (set, is_used);
     set.add (lower<math::ExpOp, compute_exp>)
-        .add (lower<math::RsqrtOp, compute_rsqrt>);
+        .add (lower<math::RsqrtOp, compute_rsqrt>)
+        .add (lower<math::CbrtOp, compute_cbrt>)
+        .add (lower<math::SinhOp, compute_sinh>)
+        .add (lower<math::AsinhOp, compute_asinh>)
+        .add (lower<math::Atan2Op, compute_atan2>);
 
     if (target.isgpu)
     {
         set.add (lower<math::SinOp, compute_sincos<0>>)
             .add (lower<math::CosOp, compute_sincos<1>>)
-            .add (lower<math::CbrtOp, compute_cbrt>)
-            .add (lower<math::SinhOp, compute_sinh>)
-            .add (lower<math::AsinhOp, compute_asinh>)
-            .add (lower<math::Atan2Op, compute_atan2>)
             .add (lower<math::PowFOp, compute_pow>);
 
         math::populateExpansionPatterns (
             set, { "tan", "cosh", "acosh", "atanh", "rsqrt" });
     }
+    else
+        set.add (lower<arith::RemFOp, compute_rem>);
 
     return applyPatternsGreedily (func, std::move (set));
 }

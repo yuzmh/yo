@@ -19,13 +19,13 @@ yo_store (f, r, yo_div (f, sum, count), j);
 yo_buf_t *out = yo_bufwrap (c, y, yo_f32, 2);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3, 2), out))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 3 && y[1] == 30);
 
 /* The same kernel with two rows.  */
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2, 2), out))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 1.5f && y[1] == 15);
 ```

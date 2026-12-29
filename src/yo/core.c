@@ -40,7 +40,7 @@ yo_fail (const char *format, ...)
 }
 
 const char *
-yo_error (void)
+yo_lasterr (void)
 {
     return lasterror;
 }

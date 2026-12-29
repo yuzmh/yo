@@ -511,7 +511,7 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
         /* Each thread has a last error of its own.  */
         if (failed (compile_step (func, "step" + std::to_string (i), job.target,
                                   job.ty, job.objects[i])))
-            job.errors[i] = yo_error ();
+            job.errors[i] = yo_lasterr ();
     }
 }
 

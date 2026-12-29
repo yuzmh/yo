@@ -25,7 +25,7 @@ yo_val_t mean = yo_mul (f, yo_sum (f, v, i), yo_num (f, v, 0.001));
 yo_store (f, y, yo_sub (f, v, mean), i);
 
 if (yo_compile (f))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (yo_ksteps (f) == 2 && yo_ktmp (f) == 64);
 ```
@@ -316,14 +316,15 @@ Environment variables show what happens to a kernel, and change it:
 | ------------ | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `YO_DUMP`    | names of stages in any form, or `all` | prints each kernel after these stages to stderr                                                                            |
 | `YO_LOG`     | anything but `0` and nothing          | prints whether each kernel was found on disk, to stderr                                                                    |
+| `YO_TIME`    | anything but `0` and nothing          | runs each step alone, and prints how long it takes, to stderr                                                              |
 | `YO_VERIFY`  | anything but `0` and nothing          | checks the kernel after each pass of MLIR, which takes longer                                                              |
 | `YO_CACHE`   | exactly `0`                           | does not use the disk; other values have no effect                                                                         |
 | `YO_HOME`    | a folder                              | the folder of the cache; its parent has to exist                                                                           |
 | `YO_THREADS` | a number from 1 to 256                | the number of threads on a processor, instead of one for each physical core; others are ignored, and more than 256 are 256 |
 | `ROCM_PATH`  | a folder                              | where to look for the libraries of ROCm first, in its `lib`; then come `/opt/rocm/lib` and the folders of the system       |
 
-Set `YO_THREADS` and `ROCM_PATH` before the program opens its first device. The others are read for
-each kernel. An empty `YO_HOME` counts as if it was not set.
+Set `YO_THREADS`, `YO_TIME` and `ROCM_PATH` before the program opens its first device. The others
+are read for each kernel. An empty `YO_HOME` counts as if it was not set.
 
 The stages of `YO_DUMP` are:
 

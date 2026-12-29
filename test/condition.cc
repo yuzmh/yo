@@ -304,8 +304,8 @@ refused (const char *text, mistake_t *build)
 
     build (f, x, axis (f, 8));
 
-    if (!CHECK (yo_compile (f)) || !CHECK (strstr (yo_error (), text)))
-        printf ("  %s\n", yo_error ());
+    if (!CHECK (yo_compile (f)) || !CHECK (strstr (yo_lasterr (), text)))
+        printf ("  %s\n", yo_lasterr ());
 }
 
 /* A condition with a bool for each index.  */

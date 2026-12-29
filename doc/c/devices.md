@@ -18,7 +18,7 @@ main (void)
         c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     yo_kern_t *f = yo_kernel (c, "twice");
     yo_val_t a = yo_arg (f, yo_f32, 4);
@@ -29,7 +29,7 @@ main (void)
 
     if (yo_bufwrite (b, 0, x, sizeof x) || yo_launch (f, b)
         || yo_bufread (b, 0, x, sizeof x))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     assert (x[0] == 2 && x[3] == 8);
     yo_close (c);
@@ -187,7 +187,7 @@ main (void)
     yo_ctx_t *c = yo_open ("cpu");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     yo_kern_t *f = yo_kernel (c, "square");
     yo_val_t a = yo_arg (f, yo_i32, 4);
@@ -195,7 +195,7 @@ main (void)
     yo_store (f, a, yo_mul (f, a, a));
 
     if (yo_ksave (f, append, &s))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     /* The s.size bytes can go to a file here, and come back later.  */
     yo_kern_t *g = yo_kload (c, s.bytes, s.size);
@@ -203,7 +203,7 @@ main (void)
 
     if (!g || yo_bufwrite (b, 0, x, sizeof x) || yo_launch (g, b)
         || yo_bufread (b, 0, x, sizeof x))
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     assert (x[0] == 1 && x[1] == 4 && x[2] == 9 && x[3] == 16);
     yo_close (c);
@@ -253,7 +253,7 @@ main (void)
     yo_ctx_t *c = yo_open ("rocm");
 
     if (!c)
-        return puts (yo_error ()), 1;
+        return puts (yo_lasterr ()), 1;
 
     yo_kern_t *f = yo_kernel (c, "increment");
     yo_val_t x = yo_arg (f, yo_i32, 1000);

@@ -7,7 +7,7 @@ form for each type:
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def mix[T: yo.Float](a: yo.Array[T, "n"], b: yo.Array[T, "n"], t: T):
     return a + (b - a) * t
 
@@ -52,7 +52,7 @@ except TypeError as error:
 In the body, the parameter is the type itself. `T(0)` is a number of it, and `T.bits` its width:
 
 ```python
-@yo.kernel
+@yo.jit
 def mean[T: yo.Num](x: yo.Array[T, ...]):
     wide = yo.f64 if T.bits > 32 else yo.f32
     return yo.sum(wide(x)) / x.size
@@ -69,7 +69,7 @@ compiled.
 A parameter can also stand for a known length, which the body uses like a number of Python:
 
 ```python
-@yo.kernel
+@yo.jit
 def polynomial[T: yo.Float, N](x: yo.Array[T, "n"], c: yo.Array[T, N]):
     out = T(0)
     for i in range(N):
@@ -94,7 +94,7 @@ from typing import TypeVar
 U = TypeVar("U", *yo.Int)
 
 
-@yo.kernel
+@yo.jit
 def odd(x: yo.Array[U, ...]):
     return x & 1
 

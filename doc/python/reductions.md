@@ -6,7 +6,7 @@ A _reduction_ combines many elements into fewer. It takes away axes of a kernel,
 import yothon as yo
 
 
-@yo.kernel
+@yo.jit
 def stats(x, total, high):
     i, j = yo.axes(x)
     total[i] = yo.sum(x[i, j], j)
@@ -55,7 +55,7 @@ three are for integers.
 `keepdims=True` keeps the axes with the length 1, so that the result fits to the input:
 
 ```python
-@yo.kernel
+@yo.jit
 def center(x):
     return x - x.mean(1, keepdims=True)
 
@@ -70,7 +70,7 @@ Negative numbers count from the last axis, and a tuple names several.
 A reduction of a product is what Yo makes fastest, in all orders of axes:
 
 ```python
-@yo.kernel
+@yo.jit
 def products(a, b):
     n, i, j, k = yo.axes(*a.shape[:2], b.shape[2], b.shape[1])
     return yo.sum(a[n, i, k] * b[n, k, j], k)

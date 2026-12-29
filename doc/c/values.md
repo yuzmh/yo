@@ -17,7 +17,7 @@ yo_val_t v = yo_cast (f, yo_load (f, a, i), yo_f32);
 yo_store (f, r, yo_div (f, v, yo_num (f, v, 255)), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_u8, 3), yo_bufwrap (c, y, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 0 && y[1] == 0.2f && y[2] == 1);
 ```
@@ -87,7 +87,7 @@ yo_store (f, r, yo_reducev (f, yo_op_add, v, rest, others), j);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2, 3),
                yo_bufwrap (c, y, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (count == 2 && rest == 1);
 assert (y[0] == 5 && y[1] == 7 && y[2] == 9);
@@ -131,7 +131,7 @@ yo_val_t term = yo_mul (f, near, yo_load (f, weights, k));
 yo_store (f, r, yo_sum (f, term, k), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 5), yo_bufwrap (c, y, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 4 && y[1] == 6 && y[2] == 4);
 ```
@@ -175,7 +175,7 @@ yo_store (f, b, yo_mul (f, sum, yo_num (f, sum, 0.5)));
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2, 2),
                yo_bufwrap (c, y, yo_f32, 2, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0][0] == 2 && y[0][1] == 3 && y[1][0] == 4 && y[1][1] == 2);
 ```
@@ -206,7 +206,7 @@ yo_store (f, t, yo_sum (f, v, i, j));   /* One for all.  */
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2, 3),
                yo_bufwrap (c, most, yo_f32, 2), yo_bufwrap (c, total, yo_f32)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (most[0] == 5 && most[1] == 6 && total[0] == 21);
 ```
@@ -255,7 +255,7 @@ yo_val_t next = yo_load (f, squares, yo_add (f, j, yo_num (f, j, 1)));
 yo_store (f, r, yo_add (f, yo_load (f, squares, j), next), j);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3), yo_bufwrap (c, y, yo_f32, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 5 && y[1] == 13);
 ```

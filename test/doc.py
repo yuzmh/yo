@@ -37,7 +37,7 @@ main (void)
 yo_ctx_t *c = yo_open ("%s");
 
 if (!c)
-    return puts (yo_error ()), 1;
+    return puts (yo_lasterr ()), 1;
 
 {
 %s

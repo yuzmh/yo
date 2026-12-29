@@ -15,7 +15,7 @@ yo_val_t next = yo_load (f, a, yo_add (f, i, yo_num (f, i, 1)));
 yo_store (f, r, yo_sub (f, next, yo_load (f, a, i)), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_i32, 5), yo_bufwrap (c, y, yo_i32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 3 && y[1] == 5 && y[2] == 7 && y[3] == 9);
 ```
@@ -87,7 +87,7 @@ yo_store (f, a, b);
 yo_store (f, b, old);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2), yo_bufwrap (c, y, yo_f32, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 3 && x[1] == 4 && y[0] == 1 && y[1] == 2);
 ```
@@ -136,7 +136,7 @@ next = yo_clamp (f, next, yo_num (f, i, 0), yo_num (f, i, 3));
 yo_store (f, a, yo_load (f, a, next), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 2 && x[1] == 3 && x[2] == 4 && x[3] == 4);
 ```
@@ -157,7 +157,7 @@ yo_val_t v = yo_load (f, a, i), zero = yo_num (f, v, 0);
 yo_storeif (f, yo_lt (f, v, zero), a, zero, i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 4)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (x[0] == 0 && x[1] == 2 && x[2] == 0 && x[3] == 4);
 ```
@@ -195,7 +195,7 @@ yo_update (f, yo_op_add, s, yo_load (f, p, i), at);
 if (yo_launch (f, yo_bufwrap (c, group, yo_u8, 5),
                yo_bufwrap (c, price, yo_f32, 5),
                yo_bufwrap (c, sums, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (sums[0] == 4 && sums[1] == 4 && sums[2] == 7);
 ```
@@ -241,7 +241,7 @@ yo_store (f, r, yo_load (f, t, row, j), i, j);
 if (yo_launch (f, yo_bufwrap (c, table, yo_f32, 3, 2),
                yo_bufwrap (c, rows, yo_i32, 4),
                yo_bufwrap (c, y, yo_f32, 4, 2)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0][0] == 5 && y[1][1] == 2 && y[2][1] == 2 && y[3][0] == 3);
 ```
@@ -273,7 +273,7 @@ yo_val_t left = yo_load (f, wide, i);
 yo_store (f, r, yo_add (f, left, yo_load (f, wide, right)), i);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 3), yo_bufwrap (c, y, yo_f32, 3)))
-    puts (yo_error ());
+    puts (yo_lasterr ());
 
 assert (y[0] == 2 && y[1] == 4 && y[2] == 2);
 ```
