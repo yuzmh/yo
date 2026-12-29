@@ -244,6 +244,18 @@ set_many (tiler_t &t, kernel_t &k)
         k.many = std::min (k.many, 8 * k.height);
 }
 
+/* Return whether the terms of the sum OP need registers of their own.  A
+   product does not, as it becomes one operation with the sum.  */
+static bool
+has_long_terms (LinalgOp op)
+{
+    int64_t count = llvm::count_if (
+        op.getBlock ()->without_terminator (), [] (Operation &x)
+        { return !isa<CastOpInterface, arith::ConstantOp> (x); });
+
+    return count > 2;
+}
+
 bool
 yo::find_kernel (tiler_t &t, kernel_t &k)
 {
@@ -305,7 +317,9 @@ yo::find_kernel (tiler_t &t, kernel_t &k)
 
     if (k.tall >= 0)
     {
-        int64_t room = (t.target.registers - vectors - 1) / vectors;
+        /* Two rows of terms are computed at the same time.  */
+        int64_t terms = has_long_terms (op) ? 2 * vectors : 0;
+        int64_t room = (t.target.registers - vectors - 1 - terms) / vectors;
 
         k.height = std::min ({ room, int64_t (8), sizes[k.tall] });
 

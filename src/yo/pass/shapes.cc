@@ -4,6 +4,7 @@
    SPDX-License-Identifier: MIT.  */
 
 #include "pass/shapes.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -314,4 +315,34 @@ yo::copy_elements (OpBuilder &b, Location loc, Value from, AffineMap map,
                    linalg::YieldOp::create (b, loc, v);
                })
         .getResult (0);
+}
+
+Value
+yo::make_filled (OpBuilder &b, Location loc, ArrayRef<OpFoldResult> shape,
+                 TypedAttr value)
+{
+    Value v = arith::ConstantOp::create (b, loc, value);
+    Value out = tensor::EmptyOp::create (b, loc, shape, value.getType ());
+
+    return linalg::FillOp::create (b, loc, v, out).getResult (0);
+}
+
+std::optional<sum_t>
+yo::match_sum (linalg::GenericOp op)
+{
+    SmallVector<Operation *, 4> all;
+
+    if (op.getNumDpsInits () != 1 || !op.getNumReductionLoops ()
+        || !op.hasPureTensorSemantics ())
+        return {};
+
+    Value term = matchReduction (op.getRegionOutputArgs (), 0, all);
+
+    if (!term || all.size () != 1)
+        return {};
+
+    auto neutral = arith::getNeutralElement (all[0]);
+
+    return neutral ? std::optional<sum_t> ({ all[0], term, *neutral })
+                   : std::nullopt;
 }

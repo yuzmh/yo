@@ -7,7 +7,6 @@
    64 of them at once.  Sums of numbers below a byte use whole ones.  */
 
 #include "ir/ir.h"
-#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -94,19 +93,19 @@ count_words (linalg::GenericOp op)
 {
     constexpr int64_t least_reads = 8, least_length = 64;
 
-    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
-        || op.getNumDpsInputs () == 0 || !has_known_loops (op))
+    auto sum = match_sum (op);
+
+    if (!sum || op.getNumReductionLoops () != 1 || op.getNumDpsInputs () == 0
+        || !has_known_loops (op))
         return;
 
     unsigned along = get_dims (op).reduced[0];
     int64_t length = op.getStaticLoopRanges ()[along];
-    SmallVector<Operation *> sums;
-    Value term = matchReduction (op.getRegionOutputArgs (), 0, sums);
     bool hasones = false;
 
     /* Bits after the end are 0, and must not become 1.  */
-    if (length < least_length || !term || !isa<arith::AddIOp> (sums[0])
-        || !is_logic (*op.getBlock (), sums[0], hasones)
+    if (length < least_length || !isa<arith::AddIOp> (sum->add)
+        || !is_logic (*op.getBlock (), sum->add, hasones)
         || (hasones && length % 64))
         return;
 
@@ -159,9 +158,9 @@ count_words (linalg::GenericOp op)
             IRMapping now;
 
             now.map (op.getBlock ()->getArguments (), args);
-            build_logic (b, loc, *op.getBlock (), sums[0], now);
+            build_logic (b, loc, *op.getBlock (), sum->add, now);
 
-            Value n = math::CtPopOp::create (b, loc, now.lookup (term));
+            Value n = math::CtPopOp::create (b, loc, now.lookup (sum->term));
 
             n = convertScalarToDtype (b, loc, n, args.back ().getType (),
                                       /*isUnsignedCast=*/true);
@@ -211,19 +210,15 @@ choose_wide (linalg::GenericOp op, Value term, bool is_gpu)
 void
 widen (linalg::GenericOp op, bool is_gpu)
 {
-    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
-        || !has_known_loops (op) || !op.hasPureTensorSemantics ())
-        return;
+    auto sum = match_sum (op);
 
-    SmallVector<Operation *> sums;
-    Value term = matchReduction (op.getRegionOutputArgs (), 0, sums);
-
-    if (!term || sums.size () != 1
+    if (!sum || op.getNumReductionLoops () != 1 || !has_known_loops (op)
         || !isa<arith::AddIOp, arith::OrIOp, arith::AndIOp, arith::XOrIOp> (
-            sums[0]))
+            sum->add))
         return;
 
-    Type wide = choose_wide (op, term, is_gpu), narrow = term.getType ();
+    Type wide = choose_wide (op, sum->term, is_gpu);
+    Type narrow = sum->term.getType ();
 
     if (!wide)
         return;
@@ -232,27 +227,22 @@ widen (linalg::GenericOp op, bool is_gpu)
     Location loc = op.getLoc ();
     Value out = op.getDpsInits ()[0];
     auto ty = cast<RankedTensorType> (out.getType ());
-    auto neutral = arith::getNeutralElement (sums[0]);
-
-    if (!neutral)
-        return;
 
     /* All bits of the neutral element are equal.  */
-    bool isone = !cast<IntegerAttr> (*neutral).getValue ().isZero ();
-    Value first = arith::ConstantIntOp::create (b, loc, wide, isone ? -1 : 0);
-    Value start = tensor::EmptyOp::create (b, loc, ty.getShape (), wide);
-
-    start = linalg::FillOp::create (b, loc, first, start).getResult (0);
+    bool isone = !cast<IntegerAttr> (sum->neutral).getValue ().isZero ();
+    Value start = make_filled (
+        b, loc, getAsIndexOpFoldResult (b.getContext (), ty.getShape ()),
+        b.getIntegerAttr (wide, isone ? -1 : 0));
 
     /* Return the sum of X and Y.  */
     auto add = [&] (OpBuilder &b, Value x, Value y)
     {
-        Operation *sum = b.clone (*sums[0]);
+        Operation *both = b.clone (*sum->add);
 
-        sum->setOperands ({ x, y });
-        sum->getResult (0).setType (x.getType ());
+        both->setOperands ({ x, y });
+        both->getResult (0).setType (x.getType ());
 
-        return sum->getResult (0);
+        return both->getResult (0);
     };
 
     auto all = linalg::GenericOp::create (
@@ -265,10 +255,10 @@ widen (linalg::GenericOp op, bool is_gpu)
             now.map (op.getBlock ()->getArguments (), args);
 
             for (Operation &x : op.getBlock ()->without_terminator ())
-                if (&x != sums[0])
+                if (&x != sum->add)
                     b.clone (x, now);
 
-            Value n = now.lookupOrDefault (term);
+            Value n = now.lookupOrDefault (sum->term);
             auto less = n.getDefiningOp<arith::TruncIOp> ();
 
             if (less && less.getIn ().getType () == wide)
@@ -285,7 +275,7 @@ widen (linalg::GenericOp op, bool is_gpu)
     Attribute old;
 
     bool isnew = fill && matchPattern (fill.getInputs ()[0], m_Constant (&old))
-                 && old == *neutral;
+                 && old == sum->neutral;
 
     SmallVector<utils::IteratorType> loops (ty.getRank (),
                                             utils::IteratorType::parallel);

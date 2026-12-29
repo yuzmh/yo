@@ -196,8 +196,6 @@ def stack(arrays, axis=0):
 # Scans. Each round adds up blocks, and the next one scans what these give. This needs
 # more additions than a loop, but all of them run at once.
 
-_BLOCK = 16
-
 # How a scan combines two values.
 _COMBINE = {
     "add": operator.add,
@@ -208,32 +206,33 @@ _COMBINE = {
 
 
 @kernel
-def _scan_blocks(op, x, carry):
+def _scan_blocks(op, x, carry, size):
     """Scan each block of the rows, after what comes before it."""
     n = x.shape[1]
-    m, i, t = axes(*x.shape, _BLOCK)
-    start = i // _BLOCK * _BLOCK
+    m, i, t = axes(*x.shape, size)
+    start = i // size * size
     nothing = {"add": 0, "mul": 1}.get(op, x[m, start])
     out = reduce(op, where(start + t <= i, x[m, _minimum(start + t, n - 1)], nothing), t)
     if carry is not None:
-        before = carry[m, _maximum(i // _BLOCK - 1, 0)]
+        before = carry[m, _maximum(i // size - 1, 0)]
         both = _COMBINE[op](out, before)
-        out = where(i >= _BLOCK, both, out)
+        out = where(i >= size, both, out)
     return bind(out, m, i)
 
 
 @kernel
-def _reduce_blocks(op, x):
+def _reduce_blocks(op, x, size):
     """Combine the elements of each block but the last one."""
-    m, k, t = axes(x.shape[0], (x.shape[1] - 1) // _BLOCK, _BLOCK)
-    return bind(reduce(op, x[m, k * _BLOCK + t], t), m, k)
+    m, k, t = axes(x.shape[0], (x.shape[1] - 1) // size, size)
+    return bind(reduce(op, x[m, k * size + t], t), m, k)
 
 
 def _scan(op, x):
     """Scan the rows with blocks."""
-    if x.shape[1] <= _BLOCK:
-        return _scan_blocks(op, x, None)
-    return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x)))
+    size = 16 if x.device.is_gpu else 8
+    if x.shape[1] <= size:
+        return _scan_blocks(op, x, None, size)
+    return _scan_blocks(op, x, _scan(op, _reduce_blocks(op, x, size)), size)
 
 
 def scan(op, x, axis=None):

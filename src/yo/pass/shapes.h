@@ -130,6 +130,25 @@ mlir::Value copy_elements (
     llvm::function_ref<mlir::Value (mlir::OpBuilder &, mlir::Value)> change
     = {});
 
+/* Return a new tensor of the lengths SHAPE that has VALUE everywhere.  */
+mlir::Value make_filled (mlir::OpBuilder &b, mlir::Location loc,
+                         llvm::ArrayRef<mlir::OpFoldResult> shape,
+                         mlir::TypedAttr value);
+
+/* A sum, or another reduction: ADD combines each TERM with the result, and
+   NEUTRAL changes nothing.  */
+struct sum
+{
+    mlir::Operation *add;
+    mlir::Value term;
+    mlir::TypedAttr neutral;
+};
+
+typedef struct sum sum_t;
+
+/* Return the only sum of OP on tensors, or nothing if it is something else.  */
+std::optional<sum_t> match_sum (mlir::linalg::GenericOp op);
+
 }
 
 #endif /* YO_PASS_SHAPES_H */

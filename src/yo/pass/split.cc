@@ -11,7 +11,6 @@
    a product with a result for each pair, which is fast, and a sum of these.
    And a sum over neighboring axes becomes one over a single, longer axis.  */
 
-#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -304,22 +303,16 @@ combine (OpBuilder &b, Operation *combiner, Value parts, unsigned first,
                                       add);
 }
 
-/* Like add_part, but combine the lanes and pieces again with COMBINER.  */
+/* Like add_part, but combine the lanes and pieces again, as KIND
+   tells.  */
 Value
 add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
-           Operation *combiner, Value init,
+           const sum_t &kind, Value init,
            SmallVectorImpl<linalg::GenericOp> &open)
 {
-    Location loc = sum.getLoc ();
-    Value neutral = arith::ConstantOp::create (
-        b, loc, *arith::getNeutralElement (combiner));
-
     auto get_start = [&] (ArrayRef<OpFoldResult> shape)
     {
-        Value empty
-            = tensor::EmptyOp::create (b, loc, shape, neutral.getType ());
-
-        return linalg::FillOp::create (b, loc, neutral, empty).getResult (0);
+        return make_filled (b, sum.getLoc (), shape, kind.neutral);
     };
 
     SmallVector<OpFoldResult> shape = find_lengths (init);
@@ -337,7 +330,7 @@ add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
     /* What is left may still be a long sum.  */
     auto add = [&] (unsigned first, Value init)
     {
-        auto rest = combine (b, combiner, parts, first, init);
+        auto rest = combine (b, kind.add, parts, first, init);
 
         if (has_known_loops (rest))
             open.push_back (rest);
@@ -432,18 +425,15 @@ void
 split_sum (linalg::GenericOp sum, bool is_gpu,
            SmallVectorImpl<linalg::GenericOp> &open)
 {
-    if (sum.getNumDpsInits () != 1 || !sum.getNumReductionLoops ()
-        || !sum.hasPureTensorSemantics ())
+    auto how = match_sum (sum);
+
+    if (!how)
         return;
 
     int64_t length = 0, lanes = 0;
     unsigned dim = choose_cut (sum, is_gpu, length, lanes);
 
-    SmallVector<Operation *, 4> combiners;
-
-    if ((!length && !lanes) || !has_plain_dim (sum, dim)
-        || !matchReduction (sum.getRegionOutputArgs (), 0, combiners)
-        || combiners.size () != 1 || !arith::getNeutralElement (combiners[0]))
+    if ((!length && !lanes) || !has_plain_dim (sum, dim))
         return;
 
     OpBuilder b (sum);
@@ -459,8 +449,8 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
 
         all = add_parts (
             b, sum, dim,
-            { offset, whole, pieces, b.getIndexAttr (rows), lanes },
-            combiners[0], all, open);
+            { offset, whole, pieces, b.getIndexAttr (rows), lanes }, *how, all,
+            open);
 
         offset = whole;
         rest = derive (sum, rest, length, -length, 1);
@@ -472,8 +462,8 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
         OpFoldResult rows = derive (sum, rest, lanes, 1, 0);
         OpFoldResult whole = derive (sum, rest, lanes, lanes, 0);
 
-        all = add_parts (b, sum, dim, { offset, whole, {}, rows, lanes },
-                         combiners[0], all, open);
+        all = add_parts (b, sum, dim, { offset, whole, {}, rows, lanes }, *how,
+                         all, open);
 
         offset = derive (sum, total, lanes, lanes, 0);
         rest = derive (sum, rest, lanes, -lanes, 1);
@@ -527,8 +517,9 @@ separate_pairs (linalg::GenericOp sum)
 {
     constexpr int64_t least_reads = 8, least_length = 8, most_pairs = 1 << 24;
 
-    if (sum.getNumDpsInits () != 1 || !has_known_loops (sum)
-        || !sum.hasPureTensorSemantics ())
+    auto how = match_sum (sum);
+
+    if (!how || !has_known_loops (sum))
         return;
 
     auto [parallel, reduced] = get_dims (sum);
@@ -562,11 +553,7 @@ separate_pairs (linalg::GenericOp sum)
     for (unsigned dim : dims)
         pairs *= loops[dim];
 
-    SmallVector<Operation *, 4> combiners;
-
-    if (paired.empty () || pairs > most_pairs || total / pairs < least_length
-        || !matchReduction (sum.getRegionOutputArgs (), 0, combiners)
-        || combiners.size () != 1 || !arith::getNeutralElement (combiners[0]))
+    if (paired.empty () || pairs > most_pairs || total / pairs < least_length)
         return;
 
     OpBuilder b (sum);
@@ -575,33 +562,27 @@ separate_pairs (linalg::GenericOp sum)
     SmallVector<AffineExpr> exprs (out.getResults ());
     SmallVector<AffineMap> maps = sum.getIndexingMapsArray ();
     SmallVector<utils::IteratorType> kinds = sum.getIteratorTypesArray ();
-    SmallVector<int64_t> shape (
-        cast<ShapedType> (sum.getResult (0).getType ()).getShape ());
+    SmallVector<OpFoldResult> shape = find_lengths (sum.getDpsInits ()[0]);
 
     for (unsigned dim : paired)
     {
         exprs.push_back (b.getAffineDimExpr (dim));
-        shape.push_back (loops[dim]);
+        shape.push_back (b.getIndexAttr (loops[dim]));
         kinds[dim] = utils::IteratorType::parallel;
     }
 
     maps.back ()
         = AffineMap::get (sum.getNumLoops (), 0, exprs, b.getContext ());
 
-    Value neutral = arith::ConstantOp::create (
-        b, loc, *arith::getNeutralElement (combiners[0]));
-
-    Value start = tensor::EmptyOp::create (b, loc, shape, neutral.getType ());
-
-    start = linalg::FillOp::create (b, loc, neutral, start).getResult (0);
+    Value start = make_filled (b, loc, shape, how->neutral);
 
     auto fresh = linalg::GenericOp::create (
         b, loc, start.getType (), sum.getDpsInputs (), start, maps, kinds);
 
     fresh.getRegion ().takeBody (sum.getRegion ());
 
-    auto all = combine (b, combiners[0], fresh.getResult (0),
-                        out.getNumResults (), sum.getDpsInits ()[0]);
+    auto all = combine (b, how->add, fresh.getResult (0), out.getNumResults (),
+                        sum.getDpsInits ()[0]);
 
     sum.getResult (0).replaceAllUsesWith (all.getResult (0));
     sum.erase ();

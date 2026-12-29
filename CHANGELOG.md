@@ -15,6 +15,9 @@
 - GPUs count bits in words too. This takes 25 times less time for many pairs of rows, and no memory
   for results in between, which were 32 times as large as the result.
 - `any` and `all` on a processor take 10 times less.
+- Distances between all pairs of rows on a processor, such as `((a[:, None] - b) ** 2).sum(-1)`,
+  take about half the time. Their blocks leave registers for the differences.
+- Scans on a processor take up to half the time.
 
 - `dev.array(data, dtype)` converts at once. The elements were converted again in each kernel.
 - An array that waits gets memory when a second kernel needs it, and is not computed each time.
