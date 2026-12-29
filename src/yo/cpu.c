@@ -5,15 +5,16 @@
 
 #include "core.h"
 #include <dlfcn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
-/* Blocks from this size on are kept, and have large pages.  The C library is
+/* Blocks from yo_large on are kept, and have large pages.  The C library is
    fast enough for smaller ones.  */
-#define large (1 << 20)
 #define hugepage (2 << 20)
+#define smallpage (4 << 10)
 
 /* The bytes that a thread copies at once.  */
 #define piece (256 << 10)
@@ -22,24 +23,27 @@
 static void *
 cpunewmem (yo_dev_t *d, size_t size)
 {
-    void *ptr = NULL;
+    static atomic_uint count;
+    char *ptr = NULL;
 
-    if (posix_memalign (&ptr, size < large ? yo_align : hugepage, size))
+    if (size < yo_large)
+        return aligned_alloc (yo_align, yo_roundup (size, yo_align));
+
+    if (posix_memalign ((void **)&ptr, hugepage, size + smallpage))
         return NULL;
 
 #ifdef MADV_HUGEPAGE
-    if (size >= large)
-        madvise (ptr, size, MADV_HUGEPAGE);
+    madvise (ptr, size, MADV_HUGEPAGE);
 #endif
 
-    return ptr;
+    return ptr + atomic_fetch_add (&count, 1) * yo_apart % smallpage;
 }
 
-/* Free memory of cpunewmem.  */
+/* Free the SIZE bytes at PTR, which are from cpunewmem.  */
 static void
-cpufreemem (yo_dev_t *d, void *ptr)
+cpufreemem (yo_dev_t *d, void *ptr, size_t size)
 {
-    free (ptr);
+    free (size < yo_large ? ptr : (char *)ptr - (uintptr_t)ptr % smallpage);
 }
 
 /* Copy the first number of bytes as a step, from the second pointer to the
@@ -203,7 +207,7 @@ yo_opencpu (unsigned threads)
     yo_info_t *info = &d->info;
 
     d->ops = &ops;
-    d->keepfrom = large;
+    d->keepfrom = yo_large;
     d->keepmost = 512 << 20;
 
     yo_describecpu (t);

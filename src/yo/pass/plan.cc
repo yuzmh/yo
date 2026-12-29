@@ -681,6 +681,61 @@ find_live_ranges (draft_t &d)
     }
 }
 
+/* Return whether the steps A and B do the same with their arguments.  */
+bool
+is_same_step (func::FuncOp a, func::FuncOp b)
+{
+    auto name
+        = StringAttr::get (a.getContext (), SymbolTable::getSymbolAttrName ());
+
+    auto get_attrs = [&] (func::FuncOp f)
+    {
+        NamedAttrList all (f->getAttrDictionary ());
+
+        all.erase (name);
+
+        return all.getDictionary (f.getContext ());
+    };
+
+    return get_attrs (a) == get_attrs (b)
+           && OperationEquivalence::isRegionEquivalentTo (
+               &a.getBody (), &b.getBody (),
+               OperationEquivalence::IgnoreLocations);
+}
+
+/* Let equal steps of D be one, which is compiled once.  FUNC is the kernel that
+   runs them.  */
+void
+share_steps (func::FuncOp func, draft_t &d)
+{
+    SymbolTable all (func->getParentOp ());
+    SmallVector<func::FuncOp> kept;
+    SmallVector<uint32_t> number;
+
+    for (StringRef name : d.steps)
+    {
+        auto step = all.lookup<func::FuncOp> (name);
+        auto *same = llvm::find_if (kept, [&] (func::FuncOp other)
+                                    { return is_same_step (step, other); });
+
+        number.push_back (uint32_t (same - kept.begin ()));
+
+        if (same == kept.end ())
+            kept.push_back (step);
+        else
+            step.erase ();
+    }
+
+    d.steps.clear ();
+
+    for (func::FuncOp step : kept)
+        d.steps.push_back (step.getSymName ());
+
+    for (yo_cmd_t &c : d.cmds)
+        if (c.kind == yo_cmdstep)
+            c.a = number[c.a];
+}
+
 }
 
 /* Write the commands of the kernel FUNC for TARGET to D, and place its memory.
@@ -701,6 +756,7 @@ write_commands (func::FuncOp func, const yo_target_t &target, draft_t &d)
     if (failed (visit (w, func.getBody ().front ())))
         return failure ();
 
+    share_steps (func, d);
     find_live_ranges (d);
 
     ArrayRef<int64_t> x = get_list (func, mark::derived);

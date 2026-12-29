@@ -156,8 +156,6 @@ hoist ()
 
 /* From the operations of the user to loops on tensors.  */
 constexpr stage_t highstages[] = {
-    { .make = simplify },
-    { .make = join },
     { .mod = check_types },
     { .mod = lower_to_linalg },
     { .make = simplify },
@@ -168,7 +166,6 @@ constexpr stage_t highstages[] = {
     { .func = pack_operands },
     { .func = split_sums },
     { .func = widen_sums },
-    { .make = simplify },
     { .make = join },
 };
 
@@ -176,7 +173,6 @@ constexpr stage_t highstages[] = {
 constexpr stage_t stepstages[] = {
     { .mod = cut_steps },
     { .mod = bufferize_kernels },
-    { .make = join },
     { .func = distribute_items, .devices = ongpu },
     { .func = tile_loops, .devices = oncpu },
 };
@@ -191,7 +187,6 @@ constexpr stage_t loopstages[] = {
     { .make = join, .isnested = true },
     { .func = flatten_loops },
     { .make = simplify, .isnested = true },
-    { .make = join, .isnested = true },
     { .func = lower_math },
     { .make = hoist, .isnested = true },
     { .func = pack_bits },
@@ -295,10 +290,11 @@ compile (ModuleOp mod, const yo_target_t &target, draft_t &d)
         return failure ();
 
     /* What is left of the kernel itself becomes commands.  */
-    for (auto func : mod.getOps<func::FuncOp> ())
-        if (!func->hasAttr (mark::step)
-            && failed (write_commands (func, target, d)))
-            return failure ();
+    auto kern = *llvm::find_if (mod.getOps<func::FuncOp> (), [] (auto func)
+                                { return !func->hasAttr (mark::step); });
+
+    if (failed (write_commands (kern, target, d)))
+        return failure ();
 
     for (Operation &op : llvm::make_early_inc_range (*mod.getBody ()))
         if (!op.hasAttr (mark::step))

@@ -58,6 +58,12 @@ typedef struct yo_body yo_body_t;
 /* The alignment of memory, which kernels rely on.  */
 #define yo_align 64
 
+/* Loads wait for stores at the same place of another page.  So blocks from the
+   first size on, which would all begin with a page, are moved apart by the
+   second.  */
+#define yo_large (1 << 20)
+#define yo_apart 128
+
 /* Return the smallest multiple of TO that is not below N.  */
 static inline size_t
 yo_roundup (size_t n, size_t to)
@@ -326,7 +332,7 @@ struct yo_devops
 
     /* Memory of the system or the driver.  */
     void *(*newmem) (yo_dev_t *d, size_t size);
-    void (*freemem) (yo_dev_t *d, void *ptr);
+    void (*freemem) (yo_dev_t *d, void *ptr, size_t size);
 
     /* Copies and launches take effect in their order.  */
     int (*write) (yo_dev_t *d, void *to, const void *from, size_t size);

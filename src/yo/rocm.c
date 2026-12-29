@@ -495,7 +495,7 @@ rocmnewmem (yo_dev_t *d, size_t size)
 
 /* Free memory of rocmnewmem.  The GPU must not use it any more.  */
 static void
-rocmfreemem (yo_dev_t *d, void *ptr)
+rocmfreemem (yo_dev_t *d, void *ptr, size_t size)
 {
     int old = enter (d->driver);
 

@@ -204,17 +204,18 @@ get_fixed (Value v)
 static AffineExpr
 get_expr (const nest_builder_t &n, Value v)
 {
-    if (get_fixed (v))
-        return n.b.getAffineConstantExpr (0);
-
+    /* A loop is better than its only position, as both sides of a fusion then
+       have it.  */
     if (auto axis = v.getDefiningOp<AxisOp> ())
     {
         auto at = llvm::find (n.loops, axis);
 
-        return at == n.loops.end ()
-                   ? AffineExpr ()
-                   : n.b.getAffineDimExpr (at - n.loops.begin ());
+        if (at != n.loops.end ())
+            return n.b.getAffineDimExpr (at - n.loops.begin ());
     }
+
+    if (get_fixed (v))
+        return n.b.getAffineConstantExpr (0);
 
     Operation *op = v.getDefiningOp ();
 

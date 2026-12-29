@@ -26,6 +26,10 @@
   after a `reshape` are up to 20 times as fast on processors.
 - A tensor that is only copied to another shape is computed in its last place. A scan writes its
   result once.
+- On processors, large arrays no longer all begin at the same place of a page, where loads had to
+  wait for stores. Scans take a third of the time, and steps with large results no longer slow down
+  by up to 8 times.
+- Equal steps of a kernel are compiled once. A `sort` compiles in a fifth less time on processors.
 
 ## 0.4.1
 

@@ -111,7 +111,18 @@ yo_argisout (const yo_kern_t *f, int arg)
 unsigned
 yo_ksteps (const yo_kern_t *f)
 {
-    return f->prog ? f->prog->image->nsteps : 0;
+    const yo_image_t *image = f->prog ? f->prog->image : NULL;
+    unsigned count = 0;
+
+    if (!image)
+        return 0;
+
+    const yo_cmd_t *cmds = yo_get (image, yo_partcmds);
+
+    for (uint32_t i = 0; i < yo_numof (image, yo_partcmds); i++)
+        count += cmds[i].kind == yo_cmdstep;
+
+    return count;
 }
 
 size_t
@@ -340,6 +351,9 @@ yo_place (yo_range_t *ranges, uint32_t count)
 
         order[to] = &ranges[i];
         n++;
+
+        if (ranges[i].size >= yo_large)
+            ranges[i].size += yo_apart;
     }
 
     for (uint32_t i = 0; i < n; i++)

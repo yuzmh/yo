@@ -3,6 +3,7 @@
 python test/python/check.py DEVICE [NAME...]
 """
 
+import re
 import sys
 from typing import TypeVar
 
@@ -924,6 +925,11 @@ def saved():
     g = dev.load(c.save())
     assert g(dev.ones(7), 3.0).tolist() == [4.0] * 7
     assert c.steps == 1 and "yo." in c.text and "step0" in c.asm
+
+    # Rounds of a sort are equal steps, which have one function.
+    c = yo.jit(lambda x: x.sort()).compile(dev.zeros(1000, "u32"))
+    names = {line for line in c.asm.split("\n") if re.fullmatch(r"step\d+:.*", line)}
+    assert 0 < len(names) < c.steps
     assert c.args == [
         (yo.f32, (None,), False), (yo.i64, (1,), False), (yo.f32, (None,), True)
     ]  # fmt: skip

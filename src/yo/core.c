@@ -353,7 +353,7 @@ yo_devfree (yo_dev_t *d, void *ptr, size_t size)
 
     /* A GPU may still work with it.  */
     d->ops->sync (d);
-    d->ops->freemem (d, ptr);
+    d->ops->freemem (d, ptr, size);
 }
 
 void
@@ -368,7 +368,7 @@ yo_devshrink (yo_dev_t *d, size_t size)
 
     for (; d->kept > size; n++)
     {
-        d->ops->freemem (d, d->spare[n].ptr);
+        d->ops->freemem (d, d->spare[n].ptr, d->spare[n].size);
         d->kept -= d->spare[n].size;
     }
 
