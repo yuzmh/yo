@@ -15,7 +15,7 @@ dot (bool two, int64_t n)
     if (!begin (&c, name, name, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n), y = { 0 };
 
     if (two)
@@ -44,7 +44,7 @@ triad (int64_t n)
     if (!begin (&c, "triad", "triad", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n), y = in (&c, yo_f32, n);
     yo_val_t z = out (&c, yo_f32, n);
 
@@ -62,7 +62,7 @@ chain (int64_t n)
     if (!begin (&c, "chain", "chain", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n), y = in (&c, yo_f32, n);
     yo_val_t z = out (&c, yo_f32, n);
     yo_val_t v = yo_sub (f, yo_mul (f, yo_add (f, x, y), x), y);
@@ -82,7 +82,7 @@ map (const char *name, const char *loop, yo_unop_t op, int64_t n)
     if (!begin (&c, name, loop, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n), y = out (&c, yo_f32, n);
     yo_val_t v = x;
 
@@ -104,7 +104,7 @@ softmax (int64_t m, int64_t n)
     if (!begin (&c, "softmax", "softmax", m, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, m, n), y = out (&c, yo_f32, m, n);
     yo_val_t a = yo_axis (f, m), b = yo_axis (f, n);
     yo_val_t v = yo_load (f, x, a, b);
@@ -125,7 +125,7 @@ norm (int64_t m, int64_t n)
     if (!begin (&c, "norm", "norm", m, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, m, n), y = out (&c, yo_f32, m, n);
     yo_val_t a = yo_axis (f, m), b = yo_axis (f, n);
     yo_val_t v = yo_load (f, x, a, b), count = yo_num (f, v, n);

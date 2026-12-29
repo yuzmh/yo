@@ -94,8 +94,8 @@ yo_close (yo_ctx_t *c)
 
     d->ops->sync (d);
 
-    while (c->fns)
-        yo_fnfree (c->fns);
+    while (c->kerns)
+        yo_kfree (c->kerns);
 
     while (c->bufs)
         yo_buffree (c->bufs);

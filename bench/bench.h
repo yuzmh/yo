@@ -81,7 +81,7 @@ struct bench
 {
     const char *name, *loop;
     char sizes[48];
-    yo_fn_t *f;
+    yo_kern_t *f;
 
     /* The sizes for the loops, at first those of the line.  */
     int64_t n[8];
@@ -493,7 +493,7 @@ finish (bench_t *c)
         yo_buffree (c->args[i].spare);
     }
 
-    yo_fnfree (c->f);
+    yo_kfree (c->f);
 }
 
 /* Load the libraries with the loops that fit the threads.  */

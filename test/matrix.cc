@@ -24,7 +24,7 @@ at (val_t x, val_t b, val_t i, val_t j, bool turn)
 /* Add to F an argument of type T for B matrices of M x N, stored as N x
    M with TURN.  */
 static val_t
-argument (yo_fn_t *f, yo_type_t t, int64_t b, int64_t m, int64_t n, bool turn)
+argument (yo_kern_t *f, yo_type_t t, int64_t b, int64_t m, int64_t n, bool turn)
 {
     return turn ? arg (f, t, { b, n, m }) : arg (f, t, { b, m, n });
 }
@@ -80,7 +80,7 @@ multiply (shape_t s, yo_type_t t, yo_type_t to)
 {
     int64_t na = s.batch * s.m * s.k, nb = s.batch * s.k * s.n;
     int64_t nc = s.batch * s.m * s.n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = argument (f, t, s.batch, s.m, s.k, s.turna);
     val_t y = argument (f, t, s.batch, s.k, s.n, s.turnb);
     val_t z = arg (f, to, { s.batch, s.m, s.n });
@@ -187,7 +187,7 @@ static void
 joined ()
 {
     constexpr int m = 37, k = 24, n = 53;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_f32, { m + 2, k + 3 });
 
     val_t b = arg (f, yo_f32, { k, n });
@@ -229,7 +229,7 @@ static void
 chain ()
 {
     constexpr int n = 34;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_f64, { n, n });
 
     val_t z = arg (f, yo_f64, { n, n });
@@ -256,7 +256,7 @@ static void
 vector ()
 {
     constexpr int m = 129, n = 67;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_f32, { m, n });
 
     val_t x = arg (f, yo_f32, { n });

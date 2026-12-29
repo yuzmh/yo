@@ -8,7 +8,7 @@
 /* Normalize the rows of the T x D tensor X of F, and return the element at I
    and E.  */
 static yo_val_t
-norm (yo_fn_t *f, yo_val_t x, yo_val_t i, yo_val_t e)
+norm (yo_kern_t *f, yo_val_t x, yo_val_t i, yo_val_t e)
 {
     yo_val_t v = yo_load (f, x, i, e);
     yo_val_t n = yo_num (f, v, yo_dim (f, x, 1));
@@ -21,7 +21,7 @@ norm (yo_fn_t *f, yo_val_t x, yo_val_t i, yo_val_t e)
 
 /* Return the T x H x E tensor IN W, for a T x D and a D x H x E one.  */
 static yo_val_t
-heads (yo_fn_t *f, yo_val_t in, yo_val_t w)
+heads (yo_kern_t *f, yo_val_t in, yo_val_t w)
 {
     yo_val_t i = yo_axis (f, yo_dim (f, in, 0));
     yo_val_t d = yo_axis (f, yo_dim (f, in, 1));
@@ -35,7 +35,7 @@ heads (yo_fn_t *f, yo_val_t in, yo_val_t w)
 /* Return the T x H x E results of the attention with the queries Q, the keys
    KEY and the values V.  */
 static yo_val_t
-attend (yo_fn_t *f, yo_val_t q, yo_val_t key, yo_val_t v)
+attend (yo_kern_t *f, yo_val_t q, yo_val_t key, yo_val_t v)
 {
     int64_t t = yo_dim (f, q, 0), width = yo_dim (f, q, 2);
     yo_val_t i = yo_axis (f, t), j = yo_axis (f, t);
@@ -64,7 +64,7 @@ block (int64_t t, int64_t d, int64_t h)
     if (!begin (&c, "transformer", "net", t, d, h))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, t, d), wq = in (&c, yo_f32, d, h, d / h);
     yo_val_t wk = in (&c, yo_f32, d, h, d / h);
     yo_val_t wv = in (&c, yo_f32, d, h, d / h);

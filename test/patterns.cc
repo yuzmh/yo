@@ -12,7 +12,7 @@
 static void
 softmax (long long m, long long n, bool inplace)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { m, n });
 
     val_t y = inplace ? x : arg (f, yo_f32, { m, n });
@@ -71,7 +71,7 @@ normalize ()
 {
     constexpr int l = 7, m = 5, n = 41, size = l * m * n;
     constexpr double count = n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f64, { l, m, n });
 
     val_t y = arg (f, yo_f64, { l, m, n });
@@ -116,7 +116,7 @@ normalize ()
 static void
 matvec (yo_type_t t, long long m, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, t, { m, n }), x = arg (f, t, { n });
 
     val_t y = arg (f, t, { m });
@@ -170,7 +170,7 @@ border (long long steps)
 {
     constexpr int l = 9, m = 12, n = 31, size = l * m * n;
     constexpr int row = m * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { l, m, n });
 
     loop (f, steps);
@@ -218,7 +218,7 @@ static void
 manyupdates (yo_binop_t op, yo_type_t t)
 {
     constexpr int m = 1003, n = 101, size = m * n, bins = 13;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { m, n }), y = arg (f, t, { 2, bins });
 
     val_t i = axis (f, m), j = axis (f, n);
@@ -276,7 +276,7 @@ extremes ()
     {
         for (yo_binop_t op : { yo_op_max, yo_op_min })
         {
-            yo_fn_t *f = yo_kernel (ctx, nullptr);
+            yo_kern_t *f = yo_kernel (ctx, nullptr);
             val_t x = arg (f, t, { m, n });
 
             val_t y = arg (f, t, { m });
@@ -314,7 +314,7 @@ static void
 bitproduct (yo_type_t to, long long m, long long z, long long n, bool turned,
             bool flip)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     dims_t shape = { turned ? n : z, turned ? z : n };
     val_t a = arg (f, yo_bool, { m, z });
 
@@ -379,7 +379,7 @@ bitproducts ()
 static void
 masks (yo_type_t t, long long m, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { m, n }), y = arg (f, t, { m, n });
 
     val_t below = arg (f, yo_bool, { m, n }), z = arg (f, t, { m, n });
@@ -440,7 +440,7 @@ static void
 largeproduct (yo_type_t t, yo_type_t to, long long m, long long z, long long n,
               bool turned, bool more)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     dims_t shape = { turned ? n : z, turned ? z : n };
     val_t a = arg (f, t, { m, z });
 
@@ -525,7 +525,7 @@ headproducts ()
 
     for (bool joins : { false, true })
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
 
         val_t a
             = joins ? arg (f, yo_f32, { m, h, e }) : arg (f, yo_f32, { m, d });
@@ -589,7 +589,7 @@ headproducts ()
 static void
 turn (yo_type_t t, long long m, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, t, { m, n }), c = arg (f, t, { n, m });
 
     val_t i = axis (f, m), j = axis (f, n);
@@ -634,7 +634,7 @@ static void
 launchagain ()
 {
     constexpr int n = 5000;
-    yo_fn_t *f = yo_kernel (ctx, nullptr), *big = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr), *big = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_i32, { n }), c = arg (f, yo_i32, { n });
 
     val_t i = axis (f, n);
@@ -713,7 +713,7 @@ extreme (void *p, yo_type_t t, int64_t n)
 static void
 smallproduct (yo_type_t a, yo_type_t b, long long m, long long z, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, a, { m, z }), y = arg (f, b, { z, n });
 
     val_t c = arg (f, yo_i32, { m, n });
@@ -779,7 +779,7 @@ hugeresults ()
         want[i] = i % 1021 * 3 + 2;
     }
 
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_f32, { n }), b = arg (f, yo_f32, { n });
 
     val_t c = arg (f, yo_f32, { 1 }), o = axis (f, 1);
@@ -855,7 +855,7 @@ oddtiles ()
          */
         for (int kind = 0; kind < 3; kind++)
         {
-            yo_fn_t *f = yo_kernel (ctx, nullptr);
+            yo_kern_t *f = yo_kernel (ctx, nullptr);
             val_t x = arg (f, yo_f32, { m, z });
 
             val_t y = arg (f, yo_f32, { z, n });

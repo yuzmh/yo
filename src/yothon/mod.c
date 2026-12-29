@@ -138,7 +138,7 @@ setup (PyObject *module)
                    || PyModule_AddFunctions (module, functions)
                    || PyModule_AddIntConstant (module, "_version",
                                                yo_version ())
-                   || adddev (module) || addarr (module) || addfn (module)
+                   || adddev (module) || addarr (module) || addkern (module)
                ? -1
                : 0;
 }

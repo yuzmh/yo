@@ -16,7 +16,7 @@ from yothon.arr import (
     where,
     widen,
 )
-from yothon.fn import axes, bind, kernel, loop, var
+from yothon.kern import axes, bind, kernel, loop, var
 
 _maximum, _minimum = _core.max, _core.min
 

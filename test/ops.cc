@@ -248,7 +248,7 @@ static bool
 runlist (yo_type_t t, const entry_t *const *list, int n, const bufs_t &in,
          const operands_t &o)
 {
-    yo_fn_t *k = yo_kernel (ctx, nullptr);
+    yo_kern_t *k = yo_kernel (ctx, nullptr);
     val_t args[4], outs[most];
     bufs_t b = in;
 
@@ -372,7 +372,7 @@ static void
 sweep (const entry_t &e, float limit)
 {
     constexpr int n = 100003;
-    yo_fn_t *k = yo_kernel (ctx, nullptr);
+    yo_kern_t *k = yo_kernel (ctx, nullptr);
     val_t x = arg (k, yo_f32, { n });
 
     float *a = allocate (4 * n), *want = allocate (4 * n);
@@ -421,7 +421,7 @@ sweeps ()
 static void
 castfrom (yo_type_t from)
 {
-    yo_fn_t *k = yo_kernel (ctx, nullptr);
+    yo_kern_t *k = yo_kernel (ctx, nullptr);
     void *a = makeoperands (from).a;
     val_t x = arg (k, from, { size }), y[std::size (types)];
     bufs_t b = { newbuf (from, { size }, a) };
@@ -490,7 +490,7 @@ chains ()
     for (const auto &way : ways)
     {
         yo_type_t from = way[0], by = way[1], to = way[2];
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t x = arg (k, from, { size }), y = arg (k, to, { size });
 
         void *a = makeoperands (from).a, *want = allocate (bytes (to, size));
@@ -521,7 +521,7 @@ bits ()
     for (const auto &pair : pairs)
     {
         yo_type_t from = pair[0], to = pair[1];
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t x = arg (k, from, { size }), y = arg (k, to, { size });
 
         val_t z = arg (k, from, { size });
@@ -546,7 +546,7 @@ selects ()
 {
     for (yo_type_t t : types)
     {
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t c = arg (k, yo_bool, { size });
 
         val_t x = arg (k, t, { size }), y = arg (k, t, { size });
@@ -610,7 +610,7 @@ constants ()
                        : c == 0 && (op == yo_op_div || op == yo_op_rem))
             continue;
 
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t a = arg (k, t, { n }), z = arg (k, to, { n });
 
         void *from = some (t, n), *want = allocate (bytes (to, n));
@@ -652,7 +652,7 @@ wide ()
 
     for (size_t i = 0; i < std::size (ops); i++)
     {
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t x = arg (k, t, { n }), y = arg (k, t, { n });
 
         val_t z = arg (k, t, { n });
@@ -692,7 +692,7 @@ wide ()
 static void
 f80 ()
 {
-    yo_fn_t *k = yo_kernel (ctx, nullptr);
+    yo_kern_t *k = yo_kernel (ctx, nullptr);
     val_t x = arg (k, yo_f80, { 5 });
 
     static_assert (sizeof (long double) == 16);
@@ -710,10 +710,10 @@ f80 ()
 }
 
 /* Return a kernel that casts from T to TO.  */
-static yo_fn_t *
+static yo_kern_t *
 caster (yo_type_t t, yo_type_t to)
 {
-    yo_fn_t *k = yo_kernel (ctx, nullptr);
+    yo_kern_t *k = yo_kernel (ctx, nullptr);
     val_t x = arg (k, t, { size }), y = arg (k, to, { size });
 
     store (y, cast (x, to));
@@ -733,7 +733,7 @@ small ()
     for (yo_type_t t : all)
     {
         yo_type_t u = yo_uint (yo_width (t));
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t x = arg (k, t, { size }), y = arg (k, t, { size });
 
         val_t z = arg (k, u, { size }), e = axis (k, size);
@@ -787,7 +787,7 @@ joined ()
 
     for (yo_type_t t : { yo_f32, yo_f64 })
     {
-        yo_fn_t *k = yo_kernel (ctx, nullptr);
+        yo_kern_t *k = yo_kernel (ctx, nullptr);
         val_t x = arg (k, t, { n }), y = arg (k, t, { n });
 
         val_t z = arg (k, t, { n }), w = arg (k, t, { n });

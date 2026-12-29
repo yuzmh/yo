@@ -14,7 +14,7 @@ popcount (int64_t n)
     if (!begin (&c, "popcount", "popcnt", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_u64, n), r = out (&c, yo_u64);
     yo_val_t i = yo_axis (f, n);
 
@@ -32,7 +32,7 @@ hamming (int64_t m, int64_t n)
     if (!begin (&c, "hamming", "hamming", m, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_u64, m, n), y = in (&c, yo_u64, n);
     yo_val_t d = out (&c, yo_u32, m);
     yo_val_t a = yo_axis (f, m), b = yo_axis (f, n);

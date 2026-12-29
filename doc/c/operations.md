@@ -7,7 +7,7 @@ first argument is the kernel, such as `yo_add (f, a, b)`. This page tells the ex
 _Alignas (64) int32_t x[4] = { -7, 7, -7, 7 }, y[4] = { 2, 2, -2, -2 };
 _Alignas (64) int32_t zero[4], down[4];
 
-yo_fn_t *f = yo_kernel (c, "divide");
+yo_kern_t *f = yo_kernel (c, "divide");
 yo_val_t a = yo_arg (f, yo_i32, 4), b = yo_arg (f, yo_i32, 4);
 yo_val_t q = yo_arg (f, yo_i32, 4), r = yo_arg (f, yo_i32, 4);
 
@@ -93,7 +93,7 @@ For integers of any width, for floats, and for `yo_index`:
 _Alignas (64) int32_t x[4] = { 1, 2, 3, 4 };
 
 /* Turn the array by one: x[i] = x[(i - 1) mod 4].  */
-yo_fn_t *f = yo_kernel (c, "turn");
+yo_kern_t *f = yo_kernel (c, "turn");
 yo_val_t a = yo_arg (f, yo_i32, 4), i = yo_axis (f, 4);
 yo_val_t before = yo_sub (f, i, yo_num (f, i, 1));
 

@@ -46,7 +46,7 @@ inline std::vector<yo_val_t> ids (const vals_t &in);
    it can be the target of a store.  */
 struct val
 {
-    yo_fn_t *f = nullptr;
+    yo_kern_t *f = nullptr;
     yo_val_t v = {}, a = {};
     std::vector<yo_val_t> at = {};
 
@@ -127,7 +127,7 @@ ids (const vals_t &in)
 /* Kernels and functions.  */
 
 inline val_t
-num (yo_fn_t *f, yo_type_t type, lit_t n)
+num (yo_kern_t *f, yo_type_t type, lit_t n)
 {
     return { f, n.isreal ? yo_real (f, type, n.x) : yo_int (f, type, n.i) };
 }
@@ -140,35 +140,35 @@ val_t::num (lit_t n) const
 
 /* Add to F an argument of TYPE with SHAPE, or one number.  */
 inline val_t
-arg (yo_fn_t *f, yo_type_t type, const dims_t &shape = {})
+arg (yo_kern_t *f, yo_type_t type, const dims_t &shape = {})
 {
     return { f, yo_argv (f, type, shape.size (), shape.data ()) };
 }
 
 /* Add to F memory of one launch, of TYPE with SHAPE.  */
 inline val_t
-var (yo_fn_t *f, yo_type_t type, const dims_t &shape = {})
+var (yo_kern_t *f, yo_type_t type, const dims_t &shape = {})
 {
     return { f, yo_varv (f, type, shape.size (), shape.data ()) };
 }
 
 /* Return the elements FROM as a constant of F, of TYPE with SHAPE.  */
 inline val_t
-data (yo_fn_t *f, yo_type_t type, const dims_t &shape, const void *from)
+data (yo_kern_t *f, yo_type_t type, const dims_t &shape, const void *from)
 {
     return { f, yo_datav (f, from, type, shape.size (), shape.data ()) };
 }
 
 /* Return a new axis of F with length N.  */
 inline val_t
-axis (yo_fn_t *f, int64_t n)
+axis (yo_kern_t *f, int64_t n)
 {
     return { f, yo_axis (f, n) };
 }
 
 /* Return the length N of F as a value.  */
 inline val_t
-len (yo_fn_t *f, int64_t n)
+len (yo_kern_t *f, int64_t n)
 {
     return { f, yo_len (f, n) };
 }
@@ -176,7 +176,7 @@ len (yo_fn_t *f, int64_t n)
 /* Begin a loop of F that runs N times, and return the number of the
    iteration.  */
 inline val_t
-loop (yo_fn_t *f, int64_t n)
+loop (yo_kern_t *f, int64_t n)
 {
     return { f, yo_loop (f, n) };
 }
@@ -191,9 +191,9 @@ whilst (val_t cond, int64_t most = INT64_MAX)
 
 /* Call F, inside of the function of the first value.  */
 inline val_t
-call (yo_fn_t *f, const vals_t &in)
+call (yo_kern_t *f, const vals_t &in)
 {
-    yo_fn_t *caller = in.empty () ? nullptr : in[0].f;
+    yo_kern_t *caller = in.empty () ? nullptr : in[0].f;
     std::vector<yo_val_t> all = ids (in);
 
     return { caller, yo_callv (caller, f, all.size (), all.data ()) };
@@ -213,7 +213,7 @@ unary (yo_unop_t op, val_t a)
 inline val_t
 binary (yo_binop_t op, val_t a, val_t b)
 {
-    yo_fn_t *f = a.f ? a.f : b.f;
+    yo_kern_t *f = a.f ? a.f : b.f;
 
     return { f, yo_binary (f, op, a.v, b.v) };
 }
@@ -270,7 +270,7 @@ unop (operator-,
     /* Return A where COND is true, and B elsewhere.  */
     inline val_t select (val_t cond, val_t a, val_t b)
 {
-    yo_fn_t *f = cond.f ? cond.f : a.f;
+    yo_kern_t *f = cond.f ? cond.f : a.f;
 
     return { f, yo_select (f, cond.v, a.v, b.v) };
 }
@@ -398,7 +398,7 @@ bufget (yo_buf_t *b, void *to)
 
 /* Run F with the buffers ALL, and return whether it worked.  */
 inline bool
-launch (yo_fn_t *f, const bufs_t &all)
+launch (yo_kern_t *f, const bufs_t &all)
 {
     return !yo_launchv (f, all.size (), all.data ());
 }
@@ -419,11 +419,11 @@ append (void *user, const void *bytes, size_t size)
 
 /* Return the compiled kernel F as bytes, or "" if it cannot be saved.  */
 inline std::string
-tobytes (yo_fn_t *f)
+tobytes (yo_kern_t *f)
 {
     std::string all;
 
-    yo_fnsave (f, append, &all);
+    yo_ksave (f, append, &all);
 
     return all;
 }

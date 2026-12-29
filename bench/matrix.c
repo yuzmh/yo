@@ -16,7 +16,7 @@ product (const char *name, const char *loop, yo_type_t t, yo_type_t to,
     if (!begin (&c, name, loop, m, k, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t a = in (&c, t, m, k), b = in (&c, t, k, n);
     yo_val_t r = out (&c, to, m, n);
     yo_val_t x = yo_axis (f, m), y = yo_axis (f, n);
@@ -41,7 +41,7 @@ turned (int64_t n)
     if (!begin (&c, "mat-turned", "matturned", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t a = in (&c, yo_f32, n, n), b = in (&c, yo_f32, n, n);
     yo_val_t r = out (&c, yo_f32, n, n);
     yo_val_t x = yo_axis (f, n), y = yo_axis (f, n);
@@ -63,7 +63,7 @@ relu (int64_t n)
     if (!begin (&c, "mat-relu", "matrelu", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t a = in (&c, yo_f32, n, n), b = in (&c, yo_f32, n, n);
     yo_val_t bias = in (&c, yo_f32, n), r = out (&c, yo_f32, n, n);
     yo_val_t x = yo_axis (f, n), y = yo_axis (f, n);
@@ -86,7 +86,7 @@ many (int64_t count, int64_t n)
     if (!begin (&c, "mat-many", "matmany", count, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t a = in (&c, yo_f32, count, n, n);
     yo_val_t b = in (&c, yo_f32, count, n, n);
     yo_val_t r = out (&c, yo_f32, count, n, n);
@@ -112,7 +112,7 @@ words (int64_t n)
     if (!begin (&c, "mat-words", "matbits", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     int64_t w = n / 64;
     yo_val_t a = in (&c, yo_u64, n, w), b = in (&c, yo_u64, n, w);
     yo_val_t r = out (&c, yo_u32, n, n);
@@ -138,7 +138,7 @@ matvec (bool turn, int64_t m, int64_t n)
                 turn ? "gemvturned" : "gemv", m, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t a = in (&c, yo_f32, m, n), v = in (&c, yo_f32, turn ? m : n);
     yo_val_t r = out (&c, yo_f32, turn ? n : m);
     yo_val_t x = yo_axis (f, m), y = yo_axis (f, n);

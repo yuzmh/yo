@@ -8,7 +8,7 @@
      arr.c     arrays: operators, keys and buffers
      graph.c   arrays that are computed when they are needed
      emit.c    operations as parts of a kernel
-     fn.c      kernels, and what builds them
+     kern.c      kernels, and what builds them
 
    Functions that return an int return -1 after they set an error of Python, and
    those that return a pointer NULL.  */
@@ -146,7 +146,7 @@ struct arr
    the type of a number.  */
 struct form
 {
-    PyObject_VAR_HEAD yo_fn_t *fn;
+    PyObject_VAR_HEAD yo_kern_t *kern;
     yo_buf_t *bits; /* The numbers.  */
     PyObject *dev;  /* NULL if the device owns the kernel.  */
     PyObject *caps; /* Arrays that the body used though they are no arguments.*/
@@ -163,7 +163,7 @@ struct form
 /* The kernel to which operations are added now.  */
 struct trace
 {
-    yo_fn_t *fn; /* NULL if there is none.  */
+    yo_kern_t *kern; /* NULL if there is none.  */
     PyObject *dev, *caps;
     unsigned id;
     unsigned cost; /* How many values it has.  */
@@ -250,15 +250,15 @@ int makeown (arr_t *a);
 /* emit.c  */
 int extend (fact_t *fact, const fact_t *other);
 int infer (op_t *op, int count, const fact_t *in);
-yo_val_t emit (yo_fn_t *f, const op_t *op, int count, const yo_val_t *in);
-void emitstore (yo_fn_t *f, const op_t *part, const yo_val_t *in, int code,
+yo_val_t emit (yo_kern_t *f, const op_t *op, int count, const yo_val_t *in);
+void emitstore (yo_kern_t *f, const op_t *part, const yo_val_t *in, int code,
                 yo_val_t v, yo_val_t mask);
 
-/* fn.c  */
-int addfn (PyObject *module);
-yo_fn_t *opened (void);
+/* kern.c  */
+int addkern (PyObject *module);
+yo_kern_t *opened (void);
 int toval (PyObject *o, yo_val_t *v);
-PyObject *newform (yo_fn_t *fn, int count);
+PyObject *newform (yo_kern_t *kern, int count);
 form_t *asform (void *o);
 int launchform (form_t *form, int n, yo_buf_t **bufs, const int64_t *bits,
                 int nouts, yo_buf_t *const *outs);

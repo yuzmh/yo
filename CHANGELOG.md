@@ -2,9 +2,15 @@
 
 ## Not released
 
+**Changed**
+
+- In C, what belongs to a kernel begins with `yo_k`, and its type is `yo_kern_t` in place of
+  `yo_fn_t`: `yo_kargs`, `yo_kctx`, `yo_kfree`, `yo_kload`, `yo_kname`, `yo_ksave`, `yo_ksteps` and
+  `yo_ktmp` had `yo_fn` before, and `yo_ktext` was `yo_fndump`.
+
 **New**
 
-- `c.asm` of a compiled form, and `yo_fnasm` in C: the machine code as assembly.
+- `c.asm` of a compiled form, and `yo_kasm` in C: the machine code as assembly.
 
 **Faster**
 

@@ -9,7 +9,7 @@
 static void
 transpose (yo_type_t t, long long m, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { m, n }), y = arg (f, t, { n, m });
 
     val_t i = axis (f, m), j = axis (f, n);
@@ -55,7 +55,7 @@ permute ()
     for (const auto &p : orders)
     {
         const dims_t to = { dims[p[0]], dims[p[1]], dims[p[2]] };
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, yo_f32, dims), y = arg (f, yo_f32, to);
         val_t i[3];
         float *a = some (yo_f32, size), want[size];
@@ -84,7 +84,7 @@ static void
 shifts ()
 {
     constexpr int m = 21, n = 50, size = m * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { m, n });
 
     val_t y = arg (f, yo_i32, { m, n });
@@ -115,7 +115,7 @@ broadcast ()
 {
     constexpr int m = 19, n = 35, size = m * n * 3;
     static const float three[3] = { 10, 20, 30 };
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t row = arg (f, yo_f32, { n });
 
     val_t column = arg (f, yo_f32, { m });
@@ -145,7 +145,7 @@ static void
 fill ()
 {
     constexpr int n = 71;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i16);
     val_t y = arg (f, yo_i16, { n });
 
@@ -175,7 +175,7 @@ static void
 gather ()
 {
     constexpr int m = 40, n = 33, size = m * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { m, n });
 
     val_t p = arg (f, yo_i32, { m });
@@ -218,7 +218,7 @@ static void
 computed ()
 {
     constexpr int n = 48;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n, n }), y[5], at[5][2];
     val_t i = axis (f, n), zero = i.num (0), length = i.num (n);
     val_t two = i.num (2);
@@ -268,7 +268,7 @@ static void
 parts ()
 {
     constexpr int m = 23, n = 37, size = m * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f64, { m, n });
 
     val_t i = axis (f, m), j = axis (f, n), l = axis (f, 11);
@@ -306,7 +306,7 @@ static void
 partcopy ()
 {
     constexpr int m = 40, n = 9;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_i32, { m, n });
 
     val_t x = arg (f, yo_i32, { n, n });
@@ -341,7 +341,7 @@ value ()
     for (yo_type_t t :
          { yo_u8, yo_i32, yo_u64, yo_f32, yo_f16, yo_bool, yo_index })
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { m, n });
 
         val_t i = axis (f, m), j = axis (f, n);
@@ -368,7 +368,7 @@ static void
 bind ()
 {
     constexpr int m = 12, n = 26;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { m, n });
 
     val_t y = arg (f, yo_i32, { n, m });
@@ -403,7 +403,7 @@ rankeight ()
 {
     static const dims_t shape = { 2, 1, 3, 2, 1, 2, 3, 5 };
     constexpr int size = 360;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, shape), y = arg (f, yo_f32, shape);
     vals_t all;
     float *a = some (yo_f32, size), want[size];
@@ -426,7 +426,7 @@ static void
 before ()
 {
     constexpr int n = 100;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     val_t y = arg (f, yo_i32, { n });

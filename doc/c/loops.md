@@ -8,7 +8,7 @@ which stands for elements.
 _Alignas (64) float x[5] = { 0, 0, 16, 0, 0 };
 
 /* Let heat flow to the neighbors, two times.  */
-yo_fn_t *f = yo_kernel (c, "heat");
+yo_kern_t *f = yo_kernel (c, "heat");
 yo_val_t heat = yo_arg (f, yo_f32, 5);
 
 yo_loop (f, 2);
@@ -59,7 +59,7 @@ right for a few steps that differ from each other:
 _Alignas (64) int32_t x[4] = { 1, 2, 3, 4 };
 
 /* x[i] = the sum of x[0] to x[i].  */
-yo_fn_t *f = yo_kernel (c, "prefixsum");
+yo_kern_t *f = yo_kernel (c, "prefixsum");
 yo_val_t a = yo_arg (f, yo_i32, 4);
 
 for (int distance = 1; distance < 4; distance *= 2)
@@ -89,7 +89,7 @@ _Alignas (64) float x[3] = { 1, 10, 3 };
 _Alignas (64) int32_t times[1];
 
 /* Halve all numbers until none is above 1.  */
-yo_fn_t *f = yo_kernel (c, "halve");
+yo_kern_t *f = yo_kernel (c, "halve");
 yo_val_t a = yo_arg (f, yo_f32, 3), n = yo_arg (f, yo_i32);
 yo_val_t i = yo_axis (f, 3);
 yo_val_t most = yo_maxof (f, yo_load (f, a, i), i);
@@ -123,7 +123,7 @@ least once:
 _Alignas (64) int32_t x[1] = { 100 };
 
 /* Halve a number until it is below 10, but at least once.  */
-yo_fn_t *f = yo_kernel (c, "below");
+yo_kern_t *f = yo_kernel (c, "below");
 yo_val_t a = yo_arg (f, yo_i32);
 
 yo_loop (f, 32);
@@ -148,7 +148,7 @@ from the new contents of the memory, and both have to hold to go on:
 _Alignas (64) int32_t x[1] = { 0 };
 
 /* Add 2 while the number is below 40, but at most 4 times.  */
-yo_fn_t *f = yo_kernel (c, "both");
+yo_kern_t *f = yo_kernel (c, "both");
 yo_val_t a = yo_arg (f, yo_i32);
 yo_val_t t = yo_while (f, yo_lt (f, a, yo_num (f, a, 40)), 100);
 
@@ -176,7 +176,7 @@ The number of iterations can be a dynamic length, also with a number added:
 _Alignas (64) int32_t x[5] = { 0, 0, 0, 0, 0 };
 
 /* Add 1 to all n numbers, n times.  */
-yo_fn_t *f = yo_kernel (c, "times");
+yo_kern_t *f = yo_kernel (c, "times");
 int64_t n = yo_dyn (f);
 yo_val_t a = yo_arg (f, yo_i32, n);
 
@@ -202,7 +202,7 @@ begins the other case, and may be left out:
 _Alignas (64) float x[3] = { 3, 4, 5 };
 
 /* Subtract 1 from all numbers if they have a zero, and else double them.  */
-yo_fn_t *f = yo_kernel (c, "either");
+yo_kern_t *f = yo_kernel (c, "either");
 yo_val_t a = yo_arg (f, yo_f32, 3);
 yo_val_t i = yo_axis (f, 3);
 yo_val_t v = yo_load (f, a, i);

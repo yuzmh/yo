@@ -99,7 +99,7 @@ static axis_t axes[mostaxes];
 static place_t places[nplaces];
 static int nnodes, naxes;
 static uint64_t stamp, seed;
-static yo_fn_t *kern;
+static yo_kern_t *kern;
 
 /* The axes that an expression may use, and how often it is computed.  */
 static int scope[mostscope], nscope;

@@ -11,7 +11,7 @@ static void
 stencil (long long steps, bool swap)
 {
     constexpr int m = 30, n = 41, size = m * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { m, n });
 
     val_t y = swap ? arg (f, yo_i32, { m, n }) : x;
@@ -72,7 +72,7 @@ exchange ()
 
     for (long long steps = 0; steps < 6; steps++)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, yo_f32, { n });
 
         val_t now = var (f, yo_f32, { n }), next = var (f, yo_f32, { n });
@@ -116,7 +116,7 @@ static void
 never ()
 {
     constexpr int n = 20;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     val_t y = arg (f, yo_i32, { n });
@@ -145,7 +145,7 @@ static void
 nested ()
 {
     constexpr int m = 6, n = 9, l = 35, size = m * n * l;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { m, n, l });
 
     val_t y = arg (f, yo_i32, { l });
@@ -190,7 +190,7 @@ static void
 several ()
 {
     constexpr int n = 44;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x[4];
     int32_t *a[4], old[n];
     bufs_t b;
@@ -239,7 +239,7 @@ static void
 power ()
 {
     constexpr int n = 12, size = n * n;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_u64, { n, n });
 
     val_t y = arg (f, yo_u64, { n, n });
@@ -275,7 +275,7 @@ static void
 prefix ()
 {
     constexpr int n = 60;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i64, { n });
 
     uint64_t *a = some (yo_i64, n);
@@ -297,7 +297,7 @@ static void
 two ()
 {
     constexpr int n = 50;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     uint32_t *a = some (yo_i32, n);

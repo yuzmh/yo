@@ -1,4 +1,4 @@
-/* fn.cc - Builds kernels and functions.
+/* kern.cc - Builds kernels and functions.
 
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT.  */
@@ -95,7 +95,7 @@ yo_typeok (yo_ctx_t *c, yo_type_t type)
 /* Set the last error, and the mistake of F if it is the first.  Return the
    value of a mistake.  */
 __attribute__ ((format (printf, 2, 3))) static yo_val_t
-fail (yo_fn_t *f, const char *format, ...)
+fail (yo_kern_t *f, const char *format, ...)
 {
     va_list args;
 
@@ -111,7 +111,7 @@ fail (yo_fn_t *f, const char *format, ...)
 
 /* Return whether something can be added to F.  */
 static bool
-isopen (yo_fn_t *f)
+isopen (yo_kern_t *f)
 {
     if (!f || !f->body)
         yo_fail ("only a new function can change");
@@ -125,7 +125,7 @@ isopen (yo_fn_t *f)
 
 /* The same, if F is a kernel.  */
 static bool
-iskernel (yo_fn_t *f, const char *what)
+iskernel (yo_kern_t *f, const char *what)
 {
     if (!isopen (f))
         return false;
@@ -144,7 +144,7 @@ iskernel (yo_fn_t *f, const char *what)
 /* Add V to the values of F, and return its id.  PLACE is the number of its
    memory if V is all of an argument or a variable of a kernel.  */
 static yo_val_t
-add (yo_fn_t *f, yo_type_t type, Value v, int32_t place = -1)
+add (yo_kern_t *f, yo_type_t type, Value v, int32_t place = -1)
 {
     yo_body_t &k = *f->body;
     uint32_t i = k.vals.size ();
@@ -159,7 +159,7 @@ add (yo_fn_t *f, yo_type_t type, Value v, int32_t place = -1)
 
 /* Add the value V of new memory.  */
 static yo_val_t
-addplace (yo_fn_t *f, yo_type_t type, Value v)
+addplace (yo_kern_t *f, yo_type_t type, Value v)
 {
     int32_t place = f->body->places.size ();
 
@@ -170,7 +170,7 @@ addplace (yo_fn_t *f, yo_type_t type, Value v)
 
 /* Add V, unless its operation is not valid.  */
 static yo_val_t
-addchecked (yo_fn_t *f, yo_type_t type, Value v)
+addchecked (yo_kern_t *f, yo_type_t type, Value v)
 {
     std::string text;
 
@@ -190,14 +190,14 @@ addchecked (yo_fn_t *f, yo_type_t type, Value v)
 
 /* Return what V is now.  */
 static Value
-whole (yo_fn_t *f, const yo_value_t &v)
+whole (yo_kern_t *f, const yo_value_t &v)
 {
     return v.place < 0 ? v.v : f->body->places[v.place];
 }
 
 /* Return the value V of F, or NULL after a mistake.  */
 static const yo_value_t *
-find (yo_fn_t *f, yo_val_t v)
+find (yo_kern_t *f, yo_val_t v)
 {
     yo_body_t &k = *f->body;
     uint32_t i = indexof (v);
@@ -223,7 +223,7 @@ find (yo_fn_t *f, yo_val_t v)
 /* Return V as operations use it, or null after a mistake.  A tensor with a
    single element is like a scalar.  */
 static Value
-use (yo_fn_t *f, yo_val_t v)
+use (yo_kern_t *f, yo_val_t v)
 {
     const yo_value_t *x = find (f, v);
 
@@ -241,7 +241,7 @@ use (yo_fn_t *f, yo_val_t v)
 
 /* Append the COUNT values IN to OUT, and return whether all are good.  */
 static bool
-useall (yo_fn_t *f, int count, const yo_val_t *in, values_t &out)
+useall (yo_kern_t *f, int count, const yo_val_t *in, values_t &out)
 {
     for (yo_val_t v : ArrayRef (in, count))
     {
@@ -256,7 +256,7 @@ useall (yo_fn_t *f, int count, const yo_val_t *in, values_t &out)
 
 /* The same for positions.  */
 static bool
-useplaces (yo_fn_t *f, int count, const yo_val_t *in, values_t &out)
+useplaces (yo_kern_t *f, int count, const yo_val_t *in, values_t &out)
 {
     if (!useall (f, count, in, out))
         return false;
@@ -284,14 +284,14 @@ shapeof (Value v)
 
 /* Return a builder at the start, whose operations can be used everywhere.  */
 static OpBuilder
-atstart (yo_fn_t *f)
+atstart (yo_kern_t *f)
 {
     return OpBuilder::atBlockBegin (f->body->block);
 }
 
 /* Return a value to answer questions about it, or an empty one.  */
 static yo_value_t
-peek (const yo_fn_t *f, yo_val_t v)
+peek (const yo_kern_t *f, yo_val_t v)
 {
     uint32_t i = indexof (v);
 
@@ -300,13 +300,13 @@ peek (const yo_fn_t *f, yo_val_t v)
 }
 
 yo_type_t
-yo_typeof (const yo_fn_t *f, yo_val_t v)
+yo_typeof (const yo_kern_t *f, yo_val_t v)
 {
     return peek (f, v).type;
 }
 
 int
-yo_rank (const yo_fn_t *f, yo_val_t v)
+yo_rank (const yo_kern_t *f, yo_val_t v)
 {
     Value x = peek (f, v).v;
 
@@ -314,13 +314,13 @@ yo_rank (const yo_fn_t *f, yo_val_t v)
 }
 
 int64_t
-yo_dim (const yo_fn_t *f, yo_val_t v, int i)
+yo_dim (const yo_kern_t *f, yo_val_t v, int i)
 {
     return i >= 0 && i < yo_rank (f, v) ? shapeof (peek (f, v).v)[i] : -1;
 }
 
 int
-yo_axesof (const yo_fn_t *f, yo_val_t v, int most, yo_val_t *axes)
+yo_axesof (const yo_kern_t *f, yo_val_t v, int most, yo_val_t *axes)
 {
     Value x = peek (f, v).v;
 
@@ -352,10 +352,10 @@ yo_axesof (const yo_fn_t *f, yo_val_t v, int most, yo_val_t *axes)
 /* Functions.  */
 
 /* Return a new kernel or function with an empty body, or NULL.  */
-static yo_fn_t *
-newfn (yo_ctx_t *c, const char *name, bool iskernel)
+static yo_kern_t *
+newkern (yo_ctx_t *c, const char *name, bool iskernel)
 {
-    yo_fn_t *f = yo_fnnew (c, name);
+    yo_kern_t *f = yo_knew (c, name);
 
     if (!f)
         return nullptr;
@@ -375,20 +375,20 @@ newfn (yo_ctx_t *c, const char *name, bool iskernel)
     return f;
 }
 
-yo_fn_t *
+yo_kern_t *
 yo_kernel (yo_ctx_t *c, const char *name)
 {
-    return newfn (c, name, true);
+    return newkern (c, name, true);
 }
 
-yo_fn_t *
+yo_kern_t *
 yo_func (yo_ctx_t *c, const char *name)
 {
-    return newfn (c, name, false);
+    return newkern (c, name, false);
 }
 
 void
-yo_bodyfree (yo_fn_t *f)
+yo_bodyfree (yo_kern_t *f)
 {
     f->body->func->erase ();
     delete f->body;
@@ -404,7 +404,7 @@ finish (yo_body_t &k, ValueRange results)
 }
 
 int
-yo_fnclose (yo_fn_t *f)
+yo_kclose (yo_kern_t *f)
 {
     yo_body_t &k = *f->body;
 
@@ -440,7 +440,7 @@ yo_fnclose (yo_fn_t *f)
 
 /* Return whether F can use the length N.  */
 static bool
-islength (yo_fn_t *f, int64_t n)
+islength (yo_kern_t *f, int64_t n)
 {
     /* The difference of two dynamic lengths is a multiple of the step.  */
     if (!yo_isdyn (n))
@@ -451,7 +451,7 @@ islength (yo_fn_t *f, int64_t n)
 
 /* Return the element type TYPE, or null after a mistake.  */
 static Type
-elementtype (yo_fn_t *f, yo_type_t type)
+elementtype (yo_kern_t *f, yo_type_t type)
 {
     Type element = converttype (&f->body->ir.mlir, type);
 
@@ -463,7 +463,7 @@ elementtype (yo_fn_t *f, yo_type_t type)
 
 /* Return the type of a tensor of F, or null after a mistake.  */
 static RankedTensorType
-tensortype (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape)
+tensortype (yo_kern_t *f, yo_type_t type, int rank, const int64_t *shape)
 {
     Type element = elementtype (f, type);
 
@@ -491,7 +491,7 @@ tensortype (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape)
 }
 
 yo_val_t
-yo_argv (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape)
+yo_argv (yo_kern_t *f, yo_type_t type, int rank, const int64_t *shape)
 {
     if (!isopen (f))
         return {};
@@ -528,7 +528,7 @@ yo_argv (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape)
 }
 
 yo_val_t
-yo_varv (yo_fn_t *f, yo_type_t type, int rank, const int64_t *shape)
+yo_varv (yo_kern_t *f, yo_type_t type, int rank, const int64_t *shape)
 {
     if (!iskernel (f, "variables"))
         return {};
@@ -586,7 +586,7 @@ getelements (RankedTensorType tensor, unsigned bits, const void *data)
 
 /* Add the number or the numbers ATTR.  */
 static yo_val_t
-addconst (yo_fn_t *f, yo_type_t type, TypedAttr attr)
+addconst (yo_kern_t *f, yo_type_t type, TypedAttr attr)
 {
     OpBuilder b = atstart (f);
 
@@ -594,7 +594,7 @@ addconst (yo_fn_t *f, yo_type_t type, TypedAttr attr)
 }
 
 yo_val_t
-yo_datav (yo_fn_t *f, const void *data, yo_type_t type, int rank,
+yo_datav (yo_kern_t *f, const void *data, yo_type_t type, int rank,
           const int64_t *shape)
 {
     if (!isopen (f))
@@ -615,7 +615,7 @@ yo_datav (yo_fn_t *f, const void *data, yo_type_t type, int rank,
 }
 
 yo_val_t
-yo_int (yo_fn_t *f, yo_type_t type, int64_t n)
+yo_int (yo_kern_t *f, yo_type_t type, int64_t n)
 {
     Type element = isopen (f) ? elementtype (f, type) : Type ();
 
@@ -634,7 +634,7 @@ yo_int (yo_fn_t *f, yo_type_t type, int64_t n)
 }
 
 yo_val_t
-yo_real (yo_fn_t *f, yo_type_t type, double n)
+yo_real (yo_kern_t *f, yo_type_t type, double n)
 {
     Type element = isopen (f) ? elementtype (f, type) : Type ();
 
@@ -648,7 +648,7 @@ yo_real (yo_fn_t *f, yo_type_t type, double n)
 }
 
 yo_val_t
-yo_num (yo_fn_t *f, yo_val_t v, double n)
+yo_num (yo_kern_t *f, yo_val_t v, double n)
 {
     if (!isopen (f) || !find (f, v))
         return {};
@@ -664,7 +664,7 @@ yo_num (yo_fn_t *f, yo_val_t v, double n)
 
 /* Return an axis of the length N, which is valid.  */
 static AxisOp
-newaxis (yo_fn_t *f, int64_t n)
+newaxis (yo_kern_t *f, int64_t n)
 {
     OpBuilder b = atstart (f);
 
@@ -672,7 +672,7 @@ newaxis (yo_fn_t *f, int64_t n)
 }
 
 yo_val_t
-yo_axis (yo_fn_t *f, int64_t n)
+yo_axis (yo_kern_t *f, int64_t n)
 {
     if (!isopen (f))
         return {};
@@ -684,7 +684,7 @@ yo_axis (yo_fn_t *f, int64_t n)
 }
 
 int64_t
-yo_dyn (yo_fn_t *f)
+yo_dyn (yo_kern_t *f)
 {
     if (!iskernel (f, "dynamic lengths"))
         return 0;
@@ -698,7 +698,7 @@ yo_dyn (yo_fn_t *f)
 }
 
 yo_val_t
-yo_len (yo_fn_t *f, int64_t n)
+yo_len (yo_kern_t *f, int64_t n)
 {
     if (!isopen (f))
         return {};
@@ -715,7 +715,7 @@ yo_len (yo_fn_t *f, int64_t n)
 }
 
 void
-yo_return (yo_fn_t *f, yo_val_t v)
+yo_return (yo_kern_t *f, yo_val_t v)
 {
     Value result = isopen (f) ? use (f, v) : Value ();
 
@@ -737,7 +737,7 @@ yo_return (yo_fn_t *f, yo_val_t v)
 
 /* Return a mistake in a call of the kernel F by another one, or NULL.  */
 static const char *
-findmistake (const yo_fn_t *f)
+findmistake (const yo_kern_t *f)
 {
     if (f->ndyn)
         return "a kernel with dynamic lengths is launched, not called";
@@ -751,7 +751,7 @@ findmistake (const yo_fn_t *f)
 }
 
 yo_val_t
-yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
+yo_callv (yo_kern_t *f, yo_kern_t *callee, int count, const yo_val_t *args)
 {
     values_t in;
 
@@ -773,7 +773,7 @@ yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
     if (callee->c != f->c)
         return fail (f, "the function belongs to another context");
 
-    if (yo_fnclose (callee))
+    if (yo_kclose (callee))
         return fail (f, "%s", g.fault.c_str ());
 
     int want = callee->nargs - g.iskernel;
@@ -824,7 +824,7 @@ yo_callv (yo_fn_t *f, yo_fn_t *callee, int count, const yo_val_t *args)
 }
 
 int
-yo_fndump (yo_fn_t *f, yo_writer_t write, void *user)
+yo_ktext (yo_kern_t *f, yo_writer_t write, void *user)
 {
     std::string text;
 
@@ -844,7 +844,7 @@ yo_fndump (yo_fn_t *f, yo_writer_t write, void *user)
 /* Return the condition COND, which is a single number, or null after a
    mistake.  */
 static Value
-condition (yo_fn_t *f, yo_val_t cond)
+condition (yo_kern_t *f, yo_val_t cond)
 {
     Value v = use (f, cond);
 
@@ -859,7 +859,7 @@ condition (yo_fn_t *f, yo_val_t cond)
 
 /* The same for a block, where it is the same for all axes.  */
 static Value
-blockcondition (yo_fn_t *f, yo_val_t cond)
+blockcondition (yo_kern_t *f, yo_val_t cond)
 {
     Value v = condition (f, cond);
 
@@ -913,7 +913,7 @@ both (yo_body_t &k, Value a, Value b)
 /* Begin a loop of at most N iterations.  With COND, it only begins if this is
    1, and goes on while the same condition holds.  */
 static yo_val_t
-addloop (yo_fn_t *f, int64_t n, Value cond)
+addloop (yo_kern_t *f, int64_t n, Value cond)
 {
     yo_body_t &k = *f->body;
 
@@ -961,14 +961,14 @@ addloop (yo_fn_t *f, int64_t n, Value cond)
 }
 
 yo_val_t
-yo_loop (yo_fn_t *f, int64_t n)
+yo_loop (yo_kern_t *f, int64_t n)
 {
     return iskernel (f, "loops") ? addloop (f, n, {}) : yo_val_t{};
 }
 
 /* Return whether V is computed from memory of F as it is now.  */
 static bool
-readsmemory (yo_fn_t *f, Value v)
+readsmemory (yo_kern_t *f, Value v)
 {
     llvm::SetVector<Value> parts;
 
@@ -987,7 +987,7 @@ readsmemory (yo_fn_t *f, Value v)
 }
 
 yo_val_t
-yo_while (yo_fn_t *f, yo_val_t cond, int64_t most)
+yo_while (yo_kern_t *f, yo_val_t cond, int64_t most)
 {
     Value first = iskernel (f, "loops") ? blockcondition (f, cond) : Value ();
 
@@ -1004,7 +1004,7 @@ yo_while (yo_fn_t *f, yo_val_t cond, int64_t most)
 
 /* Return the innermost block if it is a loop, or else a condition.  */
 static yo_frame_t *
-innermost (yo_fn_t *f, bool isloop)
+innermost (yo_kern_t *f, bool isloop)
 {
     if (!isopen (f))
         return nullptr;
@@ -1025,7 +1025,7 @@ innermost (yo_fn_t *f, bool isloop)
 /* End the loop O of F, which goes on while NEXT is 1, or for all its iterations
    if NEXT is null.  */
 static void
-finishloop (yo_fn_t *f, yo_frame_t &o, Value next)
+finishloop (yo_kern_t *f, yo_frame_t &o, Value next)
 {
     yo_body_t &k = *f->body;
     auto loop = llvm::cast<ForOp> (o.op);
@@ -1061,14 +1061,14 @@ finishloop (yo_fn_t *f, yo_frame_t &o, Value next)
 }
 
 void
-yo_endloop (yo_fn_t *f)
+yo_endloop (yo_kern_t *f)
 {
     if (yo_frame_t *o = innermost (f, true))
         finishloop (f, *o, {});
 }
 
 void
-yo_endwhile (yo_fn_t *f, yo_val_t cond)
+yo_endwhile (yo_kern_t *f, yo_val_t cond)
 {
     yo_frame_t *o = innermost (f, true);
 
@@ -1080,7 +1080,7 @@ yo_endwhile (yo_fn_t *f, yo_val_t cond)
 }
 
 void
-yo_if (yo_fn_t *f, yo_val_t cond)
+yo_if (yo_kern_t *f, yo_val_t cond)
 {
     Value v = iskernel (f, "conditions") ? blockcondition (f, cond) : Value ();
 
@@ -1096,7 +1096,7 @@ yo_if (yo_fn_t *f, yo_val_t cond)
 }
 
 void
-yo_else (yo_fn_t *f)
+yo_else (yo_kern_t *f)
 {
     yo_frame_t *o = innermost (f, false);
 
@@ -1119,7 +1119,7 @@ yo_else (yo_fn_t *f)
 }
 
 void
-yo_endif (yo_fn_t *f)
+yo_endif (yo_kern_t *f)
 {
     yo_frame_t *o = innermost (f, false);
 
@@ -1145,7 +1145,7 @@ yo_endif (yo_fn_t *f)
 /* Return the tensor with the shape of LIKE that contains the scalar V
    everywhere.  */
 static Value
-spread (yo_fn_t *f, Value v, RankedTensorType like)
+spread (yo_kern_t *f, Value v, RankedTensorType like)
 {
     values_t axes;
 
@@ -1159,7 +1159,7 @@ spread (yo_fn_t *f, Value v, RankedTensorType like)
 /* Add the operation NAME on IN, whose result has the element type TYPE.  With
    ISALL, all its operands need the same shape.  */
 static yo_val_t
-addop (yo_fn_t *f, StringRef name, yo_type_t type, values_t &in,
+addop (yo_kern_t *f, StringRef name, yo_type_t type, values_t &in,
        bool isall = false)
 {
     yo_body_t &k = *f->body;
@@ -1206,7 +1206,7 @@ static constexpr StringLiteral binops[] = { yo_binops (x) };
 #undef x
 
 yo_val_t
-yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a)
+yo_unary (yo_kern_t *f, yo_unop_t op, yo_val_t a)
 {
     values_t in;
 
@@ -1227,7 +1227,7 @@ yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a)
 /* Divide A by B and round down.  Return the quotient, or the rest with ISREST.
    Both have the type TYPE, and are IN.  */
 static yo_val_t
-floordiv (yo_fn_t *f, yo_type_t type, yo_val_t a, yo_val_t b,
+floordiv (yo_kern_t *f, yo_type_t type, yo_val_t a, yo_val_t b,
           const values_t &in, bool isrest)
 {
     if (isfloat (type) && !isrest)
@@ -1257,7 +1257,7 @@ floordiv (yo_fn_t *f, yo_type_t type, yo_val_t a, yo_val_t b,
 }
 
 yo_val_t
-yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
+yo_binary (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 {
     const yo_val_t list[] = { a, b };
     values_t in;
@@ -1283,7 +1283,7 @@ yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b)
 }
 
 yo_val_t
-yo_select (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t b)
+yo_select (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t b)
 {
     const yo_val_t list[] = { cond, a, b };
     values_t in;
@@ -1300,7 +1300,7 @@ yo_select (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t b)
 }
 
 yo_val_t
-yo_fma (yo_fn_t *f, yo_val_t a, yo_val_t b, yo_val_t c)
+yo_fma (yo_kern_t *f, yo_val_t a, yo_val_t b, yo_val_t c)
 {
     const yo_val_t list[] = { a, b, c };
     values_t in;
@@ -1317,7 +1317,7 @@ yo_fma (yo_fn_t *f, yo_val_t a, yo_val_t b, yo_val_t c)
 }
 
 yo_val_t
-yo_cast (yo_fn_t *f, yo_val_t v, yo_type_t type)
+yo_cast (yo_kern_t *f, yo_val_t v, yo_type_t type)
 {
     values_t in;
 
@@ -1328,7 +1328,7 @@ yo_cast (yo_fn_t *f, yo_val_t v, yo_type_t type)
 }
 
 yo_val_t
-yo_bitcast (yo_fn_t *f, yo_val_t v, yo_type_t type)
+yo_bitcast (yo_kern_t *f, yo_val_t v, yo_type_t type)
 {
     values_t in;
 
@@ -1351,7 +1351,7 @@ yo_bitcast (yo_fn_t *f, yo_val_t v, yo_type_t type)
 /* Note that the position I has to stay below N, if only the launch can check
    it.  */
 static void
-addlimit (yo_fn_t *f, Value i, int64_t n)
+addlimit (yo_kern_t *f, Value i, int64_t n)
 {
     auto &limits = f->body->limits;
     auto range = get_index_range (i);
@@ -1367,7 +1367,7 @@ addlimit (yo_fn_t *f, Value i, int64_t n)
 }
 
 yo_val_t
-yo_loadv (yo_fn_t *f, yo_val_t a, int count, const yo_val_t *at)
+yo_loadv (yo_kern_t *f, yo_val_t a, int count, const yo_val_t *at)
 {
     const yo_value_t *x = isopen (f) ? find (f, a) : nullptr;
     values_t in;
@@ -1398,7 +1398,7 @@ yo_loadv (yo_fn_t *f, yo_val_t a, int count, const yo_val_t *at)
 }
 
 yo_val_t
-yo_bindv (yo_fn_t *f, yo_val_t v, int count, const yo_val_t *axes)
+yo_bindv (yo_kern_t *f, yo_val_t v, int count, const yo_val_t *axes)
 {
     values_t at;
     SmallVector<int64_t> shape;
@@ -1448,7 +1448,7 @@ isreduction (yo_binop_t op, yo_type_t type)
 }
 
 yo_val_t
-yo_reducev (yo_fn_t *f, yo_binop_t op, yo_val_t v, int count,
+yo_reducev (yo_kern_t *f, yo_binop_t op, yo_val_t v, int count,
             const yo_val_t *axes)
 {
     values_t at;
@@ -1501,7 +1501,7 @@ iscovered (Value v, ValueRange at)
 
 /* Store the tensor or scalar V into all of the place NOW.  */
 static void
-storewhole (yo_fn_t *f, Value &now, Value v)
+storewhole (yo_kern_t *f, Value &now, Value v)
 {
     auto want = llvm::cast<RankedTensorType> (now.getType ());
     auto have = dyn_cast<RankedTensorType> (v.getType ());
@@ -1520,7 +1520,7 @@ storewhole (yo_fn_t *f, Value &now, Value v)
 
 /* Do C for some elements of the place NOW, which has the type TYPE.  */
 static void
-storepart (yo_fn_t *f, const change_t &c, yo_type_t type, Value &now)
+storepart (yo_kern_t *f, const change_t &c, yo_type_t type, Value &now)
 {
     yo_body_t &k = *f->body;
     Value v = use (f, c.v), mask;
@@ -1593,7 +1593,7 @@ storepart (yo_fn_t *f, const change_t &c, yo_type_t type, Value &now)
 
 /* Do C, or note why it is a mistake.  */
 static void
-apply (yo_fn_t *f, const change_t &c)
+apply (yo_kern_t *f, const change_t &c)
 {
     const yo_value_t *to = isopen (f) ? find (f, c.to) : nullptr;
 
@@ -1625,28 +1625,28 @@ apply (yo_fn_t *f, const change_t &c)
 }
 
 void
-yo_storev (yo_fn_t *f, yo_val_t a, yo_val_t v, int count, const yo_val_t *at)
+yo_storev (yo_kern_t *f, yo_val_t a, yo_val_t v, int count, const yo_val_t *at)
 {
     apply (f, { a, v, count, at, false, {}, nullptr });
 }
 
 void
-yo_storeifv (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t v, int count,
+yo_storeifv (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t v, int count,
              const yo_val_t *at)
 {
     apply (f, { a, v, count, at, false, {}, &cond });
 }
 
 void
-yo_updatev (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t v, int count,
+yo_updatev (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t v, int count,
             const yo_val_t *at)
 {
     apply (f, { a, v, count, at, true, op, nullptr });
 }
 
 void
-yo_updateifv (yo_fn_t *f, yo_binop_t op, yo_val_t cond, yo_val_t a, yo_val_t v,
-              int count, const yo_val_t *at)
+yo_updateifv (yo_kern_t *f, yo_binop_t op, yo_val_t cond, yo_val_t a,
+              yo_val_t v, int count, const yo_val_t *at)
 {
     apply (f, { a, v, count, at, true, op, &cond });
 }

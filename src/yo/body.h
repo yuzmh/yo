@@ -19,7 +19,7 @@ struct yo_ir
 {
     mlir::MLIRContext mlir;
     uint64_t naxes = 0;
-    uint32_t nfns = 0;
+    uint32_t nkerns = 0;
 
     yo_ir ();
 };
@@ -68,14 +68,14 @@ struct yo_body
 
     yo_body (yo_ir_t &ir, bool iskernel)
         : ir (ir), b (&ir.mlir), loc (b.getUnknownLoc ()),
-          tag (ir.nfns++ % 255 + 1), iskernel (iskernel)
+          tag (ir.nkerns++ % 255 + 1), iskernel (iskernel)
     {
     }
 };
 
 /* End F, so that it can be compiled or called.  Return 0 if it has no
    mistakes.  */
-int yo_fnclose (yo_fn_t *f);
+int yo_kclose (yo_kern_t *f);
 
 /* Return the state of MLIR of a context.  */
 yo_ir_t &yo_irof (yo_ctx_t *c);

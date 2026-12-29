@@ -11,7 +11,7 @@ static constexpr int n = 5003;
 static void
 inplace ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     uint32_t *a = some (yo_i32, n);
@@ -33,7 +33,7 @@ inplace ()
 static void
 shift (int from, int to)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n - 9);
     int32_t *a = some (yo_i32, n);
     yo_buf_t *b = newbuf (yo_i32, { n }, a);
@@ -61,7 +61,7 @@ static void
 turn ()
 {
     constexpr int m = 70, size = m * m;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
     val_t y = arg (f, yo_i32, { m, m });
 
@@ -93,7 +93,7 @@ swap ()
 {
     for (bool whole : { false, true })
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, yo_i32, { n });
 
         val_t y = arg (f, yo_i32, { n }), i = axis (f, n);
@@ -121,7 +121,7 @@ swap ()
 static void
 rotate ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x[3], v[3], i;
     int32_t *a[3];
     bufs_t b;
@@ -157,7 +157,7 @@ rotate ()
 static void
 copies ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     val_t y = arg (f, yo_i32, { n });
@@ -188,7 +188,7 @@ copies ()
 static void
 sequence ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { 4 }), i = axis (f, 4);
     val_t p[4];
     int32_t a[4] = { 10, 20, 30, 40 }, want[4] = { 40, 40, 33, 33 };
@@ -213,7 +213,7 @@ sequence ()
 static void
 twice ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     val_t y = arg (f, yo_i32, { n });

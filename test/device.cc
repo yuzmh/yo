@@ -6,10 +6,10 @@
 #include "test.h"
 
 /* Return a kernel of C that computes x[i] = x[i] * 3 + 1 for N numbers.  */
-static yo_fn_t *
+static yo_kern_t *
 scale (yo_ctx_t *c, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, nullptr);
+    yo_kern_t *f = yo_kernel (c, nullptr);
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
 
     store (x (i), x (i) * 3 + 1);
@@ -58,7 +58,7 @@ threads ()
         if (!isgpu ())
             CHECK (yo_device (c)->cores <= count);
 
-        yo_fn_t *f = scale (c, n);
+        yo_kern_t *f = scale (c, n);
         yo_buf_t *b = bufnew (c, yo_i32, { n });
 
         for (int time = 0; time < 20; time++)
@@ -143,7 +143,7 @@ slices ()
            && bufsize (part) == 8 * n);
 
     /* A kernel changes only the part.  */
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { 2, n });
 
     store (x, -x);
@@ -155,7 +155,7 @@ slices ()
     EXPECT (all, yo_i32, 4 * n, data);
 
     /* Two parts may be arguments of one launch, unless they overlap.  */
-    yo_fn_t *copy = yo_kernel (ctx, nullptr);
+    yo_kern_t *copy = yo_kernel (ctx, nullptr);
     val_t from = arg (copy, yo_i32, { 2, n }),
           to = arg (copy, yo_i32, { 2, n });
 
@@ -231,7 +231,7 @@ saved ()
         in[i] = i;
     }
 
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { n }), y = arg (f, yo_f32, { n });
 
     val_t w = data (f, yo_f32, { n }, weights);
@@ -248,21 +248,21 @@ saved ()
 
     std::string text;
 
-    CHECK (!yo_fndump (f, append, &text));
-    CHECK (!yo_fnsteps (f) && text.find ("yo.") != std::string::npos);
+    CHECK (!yo_ktext (f, append, &text));
+    CHECK (!yo_ksteps (f) && text.find ("yo.") != std::string::npos);
 
-    CHECK (yo_fnasm (f, append, &text));
+    CHECK (yo_kasm (f, append, &text));
 
     std::string all = tobytes (f);
 
     text.clear ();
-    CHECK (!yo_fnasm (f, append, &text));
+    CHECK (!yo_kasm (f, append, &text));
     CHECK (text.find ("step0") != std::string::npos);
 
     if (!CHECK (!all.empty ()))
         return;
 
-    CHECK (yo_fnsteps (f) > 1 && yo_fntmp (f) >= sizeof weights);
+    CHECK (yo_ksteps (f) > 1 && yo_ktmp (f) >= sizeof weights);
 
     yo_buf_t *a = newbuf (yo_f32, { n }, in), *b = newbuf (yo_f32, { n });
 
@@ -270,7 +270,7 @@ saved ()
     CHECK (bufget (b, have));
 
     yo_ctx_t *other = yo_open (device);
-    yo_fn_t *again = yo_fnload (other, all.data (), all.size ());
+    yo_kern_t *again = yo_kload (other, all.data (), all.size ());
 
     if (!CHECK (again))
     {
@@ -279,7 +279,7 @@ saved ()
         return;
     }
 
-    CHECK (yo_fnsteps (again) == yo_fnsteps (f) && tobytes (again) == all);
+    CHECK (yo_ksteps (again) == yo_ksteps (f) && tobytes (again) == all);
 
     a = bufnew (other, yo_f32, { n });
 
@@ -296,9 +296,9 @@ saved ()
         std::string bad = all;
 
         bad[at] ^= 4;
-        CHECK (!yo_fnload (other, bad.data (), bad.size ()));
+        CHECK (!yo_kload (other, bad.data (), bad.size ()));
         bad.resize (at);
-        CHECK (!yo_fnload (other, bad.data (), bad.size ()));
+        CHECK (!yo_kload (other, bad.data (), bad.size ()));
     }
 
     yo_close (other);
@@ -318,13 +318,13 @@ named (yo_type_t t, const char *want)
 static void
 queries ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
 
-    CHECK (!*yo_fnname (f) && !yo_fnargs (f) && !yo_argtype (f, 0));
+    CHECK (!*yo_kname (f) && !yo_kargs (f) && !yo_argtype (f, 0));
 
     val_t a = arg (f, yo_i32, { 3, 5 }), b = arg (f, yo_f32);
 
-    CHECK (yo_fnargs (f) == 2 && yo_argtype (f, 1) == yo_f32);
+    CHECK (yo_kargs (f) == 2 && yo_argtype (f, 1) == yo_f32);
     CHECK (yo_argrank (f, 0) == 2 && yo_argdim (f, 0, 1) == 5);
     CHECK (yo_argrank (f, 2) == -1 && yo_argdim (f, 0, 2) == -1);
     CHECK (a.count () == 15 && b.count () == 1);
@@ -343,10 +343,10 @@ queries ()
     RUN (f, out, newbuf (yo_f32, {}, want.data ()));
     EXPECT (out, yo_i32, 15, want.data ());
 
-    yo_fn_t *bad = yo_kernel (ctx, "scale");
+    yo_kern_t *bad = yo_kernel (ctx, "scale");
 
     store (arg (bad, yo_f32, { 2 }), num (bad, yo_i32, 1));
-    CHECK (yo_compile (bad) && !strcmp (yo_fnname (bad), "scale"));
+    CHECK (yo_compile (bad) && !strcmp (yo_kname (bad), "scale"));
     CHECK (!strncmp (yo_error (), "scale: a value has", 18));
 
     named (yo_i32, "i32");
@@ -364,7 +364,7 @@ static void
 trimmed ()
 {
     constexpr int n = 700'000;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i64, { n }), i = axis (f, n), j = axis (f, n);
     val_t v = bind (x (i) * 3, { i });
 

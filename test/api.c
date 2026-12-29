@@ -37,12 +37,12 @@ product (yo_ctx_t *c)
     const float ones[n] = { 1, 1, 1, 1, 1, 1, 1 };
     float adata[m * n], xdata[n], out[m];
 
-    yo_fn_t *twice = yo_func (c, "twice");
+    yo_kern_t *twice = yo_func (c, "twice");
     yo_val_t arg = yo_arg (twice, yo_f32);
 
     yo_return (twice, yo_mul (twice, arg, yo_num (twice, arg, 2)));
 
-    yo_fn_t *f = yo_kernel (c, "product");
+    yo_kern_t *f = yo_kernel (c, "product");
     yo_val_t a = yo_arg (f, yo_f32, m, n), x = yo_arg (f, yo_f32, n);
     yo_val_t y = yo_arg (f, yo_f32, m), v = yo_var (f, yo_f32, m);
     yo_val_t one = yo_data (f, ones, yo_f32, n);
@@ -53,7 +53,7 @@ product (yo_ctx_t *c)
     ax = yo_fma (f, ax, yo_load (f, one, j), yo_num (f, ax, 0));
 
     /* The kernel already has its copy.  */
-    yo_fnfree (twice);
+    yo_kfree (twice);
 
     yo_store (f, v, yo_num (f, v, 1));
     yo_loop (f, 2);
@@ -94,7 +94,7 @@ product (yo_ctx_t *c)
     yo_buffree (ab);
     yo_buffree (xb);
     yo_buffree (yb);
-    yo_fnfree (f);
+    yo_kfree (f);
 }
 
 /* All reductions, the bounds of a value, and stores with a condition.  */
@@ -107,7 +107,7 @@ reductions (yo_ctx_t *c)
     };
 
     int32_t data[n], out[8], zero = 0;
-    yo_fn_t *f = yo_kernel (c, NULL);
+    yo_kern_t *f = yo_kernel (c, NULL);
     yo_val_t x = yo_arg (f, yo_i32, n), y = yo_arg (f, yo_i32, 8);
     yo_val_t i = yo_axis (f, n), v = yo_load (f, x, i);
 
@@ -184,11 +184,11 @@ extras (yo_ctx_t *c)
     check (!yo_bufview (b, 4, yo_i32, 1));
 
     /* The difference of two dynamic lengths is none.  */
-    yo_fn_t *g = yo_kernel (c, "lengths");
+    yo_kern_t *g = yo_kernel (c, "lengths");
     int64_t m = yo_dyn (g), n = yo_dyn (g);
 
     check (!yo_axis (g, n - m).id);
-    yo_fnfree (g);
+    yo_kfree (g);
 
     check (!yo_bufview (b, 64, yo_i32, 17));
     check (!yo_bufview (b, 192, yo_i32, 1));
@@ -198,7 +198,7 @@ extras (yo_ctx_t *c)
     check (!memcmp (&both, numbers, sizeof both));
 
     /* The quotients by 3 and by -4, and the rests by 3 and 4.  */
-    yo_fn_t *f = yo_kernel (c, "round");
+    yo_kern_t *f = yo_kernel (c, "round");
     yo_val_t x = yo_arg (f, yo_i32, 16), r = yo_arg (f, yo_i32, 16);
     yo_val_t j = yo_axis (f, 9), i = yo_axis (f, 16), axes[2];
     yo_val_t v = yo_load (f, x, i), three = yo_num (f, v, 3);
@@ -250,7 +250,7 @@ extras (yo_ctx_t *c)
 static void
 dynamic (yo_ctx_t *c)
 {
-    yo_fn_t *f = yo_kernel (c, "dynamic");
+    yo_kern_t *f = yo_kernel (c, "dynamic");
     int64_t n = yo_dyn (f);
 
     check (yo_isdyn (n) && yo_isdyn (n - 2) && !yo_isdyn (7));

@@ -12,7 +12,7 @@
    work with several types.  */
 struct builder
 {
-    yo_fn_t *f;
+    yo_kern_t *f;
     yo_type_t type;
     std::vector<yo_type_t> types;
     std::vector<dims_t> shapes;
@@ -459,7 +459,7 @@ edges ()
                 /* The second kernel adds to its result.  */
                 for (bool adds : { false, true })
                 {
-                    yo_fn_t *f = yo_kernel (ctx, nullptr);
+                    yo_kern_t *f = yo_kernel (ctx, nullptr);
                     int64_t a = n, b = m, c = l;
 
                     if (isopen)
@@ -537,7 +537,7 @@ words ()
     for (int l : { 64, 100, 700, 1000 })
     {
         void *a = randombits (n * l), *b = randombits (l * m);
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t p = arg (f, yo_bool, { n, l }), q = arg (f, yo_bool, { l, m });
 
         val_t z = arg (f, yo_i32, { n, m });
@@ -681,7 +681,7 @@ bits ()
 /* Launch F with buffers of A and of B x C elements.  It has to work, or to
    fail with TEXT in the error.  */
 static void
-launched (yo_fn_t *f, int64_t a, int64_t b, int64_t c, const char *text)
+launched (yo_kern_t *f, int64_t a, int64_t b, int64_t c, const char *text)
 {
     bool good
         = launch (f, { newbuf (yo_i32, { a }), newbuf (yo_i32, { b, c }) });
@@ -690,13 +690,13 @@ launched (yo_fn_t *f, int64_t a, int64_t b, int64_t c, const char *text)
         printf ("  %s\n", yo_error ());
 }
 
-typedef void mistake_t (yo_fn_t *f, int64_t n, val_t x);
+typedef void mistake_t (yo_kern_t *f, int64_t n, val_t x);
 
 /* Check that a kernel with the mistake of BUILD is refused.  */
 static void
 refused (const char *text, mistake_t *build)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     int64_t n = yo_dyn (f);
 
     build (f, n, arg (f, yo_i32, { n }));
@@ -707,7 +707,7 @@ refused (const char *text, mistake_t *build)
 
 /* A position beyond the end.  */
 static void
-beyond (yo_fn_t *f, int64_t n, val_t x)
+beyond (yo_kern_t *f, int64_t n, val_t x)
 {
     val_t i = axis (f, n);
 
@@ -716,21 +716,21 @@ beyond (yo_fn_t *f, int64_t n, val_t x)
 
 /* An axis of a length that cannot be.  */
 static void
-twice (yo_fn_t *f, int64_t n, val_t)
+twice (yo_kern_t *f, int64_t n, val_t)
 {
     axis (f, 2 * n);
 }
 
 /* A length that no argument has.  */
 static void
-unused (yo_fn_t *f, int64_t, val_t)
+unused (yo_kern_t *f, int64_t, val_t)
 {
     yo_dyn (f);
 }
 
 /* Shapes that differ for some lengths.  */
 static void
-longer (yo_fn_t *f, int64_t n, val_t x)
+longer (yo_kern_t *f, int64_t n, val_t x)
 {
     store (x, x + var (f, yo_i32, { n + 1 }));
 }
@@ -739,7 +739,7 @@ longer (yo_fn_t *f, int64_t n, val_t x)
 static void
 mistakes ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     int64_t n = yo_dyn (f), m = yo_dyn (f);
     val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n + 1, m });
 
@@ -756,7 +756,7 @@ mistakes ()
 
     /* The kernel can be saved like others.  */
     std::string all = tobytes (f);
-    yo_fn_t *again = yo_fnload (ctx, all.data (), all.size ());
+    yo_kern_t *again = yo_kload (ctx, all.data (), all.size ());
 
     if (CHECK (again))
     {

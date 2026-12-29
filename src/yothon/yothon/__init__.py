@@ -20,7 +20,7 @@ them, and what waits becomes one kernel. The same functions work on arrays and o
 from yothon import _core
 from yothon._core import *  # noqa: F403
 from yothon.arr import DType, clip, device, dtype, fma, reduce, sign, where
-from yothon.fn import (
+from yothon.kern import (
     Function,
     axes,
     axis,

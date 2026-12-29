@@ -33,7 +33,7 @@ sums ()
     {
         yo_type_t t = types[i % std::size (types)];
         int64_t n = sizes[i / std::size (types)];
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { n }), y = arg (f, t, { n });
 
         val_t z = arg (f, t, { n });
@@ -64,7 +64,7 @@ widen ()
 
     for (yo_type_t t : types)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { size }), i = axis (f, size);
         val_t y = arg (f, yo_i32, { size });
 
@@ -97,7 +97,7 @@ widen ()
 static void
 part (yo_type_t t, int64_t first, int64_t n, int64_t size)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { size }), y = arg (f, t, { n });
 
     val_t i = axis (f, n);
@@ -142,7 +142,7 @@ column ()
 
     for (yo_type_t t : types)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { m, n }), i = axis (f, m);
         val_t at = x (i, i.num (3));
         void *a = some (t, m * n);
@@ -163,7 +163,7 @@ static void
 large ()
 {
     constexpr int n = 1000003;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
     val_t y = arg (f, yo_bool, { n + 5 });
 
@@ -189,7 +189,7 @@ dynamic ()
 
     for (yo_type_t t : types)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { m }), y = arg (f, t, { n });
 
         val_t z = arg (f, t, { m }), i = axis (f, n);
@@ -230,7 +230,7 @@ constant ()
     /* 0xa6 is 2, 1, 2, 2 from the lowest bits, and 2 is -2 with a sign.  */
     static const int32_t signs[8] = { -2, 1, -2, -2, 1, 1, 0, 0 };
 
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { 11 });
 
     val_t y = arg (f, yo_i32, { 8 });
@@ -260,7 +260,7 @@ counts ()
 
     for (yo_type_t t : types)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { n }), i = axis (f, n);
         val_t y = arg (f, yo_i32);
         val_t z = arg (f, t);

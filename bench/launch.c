@@ -16,17 +16,17 @@ struct sample
 {
     const char *name;
 
-    yo_fn_t *(*build) (yo_ctx_t *c);
+    yo_kern_t *(*build) (yo_ctx_t *c);
     const char *code;
 };
 
 typedef struct sample sample_t;
 
 /* Return the kernel z = x + 3 y.  */
-static yo_fn_t *
+static yo_kern_t *
 triad (yo_ctx_t *c)
 {
-    yo_fn_t *f = yo_kernel (c, "triad");
+    yo_kern_t *f = yo_kernel (c, "triad");
     yo_val_t x = yo_arg (f, yo_f32, 4096);
     yo_val_t y = yo_arg (f, yo_f32, 4096);
     yo_val_t z = yo_arg (f, yo_f32, 4096);
@@ -37,10 +37,10 @@ triad (yo_ctx_t *c)
 }
 
 /* Return the kernel of a matrix product.  */
-static yo_fn_t *
+static yo_kern_t *
 product (yo_ctx_t *c)
 {
-    yo_fn_t *f = yo_kernel (c, "product");
+    yo_kern_t *f = yo_kernel (c, "product");
     yo_val_t a = yo_arg (f, yo_f32, 256, 256);
     yo_val_t b = yo_arg (f, yo_f32, 256, 256);
     yo_val_t r = yo_arg (f, yo_f32, 256, 256);
@@ -209,7 +209,7 @@ launch (int64_t n)
     if (!begin (&c, "launch", "triad", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n), y = in (&c, yo_f32, n);
     yo_val_t z = out (&c, yo_f32, n);
 

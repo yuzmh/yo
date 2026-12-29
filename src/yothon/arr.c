@@ -44,7 +44,7 @@ newval (yo_val_t v)
 {
     /* This fails with the first mistake.  */
     if (!v.id)
-        return yo_compile (now.fn), yofail ();
+        return yo_compile (now.kern), yofail ();
 
     arr_t *a = alloc ();
 
@@ -74,7 +74,7 @@ newplace (yo_val_t v)
 PyObject *
 newlen (int64_t size)
 {
-    PyObject *o = newval (yo_len (now.fn, size));
+    PyObject *o = newval (yo_len (now.kern, size));
 
     if (o)
         asarr (o)->size = size;
@@ -111,15 +111,15 @@ getfact (PyObject *o, fact_t *fact)
         return 0;
     }
 
-    if (!now.fn || a->trace != now.id)
+    if (!now.kern || a->trace != now.id)
         return fail (PyExc_RuntimeError,
                      "a value of a kernel is used after its end");
 
-    fact->type = yo_typeof (now.fn, a->val);
-    fact->rank = yo_rank (now.fn, a->val);
+    fact->type = yo_typeof (now.kern, a->val);
+    fact->rank = yo_rank (now.kern, a->val);
 
     for (int i = 0; i < fact->rank; i++)
-        fact->dims[i] = yo_dim (now.fn, a->val, i);
+        fact->dims[i] = yo_dim (now.kern, a->val, i);
 
     return 0;
 }
@@ -385,7 +385,7 @@ isfar (const op_t *op, const yo_val_t *in)
         yo_val_t v = in[item->in], axis = { 0 };
 
         if (item->in)
-            far |= yo_axesof (now.fn, v, 1, &axis) != 1 || axis.id != v.id;
+            far |= yo_axesof (now.kern, v, 1, &axis) != 1 || axis.id != v.id;
         else
             far |= item->step && (item->base || item->step != 1);
     }
@@ -414,7 +414,7 @@ apply (op_t *op, int count, PyObject **in)
     if (infer (op, count, facts))
         goto end;
 
-    if (now.fn)
+    if (now.kern)
     {
         yo_val_t vals[yo_maxrank + 1];
 
@@ -463,7 +463,7 @@ addstart (op_t *op, int64_t start, int64_t step, PyObject **in, int *count)
 
     *item = (item_t){ start, step, op->out.rank, 0 };
 
-    if (!start || now.fn)
+    if (!start || now.kern)
         return 0;
 
     item->base = 0;
@@ -826,12 +826,12 @@ store (PyObject *self, PyObject *key, PyObject *new, int code, PyObject *mask)
     op_t op = { .kind = opview, .items = items };
     int failed = -1;
 
-    if (now.fn && !asarr (self)->isplace)
+    if (now.kern && !asarr (self)->isplace)
         return fail (PyExc_TypeError,
                      "only arguments of the kernel and yo.var() can be "
                      "changed; this is a value");
 
-    if (!now.fn && !tomemory (self))
+    if (!now.kern && !tomemory (self))
         return -1;
 
     if (ismask (key))
@@ -848,12 +848,12 @@ store (PyObject *self, PyObject *key, PyObject *new, int code, PyObject *mask)
     if (mask && (!(mask = tovalue (mask, NULL)) || checkshape (mask, &op.out)))
         goto end;
 
-    v = tostored (new, op.out.type, now.fn ? NULL : asarr (self)->node->dev);
+    v = tostored (new, op.out.type, now.kern ? NULL : asarr (self)->node->dev);
 
     if (!v || checkshape (v, &op.out))
         goto end;
 
-    if (now.fn)
+    if (now.kern)
         failed = storeval (&op, count, in, code, v, mask);
     else
     {
@@ -884,7 +884,7 @@ setitem (PyObject *self, PyObject *key, PyObject *new)
     if (!new)
         return fail (PyExc_TypeError, "elements cannot be deleted");
 
-    if (now.fn && isarr (new))
+    if (now.kern && isarr (new))
     {
         arr_t *a = asarr (new);
 
@@ -908,8 +908,8 @@ update (PyObject *self, PyObject *args)
 
     arr_t *a = asarr (place);
 
-    if (!now.fn || (!a->home && !a->isplace))
-        return PyErr_Format (now.fn ? PyExc_TypeError : PyExc_RuntimeError,
+    if (!now.kern || (!a->home && !a->isplace))
+        return PyErr_Format (now.kern ? PyExc_TypeError : PyExc_RuntimeError,
                              "the place is an element of memory in a kernel, "
                              "such as y[i]");
 
@@ -1026,7 +1026,8 @@ iupdate (yo_binop_t code, PyObject *self, PyObject *b)
     arr_t *a = asarr (self);
     fact_t fact;
 
-    if (!isoperand (b) || !now.fn || (!a->isplace && (!a->home || a->operand)))
+    if (!isoperand (b) || !now.kern
+        || (!a->isplace && (!a->home || a->operand)))
         return binary (code, self, b);
 
     if (getfact (self, &fact))
@@ -1282,7 +1283,7 @@ static PyObject *
 getdevice (PyObject *self, void *user)
 {
     node_t *n = asarr (self)->node;
-    PyObject *dev = now.fn ? now.dev : n ? n->dev : NULL;
+    PyObject *dev = now.kern ? now.dev : n ? n->dev : NULL;
 
     return Py_NewRef (dev ? dev : Py_None);
 }

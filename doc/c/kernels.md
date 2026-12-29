@@ -8,7 +8,7 @@ _Alignas (64) float x[2][4] = { { 1, 2, 3, 4 }, { 5, 6, 7, 8 } };
 _Alignas (64) float s[4] = { 10, 20, 30, 40 }, y[2][4];
 
 /* c[i][j] = a[i][j] + b[j] for all i and j.  */
-yo_fn_t *f = yo_kernel (c, "shift");
+yo_kern_t *f = yo_kernel (c, "shift");
 yo_val_t a = yo_arg (f, yo_f32, 2, 4), b = yo_arg (f, yo_f32, 4);
 yo_val_t r = yo_arg (f, yo_f32, 2, 4);
 yo_val_t i = yo_axis (f, 2), j = yo_axis (f, 4);
@@ -32,7 +32,7 @@ A kernel goes through three states:
 | -------- | ----------------------------------------- | ----------------------------------------------- |
 | open     | `yo_kernel`                               | everything that adds to the kernel              |
 | compiled | `yo_compile`, or the first launch or save | launches, and questions about it and its values |
-| loaded   | `yo_fnload`                               | launches, and questions about its arguments     |
+| loaded   | `yo_kload`                                | launches, and questions about its arguments     |
 
 Adding to a kernel after it was compiled is an error,
 `a function cannot change after its first use`, but does not hurt: the kernel still runs as before.
@@ -80,7 +80,7 @@ first one meet all of the second. This makes every pair of two arrays:
 ```c
 _Alignas (64) int32_t x[3] = { 1, 2, 3 }, y[2] = { 10, 20 }, out[3][2];
 
-yo_fn_t *f = yo_kernel (c, "pairs");
+yo_kern_t *f = yo_kernel (c, "pairs");
 yo_val_t a = yo_arg (f, yo_i32, 3), b = yo_arg (f, yo_i32, 2);
 yo_val_t r = yo_arg (f, yo_i32, 3, 2);
 yo_val_t i = yo_axis (f, 3), j = yo_axis (f, 2);
@@ -110,7 +110,7 @@ array around in its place:
 ```c
 _Alignas (64) float x[5] = { 1, 2, 3, 4, 5 };
 
-yo_fn_t *f = yo_kernel (c, "reverse");
+yo_kern_t *f = yo_kernel (c, "reverse");
 yo_val_t a = yo_arg (f, yo_f32, 5);
 yo_val_t i = yo_axis (f, 5);
 yo_val_t back = yo_sub (f, yo_num (f, i, 4), i);
@@ -165,7 +165,7 @@ The first launch compiles the kernel. `yo_compile` does this alone, which finds 
 makes the first launch fast. After it, the kernel cannot change.
 
 ```c
-yo_fn_t *f = yo_kernel (c, "chain");
+yo_kern_t *f = yo_kernel (c, "chain");
 yo_val_t x = yo_arg (f, yo_f32, 1000), y = yo_arg (f, yo_f32, 1000);
 yo_val_t v = yo_mul (f, x, yo_num (f, x, 0.5));
 
@@ -175,12 +175,12 @@ yo_store (f, y, yo_max (f, v, yo_num (f, v, 0)));
 if (yo_compile (f))
     puts (yo_error ());
 
-assert (yo_fnsteps (f) == 1 && yo_fntmp (f) == 0);
+assert (yo_ksteps (f) == 1 && yo_ktmp (f) == 0);
 ```
 
-- `yo_fnsteps` is the number of _steps_ of the compiled kernel, which run one after another. The
+- `yo_ksteps` is the number of _steps_ of the compiled kernel, which run one after another. The
   three operations here became one step, a single pass over the memory.
-- `yo_fntmp` is the number of bytes that a launch needs for results between the steps, and for
+- `yo_ktmp` is the number of bytes that a launch needs for results between the steps, and for
   variables. With [dynamic lengths](sizes.md), it is 0 before the first launch, and then tells about
   the last one.
 - Both are 0 for a kernel that is not compiled.
@@ -194,7 +194,7 @@ bytes. More in [Compiled kernels](devices.md#compiled-kernels).
 
 ## Free a kernel
 
-`yo_fnfree (f)` frees a kernel or a function before the context does. Its values are gone then.
+`yo_kfree (f)` frees a kernel or a function before the context does. Its values are gone then.
 `NULL` is fine. The compiled code stays as long as an equal kernel needs it. On a GPU, this waits
 for all launches so far if the code goes away.
 
@@ -210,19 +210,19 @@ result, and `yo_call` uses the function in a kernel or in another function:
 _Alignas (64) float x[2] = { 0, 4 }, y[2] = { 8, 8 };
 
 /* a + t * (b - a)  */
-yo_fn_t *mix = yo_func (c, "mix");
+yo_kern_t *mix = yo_func (c, "mix");
 yo_val_t a = yo_arg (mix, yo_f32), b = yo_arg (mix, yo_f32);
 yo_val_t t = yo_arg (mix, yo_f32);
 
 yo_return (mix, yo_fma (mix, t, yo_sub (mix, b, a), a));
 
-yo_fn_t *f = yo_kernel (c, "blend");
+yo_kern_t *f = yo_kernel (c, "blend");
 yo_val_t p = yo_arg (f, yo_f32, 2), q = yo_arg (f, yo_f32, 2);
 yo_val_t i = yo_axis (f, 2);
 yo_val_t v = yo_load (f, p, i), w = yo_load (f, q, i);
 
 yo_store (f, q, yo_call (f, mix, v, w, yo_num (f, v, 0.25)), i);
-yo_fnfree (mix);
+yo_kfree (mix);
 
 if (yo_launch (f, yo_bufwrap (c, x, yo_f32, 2), yo_bufwrap (c, y, yo_f32, 2)))
     puts (yo_error ());
@@ -253,9 +253,9 @@ These functions describe a kernel, for programs that launch kernels which they d
 
 | Function              | Answer                                                               |
 | --------------------- | -------------------------------------------------------------------- |
-| `yo_fnctx (f)`        | the context                                                          |
-| `yo_fnname (f)`       | the name, or `""` without one, and for a loaded kernel               |
-| `yo_fnargs (f)`       | the number of arguments                                              |
+| `yo_kctx (f)`         | the context                                                          |
+| `yo_kname (f)`        | the name, or `""` without one, and for a loaded kernel               |
+| `yo_kargs (f)`        | the number of arguments                                              |
 | `yo_argtype (f, n)`   | the type of argument `n`, counted from 0, or 0 if there is none      |
 | `yo_argrank (f, n)`   | its number of dimensions, or -1 if there is no such argument         |
 | `yo_argdim (f, n, i)` | its length `i`, which may be a dynamic one, or -1 if there is none   |
@@ -264,21 +264,21 @@ These functions describe a kernel, for programs that launch kernels which they d
 `f` must not be `NULL` here. They work at any time, also while the kernel is built.
 
 ```c
-yo_fn_t *f = yo_kernel (c, "copy");
+yo_kern_t *f = yo_kernel (c, "copy");
 yo_val_t x = yo_arg (f, yo_u8, 7), y = yo_arg (f, yo_u8, 7);
 
 yo_store (f, y, x);
 
-assert (yo_fnargs (f) == 2);
+assert (yo_kargs (f) == 2);
 assert (yo_argtype (f, 0) == yo_u8 && yo_argdim (f, 0, 0) == 7);
 assert (!yo_argisout (f, 0) && yo_argisout (f, 1));
 ```
 
-`yo_fndump (f, write, user)` gives a text with all operations of the kernel or function to `write`,
-a function of the program. The text shows the kernel before it is compiled, and has no fixed form. A
+`yo_ktext (f, write, user)` gives a text with all operations of the kernel or function to `write`, a
+function of the program. The text shows the kernel before it is compiled, and has no fixed form. A
 loaded kernel has none. The call returns -1 if `write` does not return 0.
 
-`yo_fnasm (f, write, user)` does the same with the machine code, as assembly for the device. The
+`yo_kasm (f, write, user)` does the same with the machine code, as assembly for the device. The
 kernel has to be compiled already, and is compiled once more for the text.
 
 ```c
@@ -299,12 +299,12 @@ main (void)
     if (!c)
         return puts (yo_error ()), 1;
 
-    yo_fn_t *f = yo_kernel (c, "twice");
+    yo_kern_t *f = yo_kernel (c, "twice");
     yo_val_t x = yo_arg (f, yo_f32, 4);
 
     yo_store (f, x, yo_add (f, x, x));
 
-    if (yo_fndump (f, print, stdout))
+    if (yo_ktext (f, print, stdout))
         puts (yo_error ());
 
     yo_close (c);

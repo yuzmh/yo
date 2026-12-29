@@ -1,11 +1,11 @@
-/* fn.c - Kernels, and what builds them.
+/* kern.c - Kernels, and what builds them.
 
    Part of the Yo project, under the MIT License.
    SPDX-License-Identifier: MIT
 
    A call finds the compiled form for the types, lengths and constants of its
    arguments, and launches it.  All that happens only once for each form is
-   written in Python, in fn.py: it opens a kernel, runs the body, and finishes
+   written in Python, in kern.py: it opens a kernel, runs the body, and finishes
    it.  */
 
 #include "mod.h"
@@ -22,19 +22,19 @@ static PyObject *retry;
 
 /* Return the open kernel, to which something is added, or fail if there is
    none.  */
-yo_fn_t *
+yo_kern_t *
 opened (void)
 {
-    if (!now.fn)
+    if (!now.kern)
         PyErr_SetString (PyExc_RuntimeError,
                          "this only works in a kernel or a function");
 
     if (now.isleft)
-        yo_endif (now.fn);
+        yo_endif (now.kern);
 
     now.isleft = false;
 
-    return now.fn;
+    return now.kern;
 }
 
 /* Write the value of the array O in the open kernel to V.  An array that is no
@@ -91,9 +91,9 @@ begin (PyObject *self, PyObject *args)
         return NULL;
 
     now = (trace_t){ .id = now.id };
-    now.fn = yo_kernel (asdev (dev)->ctx, name);
+    now.kern = yo_kernel (asdev (dev)->ctx, name);
 
-    if (!now.fn)
+    if (!now.kern)
         return yofail ();
 
     now.dev = Py_NewRef (dev);
@@ -105,7 +105,7 @@ begin (PyObject *self, PyObject *args)
         arr_t *cap = asarr (PyList_GET_ITEM (caps, i));
         const fact_t *fact = &cap->node->op.out;
 
-        cap->val = yo_argv (now.fn, fact->type, fact->rank, fact->dims);
+        cap->val = yo_argv (now.kern, fact->type, fact->rank, fact->dims);
     }
 
     Py_RETURN_NONE;
@@ -115,7 +115,7 @@ begin (PyObject *self, PyObject *args)
 static PyObject *
 end (PyObject *self, PyObject *args)
 {
-    yo_fnfree (now.fn);
+    yo_kfree (now.kern);
     Py_XDECREF (now.dev);
     Py_XDECREF (now.caps);
     now = (trace_t){ .id = now.id };
@@ -127,7 +127,7 @@ end (PyObject *self, PyObject *args)
 static PyObject *
 inkernel (PyObject *self, PyObject *args)
 {
-    return PyBool_FromLong (now.fn != NULL);
+    return PyBool_FromLong (now.kern != NULL);
 }
 
 /* Add an argument with a type and a shape.  */
@@ -143,7 +143,7 @@ argument (PyObject *self, PyObject *args)
     if (now.hasvars)
         return PyErr_SetNone (retry), NULL;
 
-    return newplace (yo_argv (now.fn, fact.type, fact.rank, fact.dims));
+    return newplace (yo_argv (now.kern, fact.type, fact.rank, fact.dims));
 }
 
 /* Add memory for one launch.  */
@@ -158,14 +158,14 @@ var (PyObject *self, PyObject *args)
 
     now.hasvars = now.iswide = true;
 
-    return newplace (yo_varv (now.fn, fact.type, fact.rank, fact.dims));
+    return newplace (yo_varv (now.kern, fact.type, fact.rank, fact.dims));
 }
 
 /* Return a new dynamic length.  */
 static PyObject *
 length (PyObject *self, PyObject *args)
 {
-    return opened () ? newlen (yo_dyn (now.fn)) : NULL;
+    return opened () ? newlen (yo_dyn (now.kern)) : NULL;
 }
 
 /* Return an axis with the length SIZE.  */
@@ -174,7 +174,8 @@ axis (PyObject *self, PyObject *size)
 {
     int64_t n;
 
-    return opened () && tosize (size, &n) ? newval (yo_axis (now.fn, n)) : NULL;
+    return opened () && tosize (size, &n) ? newval (yo_axis (now.kern, n))
+                                          : NULL;
 }
 
 /* Combine a value over axes with the operation whose code comes first.  If it
@@ -212,7 +213,7 @@ over (PyObject *self, PyObject *args)
     now.iswide |= code >= 0;
 
     if (code < 0 && !count)
-        count = yo_axesof (now.fn, vals[0], yo_maxrank, vals + 1);
+        count = yo_axesof (now.kern, vals[0], yo_maxrank, vals + 1);
 
     if (count > yo_maxrank)
         return PyErr_Format (PyExc_ValueError,
@@ -223,8 +224,8 @@ over (PyObject *self, PyObject *args)
         return newval (vals[0]);
 
     return newval (code < 0
-                       ? yo_bindv (now.fn, vals[0], count, vals + 1)
-                       : yo_reducev (now.fn, code, vals[0], count, vals + 1));
+                       ? yo_bindv (now.kern, vals[0], count, vals + 1)
+                       : yo_reducev (now.kern, code, vals[0], count, vals + 1));
 }
 
 /* Return a value as a tensor over those of the axes in a list that it depends
@@ -240,14 +241,14 @@ bindown (PyObject *self, PyObject *args)
         || !opened () || toval (o, &v))
         return NULL;
 
-    int most = yo_axesof (now.fn, v, yo_maxrank, all);
+    int most = yo_axesof (now.kern, v, yo_maxrank, all);
 
     for (int i = 0; i < most && i < yo_maxrank; i++)
         for (Py_ssize_t j = 0; j < PyList_GET_SIZE (list); j++)
             if (asarr (PyList_GET_ITEM (list, j))->val.id == all[i].id)
                 own[count++] = all[i];
 
-    return count ? newval (yo_bindv (now.fn, v, count, own)) : Py_NewRef (o);
+    return count ? newval (yo_bindv (now.kern, v, count, own)) : Py_NewRef (o);
 }
 
 /* Loops and conditions.  */
@@ -289,9 +290,10 @@ beginloop (PyObject *self, PyObject *args)
     now.iswide = true;
 
     if (when == Py_None)
-        return newval (yo_loop (now.fn, n));
+        return newval (yo_loop (now.kern, n));
 
-    return condition (when, &cond) ? NULL : newval (yo_while (now.fn, cond, n));
+    return condition (when, &cond) ? NULL
+                                   : newval (yo_while (now.kern, cond, n));
 }
 
 /* End the innermost loop, which only goes on if O is true or None.  */
@@ -304,9 +306,9 @@ endloop (PyObject *self, PyObject *o)
         return NULL;
 
     if (o == Py_None)
-        yo_endloop (now.fn);
+        yo_endloop (now.kern);
     else
-        yo_endwhile (now.fn, cond);
+        yo_endwhile (now.kern, cond);
 
     Py_RETURN_NONE;
 }
@@ -320,7 +322,7 @@ beginif (PyObject *self, PyObject *o)
     if (condition (o, &cond))
         return NULL;
 
-    yo_if (now.fn, cond);
+    yo_if (now.kern, cond);
 
     Py_RETURN_NONE;
 }
@@ -343,7 +345,7 @@ beginelse (PyObject *self, PyObject *args)
                              "other() comes right after the block of a when()");
 
     now.isleft = false;
-    yo_else (now.fn);
+    yo_else (now.kern);
 
     Py_RETURN_NONE;
 }
@@ -362,15 +364,15 @@ asform (void *o)
 /* Return a new object for the compiled kernel FN, which this takes, with COUNT
    arguments.  */
 PyObject *
-newform (yo_fn_t *fn, int count)
+newform (yo_kern_t *kern, int count)
 {
     static int64_t lastid;
     form_t *form = asform (formtype->tp_alloc (formtype, count));
 
     if (!form)
-        return yo_fnfree (fn), NULL;
+        return yo_kfree (kern), NULL;
 
-    form->fn = fn;
+    form->kern = kern;
     form->id = ++lastid;
 
     return &form->ob_base.ob_base;
@@ -384,7 +386,7 @@ freeform (PyObject *self)
     form_t *form = asform (self);
 
     yo_buffree (form->bits);
-    yo_fnfree (form->fn);
+    yo_kfree (form->kern);
     Py_XDECREF (form->caps);
     Py_XDECREF (form->dev);
     type->tp_free (self);
@@ -394,9 +396,9 @@ freeform (PyObject *self)
 /* Return whether the kernel F only stores into its last argument, and knows all
    lengths.  */
 static bool
-ispure (const yo_fn_t *f)
+ispure (const yo_kern_t *f)
 {
-    int count = yo_fnargs (f);
+    int count = yo_kargs (f);
 
     for (int i = 0; i < count; i++)
     {
@@ -424,15 +426,15 @@ compile (PyObject *self, PyObject *args)
         || !opened ())
         return NULL;
 
-    bool canwait = nouts == 1 && isone && ispure (now.fn);
+    bool canwait = nouts == 1 && isone && ispure (now.kern);
 
-    if (!canwait && yo_compile (now.fn))
+    if (!canwait && yo_compile (now.kern))
         return yofail ();
 
     int count = PyTuple_GET_SIZE (types);
-    PyObject *o = newform (now.fn, count);
+    PyObject *o = newform (now.kern, count);
 
-    now.fn = NULL;
+    now.kern = NULL;
 
     if (!o)
         return NULL;
@@ -467,7 +469,7 @@ launchform (form_t *form, int n, yo_buf_t **bufs, const int64_t *bits,
     if (count)
     {
         if (!form->bits)
-            form->bits = yo_bufnewv (yo_fnctx (form->fn), yo_i64, 1, &count);
+            form->bits = yo_bufnewv (yo_kctx (form->kern), yo_i64, 1, &count);
 
         if (!form->bits
             || yo_bufwrite (form->bits, 0, bits, count * sizeof *bits))
@@ -479,13 +481,13 @@ launchform (form_t *form, int n, yo_buf_t **bufs, const int64_t *bits,
     for (int i = 0; i < nouts; i++)
         bufs[n++] = outs[i];
 
-    return yo_launchv (form->fn, n, bufs) ? yofail (), -1 : 0;
+    return yo_launchv (form->kern, n, bufs) ? yofail (), -1 : 0;
 }
 
 /* Return the length WANT of a result for the buffers of the COUNT arguments
    that come first.  If it is dynamic, these tell it.  */
 static int64_t
-findlength (yo_fn_t *f, int64_t want, int count, yo_buf_t *const *bufs)
+findlength (yo_kern_t *f, int64_t want, int count, yo_buf_t *const *bufs)
 {
     /* The difference of lengths that depend on the same one.  */
     const int64_t most = (int64_t)1 << 38;
@@ -551,7 +553,7 @@ static void
 findfact (const form_t *form, int i, int count, yo_buf_t *const *bufs,
           fact_t *fact)
 {
-    yo_fn_t *f = form->fn;
+    yo_kern_t *f = form->kern;
 
     fact->type = yo_argtype (f, i);
     fact->rank = yo_argrank (f, i);
@@ -584,7 +586,7 @@ readarray (const form_t *form, int i, PyObject *o)
         return fail (PyExc_ValueError,
                      "the arrays are on different devices; use to()");
 
-    return yo_argisout (form->fn, i) ? makeown (asarr (o)) : 0;
+    return yo_argisout (form->kern, i) ? makeown (asarr (o)) : 0;
 }
 
 /* Read the arrays and numbers ARGS.  Return how many buffers these are, or -1
@@ -621,7 +623,7 @@ launch (form_t *form, Py_ssize_t count, PyObject *const *args,
 {
     int nouts = form->nouts;
     node_t *mem[nouts + 1];
-    yo_buf_t *bufs[yo_fnargs (form->fn) + 1], *outs[nouts + 1];
+    yo_buf_t *bufs[yo_kargs (form->kern) + 1], *outs[nouts + 1];
 
     /* There may be no results.  */
     outs[0] = NULL;
@@ -706,7 +708,7 @@ callform (form_t *form, Py_ssize_t count, PyObject *const *args, PyObject *out)
     bool failed = false;
     op_t op = { .kind = opcall, .num = form->id };
 
-    findfact (form, yo_fnargs (form->fn) - 1, 0, NULL, &op.out);
+    findfact (form, yo_kargs (form->kern) - 1, 0, NULL, &op.out);
 
     for (; n < ncaps; n++)
         in[n] = Py_NewRef (PyList_GET_ITEM (form->caps, n));
@@ -811,7 +813,7 @@ callcompiled (PyObject *self, PyObject *args, PyObject *names)
                 &PyTuple_GET_ITEM (args, 0), NULL);
 }
 
-/* What yo_fnsave and yo_fndump write.  */
+/* What yo_ksave and yo_ktext write.  */
 struct text
 {
     char *at;
@@ -837,14 +839,14 @@ append (void *user, const void *bytes, size_t size)
     return 0;
 }
 
-/* Return what WRITE, which is yo_fndump or yo_fnasm, tells about a kernel.  */
+/* Return what WRITE, which is yo_ktext or yo_kasm, tells about a kernel.  */
 static PyObject *
-describe (PyObject *self, int (*write) (yo_fn_t *, yo_writer_t, void *))
+describe (PyObject *self, int (*write) (yo_kern_t *, yo_writer_t, void *))
 {
     text_t text = { NULL, 0 };
     PyObject *out = NULL;
 
-    if (write (asform (self)->fn, append, &text))
+    if (write (asform (self)->kern, append, &text))
         yofail ();
     else
         out = PyUnicode_FromStringAndSize (text.at, text.size);
@@ -858,14 +860,14 @@ describe (PyObject *self, int (*write) (yo_fn_t *, yo_writer_t, void *))
 static PyObject *
 dump (PyObject *self, void *user)
 {
-    return describe (self, yo_fndump);
+    return describe (self, yo_ktext);
 }
 
 /* Return the kernel as assembly.  */
 static PyObject *
 getasm (PyObject *self, void *user)
 {
-    return describe (self, yo_fnasm);
+    return describe (self, yo_kasm);
 }
 
 /* Return what load() gets back: the code, the types of the arguments, how many
@@ -885,7 +887,7 @@ save (PyObject *self, PyObject *args)
     const void *types = form->types;
     Py_ssize_t size = Py_SIZE (form) * sizeof *form->types;
 
-    if (yo_fnsave (form->fn, append, &text))
+    if (yo_ksave (form->kern, append, &text))
         yofail ();
     else
         out = Py_BuildValue ("y#y#iO", text.at, (Py_ssize_t)text.size, types,
@@ -910,9 +912,9 @@ load (PyObject *self, PyObject *args)
                            &types, &size, &nouts, &isone))
         return NULL;
 
-    yo_fn_t *fn = yo_fnload (asdev (dev)->ctx, code, codesize);
+    yo_kern_t *kern = yo_kload (asdev (dev)->ctx, code, codesize);
     Py_ssize_t count = size / sizeof (yo_type_t);
-    PyObject *o = fn ? newform (fn, count) : yofail ();
+    PyObject *o = kern ? newform (kern, count) : yofail ();
 
     if (!o)
         return NULL;
@@ -930,7 +932,7 @@ load (PyObject *self, PyObject *args)
 
     form->nnums = count - narrays;
 
-    if (nouts < 0 || narrays + (narrays < count) + nouts != yo_fnargs (fn))
+    if (nouts < 0 || narrays + (narrays < count) + nouts != yo_kargs (kern))
         PyErr_SetString (PyExc_ValueError, "these bytes are no saved kernel");
 
     if (PyErr_Occurred ())
@@ -943,14 +945,14 @@ load (PyObject *self, PyObject *args)
 static PyObject *
 getsteps (PyObject *self, void *user)
 {
-    return PyLong_FromUnsignedLong (yo_fnsteps (asform (self)->fn));
+    return PyLong_FromUnsignedLong (yo_ksteps (asform (self)->kern));
 }
 
 /* Return the bytes of its temporary memory.  */
 static PyObject *
 gettemp (PyObject *self, void *user)
 {
-    return PyLong_FromSize_t (yo_fntmp (asform (self)->fn));
+    return PyLong_FromSize_t (yo_ktmp (asform (self)->kern));
 }
 
 /* Return for each buffer its type, the bytes of the lengths of its axes as
@@ -958,8 +960,8 @@ gettemp (PyObject *self, void *user)
 static PyObject *
 getargs (PyObject *self, void *user)
 {
-    yo_fn_t *f = asform (self)->fn;
-    int count = yo_fnargs (f);
+    yo_kern_t *f = asform (self)->kern;
+    int count = yo_kargs (f);
     PyObject *out = PyTuple_New (count);
 
     for (int i = 0; i < count && out; i++)
@@ -1234,7 +1236,7 @@ callbody (PyObject *self, PyObject *args, PyObject *names)
 
     /* Python puts the arguments in order, and calls again if this is no part
        of another kernel.  */
-    if ((names && !out) || now.fn || !fits)
+    if ((names && !out) || now.kern || !fits)
     {
         PyObject *call = PyObject_GetAttrString (self, "_call");
         PyObject *result = call ? PyObject_Call (call, args, names) : NULL;
@@ -1263,7 +1265,7 @@ findfor (PyObject *self, PyObject *args)
 
     PyObject *form = findform (self, args, rest, &nrest);
 
-    if (form && yo_compile (asform (form)->fn))
+    if (form && yo_compile (asform (form)->kern))
         return Py_DECREF (form), yofail ();
 
     return form;
@@ -1280,7 +1282,7 @@ forget (PyObject *self, PyObject *args)
 
 /* Add kernels and what their bodies use to MODULE.  */
 int
-addfn (PyObject *module)
+addkern (PyObject *module)
 {
     static PyMethodDef funcmethods[]
         = { { "_find", findfor, METH_O, NULL },

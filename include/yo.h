@@ -7,7 +7,7 @@
    launches it on buffers:
 
      yo_ctx_t *c = yo_open ("cpu");
-     yo_fn_t *f = yo_kernel (c, "matmul");
+     yo_kern_t *f = yo_kernel (c, "matmul");
 
      yo_val_t a = yo_arg (f, yo_f32, 256, 512);
      yo_val_t b = yo_arg (f, yo_f32, 512, 128);
@@ -60,10 +60,10 @@ typedef struct yo_ctx yo_ctx_t;
 typedef struct yo_buf yo_buf_t;
 
 /* A kernel, or a function that kernels call.  */
-typedef struct yo_fn yo_fn_t;
+typedef struct yo_kern yo_kern_t;
 
 /* A value of a kernel: a tensor, or a number for each index of the axes that it
-   depends on.  It belongs to the yo_fn_t that made it, and is only a number
+   depends on.  It belongs to the yo_kern_t that made it, and is only a number
    itself: 0 stands for a mistake.  */
 struct yo_val
 {
@@ -307,227 +307,228 @@ yo_api int64_t yo_bufdim (const yo_buf_t *b, int i);
 
 /* Return a new kernel, which stores into its arguments.  NAME is for errors,
    and may be NULL.  */
-yo_api yo_fn_t *yo_kernel (yo_ctx_t *c, const char *name);
+yo_api yo_kern_t *yo_kernel (yo_ctx_t *c, const char *name);
 
 /* Return a new function, which returns a value and becomes a part of each
    kernel that calls it.  NAME is for errors, and may be NULL.  */
-yo_api yo_fn_t *yo_func (yo_ctx_t *c, const char *name);
+yo_api yo_kern_t *yo_func (yo_ctx_t *c, const char *name);
 
 /* Free F, which nobody needs any more, before its context does.  F may be
    NULL.  */
-yo_api void yo_fnfree (yo_fn_t *f);
+yo_api void yo_kfree (yo_kern_t *f);
 
 /* Return the context that F belongs to.  */
-yo_api yo_ctx_t *yo_fnctx (const yo_fn_t *f);
+yo_api yo_ctx_t *yo_kctx (const yo_kern_t *f);
 
 /* Return the name of F, or "".  */
-yo_api const char *yo_fnname (const yo_fn_t *f);
+yo_api const char *yo_kname (const yo_kern_t *f);
 
 /* Return the number of arguments of F.  */
-yo_api int yo_fnargs (const yo_fn_t *f);
+yo_api int yo_kargs (const yo_kern_t *f);
 
 /* Return the type of argument number ARG of F, or 0 if there is none.  */
-yo_api yo_type_t yo_argtype (const yo_fn_t *f, int arg);
+yo_api yo_type_t yo_argtype (const yo_kern_t *f, int arg);
 
 /* Return its number of dimensions, or -1 if there is no such argument.  */
-yo_api int yo_argrank (const yo_fn_t *f, int arg);
+yo_api int yo_argrank (const yo_kern_t *f, int arg);
 
 /* Return the length of its dimension I, or -1 if there is none.  */
-yo_api int64_t yo_argdim (const yo_fn_t *f, int arg, int i);
+yo_api int64_t yo_argdim (const yo_kern_t *f, int arg, int i);
 
 /* Return 1 if F stores into argument number ARG, and 0 if not.  */
-yo_api int yo_argisout (const yo_fn_t *f, int arg);
+yo_api int yo_argisout (const yo_kern_t *f, int arg);
 
 /* Add an argument to F with elements of TYPE and the RANK lengths SHAPE, and
    return it.  Arguments come before variables and loops.  As a macro:
    yo_arg (f, yo_f32, n, 8), or yo_arg (f, yo_f32) for a single number.  */
-yo_api yo_val_t yo_argv (yo_fn_t *f, yo_type_t type, int rank,
+yo_api yo_val_t yo_argv (yo_kern_t *f, yo_type_t type, int rank,
                          const int64_t *shape);
 
 /* Add a variable to the kernel F, which is memory for one launch, and return
    it.  Its contents can be anything at first.  Variables come before loops.  As
    a macro: yo_var (f, yo_f32, n, 8).  */
-yo_api yo_val_t yo_varv (yo_fn_t *f, yo_type_t type, int rank,
+yo_api yo_val_t yo_varv (yo_kern_t *f, yo_type_t type, int rank,
                          const int64_t *shape);
 
 /* Return the elements at DATA as a value.  They lie as in a buffer, and F gets
    a copy.  As a macro: yo_data (f, data, yo_f32, 16).  */
-yo_api yo_val_t yo_datav (yo_fn_t *f, const void *data, yo_type_t type,
+yo_api yo_val_t yo_datav (yo_kern_t *f, const void *data, yo_type_t type,
                           int rank, const int64_t *shape);
 
 /* Return the whole number N as a value of TYPE.  */
-yo_api yo_val_t yo_int (yo_fn_t *f, yo_type_t type, int64_t n);
+yo_api yo_val_t yo_int (yo_kern_t *f, yo_type_t type, int64_t n);
 
 /* Return the number N as a value of TYPE, which is a type of floats.  */
-yo_api yo_val_t yo_real (yo_fn_t *f, yo_type_t type, double n);
+yo_api yo_val_t yo_real (yo_kern_t *f, yo_type_t type, double n);
 
 /* Return the number N as a value with the type of V.  */
-yo_api yo_val_t yo_num (yo_fn_t *f, yo_val_t v, double n);
+yo_api yo_val_t yo_num (yo_kern_t *f, yo_val_t v, double n);
 
 /* Return a new axis: a position that stands for all numbers from 0 to below N,
    in any order.  */
-yo_api yo_val_t yo_axis (yo_fn_t *f, int64_t n);
+yo_api yo_val_t yo_axis (yo_kern_t *f, int64_t n);
 
 /* Return a length of the kernel F that only the launch knows, from the shapes
    of its buffers, or 0 after a mistake.  It works wherever a length does, also
    as n + 1 or n - 1.  Known lengths make faster code.  */
-yo_api int64_t yo_dyn (yo_fn_t *f);
+yo_api int64_t yo_dyn (yo_kern_t *f);
 
 /* Return 1 if N is a length that only the launch knows, and 0 if not.  */
 yo_api int yo_isdyn (int64_t n);
 
 /* Return the length N as a position to compute with.  */
-yo_api yo_val_t yo_len (yo_fn_t *f, int64_t n);
+yo_api yo_val_t yo_len (yo_kern_t *f, int64_t n);
 
 /* Set the result of the function F to V, and end F.  */
-yo_api void yo_return (yo_fn_t *f, yo_val_t v);
+yo_api void yo_return (yo_kern_t *f, yo_val_t v);
 
 /* Return the result of the function CALLEE for the COUNT arguments ARGS, which
    are values of F.  CALLEE cannot change after this, but may be freed.  It may
    also be a kernel with known lengths that only stores into its last argument.
    Then ARGS has all others, and the result is what the kernel would store.  As
    a macro: yo_call (f, callee, a, b).  */
-yo_api yo_val_t yo_callv (yo_fn_t *f, yo_fn_t *callee, int count,
+yo_api yo_val_t yo_callv (yo_kern_t *f, yo_kern_t *callee, int count,
                           const yo_val_t *args);
 
 /* Compile the kernel F, or find it in the cache.  F cannot change after this.
    yo_launch does it if it is still to do.  */
-yo_api int yo_compile (yo_fn_t *f);
+yo_api int yo_compile (yo_kern_t *f);
 
 /* Run the kernel F on the COUNT buffers ARGS, one for each argument.  Launches
    take effect in their order.  A GPU may still work after this returns.  What F
    stores into shares no memory with other arguments.  As a macro:
    yo_launch (f, a, b, y).  */
-yo_api int yo_launchv (yo_fn_t *f, int count, yo_buf_t *const *args);
+yo_api int yo_launchv (yo_kern_t *f, int count, yo_buf_t *const *args);
 
 /* Give the kernel F in its compiled form to WRITE, together with USER.  */
-yo_api int yo_fnsave (yo_fn_t *f, yo_writer_t write, void *user);
+yo_api int yo_ksave (yo_kern_t *f, yo_writer_t write, void *user);
 
-/* Return the kernel in the SIZE bytes at BYTES, which yo_fnsave wrote.  This
+/* Return the kernel in the SIZE bytes at BYTES, which yo_ksave wrote.  This
    fails if another version of the library or another kind of device made them.
    They contain machine code, so only load what you trust.  */
-yo_api yo_fn_t *yo_fnload (yo_ctx_t *c, const void *bytes, size_t size);
+yo_api yo_kern_t *yo_kload (yo_ctx_t *c, const void *bytes, size_t size);
 
 /* Give a text that shows F to WRITE, together with USER.  Its form can change
    at any time.  */
-yo_api int yo_fndump (yo_fn_t *f, yo_writer_t write, void *user);
+yo_api int yo_ktext (yo_kern_t *f, yo_writer_t write, void *user);
 
 /* Give the machine code of all steps of F as assembly to WRITE, together with
    USER.  This compiles F again.  A loaded kernel has none.  */
-yo_api int yo_fnasm (yo_fn_t *f, yo_writer_t write, void *user);
+yo_api int yo_kasm (yo_kern_t *f, yo_writer_t write, void *user);
 
 /* Return the number of steps of F, which run one after another, or 0 if it is
    not compiled.  */
-yo_api unsigned yo_fnsteps (const yo_fn_t *f);
+yo_api unsigned yo_ksteps (const yo_kern_t *f);
 
 /* Return the bytes that a launch of F needs besides the buffers, or 0 if F is
    not compiled.  With dynamic lengths, this tells about the last launch.  */
-yo_api size_t yo_fntmp (const yo_fn_t *f);
+yo_api size_t yo_ktmp (const yo_kern_t *f);
 
 /* Loops and conditions of a kernel.  They contain whole stores.  */
 
 /* Begin a loop that runs N times, which may be a dynamic length, and return the
    number of the iteration, a position from 0 on.  */
-yo_api yo_val_t yo_loop (yo_fn_t *f, int64_t n);
+yo_api yo_val_t yo_loop (yo_kern_t *f, int64_t n);
 
 /* The same, but the loop ends as soon as COND is false.  COND is a bool that
    depends on memory, and is computed again before each iteration, of which
    there are at most MOST.  */
-yo_api yo_val_t yo_while (yo_fn_t *f, yo_val_t cond, int64_t most);
+yo_api yo_val_t yo_while (yo_kern_t *f, yo_val_t cond, int64_t most);
 
 /* End the innermost loop.  */
-yo_api void yo_endloop (yo_fn_t *f);
+yo_api void yo_endloop (yo_kern_t *f);
 
 /* End the innermost loop, which only goes on if the bool COND is true.  If
    yo_while began it, both conditions have to be.  */
-yo_api void yo_endwhile (yo_fn_t *f, yo_val_t cond);
+yo_api void yo_endwhile (yo_kern_t *f, yo_val_t cond);
 
 /* Only do what comes up to yo_endif or yo_else if the bool COND is true.  It is
    the same for all indices; yo_storeif takes one that is not.  */
-yo_api void yo_if (yo_fn_t *f, yo_val_t cond);
+yo_api void yo_if (yo_kern_t *f, yo_val_t cond);
 
 /* Only do what comes up to yo_endif if the condition of yo_if is false.  */
-yo_api void yo_else (yo_fn_t *f);
+yo_api void yo_else (yo_kern_t *f);
 
 /* End what yo_if began.  */
-yo_api void yo_endif (yo_fn_t *f);
+yo_api void yo_endif (yo_kern_t *f);
 
 /* Values.  Both operands of an operation have one type.  They have one shape,
    too, unless one of them is a single number.  */
 
 /* Return the type of V, or 0 if V is a mistake.  */
-yo_api yo_type_t yo_typeof (const yo_fn_t *f, yo_val_t v);
+yo_api yo_type_t yo_typeof (const yo_kern_t *f, yo_val_t v);
 
 /* Return the number of dimensions of V, or -1 if V is a mistake.  A number for
    each index of some axes has none.  */
-yo_api int yo_rank (const yo_fn_t *f, yo_val_t v);
+yo_api int yo_rank (const yo_kern_t *f, yo_val_t v);
 
 /* Return the length of dimension I of V, or -1 if there is none.  */
-yo_api int64_t yo_dim (const yo_fn_t *f, yo_val_t v, int i);
+yo_api int64_t yo_dim (const yo_kern_t *f, yo_val_t v, int i);
 
 /* Write the axes that V depends on to AXES, in the order in which yo_axis made
    them, and return their number, or -1 if V is a mistake.  There may be more
    than MOST, of which only the first MOST are written.  Tensors depend on
    none.  */
-yo_api int yo_axesof (const yo_fn_t *f, yo_val_t v, int most, yo_val_t *axes);
+yo_api int yo_axesof (const yo_kern_t *f, yo_val_t v, int most, yo_val_t *axes);
 
 /* Return the result of OP for A.  yo_isnan and its like return a bool.  */
-yo_api yo_val_t yo_unary (yo_fn_t *f, yo_unop_t op, yo_val_t a);
+yo_api yo_val_t yo_unary (yo_kern_t *f, yo_unop_t op, yo_val_t a);
 
 /* Return the result of OP for A and B.  Comparisons return a bool.  */
-yo_api yo_val_t yo_binary (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t b);
+yo_api yo_val_t yo_binary (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t b);
 
 /* Return A where the bool COND is true, and B elsewhere.  */
-yo_api yo_val_t yo_select (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t b);
+yo_api yo_val_t yo_select (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t b);
 
 /* Return A * B + C for floats, rounded once.  */
-yo_api yo_val_t yo_fma (yo_fn_t *f, yo_val_t a, yo_val_t b, yo_val_t c);
+yo_api yo_val_t yo_fma (yo_kern_t *f, yo_val_t a, yo_val_t b, yo_val_t c);
 
 /* Return the number V as TYPE.  Floats become integers by rounding to zero, and
    the result can be anything if it does not fit.  Integers keep their lower
    bits.  */
-yo_api yo_val_t yo_cast (yo_fn_t *f, yo_val_t v, yo_type_t type);
+yo_api yo_val_t yo_cast (yo_kern_t *f, yo_val_t v, yo_type_t type);
 
 /* Return the bits of V as a number of TYPE, which has the same width.  */
-yo_api yo_val_t yo_bitcast (yo_fn_t *f, yo_val_t v, yo_type_t type);
+yo_api yo_val_t yo_bitcast (yo_kern_t *f, yo_val_t v, yo_type_t type);
 
 /* Return the element of A at the COUNT positions AT, one for each dimension.  A
    is an argument, a variable or another tensor.  With no positions, return all
    of A as it is now.  As a macro: yo_load (f, a, i, j).  */
-yo_api yo_val_t yo_loadv (yo_fn_t *f, yo_val_t a, int count,
+yo_api yo_val_t yo_loadv (yo_kern_t *f, yo_val_t a, int count,
                           const yo_val_t *at);
 
 /* Store V to the element of A at the COUNT positions AT, for all indices of
    their axes.  A is an argument or a variable of a kernel.  With no positions,
    store the tensor or the number V to all of A.  As a macro:
    yo_store (f, a, v, i, j).  */
-yo_api void yo_storev (yo_fn_t *f, yo_val_t a, yo_val_t v, int count,
+yo_api void yo_storev (yo_kern_t *f, yo_val_t a, yo_val_t v, int count,
                        const yo_val_t *at);
 
 /* The same, but only for the indices where the bool COND is true.  As a macro:
    yo_storeif (f, cond, a, v, i, j).  */
-yo_api void yo_storeifv (yo_fn_t *f, yo_val_t cond, yo_val_t a, yo_val_t v,
+yo_api void yo_storeifv (yo_kern_t *f, yo_val_t cond, yo_val_t a, yo_val_t v,
                          int count, const yo_val_t *at);
 
 /* Combine the element of A at the COUNT positions AT with V by OP, which goes
    up to yo_op_xor.  Many indices may lead to one element, which then gets all
    of them.  As a macro: yo_update (f, yo_op_add, a, v, i, j).  */
-yo_api void yo_updatev (yo_fn_t *f, yo_binop_t op, yo_val_t a, yo_val_t v,
+yo_api void yo_updatev (yo_kern_t *f, yo_binop_t op, yo_val_t a, yo_val_t v,
                         int count, const yo_val_t *at);
 
 /* The same, but only for the indices where the bool COND is true.  As a macro:
    yo_updateif (f, yo_op_add, cond, a, v, i, j).  */
-yo_api void yo_updateifv (yo_fn_t *f, yo_binop_t op, yo_val_t cond, yo_val_t a,
-                          yo_val_t v, int count, const yo_val_t *at);
+yo_api void yo_updateifv (yo_kern_t *f, yo_binop_t op, yo_val_t cond,
+                          yo_val_t a, yo_val_t v, int count,
+                          const yo_val_t *at);
 
 /* Return the tensor whose element at the COUNT axes AXES is V.  V depends on no
    other axes.  As a macro: yo_bind (f, v, i, j).  */
-yo_api yo_val_t yo_bindv (yo_fn_t *f, yo_val_t v, int count,
+yo_api yo_val_t yo_bindv (yo_kern_t *f, yo_val_t v, int count,
                           const yo_val_t *axes);
 
 /* Return V combined over the COUNT axes AXES by OP, which goes up to yo_op_xor.
    As a macro: yo_reduce (f, yo_op_max, v, i, j).  */
-yo_api yo_val_t yo_reducev (yo_fn_t *f, yo_binop_t op, yo_val_t v, int count,
+yo_api yo_val_t yo_reducev (yo_kern_t *f, yo_binop_t op, yo_val_t v, int count,
                             const yo_val_t *axes);
 
 /* yo_add, yo_exp and all others of the lists above.  */
@@ -535,7 +536,7 @@ yo_api yo_val_t yo_reducev (yo_fn_t *f, yo_binop_t op, yo_val_t v, int count,
 /* clang-format off */
 #define yo_x(name)                                                            \
     static inline yo_val_t                                                    \
-    yo_##name (yo_fn_t *f, yo_val_t a)                                        \
+    yo_##name (yo_kern_t *f, yo_val_t a)                                        \
     {                                                                         \
         return yo_unary (f, yo_op_##name, a);                                 \
     }
@@ -545,7 +546,7 @@ yo_unops (yo_x)
 
 #define yo_x(name)                                                            \
     static inline yo_val_t                                                    \
-    yo_##name (yo_fn_t *f, yo_val_t a, yo_val_t b)                            \
+    yo_##name (yo_kern_t *f, yo_val_t a, yo_val_t b)                            \
     {                                                                         \
         return yo_binary (f, yo_op_##name, a, b);                             \
     }
@@ -555,7 +556,7 @@ yo_binops (yo_x)
 
 /* Return whether A is above B, for each element.  */
 static inline yo_val_t
-yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b)
+yo_gt (yo_kern_t *f, yo_val_t a, yo_val_t b)
 {
     return yo_lt (f, b, a);
 }
@@ -563,14 +564,14 @@ yo_gt (yo_fn_t *f, yo_val_t a, yo_val_t b)
 
 /* Return whether A is above B or equal, for each element.  */
 static inline yo_val_t
-yo_ge (yo_fn_t *f, yo_val_t a, yo_val_t b)
+yo_ge (yo_kern_t *f, yo_val_t a, yo_val_t b)
 {
     return yo_le (f, b, a);
 }
 
 /* Return V, but at least LOW and at most HIGH.  */
 static inline yo_val_t
-yo_clamp (yo_fn_t *f, yo_val_t v, yo_val_t low, yo_val_t high)
+yo_clamp (yo_kern_t *f, yo_val_t v, yo_val_t low, yo_val_t high)
 {
     return yo_min (f, yo_max (f, v, low), high);
 }

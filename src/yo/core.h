@@ -15,7 +15,7 @@
 
    These need LLVM or MLIR:
 
-     fn.cc    builds kernels
+     kern.cc    builds kernels
      comp.cc  runs the passes of the compiler
      jit.cc   loads code for the processor
 
@@ -419,10 +419,10 @@ struct yo_prog
     bool ismapped; /* The image is a file of the cache.  */
 };
 
-struct yo_fn
+struct yo_kern
 {
     yo_ctx_t *c;
-    yo_fn_t *prev, *next;
+    yo_kern_t *prev, *next;
     yo_body_t *body; /* NULL for kernels that were loaded.  */
     yo_prog_t *prog;
     const yo_arginfo_t *args; /* In the image, or in the body.  */
@@ -448,9 +448,9 @@ struct yo_ctx
 {
     yo_dev_t *dev;
     yo_buf_t *bufs;
-    yo_fn_t *fns;
+    yo_kern_t *kerns;
     yo_prog_t *progs;
-    yo_ir_t *ir; /* What fn.cc knows, from the first kernel on.  */
+    yo_ir_t *ir; /* What kern.cc knows, from the first kernel on.  */
 
     /* Memory for the temporary values of launches, which all kernels share.  */
     char *arena;
@@ -469,7 +469,7 @@ yo_prog_t *yo_prognew (yo_ctx_t *c, yo_image_t *image, bool ismapped);
 void yo_progfree (yo_ctx_t *c, yo_prog_t *p);
 
 /* Return a new function without a body, or NULL.  NAME may be NULL.  */
-yo_fn_t *yo_fnnew (yo_ctx_t *c, const char *name);
+yo_kern_t *yo_knew (yo_ctx_t *c, const char *name);
 
 /* Return the image for KEY from the cache on disk, or NULL if there is none
    that C can use.  A key has 128 bits.  */
@@ -490,7 +490,7 @@ void yo_prune (const char *folder);
 bool yo_typeok (yo_ctx_t *c, yo_type_t type);
 
 /* Free the body of F.  */
-void yo_bodyfree (yo_fn_t *f);
+void yo_bodyfree (yo_kern_t *f);
 
 /* Free the state of MLIR of C, after all bodies.  */
 void yo_irfree (yo_ctx_t *c);

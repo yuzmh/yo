@@ -9,7 +9,7 @@
 static void
 histogram (yo_type_t t, int64_t n, int64_t bins)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { n });
 
     val_t y = arg (f, yo_i32, { bins });
@@ -59,7 +59,7 @@ histograms ()
 static void
 many (yo_type_t t, yo_binop_t op, int64_t n, int64_t rows, int64_t bins)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t p = arg (f, yo_i32, { rows, n }), y = arg (f, t, { 3, bins });
 
     val_t i = axis (f, rows), j = axis (f, n), at = p (i, j);
@@ -121,7 +121,7 @@ static void
 kind (yo_binop_t op, yo_type_t t, int64_t n)
 {
     constexpr int bins = 17;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { n }), y = arg (f, t, { bins });
 
     val_t p = arg (f, yo_u8, { n }), i = axis (f, n);
@@ -196,7 +196,7 @@ static void
 plain ()
 {
     constexpr int m = 13, n = 40;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { m, n });
 
     val_t y = arg (f, yo_f32, { m, n });
@@ -237,7 +237,7 @@ static void
 overlap ()
 {
     constexpr int m = 90, n = 5, size = m + n - 1;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { m });
 
     val_t w = arg (f, yo_i32, { n });
@@ -263,7 +263,7 @@ static void
 collide ()
 {
     constexpr int n = 1000, bins = 7;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t y = arg (f, yo_i32, { bins + 1 }), i = axis (f, n);
     int32_t have[bins + 1] = { 0 };
     yo_buf_t *b = newbuf (yo_i32, { bins + 1 }, have);
@@ -285,7 +285,7 @@ static void
 readold ()
 {
     constexpr int n = 64;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n);
     val_t half = i / i.num (2);
     uint32_t *a = some (yo_i32, n), b[n];
@@ -310,7 +310,7 @@ narrow ()
     for (yo_type_t t : { yo_sint (3), yo_uint (3), yo_sint (12), yo_uint (12),
                          yo_sint (17), yo_uint (33) })
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, t, { n }), y = arg (f, t, { n });
 
         val_t i = axis (f, n), at = x (i % i.num (n));
@@ -337,7 +337,7 @@ static void
 partcopy ()
 {
     constexpr int n = 9;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_i32, { 2 * n });
 
     val_t x = arg (f, yo_i32, { n }), i = axis (f, n);

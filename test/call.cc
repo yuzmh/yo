@@ -6,10 +6,10 @@
 #include "test.h"
 
 /* Return a definition of a b + c on scalars of type T.  */
-static yo_fn_t *
+static yo_kern_t *
 makefma (yo_type_t t)
 {
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t a = arg (d, t), b = arg (d, t);
     val_t c = arg (d, t);
 
@@ -19,10 +19,10 @@ makefma (yo_type_t t)
 }
 
 /* Return a definition of the product of an M x K and a K x N matrix.  */
-static yo_fn_t *
+static yo_kern_t *
 makemul (int64_t m, int64_t k, int64_t n)
 {
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t a = arg (d, yo_f32, { m, k });
 
     val_t b = arg (d, yo_f32, { k, n });
@@ -53,7 +53,7 @@ static void
 scalars ()
 {
     constexpr int n = 45;
-    yo_fn_t *fma = makefma (yo_f32), *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *fma = makefma (yo_f32), *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { n });
 
     val_t y = arg (f, yo_f32, { n });
@@ -87,7 +87,7 @@ static void
 tensors ()
 {
     constexpr int n = 21, size = n * n;
-    yo_fn_t *mul = makemul (n, n, n), *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *mul = makemul (n, n, n), *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { n, n });
 
     val_t y = arg (f, yo_f32, { n, n }), two = call (mul, { x, x });
@@ -122,14 +122,14 @@ static void
 nested ()
 {
     constexpr int rows = 9, m = 24, n = 24;
-    yo_fn_t *mul = makemul (rows, m, n), *fma = makefma (yo_f32);
-    yo_fn_t *layer = yo_func (ctx, nullptr);
+    yo_kern_t *mul = makemul (rows, m, n), *fma = makefma (yo_f32);
+    yo_kern_t *layer = yo_func (ctx, nullptr);
     val_t x = arg (layer, yo_f32, { rows, m });
 
     val_t w = arg (layer, yo_f32, { m, n });
 
     val_t i = axis (layer, rows), j = axis (layer, n);
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     float *a = some (yo_f32, rows * m), *b = some (yo_f32, m * n);
     float c[rows * n], d[rows * n];
     yo_buf_t *out = newbuf (yo_f32, { rows, n });
@@ -162,9 +162,9 @@ static void
 capture ()
 {
     constexpr int n = 30, m = 8;
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_i32), l = axis (d, m);
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t y = arg (f, yo_i32, { n }), i = axis (f, n);
     val_t number = cast (i, yo_i32);
     int32_t want[n];
@@ -190,17 +190,17 @@ static void
 deep ()
 {
     constexpr int n = 10;
-    yo_fn_t *before = yo_func (ctx, nullptr);
+    yo_kern_t *before = yo_func (ctx, nullptr);
     val_t x = arg (before, yo_u32, { n });
 
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     uint32_t *a = some (yo_u32, n), want[n];
 
     yo_return (before, (x + x.num (1)).v);
 
     for (int s = 0; s < 6; s++)
     {
-        yo_fn_t *d = yo_func (ctx, nullptr);
+        yo_kern_t *d = yo_func (ctx, nullptr);
 
         x = arg (d, yo_u32, { n });
 
@@ -226,14 +226,14 @@ static void
 shared ()
 {
     static const float table[4] = { 1, -2, 3, 4 };
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_f32, { 4 });
 
     yo_return (d, (x + data (d, yo_f32, { 4 }, table)).v);
 
     for (int s = 1; s < 3; s++)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         float a[4] = { 5, 6, 7, 8 }, want[4];
         float times = s;
         yo_buf_t *c = newbuf (yo_f32, { 4 }, a);
@@ -256,7 +256,7 @@ static void
 kernels ()
 {
     constexpr int n = 20;
-    yo_fn_t *add = yo_kernel (ctx, "add"), *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *add = yo_kernel (ctx, "add"), *f = yo_kernel (ctx, nullptr);
     val_t a = arg (add, yo_f32, { n }), by = arg (add, yo_f32);
     val_t old = arg (add, yo_f32, { n });
 
@@ -285,7 +285,7 @@ kernels ()
         EXPECT (c, yo_f32, n, want);
 
     /* Others are not.  */
-    yo_fn_t *both = yo_kernel (ctx, nullptr), *g = yo_kernel (ctx, nullptr);
+    yo_kern_t *both = yo_kernel (ctx, nullptr), *g = yo_kernel (ctx, nullptr);
     val_t p = arg (both, yo_f32, { n }), q = arg (both, yo_f32, { n });
 
     store (p, q);

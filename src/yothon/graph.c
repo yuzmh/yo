@@ -319,7 +319,7 @@ gather (prog_t *p, node_t *n, bool isshared)
 
 /* Return the COUNT elements of BITS from START on.  */
 static yo_val_t
-takebits (yo_fn_t *f, yo_val_t bits, int64_t start, int64_t count)
+takebits (yo_kern_t *f, yo_val_t bits, int64_t start, int64_t count)
 {
     yo_val_t i = yo_axis (f, count);
     yo_val_t at = yo_add (f, i, yo_int (f, yo_index, start));
@@ -329,7 +329,7 @@ takebits (yo_fn_t *f, yo_val_t bits, int64_t start, int64_t count)
 
 /* Return the value of N in the kernel F, which gets the numbers BITS.  */
 static yo_val_t
-compute (yo_fn_t *f, node_t *n, uint64_t visit, yo_val_t bits)
+compute (yo_kern_t *f, node_t *n, uint64_t visit, yo_val_t bits)
 {
     form_t *form = n->op.kind == opcall ? asform (n->owner) : NULL;
     int count = n->count - (form ? form->nnums : 0);
@@ -353,7 +353,7 @@ compute (yo_fn_t *f, node_t *n, uint64_t visit, yo_val_t bits)
         count++;
     }
 
-    return n->val = yo_callv (f, form->fn, count, in);
+    return n->val = yo_callv (f, form->kern, count, in);
 }
 
 /* Return the kernel for V, or for the store of V to a part of the array IN[0].
@@ -363,8 +363,8 @@ build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
        PyObject *const *in)
 {
     bool iscall = v->op.kind == opcall;
-    yo_fn_t *f
-        = yo_kernel (c, iscall ? yo_fnname (asform (v->owner)->fn) : NULL);
+    yo_kern_t *f
+        = yo_kernel (c, iscall ? yo_kname (asform (v->owner)->kern) : NULL);
     const fact_t *out = &v->op.out;
     uint64_t visit = ++lastvisit;
     yo_val_t bits = { 0 }, to, at[yo_maxrank + 1];
@@ -412,7 +412,7 @@ build (const prog_t *p, yo_ctx_t *c, node_t *v, const op_t *part, int count,
         yo_storev (f, to, x, 0, NULL);
 
     if (yo_compile (f))
-        return yo_fnfree (f), yofail ();
+        return yo_kfree (f), yofail ();
 
     PyObject *form = newform (f, 0);
 

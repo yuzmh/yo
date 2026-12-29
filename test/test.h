@@ -194,7 +194,7 @@ newbuf (yo_type_t t, const dims_t &shape, const void *from = nullptr)
 
 /* The same, at LINE of FILE.  */
 static inline bool
-run (const char *file, int line, yo_fn_t *k, const bufs_t &all)
+run (const char *file, int line, yo_kern_t *k, const bufs_t &all)
 {
     if (launch (k, all))
         return true;

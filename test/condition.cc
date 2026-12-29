@@ -10,7 +10,7 @@ static void
 whiles ()
 {
     constexpr int n = 1000;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), limit = arg (f, yo_i32);
     val_t count = arg (f, yo_i32), i = axis (f, n);
 
@@ -49,7 +49,7 @@ static void
 converges ()
 {
     constexpr int n = 300;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t a = arg (f, yo_f64, { n }), out = arg (f, yo_f64, { n });
 
     val_t runs = arg (f, yo_i32), i = axis (f, n);
@@ -89,7 +89,7 @@ static void
 cases (int32_t first, int32_t second)
 {
     constexpr int n = 77;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n });
 
     val_t p = arg (f, yo_i32), q = arg (f, yo_i32);
@@ -173,7 +173,7 @@ static void
 nested ()
 {
     constexpr int n = 40;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i64, { n }), out = arg (f, yo_i64, { n });
 
     val_t v = var (f, yo_i64), count = var (f, yo_i64);
@@ -221,7 +221,7 @@ nested ()
 
     /* A saved kernel has its conditions too.  */
     std::string all = tobytes (f);
-    yo_fn_t *again = yo_fnload (ctx, all.data (), all.size ());
+    yo_kern_t *again = yo_kload (ctx, all.data (), all.size ());
 
     yo_buffill (b, 0);
     RUN (again, newbuf (yo_i64, { n }, a), b);
@@ -233,7 +233,7 @@ static void
 masks ()
 {
     constexpr int n = 5000, bins = 16;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { n }), y = arg (f, yo_i32, { n });
 
     val_t sums = arg (f, yo_i32, { bins }), last = arg (f, yo_i32, { bins });
@@ -293,13 +293,13 @@ masks ()
 }
 
 /* A wrong use of blocks in F, with an argument X and an axis I.  */
-typedef void mistake_t (yo_fn_t *f, val_t x, val_t i);
+typedef void mistake_t (yo_kern_t *f, val_t x, val_t i);
 
 /* Check that BUILD is refused with an error that has TEXT in it.  */
 static void
 refused (const char *text, mistake_t *build)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { 8 });
 
     build (f, x, axis (f, 8));
@@ -310,28 +310,28 @@ refused (const char *text, mistake_t *build)
 
 /* A condition with a bool for each index.  */
 static void
-manybools (yo_fn_t *f, val_t x, val_t i)
+manybools (yo_kern_t *f, val_t x, val_t i)
 {
     yo_if (f, eq (x (i), x (i)).v);
 }
 
 /* A condition that is a number.  */
 static void
-nobool (yo_fn_t *f, val_t x, val_t)
+nobool (yo_kern_t *f, val_t x, val_t)
 {
     yo_if (f, x.num (1).v);
 }
 
 /* A loop whose condition is a constant.  */
 static void
-endless (yo_fn_t *, val_t x, val_t)
+endless (yo_kern_t *, val_t x, val_t)
 {
     whilst (x.num (0) < x.num (1));
 }
 
 /* A loop whose condition is from before it.  */
 static void
-stale (yo_fn_t *, val_t x, val_t i)
+stale (yo_kern_t *, val_t x, val_t i)
 {
     val_t old = sum (x (i), { i });
 
@@ -341,7 +341,7 @@ stale (yo_fn_t *, val_t x, val_t i)
 
 /* The end of a condition that is none.  */
 static void
-noif (yo_fn_t *f, val_t, val_t)
+noif (yo_kern_t *f, val_t, val_t)
 {
     loop (f, 2);
     yo_endif (f);
@@ -349,7 +349,7 @@ noif (yo_fn_t *f, val_t, val_t)
 
 /* The end of a loop that is none.  */
 static void
-noloop (yo_fn_t *f, val_t x, val_t i)
+noloop (yo_kern_t *f, val_t x, val_t i)
 {
     yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
     yo_endloop (f);
@@ -357,14 +357,14 @@ noloop (yo_fn_t *f, val_t x, val_t i)
 
 /* A condition without an end.  */
 static void
-noend (yo_fn_t *f, val_t x, val_t i)
+noend (yo_kern_t *f, val_t x, val_t i)
 {
     yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
 }
 
 /* A value of a block that has ended.  */
 static void
-ended (yo_fn_t *f, val_t x, val_t i)
+ended (yo_kern_t *f, val_t x, val_t i)
 {
     yo_if (f, (sum (x (i), { i }) > x.num (1)).v);
 
@@ -377,7 +377,7 @@ ended (yo_fn_t *f, val_t x, val_t i)
 
 /* A condition without a value.  */
 static void
-missing (yo_fn_t *f, val_t, val_t)
+missing (yo_kern_t *f, val_t, val_t)
 {
     yo_if (f, {});
 }

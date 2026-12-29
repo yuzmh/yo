@@ -11,11 +11,11 @@
 
 /* Functions.  */
 
-yo_fn_t *
-yo_fnnew (yo_ctx_t *c, const char *name)
+yo_kern_t *
+yo_knew (yo_ctx_t *c, const char *name)
 {
     size_t size = name ? strlen (name) : 0;
-    yo_fn_t *f = calloc (1, sizeof *f + size + 1);
+    yo_kern_t *f = calloc (1, sizeof *f + size + 1);
 
     if (!f)
         return yo_none ("there is no memory for a function");
@@ -24,16 +24,16 @@ yo_fnnew (yo_ctx_t *c, const char *name)
         memcpy (f->name, name, size);
 
     f->c = c;
-    f->next = c->fns;
+    f->next = c->kerns;
 
     if (f->next)
         f->next->prev = f;
 
-    return c->fns = f;
+    return c->kerns = f;
 }
 
 void
-yo_fnfree (yo_fn_t *f)
+yo_kfree (yo_kern_t *f)
 {
     if (!f)
         return;
@@ -44,7 +44,7 @@ yo_fnfree (yo_fn_t *f)
     if (f->prog)
         yo_progfree (f->c, f->prog);
 
-    *(f->prev ? &f->prev->next : &f->c->fns) = f->next;
+    *(f->prev ? &f->prev->next : &f->c->kerns) = f->next;
 
     if (f->next)
         f->next->prev = f->prev;
@@ -54,26 +54,26 @@ yo_fnfree (yo_fn_t *f)
 }
 
 yo_ctx_t *
-yo_fnctx (const yo_fn_t *f)
+yo_kctx (const yo_kern_t *f)
 {
     return f->c;
 }
 
 const char *
-yo_fnname (const yo_fn_t *f)
+yo_kname (const yo_kern_t *f)
 {
     return f->name;
 }
 
 int
-yo_fnargs (const yo_fn_t *f)
+yo_kargs (const yo_kern_t *f)
 {
     return f->nargs;
 }
 
 /* Return an argument.  One that does not exist has no type and rank -1.  */
 static const yo_arginfo_t *
-findarg (const yo_fn_t *f, int arg)
+findarg (const yo_kern_t *f, int arg)
 {
     static const yo_arginfo_t none = { .rank = -1 };
 
@@ -81,19 +81,19 @@ findarg (const yo_fn_t *f, int arg)
 }
 
 yo_type_t
-yo_argtype (const yo_fn_t *f, int arg)
+yo_argtype (const yo_kern_t *f, int arg)
 {
     return findarg (f, arg)->type;
 }
 
 int
-yo_argrank (const yo_fn_t *f, int arg)
+yo_argrank (const yo_kern_t *f, int arg)
 {
     return findarg (f, arg)->rank;
 }
 
 int64_t
-yo_argdim (const yo_fn_t *f, int arg, int i)
+yo_argdim (const yo_kern_t *f, int arg, int i)
 {
     const yo_arginfo_t *a = findarg (f, arg);
 
@@ -101,19 +101,19 @@ yo_argdim (const yo_fn_t *f, int arg, int i)
 }
 
 int
-yo_argisout (const yo_fn_t *f, int arg)
+yo_argisout (const yo_kern_t *f, int arg)
 {
     return findarg (f, arg)->isout;
 }
 
 unsigned
-yo_fnsteps (const yo_fn_t *f)
+yo_ksteps (const yo_kern_t *f)
 {
     return f->prog ? f->prog->image->nsteps : 0;
 }
 
 size_t
-yo_fntmp (const yo_fn_t *f)
+yo_ktmp (const yo_kern_t *f)
 {
     return f->bufs ? f->tmp : f->prog ? f->prog->image->tmp : 0;
 }
@@ -222,7 +222,7 @@ yo_progfree (yo_ctx_t *c, yo_prog_t *p)
 }
 
 int
-yo_fnsave (yo_fn_t *f, yo_writer_t write, void *user)
+yo_ksave (yo_kern_t *f, yo_writer_t write, void *user)
 {
     if (yo_compile (f))
         return -1;
@@ -235,8 +235,8 @@ yo_fnsave (yo_fn_t *f, yo_writer_t write, void *user)
     return 0;
 }
 
-yo_fn_t *
-yo_fnload (yo_ctx_t *c, const void *bytes, size_t size)
+yo_kern_t *
+yo_kload (yo_ctx_t *c, const void *bytes, size_t size)
 {
     if (!bytes || !size)
         return yo_none ("a kernel needs bytes to load");
@@ -261,7 +261,7 @@ yo_fnload (yo_ctx_t *c, const void *bytes, size_t size)
     if (!p)
         return NULL;
 
-    yo_fn_t *f = yo_fnnew (c, NULL);
+    yo_kern_t *f = yo_knew (c, NULL);
 
     if (!f)
     {
@@ -435,7 +435,7 @@ opensize (const yo_image_t *image)
 
 /* Make the commands of F for the lengths in F->known, in the memory AT.  */
 static int
-resolve (yo_fn_t *f, char *at)
+resolve (yo_kern_t *f, char *at)
 {
     const yo_image_t *image = f->prog->image;
     const yo_derived_t *derived = yo_get (image, yo_partderived);
@@ -494,7 +494,7 @@ resolve (yo_fn_t *f, char *at)
 
 /* Allocate what the launches of F need.  */
 static int
-reserve (yo_fn_t *f)
+reserve (yo_kern_t *f)
 {
     const yo_image_t *image = f->prog->image;
     size_t nslots = yo_numof (image, yo_partslots);
@@ -561,7 +561,7 @@ matchshape (const yo_arginfo_t *arg, int i, const yo_buf_t *b,
 
 /* Check that nothing the kernel stores into is also another argument.  */
 static int
-checkoverlap (const yo_fn_t *f, yo_buf_t *const *args)
+checkoverlap (const yo_kern_t *f, yo_buf_t *const *args)
 {
     for (int out = 0; out < f->nargs; out++)
     {
@@ -584,7 +584,7 @@ checkoverlap (const yo_fn_t *f, yo_buf_t *const *args)
 
 /* Check that the buffers ARGS fit to F, and find the dynamic lengths.  */
 static int
-checkargs (const yo_fn_t *f, int count, yo_buf_t *const *args,
+checkargs (const yo_kern_t *f, int count, yo_buf_t *const *args,
            int64_t *restrict known)
 {
     const yo_image_t *image = f->prog->image;
@@ -647,7 +647,7 @@ growarena (yo_ctx_t *c, size_t size)
 
 /* Check the buffers ARGS, and find the memory of the slots for them.  */
 static int
-prepare (yo_fn_t *f, int count, yo_buf_t *const *args)
+prepare (yo_kern_t *f, int count, yo_buf_t *const *args)
 {
     const yo_image_t *image = f->prog->image;
     size_t nslots = yo_numof (image, yo_partslots);
@@ -729,7 +729,8 @@ typedef struct loop loop_t;
 
 /* Run the step C.  */
 static int
-runstep (yo_fn_t *f, const yo_cmd_t *c, void *const *ptrs, const loop_t *loops)
+runstep (yo_kern_t *f, const yo_cmd_t *c, void *const *ptrs,
+         const loop_t *loops)
 {
     const int64_t *words = f->words + c->words;
     yo_word_t args[c->nslots + c->nnums + 1], *arg = args;
@@ -745,7 +746,7 @@ runstep (yo_fn_t *f, const yo_cmd_t *c, void *const *ptrs, const loop_t *loops)
 
 /* Run all commands.  */
 static int
-launch (yo_fn_t *f)
+launch (yo_kern_t *f)
 {
     const yo_image_t *image = f->prog->image;
     uint32_t ncmds = yo_numof (image, yo_partcmds);
@@ -828,7 +829,7 @@ launch (yo_fn_t *f)
 }
 
 int
-yo_launchv (yo_fn_t *f, int count, yo_buf_t *const *args)
+yo_launchv (yo_kern_t *f, int count, yo_buf_t *const *args)
 {
     if ((!f || !f->prog) && yo_compile (f))
         return -1;

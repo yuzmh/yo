@@ -7,7 +7,7 @@ and variables. The places are given by _positions_, one for each dimension.
 _Alignas (64) int32_t x[5] = { 1, 4, 9, 16, 25 }, y[4];
 
 /* The difference of neighbors.  */
-yo_fn_t *f = yo_kernel (c, "difference");
+yo_kern_t *f = yo_kernel (c, "difference");
 yo_val_t a = yo_arg (f, yo_i32, 5), r = yo_arg (f, yo_i32, 4);
 yo_val_t i = yo_axis (f, 4);
 yo_val_t next = yo_load (f, a, yo_add (f, i, yo_num (f, i, 1)));
@@ -79,7 +79,7 @@ So `yo_load (f, a)` keeps the old elements. This exchanges two arrays:
 ```c
 _Alignas (64) float x[2] = { 1, 2 }, y[2] = { 3, 4 };
 
-yo_fn_t *f = yo_kernel (c, "exchange");
+yo_kern_t *f = yo_kernel (c, "exchange");
 yo_val_t a = yo_arg (f, yo_f32, 2), b = yo_arg (f, yo_f32, 2);
 yo_val_t old = yo_load (f, a);
 
@@ -127,7 +127,7 @@ stop the process.
 ```c
 _Alignas (64) float x[4] = { 1, 2, 3, 4 };
 
-yo_fn_t *f = yo_kernel (c, "left");
+yo_kern_t *f = yo_kernel (c, "left");
 yo_val_t a = yo_arg (f, yo_f32, 4);
 yo_val_t i = yo_axis (f, 4);
 yo_val_t next = yo_add (f, i, yo_num (f, i, 1));
@@ -149,7 +149,7 @@ elements as they are:
 ```c
 _Alignas (64) float x[4] = { -1, 2, -3, 4 };
 
-yo_fn_t *f = yo_kernel (c, "positive");
+yo_kern_t *f = yo_kernel (c, "positive");
 yo_val_t a = yo_arg (f, yo_f32, 4);
 yo_val_t i = yo_axis (f, 4);
 yo_val_t v = yo_load (f, a, i), zero = yo_num (f, v, 0);
@@ -183,7 +183,7 @@ _Alignas (64) uint8_t group[5] = { 0, 2, 0, 1, 2 };
 _Alignas (64) float price[5] = { 1, 2, 3, 4, 5 }, sums[3];
 
 /* sums[group[i]] += price[i]  */
-yo_fn_t *f = yo_kernel (c, "groups");
+yo_kern_t *f = yo_kernel (c, "groups");
 yo_val_t g = yo_arg (f, yo_u8, 5), p = yo_arg (f, yo_f32, 5);
 yo_val_t s = yo_arg (f, yo_f32, 3);
 yo_val_t i = yo_axis (f, 5);
@@ -230,7 +230,7 @@ A _gather_ loads at positions from memory, and a _scatter_ updates at them. Both
 _Alignas (64) float table[3][2] = { { 1, 2 }, { 3, 4 }, { 5, 6 } }, y[4][2];
 _Alignas (64) int32_t rows[4] = { 2, 0, 0, 1 };
 
-yo_fn_t *f = yo_kernel (c, "gather");
+yo_kern_t *f = yo_kernel (c, "gather");
 yo_val_t t = yo_arg (f, yo_f32, 3, 2), n = yo_arg (f, yo_i32, 4);
 yo_val_t r = yo_arg (f, yo_f32, 4, 2);
 yo_val_t i = yo_axis (f, 4), j = yo_axis (f, 2);
@@ -258,7 +258,7 @@ with a zero at each end:
 ```c
 _Alignas (64) float x[3] = { 1, 2, 3 }, y[3];
 
-yo_fn_t *f = yo_kernel (c, "around");
+yo_kern_t *f = yo_kernel (c, "around");
 yo_val_t a = yo_arg (f, yo_f32, 3), r = yo_arg (f, yo_f32, 3);
 yo_val_t wide = yo_var (f, yo_f32, 5);
 yo_val_t i = yo_axis (f, 3);
@@ -284,7 +284,7 @@ changes step by step, mostly in [loops](loops.md).
 - Variables come after the arguments, and before all loops and conditions, wherever they are used.
 - Only kernels have variables. `yo_var (f, yo_f32)` is a single number.
 - The memory is not part of a buffer. All launches of a context share one block for it, which grows
-  to what the largest kernel needs. `yo_fntmp` is the number of bytes for a kernel.
+  to what the largest kernel needs. `yo_ktmp` is the number of bytes for a kernel.
 - A variable that the compiler does not need takes no memory.
 
 ## Several arguments with the same memory

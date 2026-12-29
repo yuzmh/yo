@@ -6,7 +6,7 @@
 #include "test.h"
 
 /* A kernel with the usual arguments and an axis, for mistakes.  */
-static yo_fn_t *f;
+static yo_kern_t *f;
 static val_t a, b, c, i;
 
 /* Begin that kernel.  */
@@ -46,15 +46,15 @@ static void
 null ()
 {
     val_t none;
-    yo_fn_t *nofn = nullptr;
+    yo_kern_t *nokern = nullptr;
 
-    CHECK (!arg (nofn, yo_f32, { 3 }));
-    CHECK (!var (nofn, yo_f32, { 3 }));
-    CHECK (!data (nofn, yo_f32, { 3 }, "abcdabcdabcd"));
-    CHECK (!axis (nofn, 3));
-    CHECK (!loop (nofn, 3));
-    yo_endloop (nofn);
-    yo_return (nofn, {});
+    CHECK (!arg (nokern, yo_f32, { 3 }));
+    CHECK (!var (nokern, yo_f32, { 3 }));
+    CHECK (!data (nokern, yo_f32, { 3 }, "abcdabcdabcd"));
+    CHECK (!axis (nokern, 3));
+    CHECK (!loop (nokern, 3));
+    yo_endloop (nokern);
+    yo_return (nokern, {});
 
     store (none, none);
     update (yo_op_add, none, none);
@@ -74,8 +74,8 @@ null ()
     CHECK (none.rank () == -1);
     CHECK (none.dim (0) == -1);
 
-    CHECK (yo_compile (nofn));
-    CHECK (!launch (nofn, {}));
+    CHECK (yo_compile (nokern));
+    CHECK (!launch (nokern, {}));
 }
 
 /* A mistake whose result is null has to stop the compilation.  */
@@ -324,7 +324,7 @@ loops ()
 static void
 closed ()
 {
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_f32);
 
     begin ();
@@ -347,7 +347,7 @@ closed ()
 static void
 defs ()
 {
-    yo_fn_t *d = yo_func (ctx, nullptr), *other = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr), *other = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_f32, { 8 });
 
     /* What belongs to one definition does not work in another.  */
@@ -384,7 +384,7 @@ defs ()
 static void
 calls ()
 {
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_f32, { 8 });
 
     yo_return (d, neg (x).v);
@@ -418,7 +418,7 @@ calls ()
 static void
 callended ()
 {
-    yo_fn_t *d = yo_func (ctx, nullptr);
+    yo_kern_t *d = yo_func (ctx, nullptr);
     val_t x = arg (d, yo_f32, { 8 });
 
     yo_return (d, neg (x).v);

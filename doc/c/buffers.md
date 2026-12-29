@@ -91,7 +91,7 @@ is done when a function returns. A GPU may still work:
 | `yo_idle`                  | no: it returns 1 if all work is done, and 0 if not                  |
 | `yo_buffree`               | no                                                                  |
 | `yo_trim`, `yo_close`      | for all work so far                                                 |
-| `yo_fnfree`                | for all work so far, if no other kernel has the same code           |
+| `yo_kfree`                 | for all work so far, if no other kernel has the same code           |
 
 <!-- skip -->
 
@@ -159,7 +159,7 @@ a kernel for 32 rows works on any 32 rows of a table:
 
 ```c
 yo_buf_t *all = yo_bufnew (c, yo_i32, 320, 16);
-yo_fn_t *f = yo_kernel (c, "increment");
+yo_kern_t *f = yo_kernel (c, "increment");
 yo_val_t x = yo_arg (f, yo_i32, 32, 16);
 
 yo_store (f, x, yo_add (f, x, yo_num (f, x, 1)));

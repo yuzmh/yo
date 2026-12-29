@@ -1137,7 +1137,7 @@ def interface():
         out |= {n.target.id for n in body if isinstance(n, ast.AnnAssign)}
         return {n for n in out if n[0] != "_"}
 
-    inside = {"arr", "fn", "ops"}
+    inside = {"arr", "kern", "ops"}
     assert names(tree.body) == {n for n in dir(yo) if n[0] != "_"} - inside
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name not in ("Error", "DType"):

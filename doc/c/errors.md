@@ -5,7 +5,7 @@ An _error_ is a call that could not do its work. The return value tells that it 
 which the kernel remembers until it is compiled.
 
 ```c
-yo_fn_t *f = yo_kernel (c, "bad");
+yo_kern_t *f = yo_kernel (c, "bad");
 yo_val_t x = yo_arg (f, yo_f32, 4), i = yo_axis (f, 4);
 yo_val_t next = yo_add (f, i, yo_num (f, i, 1));
 
@@ -39,7 +39,7 @@ assert (yo_compile (f) == -1 && !strcmp (yo_error (), text));
 
 A mistake does not have to be checked at each call. It gives a value with the id 0, which all
 functions accept, and which leads to no new text. The kernel remembers its first mistake, since
-later ones often follow from it. `yo_compile`, `yo_launch` and `yo_fnsave` then fail with it, with
+later ones often follow from it. `yo_compile`, `yo_launch` and `yo_ksave` then fail with it, with
 the name of the kernel in front.
 
 - `yo_error` also has the text right after the call with the mistake, which helps to find the line.
@@ -131,7 +131,7 @@ One text is no mistake of the kernel, which still works:
 | a step needs too much memory of its own       | Report it as a problem of Yo.                      |
 
 `cannot use amd_comgr, the linker of ROCm` means that a part of ROCm is missing. A text that begins
-with `internal:` is a problem of Yo itself. Please report it, with the output of `yo_fndump`.
+with `internal:` is a problem of Yo itself. Please report it, with the output of `yo_ktext`.
 
 ## Launches
 
@@ -179,20 +179,20 @@ In the program:
 - a context that two threads use at the same time;
 - a value of another kernel in `yo_typeof`, `yo_rank`, `yo_dim` or `yo_axesof`. The other functions
   find such a value in nearly all cases;
-- bytes for `yo_fnload` that somebody changed on purpose.
+- bytes for `yo_kload` that somebody changed on purpose.
 
 ## Where NULL is allowed
 
-| Functions                                                                     | Effect of `NULL`                |
-| ----------------------------------------------------------------------------- | ------------------------------- |
-| `yo_close`, `yo_buffree`, `yo_fnfree`                                         | nothing                         |
-| `yo_count`, `yo_typeby`                                                       | 0                               |
-| the name in `yo_kernel` and `yo_func`                                         | no name                         |
-| the kernel in `yo_typeof`, `yo_rank`, `yo_dim`, `yo_axesof`                   | 0 or -1                         |
-| the kernel in `yo_compile`, `yo_launch`, `yo_fnsave`, `yo_fndump`, `yo_fnasm` | an error                        |
-| the kernel in all functions that add to it                                    | an error, and a value with id 0 |
-| the buffer in copies, `yo_buffill`, `yo_bufsub`, `yo_bufview`                 | an error                        |
-| the name in `yo_open`, the memory in `yo_bufwrap` and in copies               | an error                        |
-| a list with the count 0, such as a shape                                      | nothing                         |
+| Functions                                                                  | Effect of `NULL`                |
+| -------------------------------------------------------------------------- | ------------------------------- |
+| `yo_close`, `yo_buffree`, `yo_kfree`                                       | nothing                         |
+| `yo_count`, `yo_typeby`                                                    | 0                               |
+| the name in `yo_kernel` and `yo_func`                                      | no name                         |
+| the kernel in `yo_typeof`, `yo_rank`, `yo_dim`, `yo_axesof`                | 0 or -1                         |
+| the kernel in `yo_compile`, `yo_launch`, `yo_ksave`, `yo_ktext`, `yo_kasm` | an error                        |
+| the kernel in all functions that add to it                                 | an error, and a value with id 0 |
+| the buffer in copies, `yo_buffill`, `yo_bufsub`, `yo_bufview`              | an error                        |
+| the name in `yo_open`, the memory in `yo_bufwrap` and in copies            | an error                        |
+| a list with the count 0, such as a shape                                   | nothing                         |
 
 All other pointers must not be `NULL`.

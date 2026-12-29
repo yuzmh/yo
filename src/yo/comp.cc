@@ -348,7 +348,7 @@ bytesof (const list_t &list)
 /* Put all parts of D, its object files FILES, and the signature of F into one
    block of memory.  */
 yo_image_t *
-assemble (yo_fn_t *f, draft_t &d, ArrayRef<yo_block_t> files)
+assemble (yo_kern_t *f, draft_t &d, ArrayRef<yo_block_t> files)
 {
     SmallVector<char, 0> code;
     SmallVector<uint64_t> ends;
@@ -428,7 +428,7 @@ assemble (yo_fn_t *f, draft_t &d, ArrayRef<yo_block_t> files)
 
 /* Compile MOD, which is the kernel F, or return null.  */
 yo_image_t *
-build (yo_fn_t *f, ModuleOp mod)
+build (yo_kern_t *f, ModuleOp mod)
 {
     const yo_dev_t &dev = *f->c->dev;
     SmallVector<yo_block_t> files;
@@ -458,7 +458,7 @@ build (yo_fn_t *f, ModuleOp mod)
 
 /* Find the program of F, which is closed, or make it.  */
 yo_prog_t *
-find_or_build (yo_fn_t *f)
+find_or_build (yo_kern_t *f)
 {
     yo_ctx_t *c = f->c;
     uint64_t key[2];
@@ -578,7 +578,7 @@ yo_prune (const char *folder)
 }
 
 int
-yo_fnasm (yo_fn_t *f, yo_writer_t write, void *user)
+yo_kasm (yo_kern_t *f, yo_writer_t write, void *user)
 {
     if (!f || !f->body || !f->prog)
         return yo_fail ("only a kernel that was compiled here has assembly");
@@ -599,7 +599,7 @@ yo_fnasm (yo_fn_t *f, yo_writer_t write, void *user)
 }
 
 int
-yo_compile (yo_fn_t *f)
+yo_compile (yo_kern_t *f)
 {
     if (!f || (f->body && !f->body->iskernel))
         return yo_fail ("only a kernel can be compiled");
@@ -607,7 +607,7 @@ yo_compile (yo_fn_t *f)
     if (f->prog)
         return 0;
 
-    if (yo_fnclose (f))
+    if (yo_kclose (f))
         return -1;
 
     f->prog = yo::find_or_build (f);

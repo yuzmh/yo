@@ -8,7 +8,7 @@ _Alignas (64) float x[4] = { 1.9f, -1.9f, 2, 200 };
 _Alignas (64) int8_t y[4];
 char name[16];
 
-yo_fn_t *f = yo_kernel (c, "round");
+yo_kern_t *f = yo_kernel (c, "round");
 yo_val_t a = yo_arg (f, yo_f32, 4), r = yo_arg (f, yo_i8, 4);
 yo_val_t low = yo_num (f, a, -128), high = yo_num (f, a, 127);
 
@@ -101,7 +101,7 @@ without gaps between rows.
 _Alignas (64) uint8_t bits[1] = { 0x0d };
 _Alignas (64) int32_t y[5];
 
-yo_fn_t *f = yo_kernel (c, "unpack");
+yo_kern_t *f = yo_kernel (c, "unpack");
 yo_val_t a = yo_arg (f, yo_bool, 5), r = yo_arg (f, yo_i32, 5);
 
 yo_store (f, r, yo_cast (f, a, yo_i32));
@@ -151,7 +151,7 @@ no time. Both types have the same `yo_width`, or else this is the mistake
 _Alignas (64) float x[2] = { 1, -2.75f };
 _Alignas (64) uint32_t bits[2];
 
-yo_fn_t *f = yo_kernel (c, "bits");
+yo_kern_t *f = yo_kernel (c, "bits");
 yo_val_t a = yo_arg (f, yo_f32, 2), b = yo_arg (f, yo_u32, 2);
 
 yo_store (f, b, yo_bitcast (f, a, yo_u32));

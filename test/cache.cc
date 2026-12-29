@@ -70,7 +70,7 @@ works (int32_t plus)
 {
     constexpr int n = 9;
     yo_ctx_t *c = yo_open (device);
-    yo_fn_t *f = yo_kernel (c, nullptr);
+    yo_kern_t *f = yo_kernel (c, nullptr);
     val_t x = arg (f, yo_i32, { n });
 
     yo_buf_t *b = bufnew (c, yo_i32, { n });
@@ -125,7 +125,7 @@ again ()
 
     for (int i = 0; i < 3; i++)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, yo_f32, { 5 });
 
         store (x, -x);

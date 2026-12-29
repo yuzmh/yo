@@ -21,7 +21,7 @@ main (void)
         return puts (yo_error ()), 1;
 
     /* y[i] = the sum of x[i][j] over all j.  */
-    yo_fn_t *f = yo_kernel (c, "rows");
+    yo_kern_t *f = yo_kernel (c, "rows");
     yo_val_t x = yo_arg (f, yo_f32, 2, 3), y = yo_arg (f, yo_f32, 2);
     yo_val_t i = yo_axis (f, 2), j = yo_axis (f, 3);
 
@@ -111,7 +111,7 @@ of the program without a copy:
 ```c
 _Alignas (64) float x[4] = { 1, 2, 3, 4 };
 
-yo_fn_t *f = yo_kernel (c, "twice");
+yo_kern_t *f = yo_kernel (c, "twice");
 yo_val_t a = yo_arg (f, yo_f32, 4);
 
 yo_store (f, a, yo_add (f, a, a));
@@ -138,7 +138,7 @@ then fail with it. More in [Errors](errors.md), with the texts and what to do.
 ## Ownership
 
 - A context owns all that was made for it. `yo_close` waits for its launches and frees everything.
-- `yo_buffree` and `yo_fnfree` free a buffer or a kernel earlier. Slices and views go before the
+- `yo_buffree` and `yo_kfree` free a buffer or a kernel earlier. Slices and views go before the
   buffer that they belong to.
 - A `yo_val_t` belongs to its kernel, and is never freed. No other kernel can use it.
 - Arrays that a function takes, such as shapes and data, are only read during the call. The one
@@ -160,7 +160,7 @@ const int64_t shape[1] = { 4 };
 const float data[4] = { 1, 2, 3, 4 };
 float out[4];
 
-yo_fn_t *f = yo_kernel (c, "twice");
+yo_kern_t *f = yo_kernel (c, "twice");
 yo_val_t x = yo_argv (f, yo_f32, 1, shape);
 yo_val_t i = yo_axis (f, 4);
 yo_val_t v = yo_loadv (f, x, 1, &i);

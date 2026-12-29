@@ -17,7 +17,7 @@ calls of yo.h
 This page follows one kernel through all of them. It subtracts the mean of 1000 numbers from each:
 
 ```c
-yo_fn_t *f = yo_kernel (c, "center");
+yo_kern_t *f = yo_kernel (c, "center");
 yo_val_t x = yo_arg (f, yo_f32, 1000), y = yo_arg (f, yo_f32, 1000);
 yo_val_t i = yo_axis (f, 1000), v = yo_load (f, x, i);
 yo_val_t mean = yo_mul (f, yo_sum (f, v, i), yo_num (f, v, 0.001));
@@ -27,7 +27,7 @@ yo_store (f, y, yo_sub (f, v, mean), i);
 if (yo_compile (f))
     puts (yo_error ());
 
-assert (yo_fnsteps (f) == 2 && yo_fntmp (f) == 64);
+assert (yo_ksteps (f) == 2 && yo_ktmp (f) == 64);
 ```
 
 The output of the stages below comes from `YO_CACHE=0 YO_DUMP=all` on a processor with vectors of
@@ -115,8 +115,8 @@ of the device.
 ## 3. Steps
 
 The kernel is cut into _steps_. A step is a function that writes one tensor, with all operations
-that belong into the same loops. `yo_fnsteps` tells how many there are. What is left of the kernel
-is a list of commands:
+that belong into the same loops. `yo_ksteps` tells how many there are. What is left of the kernel is
+a list of commands:
 
 ```text
 func.func @k0(%arg0: memref<1000xf32>, %arg1: memref<1000xf32>) {
@@ -153,7 +153,7 @@ element at the place that it writes. The tensors that are left lie in one block,
 2. The tensors get their places from the largest to the smallest one. Each goes into the smallest
    gap between those that are in use at the same time, or else behind them. Every place is at a
    multiple of 64 bytes.
-3. The end of the last one is the size of the arena, which `yo_fntmp` tells. In the example, it is
+3. The end of the last one is the size of the arena, which `yo_ktmp` tells. In the example, it is
    the sum: 4 bytes, which take 64.
 
 A loop that computes a tensor from its own old elements gets two places and exchanges them, instead
@@ -233,7 +233,7 @@ The result is an object file for each step. The files are linked in memory for a
 
 ## 6. The image
 
-A compiled kernel is one block of bytes without pointers, the _image_. The cache and `yo_fnsave`
+A compiled kernel is one block of bytes without pointers, the _image_. The cache and `yo_ksave`
 write this block, and a launch needs nothing else:
 
 | Part               | Contents                                                                |
@@ -363,7 +363,7 @@ The interface is `include/yo.h`, and the rest is in `src/yo`:
 | `core.c`, `buf.c`, `run.c` | errors, types and memory; contexts and buffers; kernels and launches |
 | `pool.c`, `disk.c`         | the threads; the cache on disk                                       |
 | `cpu.c`, `rocm.c`          | the two devices                                                      |
-| `fn.cc`                    | builds kernels and functions                                         |
+| `kern.cc`                  | builds kernels and functions                                         |
 | `comp.cc`                  | runs the stages in their order                                       |
 | `jit.cc`                   | loads code for the processor                                         |
 | `ir/`                      | the dialect `yo`                                                     |

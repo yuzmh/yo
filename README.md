@@ -152,7 +152,7 @@ main (void)
         return puts (yo_error ()), 1;
 
     /* b[i] = 2 * a[i] + b[i] for all i from 0 to 3.  */
-    yo_fn_t *f = yo_kernel (c, "axpy");
+    yo_kern_t *f = yo_kernel (c, "axpy");
     yo_val_t a = yo_arg (f, yo_f32, 4), b = yo_arg (f, yo_f32, 4);
     yo_val_t i = yo_axis (f, 4);
     yo_val_t twice = yo_mul (f, yo_load (f, a, i), yo_num (f, a, 2));

@@ -20,7 +20,7 @@ main (void)
     if (!c)
         return puts (yo_error ()), 1;
 
-    yo_fn_t *f = yo_kernel (c, "twice");
+    yo_kern_t *f = yo_kernel (c, "twice");
     yo_val_t a = yo_arg (f, yo_f32, 4);
 
     yo_store (f, a, yo_add (f, a, a));
@@ -133,7 +133,7 @@ A kernel is compiled once, and then found again:
   the same calls. Their names do not matter.
 - **On disk.** Compiled kernels stay in `$HOME/.yo` for later processes. A file is only used for the
   same kernel, device, number of threads and version of Yo.
-- **As bytes.** `yo_fnsave` gives a compiled kernel to a function of the program, and `yo_fnload`
+- **As bytes.** `yo_ksave` gives a compiled kernel to a function of the program, and `yo_kload`
   makes a kernel of these bytes.
 
 [Caches](../how/pipeline.md#caches) has the limits of the folder, and how to move it or to turn it
@@ -141,12 +141,12 @@ off.
 
 ### Save a kernel
 
-`yo_fnsave (f, write, user)` calls `write` with one piece of bytes after another, and with `user`.
+`yo_ksave (f, write, user)` calls `write` with one piece of bytes after another, and with `user`.
 `write` returns 0 to go on. Any other number ends the call with the error
 `the kernel could not be written`. The number and size of the pieces are open. The kernel is
 compiled first if that is still to do.
 
-`yo_fnload (c, bytes, size)` copies the bytes, so they can go away. They need no alignment. A loaded
+`yo_kload (c, bytes, size)` copies the bytes, so they can go away. They need no alignment. A loaded
 kernel needs no compilation, and has the arguments of the one that was saved, but no name, no values
 and no text. It cannot be changed or called, and it can be saved again.
 
@@ -189,16 +189,16 @@ main (void)
     if (!c)
         return puts (yo_error ()), 1;
 
-    yo_fn_t *f = yo_kernel (c, "square");
+    yo_kern_t *f = yo_kernel (c, "square");
     yo_val_t a = yo_arg (f, yo_i32, 4);
 
     yo_store (f, a, yo_mul (f, a, a));
 
-    if (yo_fnsave (f, append, &s))
+    if (yo_ksave (f, append, &s))
         return puts (yo_error ()), 1;
 
     /* The s.size bytes can go to a file here, and come back later.  */
-    yo_fn_t *g = yo_fnload (c, s.bytes, s.size);
+    yo_kern_t *g = yo_kload (c, s.bytes, s.size);
     yo_buf_t *b = yo_bufnew (c, yo_i32, 4);
 
     if (!g || yo_bufwrite (b, 0, x, sizeof x) || yo_launch (g, b)
@@ -212,7 +212,7 @@ main (void)
 }
 ```
 
-`yo_fnload` returns `NULL` for bytes that it cannot use:
+`yo_kload` returns `NULL` for bytes that it cannot use:
 
 | Text                                               | Reason                                                                      |
 | -------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -255,7 +255,7 @@ main (void)
     if (!c)
         return puts (yo_error ()), 1;
 
-    yo_fn_t *f = yo_kernel (c, "increment");
+    yo_kern_t *f = yo_kernel (c, "increment");
     yo_val_t x = yo_arg (f, yo_i32, 1000);
 
     yo_store (f, x, yo_add (f, x, yo_num (f, x, 1)));

@@ -20,7 +20,7 @@ work (void *arg)
     if (!c)
         return NULL;
 
-    yo_fn_t *f = yo_kernel (c, "ten");
+    yo_kern_t *f = yo_kernel (c, "ten");
     yo_val_t x = yo_arg (f, yo_i32);
 
     yo_store (f, x, yo_mul (f, x, yo_num (f, x, 10)));

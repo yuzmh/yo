@@ -47,7 +47,7 @@ readview (const Py_buffer *view, fact_t *out)
 static PyObject *
 create (PyObject *dev, const fact_t *fact, const void *bytes)
 {
-    if (now.fn)
+    if (now.kern)
         return newval (
             yo_datav (opened (), bytes, fact->type, fact->rank, fact->dims));
 

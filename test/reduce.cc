@@ -34,7 +34,7 @@ input (yo_binop_t op, yo_type_t t, int64_t n)
 static void
 whole (yo_binop_t op, yo_type_t t, long long n)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, t, { n }), y = arg (f, t);
     val_t i = axis (f, n);
     void *a = input (op, t, n), *want = allocate (bytes (t, 1));
@@ -104,7 +104,7 @@ large ()
 static void
 axes (int set, const dims_t &dims)
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, dims), i[3];
     vals_t in, out;
     dims_t kept;
@@ -175,7 +175,7 @@ static void
 nested ()
 {
     constexpr int m = 14, n = 64;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f64, { m, n });
 
     val_t y = arg (f, yo_f64, { m });
@@ -210,7 +210,7 @@ nested ()
 static void
 unused ()
 {
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_i32, { 6 });
 
     val_t y = arg (f, yo_i32);
@@ -243,7 +243,7 @@ nans ()
 
     for (int at = 0; at < n; at += 19)
     {
-        yo_fn_t *f = yo_kernel (ctx, nullptr);
+        yo_kern_t *f = yo_kernel (ctx, nullptr);
         val_t x = arg (f, yo_f32, { n }), i = axis (f, n);
         val_t y = arg (f, yo_f32);
         val_t z = arg (f, yo_f32);
@@ -267,7 +267,7 @@ static void
 argmax ()
 {
     constexpr int n = 501;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { n }), i = axis (f, n);
     val_t y = arg (f, yo_index), v = x (i);
     val_t top = reduce (yo_op_max, v, { i }), number = cast (i, yo_i64);
@@ -295,7 +295,7 @@ positions ()
     {
         for (int64_t n : { 1, 40, 700, 9001, 300007 })
         {
-            yo_fn_t *f = yo_kernel (ctx, nullptr);
+            yo_kern_t *f = yo_kernel (ctx, nullptr);
             int64_t length = isopen ? yo_dyn (f) : n;
             val_t x = arg (f, yo_i32, { rows, length });
 
@@ -336,7 +336,7 @@ static void
 singles ()
 {
     constexpr int n = 100;
-    yo_fn_t *f = yo_kernel (ctx, nullptr);
+    yo_kern_t *f = yo_kernel (ctx, nullptr);
     val_t x = arg (f, yo_f32, { n }), out = arg (f, yo_f32);
     val_t i = axis (f, n), j = axis (f, 1), zero = num (f, yo_index, 0);
     val_t top = bind (reduce (yo_op_max, x (i), { i }), { j });

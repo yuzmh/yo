@@ -9,7 +9,7 @@ _Alignas (64) uint8_t x[3] = { 0, 51, 255 };
 _Alignas (64) float y[3];
 
 /* From 0 to 255, to 0 to 1.  */
-yo_fn_t *f = yo_kernel (c, "scale");
+yo_kern_t *f = yo_kernel (c, "scale");
 yo_val_t a = yo_arg (f, yo_u8, 3), r = yo_arg (f, yo_f32, 3);
 yo_val_t i = yo_axis (f, 3);
 yo_val_t v = yo_cast (f, yo_load (f, a, i), yo_f32);
@@ -73,7 +73,7 @@ With `yo_axesof`, a function of the program can sum over all axes of a value but
 ```c
 _Alignas (64) float x[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } }, y[3];
 
-yo_fn_t *f = yo_kernel (c, "others");
+yo_kern_t *f = yo_kernel (c, "others");
 yo_val_t a = yo_arg (f, yo_f32, 2, 3), r = yo_arg (f, yo_f32, 3);
 yo_val_t i = yo_axis (f, 2), j = yo_axis (f, 3);
 yo_val_t v = yo_load (f, a, i, j), axes[8], others[8];
@@ -121,7 +121,7 @@ known ones, and a pointer that is `NULL` is a mistake.
 const float third[3] = { 0.25f, 0.5f, 0.25f };
 _Alignas (64) float x[5] = { 0, 4, 8, 4, 0 }, y[3];
 
-yo_fn_t *f = yo_kernel (c, "smooth");
+yo_kern_t *f = yo_kernel (c, "smooth");
 yo_val_t a = yo_arg (f, yo_f32, 5), r = yo_arg (f, yo_f32, 3);
 yo_val_t weights = yo_data (f, third, yo_f32, 3);
 yo_val_t i = yo_axis (f, 3), k = yo_axis (f, 3);
@@ -167,7 +167,7 @@ one of them is a single number, which goes with every element:
 _Alignas (64) float x[2][2] = { { 1, 2 }, { 3, 4 } };
 _Alignas (64) float y[2][2] = { { 3, 4 }, { 5, 0 } };
 
-yo_fn_t *f = yo_kernel (c, "mean");
+yo_kern_t *f = yo_kernel (c, "mean");
 yo_val_t a = yo_arg (f, yo_f32, 2, 2), b = yo_arg (f, yo_f32, 2, 2);
 yo_val_t sum = yo_add (f, a, b);
 
@@ -195,7 +195,7 @@ A _reduction_ combines a value over all indices of some axes, and takes these ax
 ```c
 _Alignas (64) float x[2][3] = { { 1, 5, 2 }, { 4, 3, 6 } }, most[2], total[1];
 
-yo_fn_t *f = yo_kernel (c, "reduce");
+yo_kern_t *f = yo_kernel (c, "reduce");
 yo_val_t a = yo_arg (f, yo_f32, 2, 3);
 yo_val_t m = yo_arg (f, yo_f32, 2), t = yo_arg (f, yo_f32);
 yo_val_t i = yo_axis (f, 2), j = yo_axis (f, 3);
@@ -245,7 +245,7 @@ names a result in between, to load it at other positions:
 ```c
 _Alignas (64) float x[3] = { 1, 2, 3 }, y[2];
 
-yo_fn_t *f = yo_kernel (c, "squares");
+yo_kern_t *f = yo_kernel (c, "squares");
 yo_val_t a = yo_arg (f, yo_f32, 3), r = yo_arg (f, yo_f32, 2);
 yo_val_t i = yo_axis (f, 3), j = yo_axis (f, 2);
 yo_val_t v = yo_load (f, a, i);
@@ -265,4 +265,4 @@ assert (y[0] == 5 && y[1] == 13);
 - The order of the axes is that of the dimensions: `yo_bind (f, v, j, i)` is transposed.
 - The result cannot be stored to. Use a [variable](memory.md#variables) for that.
 - A bound tensor is not always in memory: the compiler stores its elements, or computes them where
-  they are used. `yo_fntmp` tells how much a launch stores.
+  they are used. `yo_ktmp` tells how much a launch stores.

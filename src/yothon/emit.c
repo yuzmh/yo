@@ -111,7 +111,7 @@ infer (op_t *op, int count, const fact_t *in)
 
 /* Add an axis for each dimension of FACT.  */
 static void
-addaxes (yo_fn_t *f, const fact_t *fact, yo_val_t axes[yo_maxrank])
+addaxes (yo_kern_t *f, const fact_t *fact, yo_val_t axes[yo_maxrank])
 {
     for (int i = 0; i < fact->rank; i++)
         axes[i] = yo_axis (f, fact->dims[i]);
@@ -119,7 +119,7 @@ addaxes (yo_fn_t *f, const fact_t *fact, yo_val_t axes[yo_maxrank])
 
 /* Return whether V has the shape OUT.  */
 static bool
-hasshape (yo_fn_t *f, yo_val_t v, const fact_t *out)
+hasshape (yo_kern_t *f, yo_val_t v, const fact_t *out)
 {
     bool same = yo_rank (f, v) == out->rank;
 
@@ -132,7 +132,7 @@ hasshape (yo_fn_t *f, yo_val_t v, const fact_t *out)
 /* Return the element of V for the indices AXES of the shape OUT, to which V
    extends.  */
 static yo_val_t
-element (yo_fn_t *f, yo_val_t v, const fact_t *out, const yo_val_t *axes)
+element (yo_kern_t *f, yo_val_t v, const fact_t *out, const yo_val_t *axes)
 {
     int rank = yo_rank (f, v), skip = out->rank - rank;
     yo_val_t at[yo_maxrank];
@@ -151,7 +151,7 @@ element (yo_fn_t *f, yo_val_t v, const fact_t *out, const yo_val_t *axes)
 /* Return the operation OP of the values IN, which have one shape or are
    scalars.  */
 static yo_val_t
-combine (yo_fn_t *f, const op_t *op, const yo_val_t *in)
+combine (yo_kern_t *f, const op_t *op, const yo_val_t *in)
 {
     switch (op->kind)
     {
@@ -168,7 +168,7 @@ combine (yo_fn_t *f, const op_t *op, const yo_val_t *in)
 
 /* Combine the elements of the COUNT values IN.  */
 static yo_val_t
-elementwise (yo_fn_t *f, const op_t *op, int count, const yo_val_t *in)
+elementwise (yo_kern_t *f, const op_t *op, int count, const yo_val_t *in)
 {
     yo_val_t axes[yo_maxrank], parts[3];
     bool same = true;
@@ -190,7 +190,7 @@ elementwise (yo_fn_t *f, const op_t *op, int count, const yo_val_t *in)
 
 /* Combine V over the axes that OP names.  */
 static yo_val_t
-reduce (yo_fn_t *f, const op_t *op, yo_val_t v)
+reduce (yo_kern_t *f, const op_t *op, yo_val_t v)
 {
     yo_val_t axes[yo_maxrank], gone[yo_maxrank], kept[yo_maxrank];
     int rank = yo_rank (f, v), ngone = 0, nkept = 0;
@@ -212,14 +212,14 @@ reduce (yo_fn_t *f, const op_t *op, yo_val_t v)
 
 /* Return A + B, where A may be missing.  */
 static yo_val_t
-plus (yo_fn_t *f, yo_val_t a, yo_val_t b)
+plus (yo_kern_t *f, yo_val_t a, yo_val_t b)
 {
     return a.id ? yo_add (f, a, b) : b;
 }
 
 /* Find the positions in IN[0] that a view reads at the indices AXES.  */
 static void
-locate (yo_fn_t *f, const op_t *op, const yo_val_t *in, const yo_val_t *axes,
+locate (yo_kern_t *f, const op_t *op, const yo_val_t *in, const yo_val_t *axes,
         yo_val_t at[yo_maxrank])
 {
     for (int i = 0; i < op->nitems; i++)
@@ -255,7 +255,7 @@ locate (yo_fn_t *f, const op_t *op, const yo_val_t *in, const yo_val_t *axes,
 
 /* Return whether a view is all of V.  */
 static bool
-iswhole (yo_fn_t *f, const op_t *op, yo_val_t v)
+iswhole (yo_kern_t *f, const op_t *op, yo_val_t v)
 {
     bool whole = hasshape (f, v, &op->out);
 
@@ -271,7 +271,7 @@ iswhole (yo_fn_t *f, const op_t *op, yo_val_t v)
 
 /* Return the elements of IN[0] that the view OP has.  */
 static yo_val_t
-view (yo_fn_t *f, const op_t *op, const yo_val_t *in)
+view (yo_kern_t *f, const op_t *op, const yo_val_t *in)
 {
     yo_val_t axes[yo_maxrank], at[yo_maxrank];
 
@@ -289,7 +289,7 @@ view (yo_fn_t *f, const op_t *op, const yo_val_t *in)
 
 /* Add OP for the COUNT values IN to the kernel F, and return the result.  */
 yo_val_t
-emit (yo_fn_t *f, const op_t *op, int count, const yo_val_t *in)
+emit (yo_kern_t *f, const op_t *op, int count, const yo_val_t *in)
 {
     word_t num = { .i = op->num };
     yo_val_t axis;
@@ -320,7 +320,7 @@ emit (yo_fn_t *f, const op_t *op, int count, const yo_val_t *in)
    CODE if it is not negative.  If MASK is a value, only do so where it is true.
    */
 void
-emitstore (yo_fn_t *f, const op_t *part, const yo_val_t *in, int code,
+emitstore (yo_kern_t *f, const op_t *part, const yo_val_t *in, int code,
            yo_val_t v, yo_val_t mask)
 {
     yo_val_t axes[yo_maxrank], at[yo_maxrank], to = in[0];

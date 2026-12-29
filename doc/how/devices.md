@@ -6,7 +6,7 @@ units. On a GPU, each work item runs one. This page tells how the compiler cuts 
 ```c
 /* The largest product of this kernel is cut for the caches of a processor, or
    into blocks for the work items of a GPU.  */
-yo_fn_t *f = yo_kernel (c, "product");
+yo_kern_t *f = yo_kernel (c, "product");
 yo_val_t a = yo_arg (f, yo_f32, 256, 512), b = yo_arg (f, yo_f32, 512, 128);
 yo_val_t r = yo_arg (f, yo_f32, 256, 128);
 yo_val_t i = yo_axis (f, 256), j = yo_axis (f, 128), k = yo_axis (f, 512);
@@ -17,7 +17,7 @@ yo_store (f, r, yo_sum (f, ab, k), i, j);
 if (yo_compile (f))
     puts (yo_error ());
 
-assert (yo_fnsteps (f) >= 1);
+assert (yo_ksteps (f) >= 1);
 ```
 
 `YO_DUMP=step` shows the units of each step; see [Look inside](pipeline.md#look-inside).
@@ -68,8 +68,8 @@ Updates are different, as several of them can change one element:
 
 - If the first position is an axis, each unit has rows of its own.
 - If there are at least 65536 updates, and eight for each element and thread, each thread works on a
-  copy of the memory, and the copies are combined at the end. This is not done for memory above
-  256 KiB, elements below 8 bits, dynamic lengths, and for stores without an operation.
+  copy of the memory, and the copies are combined at the end. This is not done for memory above 256
+  KiB, elements below 8 bits, dynamic lengths, and for stores without an operation.
 - All others run on one thread.
 
 ### Threads
@@ -108,8 +108,8 @@ A GPU runs 32 or 64 work items together as a _wave_, which computes and loads in
   group that have no unit end at once.
 - Inside a group, the units are a rectangle of blocks, and each wave is a part of a row. So the
   items of a wave read from the same cache lines.
-- A step has less than 2^32 units, or else the launch fails with `a step has 5000000000 units, which
-  are too many for the GPU`.
+- A step has less than 2^32 units, or else the launch fails with
+  `a step has 5000000000 units, which are too many for the GPU`.
 - A sum with fewer results than the GPU can use is [cut into
   pieces](pipeline.md#2-loops-without-an-order) before.
 

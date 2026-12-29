@@ -7,7 +7,7 @@ buffers. So one compiled kernel runs on buffers of any length. `yo_dyn` returns 
 _Alignas (64) float x[6] = { 1, 10, 2, 20, 6, 60 }, y[2];
 
 /* The mean of each column of a matrix with n rows.  */
-yo_fn_t *f = yo_kernel (c, "columns");
+yo_kern_t *f = yo_kernel (c, "columns");
 int64_t n = yo_dyn (f);
 yo_val_t a = yo_arg (f, yo_f32, n, 2), r = yo_arg (f, yo_f32, 2);
 yo_val_t i = yo_axis (f, n), j = yo_axis (f, 2);
@@ -61,7 +61,7 @@ assert (y[0] == 1.5f && y[1] == 15);
   shapes; see [Out of bounds](memory.md#out-of-bounds).
 
 ```c
-yo_fn_t *f = yo_kernel (c, "difference");
+yo_kern_t *f = yo_kernel (c, "difference");
 int64_t n = yo_dyn (f);
 yo_val_t x = yo_arg (f, yo_f32, n), y = yo_arg (f, yo_f32, n - 1);
 yo_val_t i = yo_axis (f, n - 1);
@@ -91,7 +91,7 @@ the order of `yo_dyn`.
 
 The first launch with new shapes finds the memory between the steps and the units of work anew. This
 is short, and nothing is compiled. The numbers are kept as long as the shapes stay the same.
-`yo_fntmp` is 0 before the first launch, and tells about the last one afterwards.
+`yo_ktmp` is 0 before the first launch, and tells about the last one afterwards.
 
 ## Known or dynamic
 

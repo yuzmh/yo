@@ -7,7 +7,7 @@
 
 /* Return X + N.  */
 static yo_val_t
-plus (yo_fn_t *f, yo_val_t x, int64_t n)
+plus (yo_kern_t *f, yo_val_t x, int64_t n)
 {
     return yo_add (f, x, yo_num (f, x, n));
 }
@@ -21,7 +21,7 @@ heat (int64_t n, int64_t steps)
     if (!begin (&c, "heat", "heat", n, n, steps))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t g = out (&c, yo_f32, n, n);
 
     yo_loop (f, steps);
@@ -56,7 +56,7 @@ conv1d (int64_t n, int64_t k)
     if (!begin (&c, "conv-1d", "conv1d", n, k))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n + k - 1), w = in (&c, yo_f32, k);
     yo_val_t y = out (&c, yo_f32, n);
     yo_val_t i = yo_axis (f, n), l = yo_axis (f, k);
@@ -79,7 +79,7 @@ conv2d (int64_t n, int64_t k)
     if (!begin (&c, "conv-2d", "conv2d", n, n, k, k))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n + k - 1, n + k - 1);
     yo_val_t w = in (&c, yo_f32, k, k);
     yo_val_t y = out (&c, yo_f32, n, n);
@@ -104,7 +104,7 @@ convchannels (int64_t n, int64_t k, int64_t ch, int64_t d)
     if (!begin (&c, "conv-channels", "convchannels", n, k, ch, d))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, n + k - 1, n + k - 1, ch);
     yo_val_t w = in (&c, yo_f32, k, k, ch, d);
     yo_val_t y = out (&c, yo_f32, n, n, d);
@@ -131,7 +131,7 @@ turn (const char *name, const char *loop, yo_type_t t, int64_t m, int64_t n)
     if (!begin (&c, name, loop, m, n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, t, m, n), y = out (&c, t, n, m);
     yo_val_t a = yo_axis (f, m), b = yo_axis (f, n);
 
@@ -149,7 +149,7 @@ turn3 (int64_t m, int64_t n, int64_t k)
     if (!begin (&c, "turn-3d", "turn3", m, n, k))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_f32, m, n, k), y = out (&c, yo_f32, k, n, m);
     yo_val_t a = yo_axis (f, m), b = yo_axis (f, n);
     yo_val_t d = yo_axis (f, k);
@@ -168,7 +168,7 @@ histogram (int64_t n)
     if (!begin (&c, "histogram", "hist", n))
         return;
 
-    yo_fn_t *f = c.f;
+    yo_kern_t *f = c.f;
     yo_val_t x = in (&c, yo_u8, n), h = out (&c, yo_u32, 256);
     yo_val_t i = yo_axis (f, n);
     yo_val_t at = yo_cast (f, yo_load (f, x, i), yo_index);

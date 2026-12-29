@@ -13,10 +13,10 @@ build the kernel, make one buffer for each argument, write, launch and read.
 #include <yo.h>
 
 /* y = a * x + y for n numbers.  a is a single number.  */
-static yo_fn_t *
+static yo_kern_t *
 axpy (yo_ctx_t *c, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "axpy");
+    yo_kern_t *f = yo_kernel (c, "axpy");
     yo_val_t a = yo_arg (f, yo_f32);
     yo_val_t x = yo_arg (f, yo_f32, n), y = yo_arg (f, yo_f32, n);
 
@@ -34,7 +34,7 @@ main (void)
     if (!c)
         return puts (yo_error ()), 1;
 
-    yo_fn_t *f = axpy (c, 5);
+    yo_kern_t *f = axpy (c, 5);
     yo_buf_t *ab = yo_bufnew (c, yo_f32);
     yo_buf_t *xb = yo_bufnew (c, yo_f32, 5), *yb = yo_bufnew (c, yo_f32, 5);
 
@@ -57,10 +57,10 @@ same is better as `yo_num`; see [Numbers](values.md#numbers).
 
 ```c
 /* r = a * b, for an m x k matrix a and a k x n matrix b.  */
-static yo_fn_t *
+static yo_kern_t *
 product (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "product");
+    yo_kern_t *f = yo_kernel (c, "product");
     yo_val_t a = yo_arg (f, yo_f32, m, k), b = yo_arg (f, yo_f32, k, n);
     yo_val_t r = yo_arg (f, yo_f32, m, n);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
@@ -82,10 +82,10 @@ Other products only have other positions:
 
 ```c
 /* y = a * x, for an m x n matrix a.  */
-static yo_fn_t *
+static yo_kern_t *
 matvec (yo_ctx_t *c, int64_t m, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "matvec");
+    yo_kern_t *f = yo_kernel (c, "matvec");
     yo_val_t a = yo_arg (f, yo_f32, m, n), x = yo_arg (f, yo_f32, n);
     yo_val_t y = yo_arg (f, yo_f32, m);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
@@ -101,10 +101,10 @@ matvec (yo_ctx_t *c, int64_t m, int64_t n)
 
 ```c
 /* b[j][i] = a[i][j], for an m x n matrix a of any type.  */
-static yo_fn_t *
+static yo_kern_t *
 transpose (yo_ctx_t *c, yo_type_t type, int64_t m, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "transpose");
+    yo_kern_t *f = yo_kernel (c, "transpose");
     yo_val_t a = yo_arg (f, type, m, n), b = yo_arg (f, type, n, m);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
 
@@ -125,11 +125,11 @@ in the image, so that no position is out of bounds.
 ```c
 /* Convolve an image of h x w points and d channels with s x s windows.  The
    result has h - s + 1 rows, w - s + 1 columns and e channels.  */
-static yo_fn_t *
+static yo_kern_t *
 convolution (yo_ctx_t *c, int64_t h, int64_t w, int64_t d, int64_t s, int64_t e)
 {
     int64_t rows = h - s + 1, columns = w - s + 1;
-    yo_fn_t *f = yo_kernel (c, "convolution");
+    yo_kern_t *f = yo_kernel (c, "convolution");
     yo_val_t image = yo_arg (f, yo_f32, h, w, d);
     yo_val_t weights = yo_arg (f, yo_f32, s, s, d, e);
     yo_val_t result = yo_arg (f, yo_f32, rows, columns, e);
@@ -150,10 +150,10 @@ For a result of the same size as the image, `yo_clamp` moves the points outside 
 
 ```c
 /* The mean of the 3 x 3 points around each point of an h x w image.  */
-static yo_fn_t *
+static yo_kern_t *
 blur (yo_ctx_t *c, int64_t h, int64_t w)
 {
-    yo_fn_t *f = yo_kernel (c, "blur");
+    yo_kern_t *f = yo_kernel (c, "blur");
     yo_val_t image = yo_arg (f, yo_f32, h, w);
     yo_val_t result = yo_arg (f, yo_f32, h, w);
     yo_val_t y = yo_axis (f, h), x = yo_axis (f, w);
@@ -180,10 +180,10 @@ stored, so one array is enough. The points at the edge stay as they are.
 
 ```c
 /* Let heat flow on a grid of n x n points, for a number of steps, in place.  */
-static yo_fn_t *
+static yo_kern_t *
 heat (yo_ctx_t *c, int64_t n, int64_t steps)
 {
-    yo_fn_t *f = yo_kernel (c, "heat");
+    yo_kern_t *f = yo_kernel (c, "heat");
     yo_val_t grid = yo_arg (f, yo_f32, n, n);
 
     yo_loop (f, steps);
@@ -215,10 +215,10 @@ The largest number of a row is subtracted first, so that `exp` never overflows.
 
 ```c
 /* The softmax of each row of an m x n matrix.  */
-static yo_fn_t *
+static yo_kern_t *
 softmax (yo_ctx_t *c, int64_t m, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "softmax");
+    yo_kern_t *f = yo_kernel (c, "softmax");
     yo_val_t x = yo_arg (f, yo_f32, m, n), y = yo_arg (f, yo_f32, m, n);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
     yo_val_t v = yo_load (f, x, i, j);
@@ -235,10 +235,10 @@ softmax (yo_ctx_t *c, int64_t m, int64_t n)
 ```c
 /* Give each row of an m x n matrix the mean 0 and the variance 1, and then
    scale and shift each column.  */
-static yo_fn_t *
+static yo_kern_t *
 layernorm (yo_ctx_t *c, int64_t m, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "layernorm");
+    yo_kern_t *f = yo_kernel (c, "layernorm");
     yo_val_t x = yo_arg (f, yo_f32, m, n);
     yo_val_t scale = yo_arg (f, yo_f32, n), shift = yo_arg (f, yo_f32, n);
     yo_val_t y = yo_arg (f, yo_f32, m, n);
@@ -266,10 +266,10 @@ those before it.
 ```c
 /* r[i][g] = the sum over j of softmax(q[i][g] . key[j][g] / sqrt(d)) * v[j][g],
    for each head g.  */
-static yo_fn_t *
+static yo_kern_t *
 attention (yo_ctx_t *c, int64_t t, int64_t h, int64_t d, int causal)
 {
-    yo_fn_t *f = yo_kernel (c, "attention");
+    yo_kern_t *f = yo_kernel (c, "attention");
     yo_val_t query = yo_arg (f, yo_f32, t, h, d);
     yo_val_t key = yo_arg (f, yo_f32, t, h, d);
     yo_val_t value = yo_arg (f, yo_f32, t, h, d);
@@ -302,10 +302,10 @@ Several indices lead to one bin, so this needs an [update](memory.md#updates) an
 
 ```c
 /* Count how often each of the 256 values is in n bytes.  */
-static yo_fn_t *
+static yo_kern_t *
 histogram (yo_ctx_t *c, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "histogram");
+    yo_kern_t *f = yo_kernel (c, "histogram");
     yo_val_t x = yo_arg (f, yo_u8, n), bins = yo_arg (f, yo_u32, 256);
     yo_val_t i = yo_axis (f, n);
     yo_val_t bin = yo_cast (f, yo_load (f, x, i), yo_index);
@@ -324,10 +324,10 @@ around. Cast before the product:
 
 ```c
 /* r = a * b with elements of 8 bits, and sums of 32 bits.  */
-static yo_fn_t *
+static yo_kern_t *
 product8 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "product8");
+    yo_kern_t *f = yo_kernel (c, "product8");
     yo_val_t a = yo_arg (f, yo_i8, m, k), b = yo_arg (f, yo_i8, k, n);
     yo_val_t r = yo_arg (f, yo_i32, m, n);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
@@ -345,10 +345,10 @@ of a number that is too large:
 
 ```c
 /* y = x * factor, rounded and limited to 8 bits, for n numbers.  */
-static yo_fn_t *
+static yo_kern_t *
 quantize (yo_ctx_t *c, int64_t n, double factor)
 {
-    yo_fn_t *f = yo_kernel (c, "quantize");
+    yo_kern_t *f = yo_kernel (c, "quantize");
     yo_val_t x = yo_arg (f, yo_i32, n), y = yo_arg (f, yo_i8, n);
     yo_val_t v = yo_cast (f, x, yo_f32);
     yo_val_t low = yo_num (f, v, -128), high = yo_num (f, v, 127);
@@ -368,10 +368,10 @@ bits. It is `2 * r[i][j] - 64 * w` here, where all rows of `a` meet all rows of 
 ```c
 /* r[i][j] = the number of equal bits in row i of a and row j of b.  a has m
    rows, b has n rows, and each row has w words of 64 bits.  */
-static yo_fn_t *
+static yo_kern_t *
 equalbits (yo_ctx_t *c, int64_t m, int64_t n, int64_t w)
 {
-    yo_fn_t *f = yo_kernel (c, "equalbits");
+    yo_kern_t *f = yo_kernel (c, "equalbits");
     yo_val_t a = yo_arg (f, yo_u64, m, w), b = yo_arg (f, yo_u64, n, w);
     yo_val_t r = yo_arg (f, yo_u32, m, n);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, w);
@@ -390,10 +390,10 @@ matrices of bits, `and` is the product of two elements:
 
 ```c
 /* r[i][j] = the number of l for which a[i][l] and b[l][j] are both 1.  */
-static yo_fn_t *
+static yo_kern_t *
 product1 (yo_ctx_t *c, int64_t m, int64_t k, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "product1");
+    yo_kern_t *f = yo_kernel (c, "product1");
     yo_val_t a = yo_arg (f, yo_bool, m, k), b = yo_arg (f, yo_bool, k, n);
     yo_val_t r = yo_arg (f, yo_u32, m, n);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n), l = yo_axis (f, k);
@@ -413,10 +413,10 @@ position that has it. Positions cannot be reduced, so they become integers of 64
 ```c
 /* p[i] = the first position of the largest number in row i.  If the row has a
    NaN, p[i] is n.  */
-static yo_fn_t *
+static yo_kern_t *
 argmax (yo_ctx_t *c, int64_t m, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "argmax");
+    yo_kern_t *f = yo_kernel (c, "argmax");
     yo_val_t x = yo_arg (f, yo_f32, m, n), p = yo_arg (f, yo_i64, m);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, n);
     yo_val_t v = yo_load (f, x, i, j);
@@ -437,10 +437,10 @@ one of C, which runs while the kernel is built.
 
 ```c
 /* x[i] = the sum of x[0] to x[i], for n numbers.  */
-static yo_fn_t *
+static yo_kern_t *
 prefixsum (yo_ctx_t *c, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "prefixsum");
+    yo_kern_t *f = yo_kernel (c, "prefixsum");
     yo_val_t x = yo_arg (f, yo_i32, n);
 
     for (int64_t distance = 1; distance < n; distance *= 2)
@@ -467,10 +467,10 @@ table, which Yo does not check; see [Out of bounds](memory.md#out-of-bounds).
 ```c
 /* out[i] = table[rows[i]], for m rows out of a table of n rows with d
    numbers.  */
-static yo_fn_t *
+static yo_kern_t *
 gather (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 {
-    yo_fn_t *f = yo_kernel (c, "gather");
+    yo_kern_t *f = yo_kernel (c, "gather");
     yo_val_t table = yo_arg (f, yo_f32, n, d), rows = yo_arg (f, yo_i32, m);
     yo_val_t out = yo_arg (f, yo_f32, m, d);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, d);
@@ -486,10 +486,10 @@ This is the opposite, which adds rows to a table. The same row may come several 
 
 ```c
 /* table[rows[i]] += in[i], for m rows.  */
-static yo_fn_t *
+static yo_kern_t *
 scatter (yo_ctx_t *c, int64_t m, int64_t n, int64_t d)
 {
-    yo_fn_t *f = yo_kernel (c, "scatter");
+    yo_kern_t *f = yo_kernel (c, "scatter");
     yo_val_t in = yo_arg (f, yo_f32, m, d), rows = yo_arg (f, yo_i32, m);
     yo_val_t table = yo_arg (f, yo_f32, n, d);
     yo_val_t i = yo_axis (f, m), j = yo_axis (f, d);
@@ -510,10 +510,10 @@ whose state is only a counter:
 ```c
 /* Fill x with n random numbers from 0 to 1, without 1.  Each seed gives other
    numbers, and the same seed always the same ones.  */
-static yo_fn_t *
+static yo_kern_t *
 randoms (yo_ctx_t *c, int64_t n)
 {
-    yo_fn_t *f = yo_kernel (c, "randoms");
+    yo_kern_t *f = yo_kernel (c, "randoms");
     yo_val_t seed = yo_arg (f, yo_u64), x = yo_arg (f, yo_f32, n);
     yo_val_t i = yo_axis (f, n);
     yo_val_t step = yo_int (f, yo_u64, 0x9e3779b97f4a7c15u);
