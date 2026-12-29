@@ -54,9 +54,11 @@ struct draft
     llvm::SmallVector<yo_derived_t, 0> derived;
     llvm::SmallVector<char, 0> data;
 
-    /* The names of the steps, and their object files.  */
+    /* The names of the steps, and their object files.  If ISTEXT is set, these
+       are assembly instead.  */
     llvm::SmallVector<llvm::StringRef, 0> steps;
     std::vector<llvm::SmallVector<char, 0>> objects;
+    bool istext = false;
 
     uint64_t tmp = 0;
     uint32_t nflags = 0;
@@ -154,6 +156,10 @@ llvm::LogicalResult count_bits (mlir::func::FuncOp func,
 /* Copy what a product reads often, so that it lies in the order of the reads.
  */
 llvm::LogicalResult pack_operands (mlir::func::FuncOp func,
+                                   const yo_target_t &target);
+
+/* Turn sums over all pairs of rows into products, and sums of these.  */
+llvm::LogicalResult separate_sums (mlir::func::FuncOp func,
                                    const yo_target_t &target);
 
 /* Cut long sums into pieces, which can run at the same time.  */

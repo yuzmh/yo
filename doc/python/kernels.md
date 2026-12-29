@@ -295,6 +295,7 @@ The result is a `Compiled` object:
 | `c.steps`      | how many parts run one after another                                              |
 | `c.temp_bytes` | the memory for results in between                                                 |
 | `c.text`       | the kernel as MLIR                                                                |
+| `c.asm`        | the machine code of all steps as assembly                                         |
 | `c.save()`     | the compiled code as bytes                                                        |
 
 It only takes arrays of exactly these types and shapes, and raises `yo.Error` for others. The

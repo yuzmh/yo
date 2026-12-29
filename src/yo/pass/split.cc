@@ -5,16 +5,23 @@
 
    A sum with few results would keep one thread busy, and one item of a GPU.
    It is cut into pieces, which are added at the end.  The length may be
-   dynamic.  */
+   dynamic.
+
+   A sum over all pairs of two operands reads both again and again.  It becomes
+   a product with a result for each pair, which is fast, and a sum of these.
+   And a sum over neighboring axes becomes one over a single, longer axis.  */
 
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
+#include "pass/tiling.h"
 
 using namespace mlir;
 
@@ -263,20 +270,25 @@ add_part (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
     return fresh.getResult (0);
 }
 
-/* Return the results of COMBINER along the dimension DIM of PARTS, on top
-   of INIT.  This may still be a long sum, which goes to OPEN.  */
-Value
-combine (OpBuilder &b, Operation *combiner, Value parts, unsigned dim,
-         Value init, SmallVectorImpl<linalg::GenericOp> &open)
+/* Return the results of COMBINER along the dimensions of PARTS that INIT does
+   not have, which begin with FIRST, on top of INIT.  */
+linalg::GenericOp
+combine (OpBuilder &b, Operation *combiner, Value parts, unsigned first,
+         Value init)
 {
     unsigned rank = unsigned (cast<ShapedType> (parts.getType ()).getRank ());
-    AffineMap all = b.getMultiDimIdentityMap (rank);
-    AffineMap maps[] = { all, all.dropResult (dim) };
+    unsigned count
+        = rank - unsigned (cast<ShapedType> (init.getType ()).getRank ());
+    AffineMap all = b.getMultiDimIdentityMap (rank), left = all;
 
     SmallVector<utils::IteratorType> kinds (rank,
                                             utils::IteratorType::parallel);
 
-    kinds[dim] = utils::IteratorType::reduction;
+    for (unsigned i = first; i < first + count; i++)
+    {
+        left = left.dropResult (first);
+        kinds[i] = utils::IteratorType::reduction;
+    }
 
     auto add = [&] (OpBuilder &b, Location loc, ValueRange args)
     {
@@ -287,13 +299,9 @@ combine (OpBuilder &b, Operation *combiner, Value parts, unsigned dim,
         linalg::YieldOp::create (b, loc, sum->getResults ());
     };
 
-    auto all_parts = linalg::GenericOp::create (
-        b, combiner->getLoc (), init.getType (), parts, init, maps, kinds, add);
-
-    if (has_known_loops (all_parts))
-        open.push_back (all_parts);
-
-    return all_parts.getResult (0);
+    return linalg::GenericOp::create (b, combiner->getLoc (), init.getType (),
+                                      parts, init, ArrayRef{ all, left }, kinds,
+                                      add);
 }
 
 /* Like add_part, but combine the lanes and pieces again with COMBINER.  */
@@ -326,12 +334,22 @@ add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
 
     Value parts = add_part (b, sum, dim, how, get_start (wide));
 
+    /* What is left may still be a long sum.  */
+    auto add = [&] (unsigned first, Value init)
+    {
+        auto rest = combine (b, combiner, parts, first, init);
+
+        if (has_known_loops (rest))
+            open.push_back (rest);
+
+        parts = rest.getResult (0);
+    };
+
     if (how.lanes)
-        parts = combine (b, combiner, parts, unsigned (shape.size ()),
-                         how.pieces ? get_start (shape) : init, open);
+        add (unsigned (shape.size ()), how.pieces ? get_start (shape) : init);
 
     if (how.pieces)
-        parts = combine (b, combiner, parts, 0, init, open);
+        add (0, init);
 
     return parts;
 }
@@ -468,6 +486,140 @@ split_sum (linalg::GenericOp sum, bool is_gpu,
     sum.erase ();
 }
 
+/* Sums over several axes, which all operands have next to each other, are one
+   longer sum.  */
+LogicalResult
+join_sums (linalg::GenericOp op, PatternRewriter &b)
+{
+    if (op.getNumReductionLoops () < 2 || op.getNumDpsInits () != 1
+        || !op.hasPureTensorSemantics () || !has_plain_body (op))
+        return failure ();
+
+    SmallVector<unsigned> reduced = get_dims (op).reduced;
+
+    for (size_t i = 0; i + 1 < reduced.size (); ++i)
+    {
+        ReassociationIndices pair
+            = { int64_t (reduced[i]), int64_t (reduced[i + 1]) };
+
+        if (pair[1] != pair[0] + 1
+            || !linalg::areDimSequencesPreserved (op.getIndexingMapsArray (),
+                                                  pair))
+            continue;
+
+        auto done = linalg::collapseOpIterationDims (op, pair, b);
+
+        if (failed (done))
+            return failure ();
+
+        b.replaceOp (op, done->results);
+
+        return success ();
+    }
+
+    return failure ();
+}
+
+/* If SUM reads all operands many times, and some of its loops only pair rows of
+   them, make a result for each pair first, and add these up then.  */
+void
+separate_pairs (linalg::GenericOp sum)
+{
+    constexpr int64_t least_reads = 8, least_length = 8, most_pairs = 1 << 24;
+
+    if (sum.getNumDpsInits () != 1 || !has_known_loops (sum)
+        || !sum.hasPureTensorSemantics ())
+        return;
+
+    auto [parallel, reduced] = get_dims (sum);
+    SmallVector<int64_t> loops = get_loop_sizes (sum);
+    llvm::SmallSetVector<unsigned, 4> paired;
+    int64_t total = get_num_iterations (sum), pairs = 1;
+
+    for (OpOperand *x : sum.getDpsInputOperands ())
+    {
+        AffineMap map = sum.getMatchingIndexingMap (x);
+
+        /* A single number.  */
+        if (!map.getNumResults ())
+            continue;
+
+        auto ty = cast<RankedTensorType> (x->get ().getType ());
+
+        if (!map.isProjectedPermutation ()
+            || total / ty.getNumElements () < least_reads)
+            return;
+
+        for (unsigned dim : reduced)
+            if (!map.isFunctionOfDim (dim))
+                paired.insert (dim);
+    }
+
+    auto dims = llvm::to_vector_of<unsigned> (parallel);
+
+    llvm::append_range (dims, paired);
+
+    for (unsigned dim : dims)
+        pairs *= loops[dim];
+
+    SmallVector<Operation *, 4> combiners;
+
+    if (paired.empty () || pairs > most_pairs || total / pairs < least_length
+        || !matchReduction (sum.getRegionOutputArgs (), 0, combiners)
+        || combiners.size () != 1 || !arith::getNeutralElement (combiners[0]))
+        return;
+
+    OpBuilder b (sum);
+    Location loc = sum.getLoc ();
+    AffineMap out = get_output_map (sum);
+    SmallVector<AffineExpr> exprs (out.getResults ());
+    SmallVector<AffineMap> maps = sum.getIndexingMapsArray ();
+    SmallVector<utils::IteratorType> kinds = sum.getIteratorTypesArray ();
+    SmallVector<int64_t> shape (
+        cast<ShapedType> (sum.getResult (0).getType ()).getShape ());
+
+    for (unsigned dim : paired)
+    {
+        exprs.push_back (b.getAffineDimExpr (dim));
+        shape.push_back (loops[dim]);
+        kinds[dim] = utils::IteratorType::parallel;
+    }
+
+    maps.back ()
+        = AffineMap::get (sum.getNumLoops (), 0, exprs, b.getContext ());
+
+    Value neutral = arith::ConstantOp::create (
+        b, loc, *arith::getNeutralElement (combiners[0]));
+
+    Value start = tensor::EmptyOp::create (b, loc, shape, neutral.getType ());
+
+    start = linalg::FillOp::create (b, loc, neutral, start).getResult (0);
+
+    auto fresh = linalg::GenericOp::create (
+        b, loc, start.getType (), sum.getDpsInputs (), start, maps, kinds);
+
+    fresh.getRegion ().takeBody (sum.getRegion ());
+
+    auto all = combine (b, combiners[0], fresh.getResult (0),
+                        out.getNumResults (), sum.getDpsInits ()[0]);
+
+    sum.getResult (0).replaceAllUsesWith (all.getResult (0));
+    sum.erase ();
+}
+
+}
+
+LogicalResult
+separate_sums (func::FuncOp func, const yo_target_t &)
+{
+    for (auto sum : collect<linalg::GenericOp> (func))
+        separate_pairs (sum);
+
+    RewritePatternSet rules (func.getContext ());
+
+    rules.add (join_sums);
+
+    return applyPatternsGreedily (func, std::move (rules));
 }
 
 LogicalResult

@@ -278,6 +278,9 @@ assert (!yo_argisout (f, 0) && yo_argisout (f, 1));
 a function of the program. The text shows the kernel before it is compiled, and has no fixed form. A
 loaded kernel has none. The call returns -1 if `write` does not return 0.
 
+`yo_fnasm (f, write, user)` does the same with the machine code, as assembly for the device. The
+kernel has to be compiled already, and is compiled once more for the text.
+
 ```c
 #include <stdio.h>
 #include <yo.h>

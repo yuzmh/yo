@@ -837,14 +837,14 @@ append (void *user, const void *bytes, size_t size)
     return 0;
 }
 
-/* Return the kernel as text.  */
+/* Return what WRITE, which is yo_fndump or yo_fnasm, tells about a kernel.  */
 static PyObject *
-dump (PyObject *self, void *user)
+describe (PyObject *self, int (*write) (yo_fn_t *, yo_writer_t, void *))
 {
     text_t text = { NULL, 0 };
     PyObject *out = NULL;
 
-    if (yo_fndump (asform (self)->fn, append, &text))
+    if (write (asform (self)->fn, append, &text))
         yofail ();
     else
         out = PyUnicode_FromStringAndSize (text.at, text.size);
@@ -852,6 +852,20 @@ dump (PyObject *self, void *user)
     free (text.at);
 
     return out;
+}
+
+/* Return the kernel as MLIR.  */
+static PyObject *
+dump (PyObject *self, void *user)
+{
+    return describe (self, yo_fndump);
+}
+
+/* Return the kernel as assembly.  */
+static PyObject *
+getasm (PyObject *self, void *user)
+{
+    return describe (self, yo_fnasm);
 }
 
 /* Return what load() gets back: the code, the types of the arguments, how many
@@ -1284,6 +1298,7 @@ addfn (PyObject *module)
 
     static PyGetSetDef formproperties[]
         = { { "text", dump, NULL, "The kernel as MLIR.", NULL },
+            { "asm", getasm, NULL, "The machine code of all steps.", NULL },
             { "steps", getsteps, NULL, "The number of steps.", NULL },
             { "temp_bytes", gettemp, NULL, "The bytes of temporary memory.",
               NULL },

@@ -4,7 +4,7 @@
    SPDX-License-Identifier: MIT
 
    A sum of bits is a count of those that are 1, which a processor does for
-   64 of them at once.  */
+   64 of them at once.  Sums of numbers below a byte use whole ones.  */
 
 #include "ir/ir.h"
 #include "mlir/Analysis/SliceAnalysis.h"
@@ -16,6 +16,7 @@
 #include "mlir/IR/Matchers.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
+#include "pass/tiling.h"
 
 using namespace mlir;
 
@@ -173,38 +174,88 @@ count_words (linalg::GenericOp op)
     op.erase ();
 }
 
-/* The processor counts in 64 bits.  If OP makes each count smaller to add it
-   up, let it add them as they are, and only make the sums smaller.  */
-void
-widen_counts (linalg::GenericOp op)
+/* Return the type that OP should add up numbers in, which are the results of
+   TERM, or null if this is their own.  */
+Type
+choose_wide (linalg::GenericOp op, Value term, bool is_gpu)
 {
     constexpr int64_t least_length = 32;
 
-    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
-        || !op.getNumParallelLoops () || !has_known_loops (op)
+    auto ty = dyn_cast<IntegerType> (term.getType ());
+    auto less = term.getDefiningOp<arith::TruncIOp> ();
+
+    if (!ty
         || op.getStaticLoopRanges ()[get_dims (op).reduced[0]] < least_length)
+        return nullptr;
+
+    /* A processor counts in 64 bits, and makes each count smaller.  */
+    if (!is_gpu && less && op.getNumParallelLoops ()
+        && less.getIn ().getDefiningOp<math::CtPopOp> ())
+        return less.getIn ().getType ();
+
+    if (ty.getWidth () >= 8)
+        return nullptr;
+
+    /* Parts of bytes are slow to change in memory.  Vectors have as many
+       elements as those of the largest type that is read.  */
+    unsigned bits = 8;
+
+    for (Value x : op.getDpsInputs ())
+        bits = std::max (bits, get_bit_width (x));
+
+    return IntegerType::get (ty.getContext (), std::min (bits, 32u));
+}
+
+/* Let OP add up its numbers in a wider type if this is faster, and only make
+   the sums smaller.  */
+void
+widen (linalg::GenericOp op, bool is_gpu)
+{
+    if (op.getNumReductionLoops () != 1 || op.getNumDpsInits () != 1
+        || !has_known_loops (op) || !op.hasPureTensorSemantics ())
         return;
 
     SmallVector<Operation *> sums;
     Value term = matchReduction (op.getRegionOutputArgs (), 0, sums);
-    auto less = term ? term.getDefiningOp<arith::TruncIOp> () : nullptr;
 
-    if (!less || !isa<arith::AddIOp> (sums[0])
-        || !less.getIn ().getDefiningOp<math::CtPopOp> ())
+    if (!term || sums.size () != 1
+        || !isa<arith::AddIOp, arith::OrIOp, arith::AndIOp, arith::XOrIOp> (
+            sums[0]))
+        return;
+
+    Type wide = choose_wide (op, term, is_gpu), narrow = term.getType ();
+
+    if (!wide)
         return;
 
     OpBuilder b (op);
     Location loc = op.getLoc ();
     Value out = op.getDpsInits ()[0];
-    Type wide = less.getIn ().getType (), narrow = less.getType ();
     auto ty = cast<RankedTensorType> (out.getType ());
+    auto neutral = arith::getNeutralElement (sums[0]);
 
-    Value zero = arith::ConstantOp::create (b, loc, b.getZeroAttr (wide));
+    if (!neutral)
+        return;
+
+    /* All bits of the neutral element are equal.  */
+    bool isone = !cast<IntegerAttr> (*neutral).getValue ().isZero ();
+    Value first = arith::ConstantIntOp::create (b, loc, wide, isone ? -1 : 0);
     Value start = tensor::EmptyOp::create (b, loc, ty.getShape (), wide);
 
-    start = linalg::FillOp::create (b, loc, zero, start).getResult (0);
+    start = linalg::FillOp::create (b, loc, first, start).getResult (0);
 
-    auto counts = linalg::GenericOp::create (
+    /* Return the sum of X and Y.  */
+    auto add = [&] (OpBuilder &b, Value x, Value y)
+    {
+        Operation *sum = b.clone (*sums[0]);
+
+        sum->setOperands ({ x, y });
+        sum->getResult (0).setType (x.getType ());
+
+        return sum->getResult (0);
+    };
+
+    auto all = linalg::GenericOp::create (
         b, loc, start.getType (), op.getDpsInputs (), start,
         op.getIndexingMapsArray (), op.getIteratorTypesArray (),
         [&] (OpBuilder &b, Location loc, ValueRange args)
@@ -214,19 +265,27 @@ widen_counts (linalg::GenericOp op)
             now.map (op.getBlock ()->getArguments (), args);
 
             for (Operation &x : op.getBlock ()->without_terminator ())
-                if (&x != less && &x != sums[0])
+                if (&x != sums[0])
                     b.clone (x, now);
 
-            Value n = arith::AddIOp::create (b, loc, args.back (),
-                                             now.lookup (less.getIn ()));
+            Value n = now.lookupOrDefault (term);
+            auto less = n.getDefiningOp<arith::TruncIOp> ();
 
-            linalg::YieldOp::create (b, loc, n);
+            if (less && less.getIn ().getType () == wide)
+                n = less.getIn ();
+            else
+                n = arith::ExtUIOp::create (b, loc, wide, n);
+
+            linalg::YieldOp::create (b, loc, add (b, args.back (), n));
         });
 
-    /* Add what the memory had before, unless it was 0.  */
-    AffineMap all = b.getMultiDimIdentityMap (ty.getRank ());
+    /* Add what the memory had before, unless this changes nothing.  */
+    AffineMap same = b.getMultiDimIdentityMap (ty.getRank ());
     auto fill = out.getDefiningOp<linalg::FillOp> ();
-    bool isnew = fill && matchPattern (fill.getInputs ()[0], m_Zero ());
+    Attribute old;
+
+    bool isnew = fill && matchPattern (fill.getInputs ()[0], m_Constant (&old))
+                 && old == *neutral;
 
     SmallVector<utils::IteratorType> loops (ty.getRank (),
                                             utils::IteratorType::parallel);
@@ -235,15 +294,12 @@ widen_counts (linalg::GenericOp op)
         out = tensor::EmptyOp::create (b, loc, ty.getShape (), narrow);
 
     auto last = linalg::GenericOp::create (
-        b, loc, ty, counts.getResult (0), out, ArrayRef{ all, all }, loops,
+        b, loc, ty, all.getResult (0), out, ArrayRef{ same, same }, loops,
         [&] (OpBuilder &b, Location loc, ValueRange args)
         {
             Value n = arith::TruncIOp::create (b, loc, narrow, args[0]);
 
-            if (!isnew)
-                n = arith::AddIOp::create (b, loc, args[1], n);
-
-            linalg::YieldOp::create (b, loc, n);
+            linalg::YieldOp::create (b, loc, isnew ? n : add (b, args[1], n));
         });
 
     op->replaceAllUsesWith (last);
@@ -262,10 +318,10 @@ count_bits (func::FuncOp func, const yo_target_t &)
 }
 
 LogicalResult
-widen_sums (func::FuncOp func, const yo_target_t &)
+widen_sums (func::FuncOp func, const yo_target_t &target)
 {
     for (auto op : collect<linalg::GenericOp> (func))
-        widen_counts (op);
+        widen (op, target.isgpu);
 
     return success ();
 }

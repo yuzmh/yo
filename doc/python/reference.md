@@ -70,6 +70,7 @@ The decorator returns a `Function`:
 | `c.steps`      | How many parts run one after another.                                                                                |
 | `c.temp_bytes` | The memory for results in between.                                                                                   |
 | `c.text`       | The kernel as MLIR.                                                                                                  |
+| `c.asm`        | The machine code of all steps as assembly. This compiles the kernel again. A loaded one has none.                    |
 | `c.save()`     | Bytes for `Device.load`.                                                                                             |
 
 More in [Kernels](kernels.md) and [Parameters](params.md).

@@ -412,6 +412,10 @@ yo_api yo_fn_t *yo_fnload (yo_ctx_t *c, const void *bytes, size_t size);
    at any time.  */
 yo_api int yo_fndump (yo_fn_t *f, yo_writer_t write, void *user);
 
+/* Give the machine code of all steps of F as assembly to WRITE, together with
+   USER.  This compiles F again.  A loaded kernel has none.  */
+yo_api int yo_fnasm (yo_fn_t *f, yo_writer_t write, void *user);
+
 /* Return the number of steps of F, which run one after another, or 0 if it is
    not compiled.  */
 yo_api unsigned yo_fnsteps (const yo_fn_t *f);

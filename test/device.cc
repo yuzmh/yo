@@ -251,7 +251,13 @@ saved ()
     CHECK (!yo_fndump (f, append, &text));
     CHECK (!yo_fnsteps (f) && text.find ("yo.") != std::string::npos);
 
+    CHECK (yo_fnasm (f, append, &text));
+
     std::string all = tobytes (f);
+
+    text.clear ();
+    CHECK (!yo_fnasm (f, append, &text));
+    CHECK (text.find ("step0") != std::string::npos);
 
     if (!CHECK (!all.empty ()))
         return;

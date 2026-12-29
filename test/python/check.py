@@ -169,6 +169,36 @@ def reductions():
 
 
 @test
+def pairs():
+    """Sums over all pairs of rows, and over several axes at once."""
+    for m, n, count in (70, 90, 128), (33, 40, 100), (300, 200, 64):
+        a, b = (rng.integers(0, 2, (rows, count), "u1") for rows in (m, n))
+        x, y = dev.array(a, "u1"), dev.array(b, "u1")
+        want = (a[:, None] ^ b).sum(-1, "i4")
+        differ = x[:, None] ^ y
+        same(differ.sum(-1), want)
+        same(differ.sum(1, 2), want.sum(1))
+        same(differ.sum(0, 2), want.sum(0))
+        same(differ.sum(), want.sum())
+        same((x.T[:, :, None] ^ y.T[:, None]).sum(0), want)
+
+        p, q = reals(m, count), reals(n, count)
+        near = abs(p[:, None] - q)
+        x, y = dev.array(p), dev.array(q)
+        same(yo.abs(x[:, None] - y).sum(), near.sum(), 1e-3)
+        same((x[:, None] * y).max(1, 2), (p[:, None] * q).max((1, 2)), 1e-5)
+
+    a = rng.integers(-9, 9, (24, 40, 70), "i4")
+    x = dev.array(a)
+    for axes in (), (0, 1), (1, 2), (0, 2), (1,):
+        over = axes or None
+        same(x.sum(*axes), a.sum(over))
+        same(x.max(*axes), a.max(over))
+        same((x > 7).any(*axes), (a > 7).any(over))
+        same((x > -9).all(*axes), (a > -9).all(over))
+
+
+@test
 def products():
     """The matrix product for few and many axes."""
     for p, q in (
@@ -773,7 +803,7 @@ def saved():
     c = f.compile(dev.ones(4), 2.0, 1)
     g = dev.load(c.save())
     assert g(dev.ones(7), 3.0).tolist() == [4.0] * 7
-    assert c.steps == 1 and "yo." in c.text
+    assert c.steps == 1 and "yo." in c.text and "step0" in c.asm
     assert c.args == [
         (yo.f32, (None,), False), (yo.i64, (1,), False), (yo.f32, (None,), True)
     ]  # fmt: skip

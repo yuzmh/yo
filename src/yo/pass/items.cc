@@ -203,7 +203,7 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
     if (own > shared)
         return;
 
-    /* The sums stay in registers of 32 bits, of which each item has 256.
+    /* Sums and terms stay in registers of 32 bits, of which each item has 256.
        Larger tiles read less, as long as enough items are left to fill the
        units.  The largest ones only leave room for few items at once, and
        so need more to follow.  Tall tiles are best, since the items of a
@@ -213,8 +213,11 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
 
     /* Lengths that are not known may turn out to be short.  */
     const int64_t most = has_known_loops (core) ? large : 32;
-    const int64_t size = std::max (get_bit_width (core.getDpsInits ()[0]), 32u);
-    int64_t results = 1;
+    int64_t results = 1, size = 32;
+
+    /* Terms are as wide as the widest number that they are made of.  */
+    for (Value x : core->getOperands ())
+        size = std::max<int64_t> (size, get_bit_width (x));
 
     for (unsigned dim : parallel)
         results *= loops[dim];
@@ -707,6 +710,8 @@ cut_step (func::FuncOp func, int64_t cores)
                           cores);
 
     set_units (func, 1);
+
+    func.walk ([&] (WordsOp op) { set_units (func, op.getNumParts ()); });
 
     for (auto op : collect<ScatterOp> (func))
         cut_updates (func, op, cores);

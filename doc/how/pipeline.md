@@ -96,16 +96,21 @@ of the device.
 
 - **Join.** The computation of a tensor moves into its reader if the tensor is only read once, or if
   computing it again costs less than memory. An expensive one stays in memory if a long reduction
-  would repeat it, like the `exp` of a softmax on a processor. Sums over several axes that lie next
-  to each other in all operands become one longer sum. A joined nest reads at most 12 tensors.
-- **Count bits.** On a processor, a sum of logic on single bits counts whole words of 64 bits.
+  would repeat it, like the `exp` of a softmax on a processor. A joined nest reads at most 12
+  tensors.
+- **Separate pairs.** A sum over all pairs of rows of two operands, such as the sum of a whole
+  matrix product, reads both again and again. It becomes a product with a result for each pair, and
+  a sum of these, if there are at most 16777216 pairs. Sums over several axes that lie next to each
+  other in all operands become one longer sum.
+- **Count bits.** A sum of logic on single bits counts whole words of 64 bits.
 - **Copy operands.** A product reads its operands many times. One that is not contiguous along the
   vectors, or that has less than 8 bits, is copied first, if each element is read 8 times or more.
   The operand that all rows of a large product read is copied once, to panels as wide as the
   registers, and all threads share the copy.
 - **Cut long sums.** A long sum with few results is cut into pieces that can run at the same time,
-  and that are added at the end. On a processor, this begins at 131072 terms. On a GPU, it begins
-  at 512, and 32 neighbors each add every 32nd element.
+  and that are added at the end. On a processor, this begins at 131072 terms. On a GPU, it begins at
+  512, and 32 neighbors each add every 32nd element.
+- **Widen sums.** A sum, `any` or `all` of numbers below a byte uses whole ones until its end.
 
 ## 3. Steps
 

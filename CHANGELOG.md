@@ -2,7 +2,19 @@
 
 ## Not released
 
+**New**
+
+- `c.asm` of a compiled form, and `yo_fnasm` in C: the machine code as assembly.
+
 **Faster**
+
+- On a GPU, a sum, `max` or `any` over several axes is as fast as over one. Before, only a part of
+  the card worked, and `x.sum()` of a tensor took up to 500 times as long.
+- A sum over all pairs of rows, such as `(a @ b.T).sum()`, is a product and a sum of its results.
+  This is about 10 times as fast on a processor, and much more on a GPU.
+- GPUs count bits in words too. This takes 25 times less time for many pairs of rows, and no memory
+  for results in between, which were 32 times as large as the result.
+- `any` and `all` on a processor take 10 times less.
 
 - `dev.array(data, dtype)` converts at once. The elements were converted again in each kernel.
 - An array that waits gets memory when a second kernel needs it, and is not computed each time.

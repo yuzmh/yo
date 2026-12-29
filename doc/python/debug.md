@@ -93,6 +93,12 @@ print(c.text)
 print(c.steps, c.temp_bytes)
 ```
 
+`c.asm` is the machine code of all steps as assembly, for the processor or the GPU:
+
+```python
+print(c.asm)
+```
+
 - `steps` is the number of parts that run one after another.
 - `temp_bytes` is the memory for results in between.
 - `args` has the type and shape of each array, and whether the kernel writes to it.

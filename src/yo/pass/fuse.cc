@@ -221,41 +221,6 @@ should_fuse (OpOperand *operand, bool is_gpu)
     return get_cost (maker) <= (is_slow ? 64 : 4);
 }
 
-/* Sums over several axes of a product, which all operands have next to
-   each other, are one longer sum.  */
-LogicalResult
-join_sums (linalg::GenericOp op, PatternRewriter &b)
-{
-    if (op.getNumReductionLoops () < 2 || op.getNumDpsInputs () < 2
-        || op.getNumDpsInits () != 1 || !op.getNumParallelLoops ()
-        || !op.hasPureTensorSemantics () || !has_plain_body (op))
-        return failure ();
-
-    SmallVector<unsigned> reduced = get_dims (op).reduced;
-
-    for (size_t i = 0; i + 1 < reduced.size (); ++i)
-    {
-        ReassociationIndices pair
-            = { int64_t (reduced[i]), int64_t (reduced[i + 1]) };
-
-        if (pair[1] != pair[0] + 1
-            || !linalg::areDimSequencesPreserved (op.getIndexingMapsArray (),
-                                                  pair))
-            continue;
-
-        auto done = linalg::collapseOpIterationDims (op, pair, b);
-
-        if (failed (done))
-            return failure ();
-
-        b.replaceOp (op, done->results);
-
-        return success ();
-    }
-
-    return failure ();
-}
-
 /* A producer that moves into a loop leaves its result there, even if
    nobody uses it.  Its tensor becomes an operand, which another rule
    removes unless only it tells the length of a loop.  The passes after this
@@ -342,9 +307,6 @@ fuse_loops (func::FuncOp func, const yo_target_t &target)
     RewritePatternSet rest (c);
     rest.add (drop_result);
     linalg::populateEraseUnusedOperandsAndResultsPatterns (rest);
-
-    if (!target.isgpu)
-        rest.add (join_sums);
 
     return applyPatternsGreedily (func, std::move (rest));
 }

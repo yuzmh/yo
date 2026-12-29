@@ -163,10 +163,11 @@ constexpr stage_t highstages[] = {
     { .make = simplify },
     { .make = join },
     { .func = fuse_loops },
-    { .func = count_bits, .devices = oncpu },
+    { .func = separate_sums },
+    { .func = count_bits },
     { .func = pack_operands },
     { .func = split_sums },
-    { .func = widen_sums, .devices = oncpu },
+    { .func = widen_sums },
     { .make = simplify },
     { .make = join },
 };
@@ -574,6 +575,27 @@ yo_prune (const char *folder)
 
     if (auto done = llvm::pruneCache (folder, policy); !done)
         llvm::consumeError (done.takeError ());
+}
+
+int
+yo_fnasm (yo_fn_t *f, yo_writer_t write, void *user)
+{
+    if (!f || !f->body || !f->prog)
+        return yo_fail ("only a kernel that was compiled here has assembly");
+
+    OwningOpRef<ModuleOp> mod = yo::isolate (*f->body);
+    yo::draft_t d;
+
+    d.istext = true;
+
+    if (failed (yo::compile_new (*mod, f->c->dev->target, d)))
+        return -1;
+
+    for (auto &text : d.objects)
+        if (write (user, text.data (), text.size ()))
+            return yo_fail ("the text could not be written");
+
+    return 0;
 }
 
 int

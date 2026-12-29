@@ -411,10 +411,12 @@ write (llvm::Module &mod, llvm::TargetMachine &machine,
     return success ();
 }
 
-/* Compile the step FUNC to OBJECT, where it is called NAME.  */
+/* Compile the step FUNC to OBJECT, a file of the kind TY, where it is called
+   NAME.  */
 LogicalResult
 compile_step (LLVM::LLVMFuncOp func, const std::string &name,
-              const yo_target_t &target, SmallVectorImpl<char> &object)
+              const yo_target_t &target, llvm::CodeGenFileType ty,
+              SmallVectorImpl<char> &object)
 {
     auto machine = create_target_machine (target);
 
@@ -479,7 +481,7 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
             llvm::errs () << text;
     }
 
-    return write (*mod, *machine, llvm::CodeGenFileType::ObjectFile, object);
+    return write (*mod, *machine, ty, object);
 }
 
 /* What the threads that compile share.  Each step has a module, an object
@@ -487,6 +489,7 @@ compile_step (LLVM::LLVMFuncOp func, const std::string &name,
 struct emit_job
 {
     const yo_target_t &target;
+    llvm::CodeGenFileType ty;
     SmallVector<ModuleOp> mods;
     ArrayRef<StringRef> steps;
     MutableArrayRef<SmallVector<char, 0>> objects;
@@ -507,7 +510,7 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 
         /* Each thread has a last error of its own.  */
         if (failed (compile_step (func, "step" + std::to_string (i), job.target,
-                                  job.objects[i])))
+                                  job.ty, job.objects[i])))
             job.errors[i] = yo_error ();
     }
 }
@@ -522,7 +525,13 @@ emit_objects (ModuleOp mod, const yo_target_t &target, draft_t &d)
     size_t count = d.steps.size ();
 
     d.objects.resize (count);
-    emit_job job{ target, {}, d.steps, d.objects, {} };
+    emit_job job{ target,
+                  d.istext ? llvm::CodeGenFileType::AssemblyFile
+                           : llvm::CodeGenFileType::ObjectFile,
+                  {},
+                  d.steps,
+                  d.objects,
+                  {} };
 
     job.errors.resize (count);
 

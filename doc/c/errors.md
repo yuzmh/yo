@@ -183,16 +183,16 @@ In the program:
 
 ## Where NULL is allowed
 
-| Functions                                                         | Effect of `NULL`                |
-| ----------------------------------------------------------------- | ------------------------------- |
-| `yo_close`, `yo_buffree`, `yo_fnfree`                             | nothing                         |
-| `yo_count`, `yo_typeby`                                           | 0                               |
-| the name in `yo_kernel` and `yo_func`                             | no name                         |
-| the kernel in `yo_typeof`, `yo_rank`, `yo_dim`, `yo_axesof`       | 0 or -1                         |
-| the kernel in `yo_compile`, `yo_launch`, `yo_fnsave`, `yo_fndump` | an error                        |
-| the kernel in all functions that add to it                        | an error, and a value with id 0 |
-| the buffer in copies, `yo_buffill`, `yo_bufsub`, `yo_bufview`     | an error                        |
-| the name in `yo_open`, the memory in `yo_bufwrap` and in copies   | an error                        |
-| a list with the count 0, such as a shape                          | nothing                         |
+| Functions                                                                     | Effect of `NULL`                |
+| ----------------------------------------------------------------------------- | ------------------------------- |
+| `yo_close`, `yo_buffree`, `yo_fnfree`                                         | nothing                         |
+| `yo_count`, `yo_typeby`                                                       | 0                               |
+| the name in `yo_kernel` and `yo_func`                                         | no name                         |
+| the kernel in `yo_typeof`, `yo_rank`, `yo_dim`, `yo_axesof`                   | 0 or -1                         |
+| the kernel in `yo_compile`, `yo_launch`, `yo_fnsave`, `yo_fndump`, `yo_fnasm` | an error                        |
+| the kernel in all functions that add to it                                    | an error, and a value with id 0 |
+| the buffer in copies, `yo_buffill`, `yo_bufsub`, `yo_bufview`                 | an error                        |
+| the name in `yo_open`, the memory in `yo_bufwrap` and in copies               | an error                        |
+| a list with the count 0, such as a shape                                      | nothing                         |
 
 All other pointers must not be `NULL`.

@@ -260,6 +260,9 @@ class Compiled:
     def text(self) -> str:
         """The kernel as MLIR."""
     @property
+    def asm(self) -> str:
+        """The machine code of all steps. This compiles the kernel again."""
+    @property
     def steps(self) -> int: ...
     @property
     def temp_bytes(self) -> int: ...
