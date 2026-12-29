@@ -1,8 +1,9 @@
 # Yo
 
 Yo compiles kernels written in Python to vectorized, multithreaded machine code for CPUs, and to
-code for GPUs of AMD and NVIDIA. It also has arrays with the operators of NumPy, whose expressions become
-kernels. The library has an interface in C, uses MLIR and LLVM, and works from C without Python.
+code for GPUs of AMD and NVIDIA. It also has arrays with the operators of NumPy, whose expressions
+become kernels. The library has an interface in C, uses MLIR and LLVM, and works from C without
+Python.
 
 ```python
 import yothon as yo

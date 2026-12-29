@@ -30,6 +30,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "pass/num.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
 
@@ -96,6 +97,35 @@ call_long_double (ModuleOp mod, Operation *op)
     op->erase ();
 }
 
+/* Convert numbers with more than 32 bits to BF16 through F32.  Older versions
+   of GCC come without the functions that LLVM would call.  If digits are lost
+   on the way, the last bit is set, so that the second conversion rounds like a
+   single one.  */
+LogicalResult
+narrow_to_bf16 (arith::TruncFOp op, PatternRewriter &b)
+{
+    num_t x (b, op.getIn ());
+    Type wide = getElementTypeOrSelf (x.v);
+
+    if (!getElementTypeOrSelf (op.getType ()).isBF16 ()
+        || wide.getIntOrFloatBitWidth () <= 32)
+        return failure ();
+
+    num_t y = convert<arith::TruncFOp> (x, b.getF32Type ());
+    num_t back = convert<arith::ExtFOp> (y, wide);
+    num_t bits = convert<arith::BitcastOp> (y, b.getI32Type ());
+    num_t size (b, math::AbsFOp::create (b, op.getLoc (), x));
+    num_t near (b, math::AbsFOp::create (b, op.getLoc (), back));
+
+    bits = select (near > size, bits - 1, bits);
+    bits = select (back != x, bits | 1, bits);
+
+    y = convert<arith::BitcastOp> (bits, b.getF32Type ());
+    b.replaceOp (op, Value (convert<arith::TruncFOp> (y, b.getBF16Type ())));
+
+    return success ();
+}
+
 /* Expand what LLVM does not know, or what MLIR would build from other
    functions, which loses all digits for small numbers.  Processors call the C
    library for these.  */
@@ -131,7 +161,10 @@ expand_math (ModuleOp mod, bool isgpu)
     arith::populateExpandBFloat16Patterns (set);
 
     if (!isgpu)
+    {
+        set.add (narrow_to_bf16);
         populateMathToLibmConversionPatterns (set);
+    }
 
     return applyOpPatternsGreedily (all, std::move (set));
 }

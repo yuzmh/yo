@@ -49,7 +49,8 @@ main (void)
 | `"cuda:N"` | GPU number `N` of NVIDIA              |
 
 `yo_count ("rocm")` is the number of GPUs of AMD. It is 0 if ROCm or its driver is missing, and
-`yo_open ("rocm")` tells why. `"cuda"` does the same with the driver of NVIDIA. `yo_count ("cpu")` is 1, and other names give 0.
+`yo_open ("rocm")` tells why. `"cuda"` does the same with the driver of NVIDIA. `yo_count ("cpu")`
+is 1, and other names give 0.
 
 `yo_openx (name, threads, flags)` opens a device with settings, and `yo_open (name)` is
 `yo_openx (name, 0, 0)`:

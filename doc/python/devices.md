@@ -101,5 +101,6 @@ assert dev.memused < used
 ## Other libraries on the GPU
 
 `dev.queue` is the address of the `hipStream_t` or `CUstream` that all work of a GPU goes through,
-and 0 for `cpu`. Work that another library puts there runs in order with the kernels of Yo. `x.ptr` is the
-address of an array, and [`dev.wrap`](arrays.md#without-a-copy) uses memory of the other library.
+and 0 for `cpu`. Work that another library puts there runs in order with the kernels of Yo. `x.ptr`
+is the address of an array, and [`dev.wrap`](arrays.md#without-a-copy) uses memory of the other
+library.

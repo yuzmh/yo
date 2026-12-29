@@ -533,7 +533,7 @@ def numbers():
 
 @test
 def halves():
-    """Numbers of 64 bits that become F16 or BF16, which needs functions of libgcc."""
+    """Numbers of 64 bits that become F16 or BF16, with a single rounding."""
 
     @yo.jit
     def times[T: yo.Float](x: yo.Array[T, "n"], by: T):
@@ -541,6 +541,18 @@ def halves():
 
     for dtype in ("f16", "bf16"):
         same(times(dev.ones(3, dtype), 0.25).astype("f32"), [0.25] * 3)
+
+    # F32 cannot tell these from the middle of two neighbors.
+    middle = 1 + np.arange(1, 512, 2) / 256
+    x = np.concatenate([middle * (1 + d) for d in (-1e-12, 0, 1e-12)] + [reals(500)])
+    x = np.concatenate([x, -x]).astype("f8")
+    digits, power = np.frexp(x)
+    want = np.ldexp(np.rint(digits * 256), power - 8)
+    same(dev.array(x).astype("bf16").astype("f64"), want)
+
+    rare = np.array([0, -0.0, np.inf, -np.inf, np.nan, 1e300, -1e300, 1e-300])
+    want = [0, 0, np.inf, -np.inf, np.nan, np.inf, -np.inf, 0]
+    same(dev.array(rare).astype("bf16").astype("f64"), want)
 
 
 @test
