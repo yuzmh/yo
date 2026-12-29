@@ -220,7 +220,7 @@ PyObject *fromshape (const fact_t *fact);
 
 /* dev.c  */
 int adddev (PyObject *module);
-PyObject *fromdata (PyObject *o, PyObject *dev);
+PyObject *fromdata (PyObject *o, PyObject *dev, yo_type_t type);
 
 /* arr.c  */
 int addarr (PyObject *module);
@@ -232,7 +232,7 @@ int getfact (PyObject *o, fact_t *fact);
 node_t *tomemory (PyObject *o);
 yo_type_t numtype (PyObject *o, yo_type_t other);
 int tobits (PyObject *o, yo_type_t type, int64_t *bits);
-PyObject *tovalue (PyObject *o, PyObject *dev);
+PyObject *tovalue (PyObject *o, PyObject *dev, yo_type_t type);
 PyObject *apply (op_t *op, int count, PyObject **in);
 PyObject *cast (PyObject *v, yo_type_t type);
 

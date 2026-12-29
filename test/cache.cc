@@ -230,8 +230,13 @@ unusable ()
     CHECK (works (1));
 
     setenv ("YO_HOME", home, 1);
-    CHECK (!chmod (home, 0500));
-    CHECK (works (1));
+
+    /* No folder is closed for root.  */
+    if (geteuid ())
+    {
+        CHECK (!chmod (home, 0500));
+        CHECK (works (1));
+    }
 
     /* What others can write is not safe to run.  */
     CHECK (!chmod (home, 0777));

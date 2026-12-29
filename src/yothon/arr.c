@@ -224,14 +224,16 @@ number (PyObject *o, yo_type_t type)
 }
 
 /* Return O, which may be an array, a number, a list or a buffer, as an array.
-   The last two get to the device DEV, which may be NULL.  */
+   The last two get to the device DEV, which may be NULL.  Python's numbers keep
+   the digits that TYPE has, if it is not 0.  */
 PyObject *
-tovalue (PyObject *o, PyObject *dev)
+tovalue (PyObject *o, PyObject *dev, yo_type_t type)
 {
     if (isarr (o))
         return Py_NewRef (o);
 
-    return isnumber (o) ? number (o, numtype (o, 0)) : fromdata (o, dev);
+    return isnumber (o) ? number (o, numtype (o, type))
+                        : fromdata (o, dev, type);
 }
 
 /* Convert the array V to a TYPE.  This takes the reference, which may be NULL.
@@ -254,7 +256,7 @@ tostored (PyObject *o, yo_type_t type, PyObject *dev)
     if (isnumber (o) && (isfloat (type) || !PyFloat_Check (o)))
         return number (o, type);
 
-    PyObject *v = tovalue (o, dev);
+    PyObject *v = tovalue (o, dev, type);
 
     if (!v || getfact (v, &have))
         return Py_XDECREF (v), NULL;
@@ -316,14 +318,24 @@ static int
 operands (int count, PyObject *const *from, PyObject **to)
 {
     PyObject *dev = NULL;
-    yo_type_t type = 0;
+    yo_type_t type = 0, widest = 0;
     fact_t fact;
 
     for (int i = 0; i < count; i++)
-    {
         to[i] = NULL;
 
-        if (isarr (from[i]) && asarr (from[i])->node && !dev)
+    for (int i = 0; i < count; i++)
+    {
+        if (!isarr (from[i]))
+            continue;
+
+        if (getfact (from[i], &fact))
+            return -1;
+
+        if (isfloat (fact.type) && yo_width (fact.type) > yo_width (widest))
+            widest = fact.type;
+
+        if (asarr (from[i])->node && !dev)
             dev = asarr (from[i])->node->dev;
     }
 
@@ -332,7 +344,7 @@ operands (int count, PyObject *const *from, PyObject **to)
         if (isnumber (from[i]))
             continue;
 
-        to[i] = tovalue (from[i], dev);
+        to[i] = tovalue (from[i], dev, widest);
 
         if (!to[i] || getfact (to[i], &fact)
             || !(type = promote (type, fact.type)))
@@ -641,7 +653,7 @@ static int
 addplaces (op_t *op, PyObject *o, PyObject *dev, places_t *all, PyObject **in,
            int *count)
 {
-    PyObject *v = tovalue (o, dev);
+    PyObject *v = tovalue (o, dev, 0);
     fact_t fact;
     char name[16];
 
@@ -693,7 +705,7 @@ joinplaces (PyObject *o, PyObject *dev, places_t *all)
         || PyLong_Check (o))
         return 0;
 
-    PyObject *v = tovalue (o, dev);
+    PyObject *v = tovalue (o, dev, 0);
     fact_t fact;
     int failed = !v || getfact (v, &fact) || extend (&all->fact, &fact);
 
@@ -890,7 +902,8 @@ store (PyObject *self, PyObject *key, PyObject *new, int code, PyObject *mask)
     if (!count)
         return -1;
 
-    if (mask && (!(mask = tovalue (mask, NULL)) || checkshape (mask, &op.out)))
+    if (mask
+        && (!(mask = tovalue (mask, NULL, 0)) || checkshape (mask, &op.out)))
         goto end;
 
     v = tostored (new, op.out.type, now.kern ? NULL : asarr (self)->node->dev);
@@ -1494,7 +1507,7 @@ static PyObject *
 callunary (PyObject *self, PyObject *x)
 {
     yo_unop_t code = PyLong_AsLong (self);
-    PyObject *v = tovalue (x, NULL);
+    PyObject *v = tovalue (x, NULL, 0);
 
     if (code >= yo_op_sqrt && code != yo_op_clz && code != yo_op_ctz)
         v = toreal (v);
@@ -1546,7 +1559,7 @@ applyto (PyObject *self, PyObject *args)
         op.out = (fact_t){ yo_index, 1, { num } };
 
     for (; count < 3 && from[count]; count++)
-        in[count] = tovalue (from[count], NULL);
+        in[count] = tovalue (from[count], NULL, 0);
 
     return apply (&op, count, in);
 }
@@ -1611,9 +1624,10 @@ valueof (PyObject *self, PyObject *args)
         return NULL;
 
     if (!type)
-        return tovalue (x, NULL);
+        return tovalue (x, NULL, 0);
 
-    return isnumber (x) ? number (x, type) : cast (tovalue (x, NULL), type);
+    return isnumber (x) ? number (x, type)
+                        : cast (tovalue (x, NULL, type), type);
 }
 
 /* Add a function to a module, which gets CODE as its object.  */

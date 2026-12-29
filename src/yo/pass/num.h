@@ -83,12 +83,16 @@ match (num_t x, num_t like)
              mlir::arith::ConstantOp::create (*like.b, like.v.getLoc (), one) };
 }
 
-/* Return the conversion OP_T of X to elements of type ELEMENT.  */
+/* Return the conversion OP_T of X to elements of type ELEMENT, unless it has
+   them.  */
 template <typename op_t>
 num_t
 convert (num_t x, mlir::Type element)
 {
     auto shaped = mlir::dyn_cast<mlir::ShapedType> (x.v.getType ());
+
+    if (mlir::getElementTypeOrSelf (x.v) == element)
+        return x;
 
     if (shaped)
         element = shaped.clone (element);

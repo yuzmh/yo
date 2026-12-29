@@ -349,7 +349,7 @@ def _product(x, y):
 # Python
 
 
-def _readlist(data):
+def _readlist(data, is_wide):
     """Return the numbers of nested lists as a buffer. The core calls this."""
     shape, flat = [], [data]
     while isinstance(flat[0], (list, tuple)):
@@ -367,7 +367,7 @@ def _readlist(data):
     if all(isinstance(x, bool) for x in flat):
         kind = "?"
     elif any(isinstance(x, float) for x in flat):
-        kind = "f"
+        kind = "d" if is_wide else "f"
     elif max(flat) >= 1 << 63:
         kind = "Q"
     else:
@@ -522,9 +522,9 @@ def _array(device, data, dtype=None):
         return full(device, (), data, dtype)
     x = data
     if not isinstance(x, Array):
-        x = device._copy(x)
+        x = device._copy(x, 0 if dtype is None else _dtype(dtype).code)
     elif x.device is not device:
-        x = device._copy(x).astype(x.dtype)
+        x = device._copy(x, 0).astype(x.dtype)
     return x if dtype is None else x.astype(dtype).eval()
 
 

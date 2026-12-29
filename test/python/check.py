@@ -560,6 +560,32 @@ def halves():
 
 
 @test
+def remainders():
+    """The rest of a division of doubles is exact, whatever their sizes are."""
+    power = rng.integers(-1074, 1023, 4000)
+    x = np.concatenate([np.ldexp(rng.random(4000) - 0.5, power), reals(500), -reals(500)])
+    y = rng.permutation(x)
+    x[:9] = 1e308, -6.0, 5e-324, -0.0, 7.0, -7.0, np.inf, 1.0, np.nan
+    y[:9] = 5e-324, 3.0, 1e308, 2.0, np.inf, 1e-310, 2.0, 0.0, 1.0
+    with np.errstate(all="ignore"):
+        want = np.fmod(x, y)
+    got = np.asarray(yo.rem(dev.array(x), dev.array(y)))
+    assert np.array_equal(got, want, equal_nan=True)
+    assert np.array_equal(np.signbit(got[:6]), np.signbit(want[:6]))
+
+
+@test
+def lists():
+    """Lists keep all digits that the wanted type has."""
+    assert dev.array([0.1, 1e-300], "f64").tolist() == [0.1, 1e-300]
+    assert (dev.zeros(2, "f64") + [0.1, 0.2]).tolist() == [0.1, 0.2]
+    x = dev.zeros(2, "f64")
+    x[:] = [0.1, 0.2]
+    assert x.tolist() == [0.1, 0.2]
+    assert (dev.zeros(2) + [0.1, 0.2]).dtype is yo.f32
+
+
+@test
 def generics():
     """Parameters of types and lengths."""
     @yo.jit

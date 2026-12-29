@@ -208,7 +208,7 @@ over (PyObject *self, PyObject *args)
 
     for (int i = 0; i <= count; i++)
     {
-        PyObject *v = tovalue (items[i + 1], NULL);
+        PyObject *v = tovalue (items[i + 1], NULL, 0);
         int failed = v ? toval (v, &vals[i]) : -1;
 
         Py_XDECREF (v);
@@ -264,7 +264,7 @@ bindown (PyObject *self, PyObject *args)
 static int
 condition (PyObject *o, yo_val_t *v)
 {
-    PyObject *x = opened () ? tovalue (o, NULL) : NULL;
+    PyObject *x = opened () ? tovalue (o, NULL, 0) : NULL;
     fact_t fact;
     int failed = -1;
 

@@ -18,6 +18,8 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/Scalar/InferAddressSpaces.h"
+#include "llvm/Transforms/Scalar/InferAlignment.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "mlir/Conversion/MathToLibm/MathToLibm.h"
 #include "mlir/Conversion/Passes.h"
@@ -454,6 +456,20 @@ optimize (llvm::Module &mod, llvm::TargetMachine &machine,
         functions.registerPass (
             [&] { return llvm::TargetLibraryAnalysis (library); });
     }
+
+    /* LLVM only reads several numbers at once if it knows that their place is
+       aligned, which it does not see through a cast of the pointer.  */
+    if (is_nvidia (target))
+        builder.registerOptimizerLastEPCallback (
+            [] (llvm::ModulePassManager &passes, auto...)
+            {
+                llvm::FunctionPassManager last;
+
+                last.addPass (llvm::InferAddressSpacesPass ());
+                last.addPass (llvm::InferAlignmentPass ());
+                passes.addPass (
+                    llvm::createModuleToFunctionPassAdaptor (std::move (last)));
+            });
 
     builder.registerModuleAnalyses (modules);
     builder.registerCGSCCAnalyses (calls);

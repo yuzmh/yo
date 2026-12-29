@@ -426,6 +426,17 @@ compute_pow (num_t x, num_t y)
     return select (y == 0, 1, out);
 }
 
+/* Return the exponent in the bits of X, which is an F64 and not negative, also
+   if X is too small to have one.  */
+num_t
+exponent (num_t x)
+{
+    num_t is_tiny = x < 0x1p-1022;
+    num_t e = to_bits (select (is_tiny, x * 0x1p54, x)) >> 52;
+
+    return select (is_tiny, e - 54, e);
+}
+
 /* Return the rest of X / Y, with the sign of X.  F64 has all digits of the
    whole part below 2^53.  Larger ones are rare, so they take a loop, which
    removes as much as is exact in each round.  */
@@ -467,28 +478,33 @@ compute_rem (num_t x, num_t y)
         [&] (OpBuilder &b, Location, ValueRange args)
         {
             num_t rest = { b, args[0] }, by = { b, d.v };
-            num_t gap = (to_bits (rest) >> 52) - (to_bits (by) >> 52) - 48;
-            num_t k = select (gap > 0, gap, 0);
-            num_t scaled = to_float (to_bits (by) + (k << 52));
+            num_t k = max (exponent (rest) - exponent (by) - 51, 0);
+
+            /* 2^K alone may be too large.  */
+            num_t half = k >> 1;
+            num_t scaled = by * power (half) * power (k - half);
 
             scf::YieldOp::create (b, loc, reduce (rest, scaled).v);
         });
 
     num_t rest = reduce ({ *x.b, loop.getResult (0) }, d);
-    num_t out = convert<arith::TruncFOp> (rest, x.b->getF32Type ());
+    num_t out = convert<arith::TruncFOp> (rest, getElementTypeOrSelf (x.v));
 
     out = select (abs (y) == HUGE_VAL, abs (x), out);
 
     return select (is_bad, NAN, sign (out, x));
 }
 
-/* Replace OP on F32 by the formula COMPUTE, with the help of
-   REWRITER.  This fails for other types.  */
+/* Replace OP on F32 by the formula COMPUTE, with the help of REWRITER.  The one
+   for the rest of a division is also for F64.  This fails for other types.  */
 template <typename op_t, auto compute>
 LogicalResult
 lower (op_t op, PatternRewriter &rewriter)
 {
-    if (!getElementTypeOrSelf (op.getType ()).isF32 ())
+    constexpr bool is_rest = std::is_same_v<op_t, arith::RemFOp>;
+    Type t = getElementTypeOrSelf (op.getType ());
+
+    if (!t.isF32 () && !(is_rest && t.isF64 ()))
         return failure ();
 
     OpBuilder &b = rewriter;

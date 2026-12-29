@@ -64,9 +64,10 @@ create (PyObject *dev, const fact_t *fact, const void *bytes)
 }
 
 /* Copy the elements of the buffer or the list O to an array of the device DEV,
-   or to a constant of the open kernel.  */
+   or to a constant of the open kernel.  A list becomes F64 if TYPE has more
+   digits than F32.  */
 PyObject *
-fromdata (PyObject *o, PyObject *dev)
+fromdata (PyObject *o, PyObject *dev, yo_type_t type)
 {
     Py_buffer view;
     fact_t fact;
@@ -79,9 +80,12 @@ fromdata (PyObject *o, PyObject *dev)
         PyObject *module = PyImport_ImportModule ("yothon.arr");
 
         PyObject *data
-            = module ? PyObject_CallMethod (module, "_readlist", "O", o) : NULL;
+            = module
+                  ? PyObject_CallMethod (module, "_readlist", "Oi", o,
+                                         isfloat (type) && yo_width (type) > 32)
+                  : NULL;
 
-        out = data ? fromdata (data, dev) : NULL;
+        out = data ? fromdata (data, dev, type) : NULL;
         Py_XDECREF (data);
         Py_XDECREF (module);
 
@@ -259,11 +263,15 @@ wrapdata (PyObject *self, PyObject *o)
     return out;
 }
 
-/* Copy a buffer or a list to an array of this device.  */
+/* Copy a buffer, or a list for a type, to an array of this device.  */
 static PyObject *
-copydata (PyObject *self, PyObject *o)
+copydata (PyObject *self, PyObject *args)
 {
-    return fromdata (o, self);
+    PyObject *o;
+    unsigned type;
+
+    return PyArg_ParseTuple (args, "OI", &o, &type) ? fromdata (o, self, type)
+                                                    : NULL;
 }
 
 /* Return an array of numbers, which belongs to no device yet, as one of this.
@@ -367,7 +375,7 @@ adddev (PyObject *module)
             { 0 } };
 
     static PyMethodDef methods[]
-        = { { "_copy", copydata, METH_O, NULL },
+        = { { "_copy", copydata, METH_VARARGS, NULL },
             { "_empty", empty, METH_VARARGS, NULL },
             { "_wrapdata", wrapdata, METH_O, NULL },
             { "_wrapptr", wrapptr, METH_VARARGS, NULL },
