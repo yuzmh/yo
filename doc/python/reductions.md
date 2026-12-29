@@ -65,6 +65,27 @@ assert center(x).tolist() == [[-2.0, 2.0], [-0.5, 0.5]]
 
 Negative numbers count from the last axis, and a tuple names several.
 
+## Common formulas
+
+```python
+x = dev.array([[3.0, 4.0], [6.0, 8.0]])
+assert yo.norm(x, axis=1).tolist() == [5.0, 10.0]
+assert abs(yo.softmax(x).sum().item() - 2) < 1e-6
+```
+
+- `yo.norm(x, axis)` is the square root of the sum of the squares.
+- `yo.softmax(x, axis=-1)` is `exp(x)` divided by its sum. Large numbers do not overflow.
+- `yo.bincount(places, n)` tells how often each number below `n` occurs. With `weights`, it adds up
+  the weight of each one:
+
+```python
+places = dev.array([0, 2, 2])
+assert yo.bincount(places, 4).tolist() == [1, 0, 2, 0]
+assert yo.bincount(places, 4, dev.array([1.0, 2.0, 3.0])).tolist() == [1.0, 0.0, 5.0, 0.0]
+```
+
+The numbers have to be from 0 to below `n`. This is not checked.
+
 ## Products
 
 A reduction of a product is what Yo makes fastest, in all orders of axes:
@@ -119,6 +140,13 @@ assert yo.sort(x, descending=True).tolist() == [3.0, 2.0, 1.0]
 places = yo.argsort(x)
 assert places.tolist() == [1, 2, 0]
 assert x[places].tolist() == [1.0, 2.0, 3.0]
+```
+
+`yo.take_along_axis(x, places)` does this for each row of an array with several axes:
+
+```python
+x = dev.array([[3.0, 1.0], [5.0, 9.0]])
+assert yo.take_along_axis(x, yo.argsort(x)).tolist() == [[1.0, 3.0], [5.0, 9.0]]
 ```
 
 Both sort along the last axis, or along `axis`. In `argsort`, equal elements keep their order, also

@@ -795,6 +795,70 @@ def shorts():
 
 
 @test
+def shortcuts():
+    """Short functions, on arrays and in kernels."""
+    a = rng.random((6, 50), "f4")
+    x = dev.array(a)
+    e = np.exp(a)
+    for soft in (yo.softmax, yo.jit(lambda x: yo.softmax(x))):
+        same(soft(x), e / e.sum(1, keepdims=True), 1e-5)
+    same(yo.softmax(x, axis=0), e / e.sum(0), 1e-5)
+    same(yo.norm(x), np.linalg.norm(a), 1e-5)
+    same(yo.norm(x, axis=1), np.linalg.norm(a, axis=1), 1e-5)
+    for axis in (0, 1, -1):
+        places = np.argsort(a, axis).astype("i4")
+        want = np.take_along_axis(a, places, axis)
+        same(yo.take_along_axis(x, dev.array(places), axis), want)
+
+    b = rng.integers(0, 10, (30, 40), "i4")
+    w = rng.integers(0, 5, (30, 40)).astype("f4")
+    y = dev.array(b)
+    same(yo.bincount(y, 10), np.bincount(b.ravel(), minlength=10))
+    want = np.bincount(b.ravel(), w.ravel(), 10)
+    same(yo.bincount(y, 10, dev.array(w)), want, 1e-6)
+
+    r = dev.random((100, 200), 3)
+    c = r.numpy()
+    assert r.shape == (100, 200) and c.min() >= 0 and c.max() < 1
+    assert abs(c.mean() - 0.5) < 0.01 and len(np.unique(c)) > 19900
+    assert abs(np.corrcoef(c.ravel()[1:], c.ravel()[:-1])[0, 1]) < 0.03
+    same(dev.random([100, 200], 3), c)
+    assert (dev.random((100, 200), 4).numpy() != c).any()
+
+
+@test
+def reshapes():
+    """Sums and products of tensors whose shape a kernel changes."""
+    a = rng.integers(0, 9, (6, 1, 8, 10), "i4")
+    x = dev.array(a)
+    for shape in (
+        (-1,), (48, 10), (6, 80), (6, 2, 4, 10), (12, 40), (3, 2, 80), (5, 96), (480, 1),
+        (1, 6, 1, 80),
+    ):  # fmt: skip
+        b = a.reshape(shape)
+        for f in (
+            lambda x: x + 1, lambda x: x.sum(-1), lambda x: x.sum(0), lambda x: x[::-1] * 2,
+            lambda x: x.T + x.T, lambda x: x.reshape(-1).cumsum(0),
+        ):  # fmt: skip
+            same(yo.jit(lambda x: f(x.reshape(shape)))(x), f(b))
+            g = yo.jit(lambda x: f((x * x).reshape(shape)).reshape(-1))
+            same(g(x), f((a * a).reshape(shape)).reshape(-1))
+
+    # Several axes store along one dimension, also behind its start.
+    @yo.jit
+    def store(x):
+        y = yo.var(500, "i32")
+        y[...] = 7
+        i, j, k = yo.axes(6, 8, 10)
+        y[i * 80 + j * 10 + k + 5] = x[i, 0, j, k]
+        return y
+
+    want = np.full(500, 7)
+    want[5:485] = a.ravel()
+    same(store(x), want)
+
+
+@test
 def given():
     """Arrays that a call gets for its results."""
     scale = yo.jit(lambda x, by: x * by)

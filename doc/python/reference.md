@@ -34,6 +34,7 @@ name takes any number of arguments.
 | `d.eye(n, dtype="f32")`                          | A matrix with ones on its diagonal.                                                                                                                            |
 | `d.arange(start, stop=None, step=1, dtype=None)` | Numbers with equal distances, without `stop`. With one argument, they begin at 0. `ValueError` if there are none.                                              |
 | `d.linspace(start, stop, count, dtype="f32")`    | `count` numbers with equal distances, with `stop`.                                                                                                             |
+| `d.random(shape, seed=0)`                        | Random `f32` from 0 to below 1. The same seed gives the same ones.                                                                                             |
 | `d.wrap(data, shape=None, dtype=None)`           | Uses memory without a copy: a buffer, or an address with a shape and a type. It begins at a multiple of 64 bytes.                                              |
 | `d.load(data)`                                   | The `Compiled` kernel whose bytes `save` returned. Only for bytes that you trust.                                                                              |
 | `d.sync()`                                       | Waits until all work is done.                                                                                                                                  |
@@ -215,11 +216,15 @@ More in [Math and bits](math.md).
 | `any(x, ...)`, `all(x, ...)`                            | Whether one or each element is not 0, as `u1`.                                                      |
 | `mean(x, ...)`, `std(x, ...)`                           | The mean and the standard deviation, as floats. Not for axes of a kernel.                           |
 | `reduce(op, x, *axes, axis=None, keepdims=False)`       | Combines with `"add"`, `"mul"`, `"min"`, `"max"`, `"and"`, `"or"` or `"xor"`.                       |
-| `argmin(x, axis=None, keepdims=False)`, `argmax(...)`   | The first position of the least and the greatest, as `i32`. Without an axis, that in `x.flatten()`. |
+| `argmin(x, axis=None, keepdims=False)`, `argmax(...)`   | The first position of the least and the greatest, as `i32`. Without an axis, that in `x.reshape(-1)`. |
 | `cumsum(x, axis=None)`, `cumprod(x, axis=None)`         | Each element combined with all before it. Without an axis, the result has one axis.                 |
 | `scan(op, x, axis=None)`                                | The same for `"add"`, `"mul"`, `"min"` and `"max"`.                                                 |
 | `sort(x, axis=-1, descending=False)`                    | The elements in order. NaN is the greatest.                                                         |
 | `argsort(x, axis=-1, descending=False)`                 | The positions that sort, as `i32`. Equal elements keep their order.                                 |
+| `norm(x, *axes, axis=None, keepdims=False)`             | The square root of the sum of the squares.                                                          |
+| `softmax(x, axis=-1)`                                   | `exp(x)` divided by its sum along an axis.                                                          |
+| `bincount(places, n, weights=None)`                     | How often each number below `n` occurs, or the sum of its weights.                                  |
+| `take_along_axis(x, places, axis=-1)`                   | The element at each position along an axis, such as those of `argsort`.                             |
 | `einsum(formula, *xs)`                                  | The sum of products that a formula such as `"ik,kj->ij"` describes.                                 |
 | `concat(arrays, axis=0)`                                | The arrays one after another. They have the same lengths in all other axes.                         |
 | `stack(arrays, axis=0)`                                 | The arrays along a new axis.                                                                        |

@@ -12,6 +12,7 @@
 **Added**
 
 - `YO_TIME=1` prints how long each step of a kernel takes.
+- `yo.softmax`, `yo.norm`, `yo.bincount`, `yo.take_along_axis` and `dev.random`.
 
 **Faster**
 
@@ -19,6 +20,10 @@
   `asinh` and the rest of a division of `f32` compute whole vectors in place.
 - On GPUs, sums over several short axes are cut into pieces, and those with one more number for each
   result read whole rows. This helps `softmax`, `argmax`, `std` and `mean` over some axes.
+- `sort` and `argsort` find the place of an element with one word of bits for each block. They are 2
+  to 3 times as fast on all devices.
+- A kernel reads and stores a tensor in another shape without computing positions. Sums and products
+  after a `reshape` are up to 20 times as fast on processors.
 - A tensor that is only copied to another shape is computed in its last place. A scan writes its
   result once.
 

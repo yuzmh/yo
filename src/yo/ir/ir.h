@@ -65,17 +65,19 @@ std::optional<index_range_t> get_index_range (mlir::Value v);
 /* Return whether the position V is never negative, if it does not overflow.  */
 bool is_natural (mlir::Value v);
 
-/* A position of the form "axis + shift".  Axis is null for constants.  */
-struct axis_offset
+/* The positions from SHIFT on that some axes go through once.  The last axis
+   takes single steps, and each other one those that are as long as all after
+   it.  */
+struct spot
 {
-    AxisOp axis;
+    llvm::SmallVector<AxisOp, 2> axes;
     int64_t shift;
 };
 
-typedef struct axis_offset axis_offset_t;
+typedef struct spot spot_t;
 
 /* Return the position V in this form, or nothing if it has another form.  */
-std::optional<axis_offset_t> get_axis_offset (mlir::Value v);
+std::optional<spot_t> get_spot (mlir::Value v);
 
 /* Return whether each index leads to a place of its own.  */
 bool is_distinct (mlir::ValueRange indices);

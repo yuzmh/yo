@@ -42,17 +42,21 @@ from yothon.ops import (
     argmax,
     argmin,
     argsort,
+    bincount,
     concat,
     cumprod,
     cumsum,
     einsum,
     mean,
+    norm,
     prod,
     scan,
+    softmax,
     sort,
     stack,
     std,
     sum,
+    take_along_axis,
 )
 
 for _name in (

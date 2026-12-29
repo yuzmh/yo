@@ -138,32 +138,45 @@ lower_op (OpBuilder &b, lowering_t &l, StoreOp op)
 {
     Location loc = op.getLoc ();
     SmallVector<AxisOp> loops;
-    SmallVector<OpFoldResult> offsets, sizes;
+    SmallVector<OpFoldResult> offsets;
+    SmallVector<int64_t> sizes;
+    SmallVector<ReassociationIndices> groups;
 
     for (Value idx : op.getIndices ())
     {
-        axis_offset_t spot = *get_axis_offset (idx);
+        spot_t spot = *get_spot (idx);
+        ReassociationIndices group;
 
         offsets.push_back (b.getIndexAttr (spot.shift));
+        sizes.push_back (1);
 
-        if (spot.axis)
-            loops.push_back (spot.axis);
+        for (AxisOp axis : spot.axes)
+        {
+            int64_t n = int64_t (axis.getSize ());
 
-        sizes.push_back (spot.axis
-                             ? l.lengths.get (int64_t (spot.axis.getSize ()))
-                             : b.getIndexAttr (1));
+            /* A dynamic length is alone.  */
+            sizes.back () = sizes.back () == 1 ? n : sizes.back () * n;
+            group.push_back (int64_t (loops.size ()));
+            loops.push_back (axis);
+        }
+
+        if (!group.empty ())
+            groups.push_back (group);
     }
 
     Value out = make_empty (b, l, loc, loops, op.getValue ().getType ());
     Value part = nest_builder (b, loc, l.known, l.lengths, loops)
                      .build (op.getValue (), out, std::nullopt);
 
-    if (ArrayRef<int64_t> (get_axis_lengths (loops))
-        == get_lengths (op.getDest ().getType ()))
+    if (loops.size () > groups.size ())
+        part = tensor::CollapseShapeOp::create (b, loc, part, groups);
+
+    if (groups.size () == sizes.size ()
+        && ArrayRef<int64_t> (sizes) == get_lengths (op.getDest ().getType ()))
         return part;
 
     return set_part (b, loc, part, l.known.lookup (op.getDest ()), offsets,
-                     sizes);
+                     l.lengths.get (sizes));
 }
 
 /* Return into how many parts to cut the outer loop of OP, which runs for

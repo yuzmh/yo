@@ -2,10 +2,11 @@
 
 import builtins
 import functools
+import math
 import operator
 
 from yothon import _core
-from yothon._core import Array
+from yothon._core import Array, Device
 from yothon.arr import (
     dtype,
     extend,
@@ -90,6 +91,17 @@ def std(x, *axes, axis=None, keepdims=False):
     return _core.sqrt(mean(d * d, axis=axes, keepdims=keepdims))
 
 
+def norm(x, *axes, axis=None, keepdims=False):
+    """Return the square root of the sum of the squares, as floats."""
+    return _core.sqrt(reduce("add", x * x, _axes(x, axes, axis), keepdims))
+
+
+def softmax(x, axis=-1):
+    """Return positive numbers that add up to 1 along an axis, in the ratios of exp(x)."""
+    y = _core.exp(x - reduce("max", x, axis, True))
+    return y / reduce("add", y, axis, True)
+
+
 @jit
 def _find(op, x, axis, keepdims):
     """Return the first position of the least or the greatest element of an axis."""
@@ -119,6 +131,58 @@ def _finder(op, doc):
 
 argmin = _finder("min", "Return the position of the least element, as i32.")
 argmax = _finder("max", "Return the position of the greatest element, as i32.")
+
+
+# Elements at positions
+
+
+@jit
+def _take(x, places, axis):
+    """Return the elements at positions along an axis."""
+    at = list(axes(*places.shape))
+    i, at[axis] = places[tuple(at)], at[axis]
+    return bind(x[(*at[:axis], i, *at[axis + 1 :])], *at)
+
+
+def take_along_axis(x, places, axis=-1):
+    """Return the element at each position along an axis, such as those of ``argsort``."""
+    return _take(x, places, find_axis(x, axis))
+
+
+@jit
+def _count(places, weights, n):
+    """Add up the weights, or ones, for each position."""
+    out = var(n, "i32" if weights is None else weights.dtype)
+    out[...] = 0
+    i = axes(places.shape[0])[0]
+    out[places[i]] += 1 if weights is None else weights[i]
+    return out
+
+
+def bincount(places, n, weights=None):
+    """Return how often each number below ``n`` occurs, or the sum of its weights."""
+    if weights is not None:
+        weights = weights.reshape(-1)
+    return _count(places.reshape(-1), weights, n)
+
+
+@jit
+def _uniform(out, seed: dtype("u32")):
+    """Store random numbers, which Philox computes from their positions."""
+    i = axes(out.shape[0])[0]
+    a, b = i.astype("u32"), dtype("u32")(0)
+    for _ in range(10):
+        a, b = _core.mulhi(a, 0xD256D193) ^ seed ^ b, a * 0xD256D193
+        seed = seed + 0x9E3779B9
+    out[i] = (a >> 8).astype("f32") * 2.0**-24
+
+
+def _random(device, shape, seed=0):
+    """Return random numbers from 0 to below 1. The same seed gives the same ones."""
+    shape = (shape,) if isinstance(shape, int) else tuple(shape)
+    out = device.empty(math.prod(shape))
+    _uniform(out, seed)
+    return out.reshape(shape)
 
 
 # Products and joins
@@ -261,9 +325,10 @@ def cumsum(x, axis=None):
 
 
 # Sorting. The numbers become integers without a sign in the same order. Each round sorts
-# them by four bits, from the lowest on, and keeps the order of equal ones.
+# them by four bits, from the lowest on, and keeps the order of equal ones. Blocks have as
+# many numbers as a word has bits, so that a word tells which of them have a bit.
 
-_KEYS = 32
+_KEYS = 64
 
 
 def _sign(key):
@@ -310,27 +375,32 @@ def _sort_rows(x, want_places):
         r, i = axes(rows, size)
         old[1][r, i] = i.astype("i32")
 
-    digits = var((rows, size), "u8")
-    counts, ends = var((rows, 16 * blocks), "i32"), var((rows, 16 * blocks), "i32")
+    planes = var((rows, blocks, 4), "u64")
+    counts = var((rows, 16 * blocks), "i32")
+
+    def find(r, block, digit):
+        """Return a word that tells which numbers of a block have a digit."""
+        digit = digit.astype("u64")
+        words = (planes[r, block, b] ^ ((digit >> b & 1) - 1) for b in range(4))
+        return functools.reduce(operator.and_, words)
 
     def move(old, new, shift):
         """Sort by the four bits after ``shift``."""
-        r, i = axes(rows, size)
-        digits[r, i] = (old[0][r, i] >> shift & 15).astype("u8")
+        r, block, b, t = axes(rows, blocks, 4, _KEYS)
+        bit = old[0][r, block * _KEYS + t] >> (shift + b.astype(key.dtype)) & 1
+        planes[r, block, b] = reduce("or", bit.astype("u64") << t.astype("u64"), t)
 
-        r, digit, block, t = axes(rows, 16, blocks, _KEYS)
-        is_equal = digits[r, block * _KEYS + t] == digit.astype("u8")
-        count = reduce("add", is_equal.astype("u8"), t)
+        r, digit, block = axes(rows, 16, blocks)
+        count = _core.popcount(find(r, block, digit))
         counts[r, digit * blocks + block] = count.astype("i32")
-        ends[...] = _scan("add", counts)
+        ends = _scan("add", counts)
 
-        # An element goes after lower digits and those of the blocks before its own.
-        r, block, i, t = axes(rows, blocks, _KEYS, _KEYS)
-        digit = digits[r, block * _KEYS + i]
-        is_before = (digits[r, block * _KEYS + t] == digit) & (t < i)
-        before = reduce("add", is_before.astype("u8"), t).astype("i32")
-        at = digit.astype("index") * blocks + block
-        to = (ends[r, at] - counts[r, at] + before).astype("index")
+        # An element goes before those of its digit in later blocks, and later in its own.
+        r, block, i = axes(rows, blocks, _KEYS)
+        digit = old[0][r, block * _KEYS + i] >> shift & 15
+        left = find(r, block, digit) >> i.astype("u64")
+        end = ends[r, digit.astype("index") * blocks + block]
+        to = (end - _core.popcount(left).astype("i32")).astype("index")
         for y, z in zip(old, new):
             if y is not None:
                 z[r, to] = y[r, block * _KEYS + i]
@@ -365,6 +435,7 @@ def argsort(x, axis=-1, descending=False):
     return back(rows.shape[1] - 1 - _sort(rows[:, ::-1], True)[:, ::-1])
 
 
+extend(Device, {"random": _random})
 extend(
     Array,
     {

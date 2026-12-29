@@ -164,34 +164,99 @@ is_natural (Value v)
     return isa<AddOp, MulOp, MinOp, DivOp, RemOp> (op) && at (0) && at (1);
 }
 
-std::optional<axis_offset_t>
-get_axis_offset (Value v)
+typedef llvm::SmallMapVector<Operation *, int64_t, 4> factors_t;
+
+/* Add V * FACTOR to the sum of the axes with FACTORS and of SHIFT.  Return
+   false if it has another form.  */
+static bool
+add_factors (Value v, int64_t factor, factors_t &factors, int64_t &shift)
 {
     if (auto number = getConstantIntValue (v))
-        return axis_offset_t{ nullptr, *number };
+    {
+        shift += *number * factor;
 
-    if (auto axis = v.getDefiningOp<AxisOp> ())
-        return axis_offset_t{ axis, 0 };
+        return true;
+    }
 
     Operation *op = v.getDefiningOp ();
 
-    if (!op || !isa<AddOp, SubOp> (op))
-        return std::nullopt;
+    if (!op)
+        return false;
 
-    auto a = get_axis_offset (op->getOperand (0));
-    auto b = get_axis_offset (op->getOperand (1));
+    if (isa<AxisOp> (op))
+    {
+        factors[op] += factor;
 
-    if (!a || !b)
-        return std::nullopt;
+        return true;
+    }
 
-    /* There is no form for two axes, or for one that is subtracted.  */
-    if (b->axis && (a->axis || isa<SubOp> (op)))
-        return std::nullopt;
+    auto add = [&] (unsigned i, int64_t times)
+    {
+        return add_factors (op->getOperand (i), factor * times, factors, shift);
+    };
+
+    if (isa<AddOp> (op))
+        return add (0, 1) && add (1, 1);
 
     if (isa<SubOp> (op))
-        return axis_offset_t{ a->axis, a->shift - b->shift };
+        return add (0, 1) && add (1, -1);
 
-    return axis_offset_t{ a->axis ? a->axis : b->axis, a->shift + b->shift };
+    if (!isa<MulOp> (op))
+        return false;
+
+    for (unsigned i : { 0, 1 })
+        if (auto times = getConstantIntValue (op->getOperand (i)))
+            return add (1 - i, *times);
+
+    return false;
+}
+
+std::optional<spot_t>
+get_spot (Value v)
+{
+    factors_t factors;
+    spot_t spot = { {}, 0 };
+
+    if (!add_factors (v, 1, factors, spot.shift))
+        return std::nullopt;
+
+    auto all = llvm::to_vector (factors);
+
+    /* An axis of one element never moves.  */
+    auto get_size = [] (Operation *op)
+    {
+        return int64_t (cast<AxisOp> (op).getSize ());
+    };
+
+    llvm::stable_sort (all,
+                       [&] (auto &a, auto &b)
+                       {
+                           bool x = get_size (a.first) == 1;
+                           bool y = get_size (b.first) == 1;
+
+                           return x != y ? x : !x && a.second > b.second;
+                       });
+
+    int64_t step = 1;
+
+    for (auto [axis, factor] : llvm::reverse (all))
+    {
+        int64_t size = get_size (axis);
+
+        if (size == 1)
+            break;
+
+        /* The length of a dimension has no form with a dynamic factor.  */
+        if (factor != step || (yo_isdyn (size) && all.size () > 1))
+            return std::nullopt;
+
+        step = yo_isdyn (size) ? step : step * size;
+    }
+
+    for (auto [axis, factor] : all)
+        spot.axes.push_back (cast<AxisOp> (axis));
+
+    return spot;
 }
 
 bool
@@ -199,14 +264,16 @@ is_distinct (ValueRange indices)
 {
     llvm::SmallPtrSet<Operation *, 8> seen;
 
-    return llvm::all_of (
-        indices,
-        [&] (Value v)
-        {
-            auto spot = get_axis_offset (v);
+    return llvm::all_of (indices,
+                         [&] (Value v)
+                         {
+                             auto spot = get_spot (v);
 
-            return spot && (!spot->axis || seen.insert (spot->axis).second);
-        });
+                             return spot
+                                    && llvm::all_of (
+                                        spot->axes, [&] (AxisOp axis)
+                                        { return seen.insert (axis).second; });
+                         });
 }
 
 /* Add the cycles of V to COUNT.  Return false once they are too many.  */

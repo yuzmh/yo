@@ -99,10 +99,14 @@ yo::get_layout (Value v)
 
     for (Value idx : get_place (v))
     {
-        auto spot = get_axis_offset (idx);
+        auto spot = get_spot (idx);
 
-        if (spot && llvm::is_contained (axes, spot->axis))
-            layout.insert (spot->axis);
+        if (!spot)
+            continue;
+
+        for (AxisOp axis : spot->axes)
+            if (llvm::is_contained (axes, axis))
+                layout.insert (axis);
     }
 
     for (AxisOp axis : axes)
@@ -200,12 +204,12 @@ get_fixed (Value v)
 static AffineExpr
 get_expr (const nest_builder_t &n, Value v)
 {
-    if (auto spot = get_axis_offset (v))
-    {
-        if (!spot->axis)
-            return n.b.getAffineConstantExpr (0);
+    if (get_fixed (v))
+        return n.b.getAffineConstantExpr (0);
 
-        auto at = llvm::find (n.loops, spot->axis);
+    if (auto axis = v.getDefiningOp<AxisOp> ())
+    {
+        auto at = llvm::find (n.loops, axis);
 
         return at == n.loops.end ()
                    ? AffineExpr ()
@@ -239,19 +243,182 @@ get_expr (const nest_builder_t &n, Value v)
     return {};
 }
 
+/* The position BASE / BY % REST, or without the rest if it is 0.  */
+struct digit
+{
+    Value base;
+    int64_t by, rest;
+};
+
+typedef struct digit digit_t;
+
+/* Return the position V in this form.  */
+static digit_t
+get_digit (Value v)
+{
+    Operation *op = v.getDefiningOp ();
+    auto by = isa_and_nonnull<DivOp, RemOp> (op)
+                  ? getConstantIntValue (op->getOperand (1))
+                  : std::nullopt;
+
+    if (!by || *by < 1 || !is_natural (op->getOperand (0)))
+        return { v, 1, 0 };
+
+    digit_t x = get_digit (op->getOperand (0));
+
+    /* A rest that BY does not divide has no such form.  */
+    if (x.rest % *by)
+        return { v, 1, 0 };
+
+    if (isa<RemOp> (op))
+        x.rest = *by;
+    else
+    {
+        x.by *= *by;
+        x.rest /= *by;
+    }
+
+    return x;
+}
+
+/* The elements of a tensor in another shape: what it is, its lengths, and the
+   positions of an element.  */
+struct view
+{
+    Value source;
+    SmallVector<int64_t> shape;
+    SmallVector<Value> positions;
+};
+
+typedef struct view view_t;
+
+/* Join the dimensions of X that one position goes through, like I / 8 and
+   I % 8.  A change of the shape makes such positions.  */
+static void
+join_dims (nest_builder_t &n, view_t &x)
+{
+    SmallVector<int64_t> shape;
+    SmallVector<Value> positions;
+    SmallVector<ReassociationIndices> groups;
+
+    for (int64_t end = x.shape.size (), i; end > 0; end = i)
+    {
+        i = end - 1;
+
+        digit_t last = get_digit (x.positions[i]);
+        Value at = x.positions[i];
+        int64_t size = x.shape[i];
+
+        if (last.by == 1 && last.rest == size && !yo_isdyn (size))
+        {
+            int64_t all = size;
+            auto range = get_index_range (last.base);
+
+            for (int64_t j = i - 1; j >= 0 && !yo_isdyn (x.shape[j]); j--)
+            {
+                digit_t next = get_digit (x.positions[j]);
+                bool isone = x.shape[j] == 1 && get_fixed (x.positions[j]) == 0;
+
+                if (!isone
+                    && (next.base != last.base || next.by != all
+                        || (next.rest && next.rest != x.shape[j])))
+                    break;
+
+                all *= x.shape[j];
+
+                /* The base stays inside if nothing cuts it.  */
+                if ((!isone && !next.rest) || (range && range->hi < all))
+                {
+                    i = j;
+                    at = last.base;
+                    size = all;
+                    break;
+                }
+            }
+        }
+
+        shape.push_back (size);
+        positions.push_back (at);
+        groups.push_back (llvm::to_vector (llvm::seq<int64_t> (i, end)));
+    }
+
+    if (groups.size () == x.shape.size ())
+        return;
+
+    std::reverse (shape.begin (), shape.end ());
+    std::reverse (positions.begin (), positions.end ());
+    std::reverse (groups.begin (), groups.end ());
+
+    x.source = tensor::CollapseShapeOp::create (n.b, n.loc, x.source, groups);
+    x.shape = shape;
+    x.positions = positions;
+}
+
+/* Split the dimensions of X that several axes go through once, like
+   I * 8 + J.  */
+static void
+split_dims (nest_builder_t &n, view_t &x)
+{
+    SmallVector<int64_t> shape;
+    SmallVector<Value> positions;
+    SmallVector<ReassociationIndices> groups;
+
+    for (auto [size, at] : llvm::zip (x.shape, x.positions))
+    {
+        auto spot = get_spot (at);
+        int64_t all = 1;
+
+        if (spot)
+            for (AxisOp axis : spot->axes)
+                all *= yo_isdyn (axis.getSize ()) ? 0 : axis.getSize ();
+
+        groups.emplace_back ();
+
+        if (!spot || spot->axes.size () < 2 || spot->shift || all != size)
+        {
+            groups.back ().push_back (shape.size ());
+            shape.push_back (size);
+            positions.push_back (at);
+            continue;
+        }
+
+        for (AxisOp axis : spot->axes)
+        {
+            groups.back ().push_back (shape.size ());
+            shape.push_back (axis.getSize ());
+            positions.push_back (axis);
+        }
+    }
+
+    if (shape.size () == x.shape.size ())
+        return;
+
+    auto ty = get_stored_tensor (get_tensor_type (
+        shape, cast<ShapedType> (x.source.getType ()).getElementType ()));
+
+    x.source = tensor::ExpandShapeOp::create (n.b, n.loc, ty, x.source, groups,
+                                              n.lengths.get (shape));
+    x.shape = shape;
+    x.positions = positions;
+}
+
 /* Make the element V of SOURCE, which has the lengths SHAPE, an operand,
    if its positions permit it.  */
 static bool
 add_load (nest_builder_t &n, Value v, Value source, ArrayRef<int64_t> shape,
           ValueRange positions)
 {
-    SmallVector<OpFoldResult> offsets, sizes;
+    view_t x = { source, SmallVector<int64_t> (shape), positions };
 
-    SmallVector<OpFoldResult> ones (positions.size (), n.b.getIndexAttr (1));
+    join_dims (n, x);
+    split_dims (n, x);
+
+    SmallVector<OpFoldResult> offsets, sizes;
+    SmallVector<OpFoldResult> ones (x.shape.size (), n.b.getIndexAttr (1));
     SmallVector<int64_t> kept;
     SmallVector<AffineExpr> exprs;
 
-    for (Value position : positions)
+    for (Value position : x.positions)
     {
         AffineExpr expr = get_expr (n, position);
         auto span = get_index_range (position);
@@ -271,17 +438,17 @@ add_load (nest_builder_t &n, Value v, Value source, ArrayRef<int64_t> shape,
         }
     }
 
-    if (ArrayRef (kept) != shape)
+    if (kept != x.shape)
     {
         auto part = get_stored_tensor (get_tensor_type (
-            kept, cast<ShapedType> (source.getType ()).getElementType ()));
+            kept, cast<ShapedType> (x.source.getType ()).getElementType ()));
 
-        source = tensor::ExtractSliceOp::create (n.b, n.loc, part, source,
-                                                 offsets, sizes, ones);
+        x.source = tensor::ExtractSliceOp::create (n.b, n.loc, part, x.source,
+                                                   offsets, sizes, ones);
     }
 
     n.loads.push_back (v);
-    n.inputs.push_back (source);
+    n.inputs.push_back (x.source);
     n.maps.push_back (
         AffineMap::get (n.loops.size (), 0, exprs, n.b.getContext ()));
 

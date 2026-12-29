@@ -208,10 +208,13 @@ assert count[10, 20].item() == 50 and count[0, 0].item() < 5
 
 ```python
 def largest(x, k):
-    return yo.argsort(x, descending=True)[..., :k]
+    places = yo.argsort(x, descending=True)[..., :k]
+    return yo.take_along_axis(x, places), places
 
 
-assert largest(dev.array([[1.0, 9.0, 5.0], [7.0, 2.0, 3.0]]), 2).tolist() == [[1, 2], [0, 2]]
+numbers, places = largest(dev.array([[1.0, 9.0, 5.0], [7.0, 2.0, 3.0]]), 2)
+assert numbers.tolist() == [[9.0, 5.0], [7.0, 3.0]]
+assert places.tolist() == [[1, 2], [0, 2]]
 ```
 
 ## A histogram of numbers
@@ -231,7 +234,8 @@ y = histogram(dev.array([0.1, 0.2, 0.6, 0.9, 1.0]), 0.0, 1.0, 2)
 assert y.tolist() == [2, 3]
 ```
 
-`clip` puts the greatest number into the last bin, and keeps all positions inside of the array.
+`clip` puts the greatest number into the last bin, and keeps all positions inside of the array. For
+whole numbers, `yo.bincount(x, bins)` does the same.
 
 ## A product of a sparse matrix and a vector
 
@@ -254,26 +258,21 @@ assert y.tolist() == [201.0, 0.0, 30.0]
 
 ## Random numbers
 
-The generator Philox computes each number from its position and a seed. So all threads can make
-their numbers at the same time, and the same seed always gives the same ones:
+`dev.random(shape, seed)` returns numbers from 0 to below 1. All others follow from them, such as
+those of a normal distribution:
 
 ```python
-@yo.jit
-def uniform(n, seed: yo.u32, like):
-    a, b = yo.u32(yo.axis(n)), yo.u32(0)
-    key = seed
-    for _ in range(10):
-        low = a * 0xD256D193
-        a, b = yo.mulhi(a, 0xD256D193) ^ key ^ b, low
-        key = key + 0x9E3779B9
-    return yo.f32(a >> 8) * 2.0**-24
+def normal(dev, shape, seed):
+    a, b = dev.random(shape, 2 * seed), dev.random(shape, 2 * seed + 1)
+    return yo.sqrt(-2 * yo.log(1 - a)) * yo.cos(2 * 3.14159265 * b)
 
 
-x = uniform(10000, 42, dev.empty(1))
-assert 0 <= x.min().item() and x.max().item() < 1 and abs(x.mean().item() - 0.5) < 0.02
+x = normal(dev, 10000, 42)
+assert abs(x.mean().item()) < 0.05 and abs(x.std().item() - 1) < 0.05
 ```
 
-A call needs an array to know its device, which is all that `like` is for.
+The generator Philox computes each number from its position and the seed. So all threads make their
+numbers at the same time, and the same seed always gives the same ones, on all devices.
 
 ## Conjugate gradients
 
