@@ -312,7 +312,7 @@ is_plain_sum (const llvm::Loop &loop)
             has_sum |= x.getOpcode () == llvm::Instruction::FAdd
                        && x.hasAllowReassoc ();
 
-            ++ops;
+            ops++;
         }
     }
 
@@ -567,7 +567,7 @@ compile_steps (void *const *slots, const int64_t *, int64_t first, int64_t last)
 {
     auto &job = *static_cast<emit_job_t *> (slots[0]);
 
-    for (size_t i = size_t (first); i < size_t (last); ++i)
+    for (size_t i = size_t (first); i < size_t (last); i++)
     {
         auto func = job.mods[i].lookupSymbol<LLVM::LLVMFuncOp> (job.steps[i]);
 

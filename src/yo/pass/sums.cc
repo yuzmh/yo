@@ -103,10 +103,7 @@ get_rows_in_cache (tiler_t &t, int row)
 static LogicalResult
 split_lanes (tiler_t &t, unsigned along, int64_t width)
 {
-    auto all = collect<LinalgOp> (t.func, [] (LinalgOp op)
-                                  { return op->hasAttr (is_core); });
-
-    for (LinalgOp op : all)
+    for (LinalgOp op : find_marked (t.func, is_core))
     {
         /* The sums of a part whose size is not known would have no place.  */
         if (llvm::any_of (get_dims (op).parallel,
@@ -123,14 +120,8 @@ split_lanes (tiler_t &t, unsigned along, int64_t width)
 
         options.setReductionDims ({ along });
 
-        t.b.setInsertionPoint (op);
-        auto done = scf::tileUsingSCF (
-            t.b, cast<TilingInterface> (op.getOperation ()), options);
-
-        if (failed (done))
+        if (failed (yo::cut_loops (t.b, op, options, false)))
             return failure ();
-
-        t.b.replaceOp (op, done->replacements);
     }
 
     return finish_loops (t);

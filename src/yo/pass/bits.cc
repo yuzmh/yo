@@ -253,7 +253,7 @@ write (vector::TransferWriteOp op, const bit_memory_t &mem)
     {
         Value zero = arith::ConstantOp::create (b, loc, b.getZeroAttr (bit_ty));
 
-        SmallVector<int64_t> order (size_t (8 * bytes), size);
+        SmallVector<int64_t> order (8 * bytes, size);
 
         std::iota (order.begin (), order.begin () + size, 0);
         v = vector::ShuffleOp::create (b, loc, v, zero, order);
@@ -279,7 +279,7 @@ turn (OpBuilder &b, Location loc, Value rows)
     {
         SmallVector<int64_t> upper, lower, back;
 
-        for (int64_t i = 0; i < 64; ++i)
+        for (int64_t i = 0; i < 64; i++)
         {
             (i & size ? lower : upper).push_back (i);
 
@@ -356,7 +356,7 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
     SmallVector<size_t> dims;
     SmallVector<Value> at;
 
-    for (size_t i = 0; i < last; ++i)
+    for (size_t i = 0; i < last; i++)
     {
         if (i != dim)
             dims.push_back (i);
@@ -396,7 +396,7 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
         Value rows = arith::ConstantOp::create (
             b, loc, b.getZeroAttr (VectorType::get (64, b.getI64Type ())));
 
-        for (int64_t i = 0; i < count; ++i)
+        for (int64_t i = 0; i < count; i++)
             rows = vector::InsertOp::create (
                 b, loc,
                 load_word (b, loc, from, byte + (word * 64 + i) * gaps[dim]),
@@ -408,7 +408,7 @@ read_words (WordsOp op, ArrayRef<int64_t> shape)
 
         place.append ({ column, word });
 
-        for (int64_t i = 0; i < 64; ++i)
+        for (int64_t i = 0; i < 64; i++)
         {
             Value bits = vector::ExtractOp::create (b, loc, rows, i);
 

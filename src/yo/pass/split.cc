@@ -122,7 +122,7 @@ replace_index (linalg::GenericOp fresh, unsigned dim, unsigned first,
     for (auto index :
          llvm::to_vector (fresh.getBlock ()->getOps<linalg::IndexOp> ()))
     {
-        unsigned old = unsigned (index.getDim ());
+        unsigned old = index.getDim ();
 
         index.setDim (old + first);
 
@@ -135,13 +135,12 @@ replace_index (linalg::GenericOp fresh, unsigned dim, unsigned first,
         SmallVector<OpFoldResult> values = { offset };
         int64_t stride = 1;
 
-        for (unsigned i = unsigned (loops.size ()); i-- > 0;)
+        for (unsigned i = loops.size (); i-- > 0;)
         {
             Value number
                 = linalg::IndexOp::create (b, index.getLoc (), loops[i]);
 
-            place = place
-                    + b.getAffineDimExpr (unsigned (values.size ())) * stride;
+            place = place + b.getAffineDimExpr (values.size ()) * stride;
 
             values.push_back (number);
 
@@ -180,7 +179,7 @@ cut_input (OpBuilder &b, Location loc, Value v, unsigned at, const cut_t &how,
     {
         for (OpFoldResult n : i == at ? shape : ArrayRef (sizes[i]))
         {
-            groups[i].push_back (int64_t (whole.size ()));
+            groups[i].push_back (whole.size ());
             whole.push_back (n);
         }
     }
@@ -281,9 +280,8 @@ linalg::GenericOp
 combine (OpBuilder &b, Operation *combiner, Value parts, unsigned first,
          Value init)
 {
-    unsigned rank = unsigned (cast<ShapedType> (parts.getType ()).getRank ());
-    unsigned count
-        = rank - unsigned (cast<ShapedType> (init.getType ()).getRank ());
+    unsigned rank = cast<ShapedType> (parts.getType ()).getRank ();
+    unsigned count = rank - cast<ShapedType> (init.getType ()).getRank ();
     AffineMap all = b.getMultiDimIdentityMap (rank), left = all;
 
     SmallVector<utils::IteratorType> kinds (rank,
@@ -345,7 +343,7 @@ add_parts (OpBuilder &b, linalg::GenericOp sum, unsigned dim, const cut_t &how,
     };
 
     if (how.lanes)
-        add (unsigned (shape.size ()), how.pieces ? get_start (shape) : init);
+        add (shape.size (), how.pieces ? get_start (shape) : init);
 
     if (how.pieces)
         add (0, init);
@@ -368,10 +366,7 @@ choose_cut (linalg::GenericOp sum, bool is_gpu, int64_t &length, int64_t &lanes)
     SmallVector<int64_t> loops = get_loop_sizes (sum);
     SmallVector<OpFoldResult> lengths = find_loop_lengths (sum);
     const bool is_known = has_known_loops (sum);
-    int64_t results = 1;
-
-    for (unsigned dim : parallel)
-        results *= loops[dim];
+    int64_t results = count_iterations (loops, parallel);
 
     /* Enough independent results keep all threads busy.  */
     const bool is_few = results < (is_gpu && is_known ? 4096 : 16);
@@ -422,12 +417,7 @@ choose_cut (linalg::GenericOp sum, bool is_gpu, int64_t &length, int64_t &lanes)
     unsigned dim = *llvm::max_element (reduced, [&] (unsigned x, unsigned y)
                                        { return loops[x] < loops[y]; });
 
-    int64_t n = loops[dim];
-
-    int64_t inner = 1;
-
-    for (unsigned other : reduced)
-        inner *= other == dim ? 1 : loops[other];
+    int64_t n = loops[dim], inner = count_iterations (loops, reduced) / n;
 
     /* About 256 elements for each item, over all axes of the sum.  */
     if (is_gpu)
@@ -506,10 +496,9 @@ join_sums (linalg::GenericOp op, PatternRewriter &b)
 
     SmallVector<unsigned> reduced = get_dims (op).reduced;
 
-    for (size_t i = 0; i + 1 < reduced.size (); ++i)
+    for (size_t i = 0; i + 1 < reduced.size (); i++)
     {
-        ReassociationIndices pair
-            = { int64_t (reduced[i]), int64_t (reduced[i + 1]) };
+        ReassociationIndices pair = { reduced[i], reduced[i + 1] };
 
         if (pair[1] != pair[0] + 1
             || !linalg::areDimSequencesPreserved (op.getIndexingMapsArray (),
@@ -544,7 +533,7 @@ separate_pairs (linalg::GenericOp sum)
     auto [parallel, reduced] = get_dims (sum);
     SmallVector<int64_t> loops = get_loop_sizes (sum);
     llvm::SmallSetVector<unsigned, 4> paired;
-    int64_t total = get_num_iterations (sum), pairs = 1;
+    int64_t total = get_num_iterations (sum);
 
     for (OpOperand *x : sum.getDpsInputOperands ())
     {
@@ -569,8 +558,7 @@ separate_pairs (linalg::GenericOp sum)
 
     llvm::append_range (dims, paired);
 
-    for (unsigned dim : dims)
-        pairs *= loops[dim];
+    int64_t pairs = count_iterations (loops, dims);
 
     if (paired.empty () || pairs > most_pairs || total / pairs < least_length)
         return;

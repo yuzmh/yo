@@ -152,11 +152,11 @@ lower_op (OpBuilder &b, lowering_t &l, StoreOp op)
 
         for (AxisOp axis : spot.axes)
         {
-            int64_t n = int64_t (axis.getSize ());
+            int64_t n = axis.getSize ();
 
             /* A dynamic length is alone.  */
             sizes.back () = sizes.back () == 1 ? n : sizes.back () * n;
-            group.push_back (int64_t (loops.size ()));
+            group.push_back (loops.size ());
             loops.push_back (axis);
         }
 
@@ -284,7 +284,7 @@ combine_copies (OpBuilder &b, UpdateOp op, Value copies, Value dest)
 {
     Type ty = op.getValue ().getType ();
     auto kind = get_arith_kind (*op.getKind (), ty);
-    unsigned rank = unsigned (cast<ShapedType> (dest.getType ()).getRank ());
+    unsigned rank = cast<ShapedType> (dest.getType ()).getRank ();
 
     /* The innermost loop goes over the copies.  */
     AffineMap all = b.getMultiDimIdentityMap (rank + 1);
@@ -435,10 +435,9 @@ lower_for (OpBuilder &b, lowering_t &l, ForOp op)
         scf::YieldOp::create (b, loc, last);
     };
 
-    auto loop
-        = scf::ForOp::create (b, loc, get_index (b, loc, 0),
-                              get_index (b, loc, int64_t (op.getCount ())),
-                              get_index (b, loc, 1), starts, body);
+    auto loop = scf::ForOp::create (b, loc, get_index (b, loc, 0),
+                                    get_index (b, loc, op.getCount ()),
+                                    get_index (b, loc, 1), starts, body);
 
     replace (l, op.getResults (), loop.getResults ());
 }
@@ -497,7 +496,7 @@ lower_kernel (func::FuncOp kern, const yo_target_t &target)
         set_lengths (arg, shape);
 
     if (!l.lengths.order.empty ())
-        func->setAttr (mark::sizes, b.getDenseI64ArrayAttr (l.lengths.order));
+        set_list (func, mark::sizes, l.lengths.order);
 
     kern.erase ();
 }

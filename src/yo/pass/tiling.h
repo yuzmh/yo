@@ -39,18 +39,19 @@ bool is_plain (mlir::linalg::LinalgOp op);
 /* On the operation of linalg that takes the time of a step.  */
 constexpr llvm::StringLiteral is_core = "yo.core";
 
-/* Note that the step FUNC has so many UNITS of work.  */
-void set_units (mlir::func::FuncOp func, int64_t units);
+/* Return the operations of linalg in FUNC that have the attribute NAME.  */
+llvm::SmallVector<mlir::linalg::LinalgOp> find_marked (mlir::func::FuncOp func,
+                                                       llvm::StringRef name);
 
 /* Return whether units may begin at multiples of so many ELEMENTS of the
    result of ROOT: two of them must not write bits of the same byte.  */
 bool is_whole_bytes (mlir::linalg::LinalgOp root, int64_t elements);
 
-/* Cut the loops of OP as OPTIONS tell, together with all that it reads
-   from.  Return the new loops.  */
+/* Cut the loops of OP as OPTIONS tell, and TOGETHER with all that it reads from
+   or alone.  Return the new loops.  */
 mlir::FailureOr<llvm::SmallVector<mlir::LoopLikeOpInterface>>
-tile_together (mlir::IRRewriter &b, mlir::linalg::LinalgOp op,
-               const mlir::scf::SCFTilingOptions &options);
+cut_loops (mlir::IRRewriter &b, mlir::linalg::LinalgOp op,
+           const mlir::scf::SCFTilingOptions &options, bool together);
 
 /* Simplify FUNC after its loops were cut.  */
 llvm::LogicalResult clean_tiles (mlir::func::FuncOp func);

@@ -52,7 +52,7 @@ get_signless_type (Type t)
 unsigned
 get_storage_width (Type t)
 {
-    return unsigned (llvm::PowerOf2Ceil (t.getIntOrFloatBitWidth ()));
+    return llvm::PowerOf2Ceil (t.getIntOrFloatBitWidth ());
 }
 
 /* Return the type of the dialect whose plain type is in memory for T.  */

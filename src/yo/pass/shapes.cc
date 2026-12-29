@@ -93,7 +93,7 @@ get_noted (BlockArgument arg)
     for (int64_t n : noted.asArrayRef ())
     {
         if (n < 0)
-            lengths.push_back (func.getArgument (unsigned (~n)));
+            lengths.push_back (func.getArgument (~n));
         else
             lengths.push_back (b.getIndexAttr (n));
     }
@@ -157,7 +157,7 @@ yo::find_lengths (Value v)
 
     for (auto [k, size] : llvm::enumerate (part.getMixedSizes ()))
     {
-        if (!missing->contains (unsigned (k)))
+        if (!missing->contains (k))
             lengths.push_back (size);
     }
 
@@ -222,30 +222,21 @@ yo::get_length_of (Value v)
     if (!arg || !arg.getType ().isIndex ())
         return 0;
 
-    Operation *func = arg.getOwner ()->getParentOp ();
-    auto sizes = func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes);
-
-    if (!sizes)
-        return 0;
+    ArrayRef<int64_t> sizes
+        = get_list (arg.getOwner ()->getParentOp (), mark::sizes);
 
     /* The lengths are the last arguments.  */
-    return sizes.asArrayRef ().take_back (arg.getOwner ()->getNumArguments ()
-                                          - arg.getArgNumber ())[0];
+    size_t behind = arg.getOwner ()->getNumArguments () - arg.getArgNumber ();
+
+    return sizes.empty () ? 0 : sizes.take_back (behind)[0];
 }
 
 Value
 yo::add_derived_length (func::FuncOp func, int64_t length, int64_t divisor,
                         int64_t factor, int64_t keep)
 {
-    Builder b (func.getContext ());
-    SmallVector<int64_t> sizes, derived;
-
-    llvm::append_range (
-        sizes,
-        func->getAttrOfType<DenseI64ArrayAttr> (mark::sizes).asArrayRef ());
-
-    if (auto old = func->getAttrOfType<DenseI64ArrayAttr> (mark::derived))
-        llvm::append_range (derived, old.asArrayRef ());
+    SmallVector<int64_t> sizes (get_list (func, mark::sizes));
+    SmallVector<int64_t> derived (get_list (func, mark::derived));
 
     /* The arguments have all lengths of the user, so the next number is
        free.  */
@@ -257,14 +248,33 @@ yo::add_derived_length (func::FuncOp func, int64_t length, int64_t divisor,
     sizes.push_back (yo_dynsize (next));
     derived.append ({ length, divisor, factor, keep });
 
-    func->setAttr (mark::sizes, b.getDenseI64ArrayAttr (sizes));
-    func->setAttr (mark::derived, b.getDenseI64ArrayAttr (derived));
+    set_list (func, mark::sizes, sizes);
+    set_list (func, mark::derived, derived);
 
+    return add_number (func);
+}
+
+BlockArgument
+yo::add_number (func::FuncOp func)
+{
     unsigned count = func.getNumArguments ();
 
-    (void)func.insertArgument (count, b.getIndexType (), {}, func.getLoc ());
+    /* This only fails for functions without a body.  */
+    (void)func.insertArgument (count, IndexType::get (func.getContext ()), {},
+                               func.getLoc ());
 
     return func.getArgument (count);
+}
+
+int64_t
+yo::count_iterations (ArrayRef<int64_t> sizes, ArrayRef<unsigned> dims)
+{
+    int64_t count = 1;
+
+    for (unsigned dim : dims)
+        count *= sizes[dim];
+
+    return count;
 }
 
 bool
@@ -291,8 +301,8 @@ yo::resolve_lengths (func::FuncOp func)
                 return;
 
             b.setInsertionPoint (op);
-            b.replaceOp (op, getValueOrCreateConstantIndexOp (
-                                 b, op->getLoc (), lengths[size_t (*dim)]));
+            b.replaceOp (op, getValueOrCreateConstantIndexOp (b, op->getLoc (),
+                                                              lengths[*dim]));
         });
 }
 

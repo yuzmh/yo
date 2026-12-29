@@ -298,8 +298,7 @@ yo::run_open_kernel (tiler_t &t, const kernel_t &k)
         { k.tall, is_dynamic (t.root, k.tall) ? 2 * k.height : k.many });
 
     choose_spread (t, outer);
-    t.func->setAttr (mark::most_units,
-                     b.getI64IntegerAttr (units_per_core * t.target.cores));
+    set_number (t.func, mark::most_units, units_per_core * t.target.cores);
 
     if (t.together && t.spread == k.tall)
     {
@@ -328,13 +327,7 @@ yo::run_open_kernel (tiler_t &t, const kernel_t &k)
     t.func.walk ([] (LoopLikeOpInterface loop)
                  { moveLoopInvariantCode (loop); });
 
-    t.func.walk (
-        [&] (LinalgOp op)
-        {
-            if (op->hasAttr (is_core))
-                t.core = op;
-        });
-
+    t.core = find_marked (t.func, is_core).back ();
     cut_open (t, k);
 
     if (failed (clean_tiles (t.func)))

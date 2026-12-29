@@ -372,25 +372,19 @@ pack (tiler_t &t, const kernel_t &k)
     t.func.walk ([] (LoopLikeOpInterface loop)
                  { moveLoopInvariantCode (loop); });
 
-    t.func.walk (
-        [&] (LinalgOp op)
+    for (LinalgOp op : find_marked (t.func, is_core))
+        for (OpOperand *x : op.getDpsInputOperands ())
         {
-            if (!op->hasAttr (is_core))
-                return;
+            if (!is_packed (t, op, x, k))
+                continue;
 
-            for (OpOperand *x : op.getDpsInputOperands ())
-            {
-                if (!is_packed (t, op, x, k))
-                    continue;
+            Value part = x->get ();
 
-                Value part = x->get ();
-
-                t.b.setInsertionPointAfterValue (part);
-                x->set (bufferization::AllocTensorOp::create (
-                    t.b, op.getLoc (), cast<RankedTensorType> (part.getType ()),
-                    ValueRange (), part));
-            }
-        });
+            t.b.setInsertionPointAfterValue (part);
+            x->set (bufferization::AllocTensorOp::create (
+                t.b, op.getLoc (), cast<RankedTensorType> (part.getType ()),
+                ValueRange (), part));
+        }
 }
 
 LogicalResult
@@ -398,17 +392,8 @@ yo::cut_blocks (tiler_t &t)
 {
     cuts_t cuts;
 
-    t.func.walk (
-        [&] (LinalgOp op)
-        {
-            if (!op->hasAttr (is_core))
-                return WalkResult::advance ();
-
-            for (int dim : get_dims (op).reduced)
-                cuts.push_back ({ dim, 1 });
-
-            return WalkResult::interrupt ();
-        });
+    for (int dim : get_dims (find_marked (t.func, is_core)[0]).reduced)
+        cuts.push_back ({ dim, 1 });
 
     if (failed (cut_loops (t, is_core, cuts, false)))
         return failure ();

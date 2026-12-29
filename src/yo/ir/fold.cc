@@ -214,7 +214,7 @@ split_tensors (ModuleOp mod)
             b.setInsertionPoint (op);
 
             for (int64_t n : get_lengths (ty))
-                axes.push_back (AxisOp::create (b, loc, next++, uint64_t (n)));
+                axes.push_back (AxisOp::create (b, loc, next++, n));
 
             for (Value v : op->getOperands ())
             {

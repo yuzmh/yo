@@ -240,7 +240,7 @@ drop_result (linalg::GenericOp op, PatternRewriter &b)
         || !op.hasPureTensorSemantics ())
         return failure ();
 
-    const unsigned inputs = unsigned (op.getNumDpsInputs ());
+    const unsigned inputs = op.getNumDpsInputs ();
     const unsigned old = dead->getOperandNumber (), number = old - inputs;
 
     SmallVector<Value> in (op.getDpsInputs ()), out (op.getDpsInits ());

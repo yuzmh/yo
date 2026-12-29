@@ -77,15 +77,14 @@ add_copies (Block &entry)
         Value v = result.get ();
         llvm::SetVector<Value> roots;
 
-        if (v == entry.getArgument (unsigned (i)))
+        if (v == entry.getArgument (i))
             continue;
 
         add_roots (v, roots);
 
         for (auto [j, arg] : llvm::enumerate (entry.getArguments ()))
         {
-            if (i == j || !roots.contains (arg)
-                || end->getOperand (unsigned (j)) == arg)
+            if (i == j || !roots.contains (arg) || end->getOperand (j) == arg)
                 continue;
 
             result.set (bufferization::AllocTensorOp::create (
@@ -116,7 +115,7 @@ get_whole (OpBuilder &b, Value start, MemRefType ty,
 
     SmallVector<OpFoldResult> strides (lengths.size (), b.getIndexAttr (1));
 
-    for (size_t i = lengths.size () - 1; i; --i)
+    for (size_t i = lengths.size () - 1; i; i--)
         strides[i - 1]
             = (num_t (b, loc, strides[i]) * num_t (b, loc, lengths[i])).v;
 
@@ -177,7 +176,7 @@ take_kernel (func::FuncOp func)
     add_copies (entry);
 
     /* The lengths come last.  */
-    for (unsigned i = 0; i < end->getNumOperands (); ++i)
+    for (unsigned i = 0; i < end->getNumOperands (); i++)
     {
         BlockArgument arg = entry.getArgument (i);
         bool is_changed = end->getOperand (i) != arg;

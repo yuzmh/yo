@@ -72,7 +72,7 @@ find_sum (Value v)
 {
     auto sum = v.getDefiningOp<arith::AddIOp> ();
 
-    for (unsigned i = 0; sum && i < 2; ++i)
+    for (unsigned i = 0; sum && i < 2; i++)
     {
         if (auto product = sum->getOperand (i).getDefiningOp<arith::MulIOp> ())
             return { sum->getOperand (1 - i),
@@ -131,7 +131,7 @@ can_pair (const product_sum_t &one, const product_sum_t &two, int64_t lanes)
 
     int64_t width = ty.getShape ().back ();
 
-    for (int64_t i = 0; i < 2 * ty.getNumElements () / width; ++i)
+    for (int64_t i = 0; i < 2 * ty.getNumElements () / width; i++)
     {
         factor_row_t x = find_row (one.factors[i % 2], i / 2);
         factor_row_t y = find_row (two.factors[i % 2], i / 2);
@@ -161,7 +161,7 @@ mix (OpBuilder &b, Location loc, factor_row_t x, factor_row_t y, int64_t first,
     {
         SmallVector<int64_t> order;
 
-        for (int64_t i = first; i < first + lanes; ++i)
+        for (int64_t i = first; i < first + lanes; i++)
             order.append ({ i, ty.getNumElements () + i });
 
         out = vector::ShuffleOp::create (b, loc, x.v, y.v, order);
@@ -199,7 +199,7 @@ add_pairs (OpBuilder &b, Location loc, const product_sum_t &one,
     int64_t width = ty.getShape ().back ();
     Value sums = ub::PoisonOp::create (b, loc, ty);
 
-    for (int64_t row = 0; row < ty.getNumElements () / width; ++row)
+    for (int64_t row = 0; row < ty.getNumElements () / width; row++)
     {
         SmallVector<Value> pairs[2];
 
@@ -219,9 +219,9 @@ add_pairs (OpBuilder &b, Location loc, const product_sum_t &one,
                             ValueRange{ x, y })
                             .getResults ();
 
-            SmallVector<int64_t> place (size_t (ty.getRank () - 1), row);
+            SmallVector<int64_t> place (ty.getRank () - 1, row);
 
-            place.push_back (int64_t (i) * lanes);
+            place.push_back (i * lanes);
             sums = vector::InsertStridedSliceOp::create (b, loc, sum, sums,
                                                          place, 1);
         }

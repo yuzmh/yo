@@ -152,7 +152,7 @@ cloner_t::clone (Value v)
     }
     else if (auto size = dyn_cast<SizeOp> (op))
     {
-        out = cast<Value> (lengths.get (int64_t (size.getSize ())));
+        out = cast<Value> (lengths.get (size.getSize ()));
     }
     else if (auto number = dyn_cast<ConstOp> (op))
     {
@@ -505,7 +505,7 @@ add_shape (nest_builder_t &n, unsigned rank)
 
         AxisOp axis = n.loops[i];
 
-        shape.push_back (n.lengths.get (int64_t (axis.getSize ())));
+        shape.push_back (n.lengths.get (axis.getSize ()));
         exprs.push_back (dim);
     }
 

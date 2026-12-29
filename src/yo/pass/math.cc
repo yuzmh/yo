@@ -144,7 +144,7 @@ num_t
 reduce_far (num_t x, num_t &n)
 {
     Type wide = x.b->getI64Type ();
-    num_t bits = to_bits (x), low = int64_t (0xffffffff);
+    num_t bits = to_bits (x), low = 0xffffffff;
 
     /* The size of X is m 2^(e - 30).  */
     num_t m = convert<arith::ExtUIOp> ((bits & 0x7fffff) | 0x800000, wide);
@@ -161,7 +161,7 @@ reduce_far (num_t x, num_t &n)
                 0xdb629599, 0x3c439041, 0xfe5163ab };
         num_t word = match (0, m);
 
-        for (int k = 0; k < int (std::size (digits)); ++k)
+        for (int k = 0; k < int (std::size (digits)); k++)
             word = select (place == k + 1 - i, digits[k], word);
 
         return word;
@@ -256,7 +256,7 @@ compute_cbrt (num_t x)
     num_t size = abs (x), a = select (size < low, size * 0x1p24, size);
     num_t y = to_float (to_bits (a) / 3 + 0x2a5137a0);
 
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < 2; i++)
     {
         num_t cube = y * y * y;
 
@@ -383,7 +383,7 @@ compute_pow (num_t x, num_t y)
 
     /* a = 2^e f, with f from sqrt (1/2) to sqrt (2).  */
     num_t i = to_bits (convert<arith::ExtFOp> (a, wide));
-    num_t e = (i - int64_t (0x3fe6a09e667f3bcd)) >> 52;
+    num_t e = (i - 0x3fe6a09e667f3bcd) >> 52;
     num_t f = to_float (i - (e << 52));
 
     /* log (f) = 2 atanh (s), as a series.  */

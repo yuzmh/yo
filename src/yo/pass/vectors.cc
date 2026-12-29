@@ -27,6 +27,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
+#include "pass/tiling.h"
 
 using namespace mlir;
 
@@ -88,7 +89,7 @@ reduce_rows (vector::MultiDimReductionOp op, PatternRewriter &b)
 
     Value out = ub::PoisonOp::create (b, loc, op.getType ());
 
-    for (int64_t row = 0; row < ty.getDimSize (0); ++row)
+    for (int64_t row = 0; row < ty.getDimSize (0); row++)
     {
         Value lanes = vector::ExtractOp::create (b, loc, op.getSource (), row);
         Value start = vector::ExtractOp::create (b, loc, op.getAcc (), row);
@@ -147,8 +148,7 @@ vectorize_loops (func::FuncOp func, const yo_target_t &)
     MLIRContext *c = func.getContext ();
 
     IRRewriter b (c);
-    auto all = collect<linalg::LinalgOp> (
-        func, [] (auto op) { return op->hasAttr (mark::small); });
+    auto all = find_marked (func, mark::small);
 
     if (all.empty ())
         return success ();

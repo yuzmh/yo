@@ -116,6 +116,14 @@ int64_t get_length_of (mlir::Value arg);
 mlir::Value add_derived_length (mlir::func::FuncOp func, int64_t length,
                                 int64_t divisor, int64_t factor, int64_t keep);
 
+/* Add a number to the arguments of FUNC, as the last one.  */
+mlir::BlockArgument add_number (mlir::func::FuncOp func);
+
+/* Return how many iterations the loops DIMS of those with the lengths SIZES
+   have together.  */
+int64_t count_iterations (llvm::ArrayRef<int64_t> sizes,
+                          llvm::ArrayRef<unsigned> dims);
+
 /* Return whether a tensor of the step FUNC has a dynamic length.  */
 bool has_dynamic_lengths (mlir::func::FuncOp func);
 

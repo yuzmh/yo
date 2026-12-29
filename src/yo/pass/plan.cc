@@ -38,15 +38,6 @@ typedef struct writer writer_t;
 
 LogicalResult visit (writer_t &w, Block &blk);
 
-/* Return the list NAME that a stage left at FUNC, or nothing.  */
-ArrayRef<int64_t>
-get_list (func::FuncOp func, StringRef name)
-{
-    auto list = func->getAttrOfType<DenseI64ArrayAttr> (name);
-
-    return list ? list.asArrayRef () : ArrayRef<int64_t> ();
-}
-
 /* Return the function that OP runs.  */
 func::FuncOp
 get_callee (StepOp op)
@@ -74,7 +65,7 @@ write_size (draft_t &d, Value v, uint32_t &count)
         }
 
         d.words.push_back (get_length_of (cast<Value> (n)));
-        ++count;
+        count++;
     }
 
     return count ? size : (size + 7) / 8;
@@ -89,7 +80,7 @@ create_slot (draft_t &d, yo_origin origin, uint64_t value)
 
     d.ranges.push_back ({ 0, 0, UINT32_MAX, 0, uint32_t (d.words.size ()), 0 });
 
-    return uint32_t (d.slots.size () - 1);
+    return d.slots.size () - 1;
 }
 
 /* Return a slot in the arena for memory like V.  */
@@ -99,7 +90,7 @@ create_block (draft_t &d, Value v)
     uint32_t slot = create_slot (d, yo_fromarena, d.slots.size ());
     yo_range_t &range = d.ranges.back ();
 
-    range.size = uint64_t (write_size (d, v, range.nlens));
+    range.size = write_size (d, v, range.nlens);
 
     if (!range.nlens)
         range.size = llvm::alignTo (range.size, yo_align);
@@ -117,7 +108,7 @@ add (draft_t &d, yo_cmdkind kind, uint32_t a = 0, uint32_t b = 0)
     c.kind = kind;
     c.a = a;
     c.b = b;
-    c.words = uint32_t (d.words.size ());
+    c.words = d.words.size ();
     d.cmds.push_back (c);
 
     return d.cmds.back ();
@@ -155,7 +146,7 @@ write_number (draft_t &d, Value v)
     int64_t depth = 0;
 
     while ((loop = loop->getParentOfType<scf::ForOp> ()))
-        ++depth;
+        depth++;
 
     d.words.append ({ yo_numloop, depth });
 }
@@ -166,20 +157,19 @@ visit_step (writer_t &w, StepOp op)
 {
     draft_t &d = w.d;
     func::FuncOp step = get_callee (op);
-    auto most = step->getAttrOfType<IntegerAttr> (mark::most_units);
     ArrayRef<int64_t> work = get_list (step, mark::work_terms);
     ArrayRef<int64_t> units = get_list (step, mark::unit_terms);
 
-    yo_cmd_t &c = add (d, yo_cmdstep, uint32_t (d.steps.size ()));
+    yo_cmd_t &c = add (d, yo_cmdstep, d.steps.size ());
 
     d.steps.push_back (op.getCallee ());
-    c.work = step->getAttrOfType<IntegerAttr> (mark::work).getInt ();
-    c.size = step->getAttrOfType<IntegerAttr> (mark::units).getInt ();
-    c.most = most ? most.getInt () : 96;
+    c.work = get_number (step, mark::work);
+    c.size = get_number (step, mark::units);
+    c.most = get_number (step, mark::most_units, 96);
     c.nslots = op.getInputs ().size () + op.getOutputs ().size ();
     c.nnums = op.getScalars ().size ();
-    c.nwork = uint32_t (work.size ());
-    c.nunits = uint32_t (units.size () / 2);
+    c.nwork = work.size ();
+    c.nunits = units.size () / 2;
 
     uint32_t output = w.numbers.at (op.getOutputs ()[0]);
 
@@ -188,8 +178,7 @@ visit_step (writer_t &w, StepOp op)
         uint32_t slot = w.numbers.at (v);
 
         if (slot == output)
-            step.setArgAttr (unsigned (i), mark::same,
-                             UnitAttr::get (op.getContext ()));
+            step.setArgAttr (i, mark::same, UnitAttr::get (op.getContext ()));
 
         d.words.push_back (slot);
     }
@@ -202,7 +191,7 @@ visit_step (writer_t &w, StepOp op)
 
     if (step->hasAttr (mark::unit_terms))
     {
-        ++c.nnums;
+        c.nnums++;
         d.words.append ({ yo_numunits, 0 });
     }
 
@@ -210,7 +199,7 @@ visit_step (writer_t &w, StepOp op)
 
     for (; !units.empty (); units = units.drop_front (2))
         d.words.append (
-            { get_length_of (op->getOperand (unsigned (units[0]))), units[1] });
+            { get_length_of (op->getOperand (units[0])), units[1] });
 }
 
 /* Copy the elements of the constant OP to the data of the image.  */
@@ -226,8 +215,7 @@ visit_constant (writer_t &w, memref::GetGlobalOp op)
     unsigned room = get_storage_width (all.getElementType ());
     size_t start = llvm::alignTo (data.size (), yo_align), at = start * 8;
 
-    data.resize (start
-                 + llvm::divideCeil (size_t (all.getNumElements ()) * room, 8));
+    data.resize (start + llvm::divideCeil (all.getNumElements () * room, 8));
 
     all = all.bitcast (IntegerType::get (op.getContext (), bits));
 
@@ -363,7 +351,7 @@ settle (writer_t &w, Operation *op, ValueRange values, ArrayRef<uint32_t> to)
     for (size_t i : copies)
     {
         if (places[i] != to[i])
-            copy (w.d, places[i], to[i], op->getResult (unsigned (i)));
+            copy (w.d, places[i], to[i], op->getResult (i));
     }
 }
 
@@ -411,7 +399,7 @@ visit_loop (writer_t &w, scf::ForOp op)
         return failure ();
 
     settle (w, op, op.getYieldedValues (), now);
-    d.cmds[begin].b = uint32_t (d.cmds.size () - begin - 1);
+    d.cmds[begin].b = d.cmds.size () - begin - 1;
     add (d, yo_cmdend, repeat ? get_flag (w, repeat.getNext ()) : yo_noflag);
 
     for (auto [result, slot] : llvm::zip (op.getResults (), now))
@@ -448,10 +436,9 @@ visit_if (writer_t &w, scf::IfOp op)
 
     for (auto [i, result] : llvm::enumerate (op.getResults ()))
     {
-        uint32_t slot
-            = w.numbers.at (op.thenYield ().getOperand (unsigned (i)));
+        uint32_t slot = w.numbers.at (op.thenYield ().getOperand (i));
 
-        if (slot != w.numbers.at (op.elseYield ().getOperand (unsigned (i))))
+        if (slot != w.numbers.at (op.elseYield ().getOperand (i)))
             slot = create_block (w.d, result);
 
         w.numbers[result] = slot;
@@ -466,12 +453,12 @@ visit_if (writer_t &w, scf::IfOp op)
         add (w.d, yo_cmdelse);
         llvm::append_range (cmds, rest);
         settle (w, op, op.elseYield ().getOperands (), to);
-        cmds[middle].size = int64_t (cmds.size () - middle - 1);
-        cmds[begin].size = int64_t (middle - begin);
+        cmds[middle].size = cmds.size () - middle - 1;
+        cmds[begin].size = middle - begin;
     }
     else
     {
-        cmds[begin].size = int64_t (cmds.size () - begin - 1);
+        cmds[begin].size = cmds.size () - begin - 1;
     }
 
     return success ();
@@ -506,10 +493,10 @@ get_pieces_outside (MemRefType ty, ArrayRef<int64_t> box)
     SmallVector<int64_t> pieces, starts = { 0 };
     int64_t row = ty.getNumElements () * bits / 8, count = 1;
 
-    /* Of the elements that are inside in all dimensions before Dim, take
+    /* Of the elements that are inside in all dimensions before DIM, take
        those that are outside in this one, with everything behind.  Those of
        the COUNT rows behind each of STARTS are one piece.  */
-    for (size_t dim = 0; dim < rank; ++dim)
+    for (size_t dim = 0; dim < rank; dim++)
     {
         int64_t gap = row / shape[dim];
         int64_t before = box[dim] * gap, inside = box[dim + rank] * gap;
@@ -534,7 +521,7 @@ get_pieces_outside (MemRefType ty, ArrayRef<int64_t> box)
 
         for (int64_t start : starts)
         {
-            for (int64_t i = 0; i < count; ++i)
+            for (int64_t i = 0; i < count; i++)
                 next.push_back (start + i * row + before);
         }
 
@@ -570,7 +557,7 @@ visit_copy (writer_t &w, memref::CopyOp op)
         = get_pieces_outside (cast<MemRefType> (target.getType ()),
                               get_list (get_callee (step), mark::box));
 
-    w.d.cmds.back ().npieces = uint32_t (pieces.size () / 4);
+    w.d.cmds.back ().npieces = pieces.size () / 4;
     llvm::append_range (w.d.words, pieces);
 }
 
@@ -634,7 +621,7 @@ find_live_ranges (draft_t &d)
        iterations.  */
     uint32_t begin = 0, end = 0;
 
-    for (uint32_t i = 0; i < d.cmds.size (); ++i)
+    for (uint32_t i = 0; i < d.cmds.size (); i++)
     {
         const yo_cmd_t &c = d.cmds[i];
         bool is_swap = c.kind == yo_cmdswap;
@@ -653,8 +640,8 @@ find_live_ranges (draft_t &d)
         if (is_swap || c.kind == yo_cmdcopy)
             widen (d.ranges[c.b], first, last);
 
-        for (uint32_t j = 0; j < c.nslots; ++j)
-            widen (d.ranges[size_t (d.words[c.words + j])], i, i);
+        for (uint32_t j = 0; j < c.nslots; j++)
+            widen (d.ranges[d.words[c.words + j]], i, i);
     }
 
     /* Blocks that are exchanged live as long as each other.  What enters or
@@ -664,7 +651,7 @@ find_live_ranges (draft_t &d)
     {
         again = false;
 
-        for (uint32_t i = 0; i < d.cmds.size (); ++i)
+        for (uint32_t i = 0; i < d.cmds.size (); i++)
         {
             const yo_cmd_t &c = d.cmds[i];
 
@@ -728,7 +715,7 @@ share_steps (func::FuncOp func, draft_t &d)
         auto *same = llvm::find_if (kept, [&] (func::FuncOp other)
                                     { return is_same_step (step, other); });
 
-        number.push_back (uint32_t (same - kept.begin ()));
+        number.push_back (same - kept.begin ());
 
         if (same == kept.end ())
             kept.push_back (step);
@@ -780,7 +767,7 @@ write_commands (func::FuncOp func, const yo_target_t &target, draft_t &d)
     if (d.isopen)
         return success ();
 
-    d.tmp = yo_place (d.ranges.data (), uint32_t (d.ranges.size ()));
+    d.tmp = yo_place (d.ranges.data (), d.ranges.size ());
 
     for (yo_slot_t &slot : d.slots)
     {

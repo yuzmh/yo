@@ -49,10 +49,8 @@ is_whole_result (Value v)
 bool
 is_shared (func::FuncOp func)
 {
-    auto terms = func->getAttrOfType<DenseI64ArrayAttr> (mark::unit_terms);
-
-    return func->getAttrOfType<IntegerAttr> (mark::units).getInt () > 1
-           || (terms && !terms.empty ());
+    return get_number (func, mark::units) > 1
+           || !get_list (func, mark::unit_terms).empty ();
 }
 
 /* Return the type of the elements that OP updates, as they are in memory.  */
@@ -292,8 +290,8 @@ lower (OpBuilder &b, const yo_target_t &target, ScatterOp op)
     {
         num_t unit (b, args[args.size () - 2]);
 
-        if (auto batch = func->getAttrOfType<IntegerAttr> (mark::batch))
-            run_batch (b, target, op, unit, batch.getInt ());
+        if (int64_t batch = get_number (func, mark::batch))
+            run_batch (b, target, op, unit, batch);
         else
             run (b, target, op, get_indices (b, loc, unit, sizes),
                  op.getDest ());

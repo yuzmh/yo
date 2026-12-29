@@ -15,6 +15,7 @@
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/pass.h"
+#include "pass/shapes.h"
 
 using namespace mlir;
 using namespace yo;
@@ -39,13 +40,13 @@ yo::is_dense_along (AffineMap map, int dim)
 {
     return get_last_dim (map) == dim
            && llvm::none_of (map.getResults ().drop_back (), [&] (AffineExpr x)
-                             { return x.isFunctionOfDim (unsigned (dim)); });
+                             { return x.isFunctionOfDim (dim); });
 }
 
 bool
 yo::has_dim (AffineMap map, int dim)
 {
-    return dim >= 0 && map.isFunctionOfDim (unsigned (dim));
+    return dim >= 0 && map.isFunctionOfDim (dim);
 }
 
 unsigned
@@ -54,11 +55,11 @@ yo::get_bit_width (Value v)
     return getElementTypeOrSelf (v.getType ()).getIntOrFloatBitWidth ();
 }
 
-void
-yo::set_units (func::FuncOp func, int64_t units)
+SmallVector<LinalgOp>
+yo::find_marked (func::FuncOp func, StringRef name)
 {
-    func->setAttr (mark::units,
-                   Builder (func.getContext ()).getI64IntegerAttr (units));
+    return collect<LinalgOp> (func,
+                              [&] (LinalgOp op) { return op->hasAttr (name); });
 }
 
 bool
@@ -74,15 +75,29 @@ yo::is_whole_bytes (LinalgOp root, int64_t elements)
 }
 
 FailureOr<SmallVector<LoopLikeOpInterface>>
-yo::tile_together (IRRewriter &b, LinalgOp op,
-                   const scf::SCFTilingOptions &options)
+yo::cut_loops (IRRewriter &b, LinalgOp op, const scf::SCFTilingOptions &options,
+               bool together)
 {
+    auto target = cast<TilingInterface> (op.getOperation ());
+
+    b.setInsertionPoint (op);
+
+    if (!together)
+    {
+        auto done = scf::tileUsingSCF (b, target, options);
+
+        if (failed (done))
+            return failure ();
+
+        b.replaceOp (op, done->replacements);
+
+        return done->loops;
+    }
+
     scf::SCFTileAndFuseOptions both;
 
     both.setTilingOptions (options);
-    b.setInsertionPoint (op);
-    auto done = scf::tileConsumerAndFuseProducersUsingSCF (
-        b, cast<TilingInterface> (op.getOperation ()), both);
+    auto done = scf::tileConsumerAndFuseProducersUsingSCF (b, target, both);
 
     if (failed (done))
         return failure ();

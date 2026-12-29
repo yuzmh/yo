@@ -99,18 +99,18 @@ constexpr llvm::StringLiteral rows = "yo.rows";
 constexpr llvm::StringLiteral sizes = "yo.sizes";
 
 /* On kernels: the lengths that follow from others, with four numbers for
-   each as in DerivedSize.  They have the next numbers of dynamic lengths.  */
+   each as in yo_derived_t.  They have the next numbers of dynamic lengths.  */
 constexpr llvm::StringLiteral derived = "yo.derived";
 
 /* On arguments: the lengths of the tensor.  A negative number ~I stands
    for argument I of the function.  */
 constexpr llvm::StringLiteral shape = "yo.shape";
 
-/* On steps with dynamic lengths: what comes on top of Work, as terms of a
+/* On steps with dynamic lengths: what comes on top of the work, as terms of a
    factor, the number of its lengths, and these.  */
 constexpr llvm::StringLiteral work_terms = "yo.workterms";
 
-/* On steps with dynamic lengths: what to multiply Units with, as pairs of
+/* On steps with dynamic lengths: what to multiply the units with, as pairs of
    the argument that is a length and of what a unit has of it.  Such a step
    has one more argument, before the units: for a processor, how many units
    make one, and for a GPU, how many there are.  */
@@ -131,6 +131,39 @@ constexpr llvm::StringLiteral batch = "yo.batch";
 /* On operations of linalg: they were cut to the size of registers.  */
 constexpr llvm::StringLiteral small = "yo.small";
 
+}
+
+/* Return the numbers that a stage left at OP under NAME, or none.  */
+inline llvm::ArrayRef<int64_t>
+get_list (mlir::Operation *op, llvm::StringRef name)
+{
+    auto list = op->getAttrOfType<mlir::DenseI64ArrayAttr> (name);
+
+    return list ? list.asArrayRef () : llvm::ArrayRef<int64_t> ();
+}
+
+/* Leave the numbers LIST at OP.  */
+inline void
+set_list (mlir::Operation *op, llvm::StringRef name,
+          llvm::ArrayRef<int64_t> list)
+{
+    op->setAttr (name, mlir::DenseI64ArrayAttr::get (op->getContext (), list));
+}
+
+/* Return the number that a stage left at OP under NAME, or OTHER.  */
+inline int64_t
+get_number (mlir::Operation *op, llvm::StringRef name, int64_t other = 0)
+{
+    auto number = op->getAttrOfType<mlir::IntegerAttr> (name);
+
+    return number ? number.getInt () : other;
+}
+
+/* Leave the number N at OP.  */
+inline void
+set_number (mlir::Operation *op, llvm::StringRef name, int64_t n)
+{
+    op->setAttr (name, mlir::Builder (op->getContext ()).getI64IntegerAttr (n));
 }
 
 /* The number of the memory that the items of a group share, on a GPU.  */

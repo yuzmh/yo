@@ -109,12 +109,8 @@ is_product (linalg::GenericOp op)
     constexpr int64_t least = 256;
     SmallVector<int64_t> sizes = get_loop_sizes (op);
     loop_dims dims = get_dims (op);
-    int64_t length = 1;
 
-    for (unsigned dim : dims.reduced)
-        length *= sizes[dim];
-
-    if (length < least)
+    if (count_iterations (sizes, dims.reduced) < least)
         return false;
 
     for (OpOperand *x : op.getDpsInputOperands ())
@@ -158,8 +154,7 @@ add_copies (Block &blk)
                 continue;
 
             OpBuilder b (&op);
-            unsigned rank
-                = unsigned (cast<ShapedType> (v.getType ()).getRank ());
+            unsigned rank = cast<ShapedType> (v.getType ()).getRank ();
 
             operand.set (copy_elements (b, op.getLoc (), v,
                                         b.getMultiDimIdentityMap (rank),
@@ -234,7 +229,7 @@ starts_with_rows (AffineMap map, unsigned rows)
 {
     for (auto [i, expr] : llvm::enumerate (map.getResults ()))
     {
-        for (unsigned dim = 0; dim < rows; ++dim)
+        for (unsigned dim = 0; dim < rows; dim++)
         {
             if (i < rows ? expr != getAffineDimExpr (i, map.getContext ())
                          : expr.isFunctionOfDim (dim))
@@ -451,11 +446,10 @@ set_work (func::FuncOp func, step_t &step)
         llvm::append_range (terms, dynamic);
     }
 
-    Builder b (func.getContext ());
-    func->setAttr (mark::work, b.getI64IntegerAttr (work));
+    set_number (func, mark::work, work);
 
     if (!terms.empty ())
-        func->setAttr (mark::work_terms, b.getDenseI64ArrayAttr (terms));
+        set_list (func, mark::work_terms, terms);
 }
 
 /* If STEP replaces a part of the output, note at FUNC the offsets and sizes
@@ -473,8 +467,7 @@ set_box (func::FuncOp func, step_t &step)
     llvm::append_range (box, step.tail.getStaticSizes ());
 
     if (llvm::none_of (box, ShapedType::isDynamic))
-        func->setAttr (mark::box,
-                       DenseI64ArrayAttr::get (func.getContext (), box));
+        set_list (func, mark::box, box);
 }
 
 /* Return LIST with the values that MAP has for its own.  */
@@ -586,7 +579,7 @@ outline (step_t &step, const std::string &name)
     set_box (func, step);
 
     if (step.rows)
-        func->setAttr (mark::rows, b.getI64IntegerAttr (step.rows));
+        set_number (func, mark::rows, step.rows);
 
     Block *entry = func.addEntryBlock ();
     ArrayRef<BlockArgument> inner = entry->getArguments ();
@@ -598,7 +591,7 @@ outline (step_t &step, const std::string &name)
     map.map (args, inner);
     map.map (inputs, inner.take_front (num_inputs));
 
-    for (size_t i = 0; i <= num_inputs; ++i)
+    for (size_t i = 0; i <= num_inputs; i++)
         set_lengths (inner[i], replace (map, find_lengths (args[i])));
 
     func::ReturnOp::create (body, loc,

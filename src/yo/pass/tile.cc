@@ -53,8 +53,7 @@ set_open_units (tiler_t &t, Value length, int64_t grain)
     if (!arg || arg.getOwner () != &t.func.getBody ().front ())
         return false;
 
-    t.func->setAttr (mark::unit_terms,
-                     t.b.getDenseI64ArrayAttr ({ arg.getArgNumber (), grain }));
+    set_list (t.func, mark::unit_terms, { arg.getArgNumber (), grain });
 
     return true;
 }
@@ -92,7 +91,7 @@ yo::choose_spread (tiler_t &t, ArrayRef<cut_t> cuts)
 {
     LinalgOp root = t.root;
     SmallVector<int64_t> sizes = get_loop_sizes (root);
-    int64_t work = t.func->getAttrOfType<IntegerAttr> (mark::work).getInt ();
+    int64_t work = get_number (t.func, mark::work);
     int64_t most = 1;
     cut_t best;
 
@@ -142,7 +141,8 @@ yo::choose_spread (tiler_t &t, ArrayRef<cut_t> cuts)
         grain = llvm::alignTo (grain, std::lcm (line, best.size));
 
     if (!is_open)
-        set_units (t.func, llvm::divideCeil (sizes[best.dim], grain));
+        set_number (t.func, mark::units,
+                    llvm::divideCeil (sizes[best.dim], grain));
     else if (!set_open_units (
                  t, dyn_cast<Value> (find_loop_lengths (root)[best.dim]),
                  grain))
@@ -178,34 +178,16 @@ tile (tiler_t &t, LinalgOp op, ArrayRef<cut_t> cuts, bool fuse)
     }
 
     scf::SCFTilingOptions options;
-    SmallVector<LoopLikeOpInterface> loops;
 
     options.setTileSizes (sizes);
     options.setInterchange (order);
 
-    if (fuse)
-    {
-        auto done = tile_together (b, op, options);
+    auto loops = yo::cut_loops (b, op, options, fuse);
 
-        if (failed (done))
-            return failure ();
+    if (failed (loops))
+        return failure ();
 
-        loops = *done;
-    }
-    else
-    {
-        b.setInsertionPoint (op);
-        auto done = scf::tileUsingSCF (
-            b, cast<TilingInterface> (op.getOperation ()), options);
-
-        if (failed (done))
-            return failure ();
-
-        b.replaceOp (op, done->replacements);
-        loops = done->loops;
-    }
-
-    for (auto [loop, dim] : llvm::zip (loops, order))
+    for (auto [loop, dim] : llvm::zip (*loops, order))
     {
         if (dim == t.spread)
             loop->setAttr (is_spread, b.getUnitAttr ());
@@ -220,10 +202,7 @@ yo::cut_loops (tiler_t &t, StringRef mark, ArrayRef<cut_t> cuts, bool peel)
     if (cuts.empty ())
         return success ();
 
-    auto all = collect<LinalgOp> (t.func, [&] (LinalgOp op)
-                                  { return op->hasAttr (mark); });
-
-    for (LinalgOp op : all)
+    for (LinalgOp op : find_marked (t.func, mark))
     {
         if (failed (tile (t, op, cuts, mark == is_root)))
             return failure ();
@@ -424,13 +403,12 @@ run_bits (tiler_t &t, int64_t width)
 
 /* Run element by element, or only the outer loops ROWS so.  */
 static LogicalResult
-run_elements (tiler_t &t, IntegerAttr rows)
+run_elements (tiler_t &t, int64_t rows = 0)
 {
     cuts_t cuts = cut_singles (t.root);
 
     if (rows)
-        llvm::erase_if (cuts,
-                        [&] (cut_t cut) { return cut.dim >= rows.getInt (); });
+        llvm::erase_if (cuts, [&] (cut_t cut) { return cut.dim >= rows; });
 
     choose_spread (t, cuts);
 
@@ -449,19 +427,20 @@ set_update_units (tiler_t &t)
 
             if (int64_t parts = op.getSizes ()[0];
                 !ShapedType::isDynamic (parts))
-                set_units (t.func, parts);
+                set_number (t.func, mark::units, parts);
             else
                 set_open_units (t, op.getDynamic ()[0], 1);
         });
 
-    t.func.walk ([&] (WordsOp op) { set_units (t.func, op.getNumParts ()); });
+    t.func.walk ([&] (WordsOp op)
+                 { set_number (t.func, mark::units, op.getNumParts ()); });
 }
 
 /* Cut the loops of the root of T in the shape that is best for it.  */
 static LogicalResult
 run_loops (tiler_t &t)
 {
-    if (auto rows = t.func->getAttrOfType<IntegerAttr> (mark::rows))
+    if (int64_t rows = get_number (t.func, mark::rows))
         return run_elements (t, rows);
 
     if (t.core)
@@ -474,7 +453,7 @@ run_loops (tiler_t &t)
         if (int row = find_shared_row (t); row >= 0)
             return run_sums (t, row);
 
-        return run_elements (t, {});
+        return run_elements (t);
     }
 
     if (int64_t width = find_bits (t))
@@ -485,7 +464,7 @@ run_loops (tiler_t &t)
     if (int row = find_turned (t.root, column); row >= 0)
         return run_squares (t, row, column);
 
-    return run_elements (t, {});
+    return run_elements (t);
 }
 
 LogicalResult
@@ -496,25 +475,15 @@ yo::tile_loops (func::FuncOp func, const yo_target_t &target)
 
     tiler_t t = { func, target, IRRewriter (func.getContext ()) };
     IRRewriter &b = t.b;
-    auto add = [&] ()
-    {
-        unsigned count = func.getNumArguments ();
-
-        (void)func.insertArgument (count, b.getIndexType (), {},
-                                   func.getLoc ());
-
-        return func.getArgument (count);
-    };
-
     if (has_dynamic_lengths (func))
     {
-        t.together = add ();
-        func->setAttr (mark::unit_terms, b.getDenseI64ArrayAttr ({}));
+        t.together = add_number (func);
+        set_list (func, mark::unit_terms, {});
     }
 
-    t.lo = add ();
-    t.hi = add ();
-    set_units (func, 1);
+    t.lo = add_number (func);
+    t.hi = add_number (func);
+    set_number (func, mark::units, 1);
 
     func.walk (
         [&] (LinalgOp op)
