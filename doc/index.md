@@ -26,7 +26,7 @@ assert y[0, 0].item() == 1024.0
 
 The [quick start](start.md) explains this step by step.
 
-This is version 0.5. The interface is not stable yet and may still change, but large changes before
+This is version 0.6. The interface is not stable yet and may still change, but large changes before
 the stable version are not expected. The
 [changes](https://github.com/yuzmh/yo/blob/main/CHANGELOG.md) of each version are listed.
 

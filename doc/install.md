@@ -10,7 +10,7 @@ and ARM64. They work on Linux with glibc 2.35 or newer, as in Ubuntu 22.04, and 
 of LLVM and MLIR, for that processor and for GPUs:
 
 ```sh
-pip install ./yothon-0.5.0-cp313-cp313-manylinux_2_35_x86_64.whl
+pip install ./yothon-0.6.0-cp313-cp313-manylinux_2_35_x86_64.whl
 ```
 
 Only a GPU needs more: the [runtime of ROCm, or the driver of NVIDIA](#gpus).
@@ -132,7 +132,7 @@ With CMake:
 cmake_minimum_required(VERSION 3.25)
 project(Example LANGUAGES C)
 
-find_package(Yo 0.5 REQUIRED)
+find_package(Yo 0.6 REQUIRED)
 add_executable(program program.c)
 target_link_libraries(program PRIVATE Yo::Yo)
 ```

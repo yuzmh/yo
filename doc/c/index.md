@@ -66,7 +66,7 @@ With CMake:
 cmake_minimum_required(VERSION 3.25)
 project(Example LANGUAGES C)
 
-find_package(Yo 0.5 REQUIRED)
+find_package(Yo 0.6 REQUIRED)
 add_executable(program program.c)
 target_link_libraries(program PRIVATE Yo::Yo)
 ```

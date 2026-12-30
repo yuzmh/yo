@@ -13,7 +13,7 @@
 #   cmake --install build
 
 cmake_minimum_required(VERSION 3.25)
-project(Yo VERSION 0.5.0 LANGUAGES C CXX
+project(Yo VERSION 0.6.0 LANGUAGES C CXX
         DESCRIPTION "Builds, compiles and runs compute kernels")
 
 set(YO_LLVM_VERSION 23)

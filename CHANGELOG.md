@@ -1,11 +1,11 @@
 # Changes
 
-## Not released
+## 0.6.0
 
 **Added**
 
 - The device `cuda`, for GPUs of NVIDIA from Pascal on. It needs the driver, but not the CUDA
-  toolkit. All tests pass on a Tesla T4.
+  toolkit. The tests have passed on a Tesla T4.
 
 **Faster**
 
