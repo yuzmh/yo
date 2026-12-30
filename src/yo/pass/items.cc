@@ -149,7 +149,8 @@ find_turned_tile (LinalgOp root, item_tile_t &tile)
 
 /* Choose TILE so that an element that CORE reads serves several results.  */
 void
-find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
+find_sum_tile (LinalgOp root, LinalgOp core, const yo_target_t &target,
+               item_tile_t &tile)
 {
     SmallVector<int64_t> loops = get_loop_sizes (core);
     SmallVector<unsigned> parallel = get_dims (core).parallel;
@@ -214,13 +215,16 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
     /* Sums and terms stay in registers of 32 bits, of which each item has 256.
        Larger tiles read less, as long as enough items are left to fill the
        units.  The largest ones only leave room for few items at once, and
-       so need more to follow.  Tall tiles are best, since the items of a
-       wave share what they read for each row.  */
-    constexpr int64_t items_per_core = 512, large = 128, most_width = 8;
+       so need more to follow, except on GPUs of NVIDIA, whose caches are
+       smaller.  Tall tiles are best, since the items of a wave share what they
+       read for each row.  */
+    constexpr int64_t large = 128, most_width = 8;
     constexpr int64_t wave_size = 32;
 
     /* Lengths that are not known may turn out to be short.  */
     const int64_t most = has_known_loops (core) ? large : 32;
+    const int64_t items_per_core = is_nvidia (target) ? 96 : 512;
+    const int64_t more = is_nvidia (target) ? 1 : 2;
     int64_t results = count_iterations (loops, parallel), size = 32;
 
     /* Terms are as wide as the widest number that they are made of.  */
@@ -231,7 +235,8 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
     {
         int64_t sums = 2 * tile.width * tile.height;
         int64_t registers = sums * size / 32;
-        int64_t items = items_per_core * cores * (registers >= large ? 2 : 1);
+        int64_t items
+            = items_per_core * target.cores * (registers >= large ? more : 1);
 
         if (registers > most || results / sums < items)
             break;
@@ -246,9 +251,9 @@ find_sum_tile (LinalgOp root, LinalgOp core, int64_t cores, item_tile_t &tile)
     tile.row = wave_size;
 }
 
-/* Choose the tile of an item for a GPU with CORES cores.  */
+/* Choose the tile of an item of the GPU TARGET.  */
 item_tile_t
-find_tile (func::FuncOp func, LinalgOp root, int64_t cores)
+find_tile (func::FuncOp func, LinalgOp root, const yo_target_t &target)
 {
     item_tile_t tile;
     LinalgOp core = find_core (func);
@@ -259,7 +264,7 @@ find_tile (func::FuncOp func, LinalgOp root, int64_t cores)
         return {};
 
     if (core)
-        find_sum_tile (root, core, cores, tile);
+        find_sum_tile (root, core, target, tile);
     else
         find_turned_tile (root, tile);
 
@@ -585,9 +590,10 @@ note_rows (func::FuncOp func, ArrayRef<LinalgOp> loops)
 }
 
 /* Cut the parallel loops of ROOT in the step FUNC, so that each UNIT of work
-   is one tile, for a GPU with CORES cores.  */
+   is one tile, for the GPU TARGET.  */
 LogicalResult
-cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
+cut_root (func::FuncOp func, LinalgOp root, Value unit,
+          const yo_target_t &target)
 {
     IRRewriter b (func.getContext ());
     SmallVector<int64_t> all = get_loop_sizes (root);
@@ -630,7 +636,7 @@ cut_root (func::FuncOp func, LinalgOp root, Value unit, int64_t cores)
     }
     else
     {
-        tile = find_tile (func, root, cores);
+        tile = find_tile (func, root, target);
     }
 
     if (tile.wide >= 0)
@@ -761,7 +767,7 @@ cut_updates (func::FuncOp func, ScatterOp op, int64_t cores)
 
 /* Choose the units of the step FUNC, and cut its loops to them.  */
 LogicalResult
-cut_step (func::FuncOp func, int64_t cores)
+cut_step (func::FuncOp func, const yo_target_t &target)
 {
     bool isdynamic = has_dynamic_lengths (func);
 
@@ -783,7 +789,7 @@ cut_step (func::FuncOp func, int64_t cores)
         if (!isdynamic)
             note_rows (func, loops);
 
-        return cut_root (func, loops.back (), unit, cores);
+        return cut_root (func, loops.back (), unit, target);
     }
 
     set_number (func, mark::units, 1);
@@ -792,7 +798,7 @@ cut_step (func::FuncOp func, int64_t cores)
                { set_number (func, mark::units, op.getNumParts ()); });
 
     for (auto op : collect<ScatterOp> (func))
-        cut_updates (func, op, cores);
+        cut_updates (func, op, target.cores);
 
     return success ();
 }
@@ -807,7 +813,7 @@ distribute_items (func::FuncOp func, const yo_target_t &target)
     if (!func->hasAttr (mark::step))
         return success ();
 
-    if (failed (cut_step (func, std::max (target.cores, 1u))))
+    if (failed (cut_step (func, target)))
         return failure ();
 
     /* An item only needs its own part of a temporary tensor.  */

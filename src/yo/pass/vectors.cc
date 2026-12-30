@@ -119,7 +119,7 @@ is_decided (scf::ForOp loop)
 
 /* Unroll the innermost sums that compare their index.  On a GPU, do a few
    iterations of the others at once, so that one instruction reads neighbors of
-   all of them, and at least 64 bits.  */
+   all of them, and at least 128 bits.  */
 void
 unroll_sums (func::FuncOp func, bool is_gpu)
 {
@@ -153,7 +153,7 @@ unroll_sums (func::FuncOp func, bool is_gpu)
                                            .getIntOrFloatBitWidth ());
         }
 
-        uint64_t factor = 64 / std::max (bits, 8u);
+        uint64_t factor = 128 / std::max (bits, 8u);
         auto count = loop.getStaticTripCount ();
 
         if (!count || count->getZExtValue () >= factor)
