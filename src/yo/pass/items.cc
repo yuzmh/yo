@@ -189,8 +189,10 @@ find_sum_tile (LinalgOp root, LinalgOp core, const yo_target_t &target,
 
     if (tall < 0)
     {
+        /* As many results as one instruction writes.  With more, the items of
+           a wave would write to more lines of the cache at once.  */
         if (shares_reads (core, wide))
-            tile.width = loops[wide];
+            tile.width = 4;
 
         return;
     }
@@ -221,8 +223,10 @@ find_sum_tile (LinalgOp root, LinalgOp core, const yo_target_t &target,
     constexpr int64_t large = 128, most_width = 8;
     constexpr int64_t wave_size = 32;
 
-    /* Lengths that are not known may turn out to be short.  */
-    const int64_t most = has_known_loops (core) ? large : 32;
+    /* Lengths that are not known may turn out to be short.  All terms of short
+       sums are in registers at once, which leaves less room.  */
+    int64_t terms = count_iterations (loops, get_dims (core).reduced);
+    const int64_t most = has_known_loops (core) && terms >= 32 ? large : 32;
     const int64_t items_per_core = is_nvidia (target) ? 96 : 512;
     const int64_t more = is_nvidia (target) ? 1 : 2;
     int64_t results = count_iterations (loops, parallel), size = 32;

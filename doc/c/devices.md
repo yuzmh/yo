@@ -91,7 +91,7 @@ if they are not known.
 | `vector` | the bits of a vector                     | 32 bits for each work item of a wave      |
 | `l1`     | the first cache of data of a core        | 0                                         |
 | `l2`     | the second cache                         | the second cache                          |
-| `l3`     | the last cache                           | 0                                         |
+| `l3`     | the last cache                           | the last cache of a GPU of AMD, or 0      |
 | `memory` | the memory of the computer               | the memory of the GPU                     |
 
 The structure belongs to the context. For a processor, `cores` is what `threads` and `YO_THREADS`

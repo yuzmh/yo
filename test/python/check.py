@@ -331,6 +331,20 @@ def memory():
 
 
 @test
+def rows():
+    """Several steps that read the same large rows, which a GPU runs as one."""
+    for shape in (2048, 4096), (4099, 2100):
+        a = rng.random(shape, "f4")
+        x, mean = dev.array(a), a.mean(1, keepdims=True, dtype="f8")
+        e = np.exp(a - a.max(1, keepdims=True), dtype="f8")
+        same(yo.softmax(x, 1), e / e.sum(1, keepdims=True), 1e-3)
+        same(x.std(1), a.std(1, dtype="f8"), 1e-3)
+        same(x.argmax(1), a.argmax(1))
+        norm = yo.jit(lambda x: (x - x.mean(1, keepdims=True)) / x.std(1, keepdims=True))
+        same(norm(x), (a - mean) / a.std(1, keepdims=True, dtype="f8"), 1e-2)
+
+
+@test
 def scans():
     """Sums and the like up to each element."""
     for n in (1, 7, 16, 17, 256, 1000, 5000):
@@ -349,6 +363,12 @@ def scans():
     for axis in (0, 1, 2):
         same(dev.array(a).cumsum(axis), a.cumsum(axis), 1e-4)
         same(yo.scan("mul", dev.array(a), axis), a.cumprod(axis), 1e-4)
+    # The last block may be shorter, and columns are scanned in place.
+    for shape in (3, 257), (2, 4099), (300, 7), (1000, 5, 3), (40, 512, 2):
+        a = rng.integers(-9, 9, shape, "i4")
+        for axis in range(len(shape)):
+            same(yo.cumsum(dev.array(a), axis), a.cumsum(axis))
+            same(yo.scan("max", dev.array(a), axis), np.maximum.accumulate(a, axis))
 
 
 @test

@@ -7,6 +7,16 @@
 - The device `cuda`, for GPUs of NVIDIA from Pascal on. It needs the driver, but not the CUDA
   toolkit. All tests pass on a Tesla T4.
 
+**Faster**
+
+- `cumsum`, `cumprod` and `scan` read each block of 16 elements once and write their results in
+  place. Along columns, they take a tenth of the time on a GPU of AMD, and a sixth on processors.
+- On GPUs, steps that read the same large rows run as one, so that the memory is read once. This
+  helps `softmax`, `std`, `argmax` and normalization of arrays that do not fit into the caches.
+- Products on GPUs read four numbers at once, and those on GPUs of NVIDIA have larger tiles. Batches
+  of products take up to 40 % less time on a GPU of AMD.
+- A result in another shape, or a part of one, needs no copy.
+
 **Fixed**
 
 - Lists become `f64` without a detour through `f32` where this is the wanted type, as in
@@ -16,6 +26,7 @@
 
 - The libraries are optimized as a whole when they are linked, with GCC and with Clang. This makes
   them up to 9 % smaller. `-DYO_LTO=OFF` turns it off.
+- `dev.info` and `yo_device` tell the last cache of GPUs of AMD.
 - Updates on a GPU of AMD take up to 18 % less time.
 - Processors compute with `bf16` in place, in half the time, and the rest of a division of `f64`
   too.

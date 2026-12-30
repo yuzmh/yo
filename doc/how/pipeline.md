@@ -143,6 +143,11 @@ On a processor, operations that compute a row from the same row of other tensors
 the rows, if a row takes at most 16 KiB. What one leaves for the next stays in the first cache then.
 A product with a long sum, which reads the same operand for many results, is a step of its own.
 
+On a GPU, such steps become the _phases_ of one launch, if the rows do not fit into the caches all
+together. Each group of work items has one row. It runs one phase after another, and waits between
+them until all its items are done. So the memory is read once, and the later phases find the row in
+the cache.
+
 ### Memory between the steps
 
 MLIR decides which tensors share memory, so that a step works in place if it only needs the old
