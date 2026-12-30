@@ -90,6 +90,9 @@ enum
     hipl2 = 19,        /* The bytes of the second cache.  */
     hipmostitems = 56, /* See yo_gpuapi_t.  */
     hipcores = 63,
+    hipbus = 67, /* The place of the GPU in the computer.  */
+    hipslot = 68,
+    hipdomain = 69,
     hipwave = 87,
     comgrlog = 5,
     comgrrelocatable = 7,
@@ -357,6 +360,72 @@ linkfiles (yo_gpu_t *g, int count, const yo_block_t *files, size_t *size)
 
 /* Devices.  */
 
+/* Return the number after NAME in the file PATH of the driver, or -1.  */
+static long
+readnumber (const char *path, const char *name)
+{
+    char word[64];
+    long n, found = -1;
+    FILE *f = fopen (path, "re");
+
+    if (!f)
+        return -1;
+
+    while (found < 0 && fscanf (f, "%63s %ld", word, &n) == 2)
+    {
+        if (!strcmp (word, name))
+            found = n;
+    }
+
+    fclose (f);
+
+    return found;
+}
+
+/* Return the bytes of the third cache of the GPU, or 0.  Only the driver tells
+   them, which knows the GPU by its place.  */
+static size_t
+lastcache (yo_gpu_t *g)
+{
+    static const char nodes[] = "/sys/class/kfd/kfd/topology/nodes";
+    char path[128];
+    int bus, slot, domain;
+    long at;
+
+    if (hip.attribute (&bus, hipbus, g->i)
+        || hip.attribute (&slot, hipslot, g->i)
+        || hip.attribute (&domain, hipdomain, g->i))
+        return 0;
+
+    for (int node = 0;; node++)
+    {
+        snprintf (path, sizeof path, "%s/%d/properties", nodes, node);
+        at = readnumber (path, "location_id");
+
+        if (at < 0)
+            return 0;
+
+        /* The last three bits are the function.  */
+        if (at >> 3 != (bus << 5 | slot)
+            || readnumber (path, "domain") != domain)
+            continue;
+
+        for (int i = 0;; i++)
+        {
+            snprintf (path, sizeof path, "%s/%d/caches/%d/properties", nodes,
+                      node, i);
+
+            long level = readnumber (path, "level");
+
+            if (level < 0)
+                return 0;
+
+            if (level == 3)
+                return readnumber (path, "size") << 10;
+        }
+    }
+}
+
 /* Read the names of the GPU.  That of the chip may end with settings, such as
    "gfx90a:sramecc+:xnack-".  One like ":xnack-" is the feature "-xnack".  */
 static int
@@ -383,6 +452,8 @@ describe (yo_gpu_t *g)
 
     if (l2 > 0)
         g->d.target.l2 = l2;
+
+    g->d.target.l3 = lastcache (g);
 
     size_t end = strcspn (chip, ":");
     int n

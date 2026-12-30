@@ -284,55 +284,55 @@ def _neutral(op, t):
     return (1 << bits) - 1 if op == "min" else -(1 << bits) if t.is_signed else 0
 
 
-def _block(op, x, size, r, k, t):
-    """Return the element ``t`` of a block, or what changes nothing behind the last one."""
-    n, at = x.shape[1], k * size + t
-    if n % size == 0:
-        return x[r, at]
-    return where(at < n, x[r, _minimum(at, n - 1)], _neutral(op, x.dtype))
+def _block(op, x, r, at, rest):
+    """Return an element of each row, or what changes nothing behind the last one."""
+    n = x.shape[1]
+    if n % _BLOCK == 0:
+        return x[r, at, *rest]
+    return where(at < n, x[r, _minimum(at, n - 1), *rest], _neutral(op, x.dtype))
 
 
 @jit
-def _reduce_blocks(op, x, size):
+def _reduce_blocks(op, x):
     """Combine the elements of each block."""
-    r, k, t = axes(x.shape[0], -(-x.shape[1] // size), size)
-    return bind(reduce(op, _block(op, x, size, r, k, t), t), r, k)
+    r, k, t, *rest = axes(x.shape[0], -(-x.shape[1] // _BLOCK), _BLOCK, *x.shape[2:])
+    return bind(reduce(op, _block(op, x, r, k * _BLOCK + t, rest), t), r, k, *rest)
 
 
 @jit
-def _scan_blocks(op, x, before, size, with_own):
+def _scan_blocks(op, x, before, with_own):
     """Scan each block on top of what comes before it, with or without an element."""
-    rows, n = x.shape
-    r, k, i, t = axes(rows, -(-n // size), size, size)
+    rows, n, *more = x.shape
+    r, k, i, *rest, t = axes(rows, -(-n // _BLOCK), _BLOCK, *more, _BLOCK)
     known = t <= i if with_own else t < i
-    out = where(known, _block(op, x, size, r, k, t), _neutral(op, x.dtype))
-    out = reduce(op, out, t)
+    out = _block(op, x, r, k * _BLOCK + t, rest)
+    out = reduce(op, where(known, out, _neutral(op, x.dtype)), t)
     if before is not None:
-        out = _COMBINE[op](before[r, k], out)
-    return bind(out, r, k, i).reshape(rows, -1)[:, :n]
+        out = _COMBINE[op](before[r, k, *rest], out)
+    return bind(out, r, k, i, *rest).reshape(rows, -1, *more)[:, :n]
 
 
 def _scan(op, x, with_own=True):
     """Scan the rows with blocks."""
     before = None
     if x.shape[1] > _BLOCK:
-        before = _scan(op, _reduce_blocks(op, x, _BLOCK), False)
-    return _scan_blocks(op, x, before, _BLOCK, with_own)
+        before = _scan(op, _reduce_blocks(op, x), False)
+    return _scan_blocks(op, x, before, with_own)
 
 
 @jit
 def _scan_odd(op, x):
     """Scan rows whose last block is shorter, so that only this one takes longer."""
-    rows, n = x.shape
+    rows, n, *more = x.shape
     blocks = n // _BLOCK
     n = blocks * _BLOCK
-    sums = var((rows, blocks + 1), x.dtype)
-    sums[:, :blocks] = _reduce_blocks(op, x[:, :n], _BLOCK)
+    sums = var((rows, blocks + 1, *more), x.dtype)
+    sums[:, :blocks] = _reduce_blocks(op, x[:, :n])
     sums[:, blocks:] = _neutral(op, x.dtype)
     before = _scan(op, sums, False)
     out = var(x.shape, x.dtype)
-    out[:, :n] = _scan_blocks(op, x[:, :n], before[:, :blocks], _BLOCK, True)
-    out[:, n:] = _scan_blocks(op, x[:, n:], before[:, blocks:], _BLOCK, True)
+    out[:, :n] = _scan_blocks(op, x[:, :n], before[:, :blocks], True)
+    out[:, n:] = _scan_blocks(op, x[:, n:], before[:, blocks:], True)
     return out
 
 
@@ -344,10 +344,11 @@ def scan(op, x, axis=None):
         x = widen(x)
     if axis is None:
         x, axis = x.reshape(-1), 0
-    rows, back = _last(x, axis)
-    n = rows.shape[1]
+    axis, shape = find_axis(x, axis), x.shape
+    n, rest = shape[axis], math.prod(shape[axis + 1 :])
+    rows = x.reshape(math.prod(shape[:axis]), n, *(rest,) * (rest > 1))
     is_odd = n % _BLOCK and n > _BLOCK**2
-    return back(_scan_odd(op, rows) if is_odd else _scan(op, rows))
+    return (_scan_odd(op, rows) if is_odd else _scan(op, rows)).reshape(shape)
 
 
 def cumprod(x, axis=None):

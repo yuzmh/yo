@@ -295,6 +295,60 @@ turn_to_shape (tensor::ExtractSliceOp op, PatternRewriter &b)
     return success ();
 }
 
+/* Return whether OP gives a tensor another shape.  */
+bool
+is_shape (Operation *op)
+{
+    return isa_and_nonnull<tensor::ExpandShapeOp, tensor::CollapseShapeOp> (op);
+}
+
+/* Change the shape once instead of several times, if one step is enough.  */
+template <typename op_t>
+LogicalResult
+join_shapes (op_t op, PatternRewriter &b)
+{
+    Value from = op.getSrc ();
+    RankedTensorType to = op.getType ();
+
+    if (!is_shape (from.getDefiningOp ()))
+        return failure ();
+
+    while (is_shape (from.getDefiningOp ()))
+        from = from.getDefiningOp ()->getOperand (0);
+
+    auto old = cast<RankedTensorType> (from.getType ());
+
+    if (!old.hasStaticShape () || !to.hasStaticShape ())
+        return failure ();
+
+    if (old == to)
+    {
+        b.replaceOp (op, from);
+        return success ();
+    }
+
+    const bool is_smaller = to.getRank () < old.getRank ();
+
+    if (to.getRank () == old.getRank ())
+        return failure ();
+
+    auto groups = is_smaller
+                      ? getReassociationIndicesForCollapse (old.getShape (),
+                                                            to.getShape ())
+                      : getReassociationIndicesForCollapse (to.getShape (),
+                                                            old.getShape ());
+
+    if (!groups)
+        return failure ();
+
+    if (is_smaller)
+        b.replaceOpWithNewOp<tensor::CollapseShapeOp> (op, to, from, *groups);
+    else
+        b.replaceOpWithNewOp<tensor::ExpandShapeOp> (op, to, from, *groups);
+
+    return success ();
+}
+
 /* Drop lengths of 1 before a part is inserted, and not after this.  Then the
    part goes directly to where the result will be.  */
 LogicalResult
@@ -375,6 +429,8 @@ fuse_loops (func::FuncOp func, const yo_target_t &target)
 
     RewritePatternSet rest (c);
     rest.add (drop_result).add (turn_to_shape).add (insert_later);
+    rest.add (join_shapes<tensor::ExpandShapeOp>);
+    rest.add (join_shapes<tensor::CollapseShapeOp>);
     tensor::populateFoldTensorEmptyPatterns (rest);
     linalg::populateEraseUnusedOperandsAndResultsPatterns (rest);
 

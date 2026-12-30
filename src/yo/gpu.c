@@ -471,6 +471,7 @@ describe (yo_gpu_t *g)
     info->cores = t->cores = cores;
     info->vector = wave * t->vectorbits;
     info->l2 = t->l2;
+    info->l3 = t->l3;
 
     return 0;
 }
