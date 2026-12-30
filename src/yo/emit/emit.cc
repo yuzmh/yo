@@ -5,7 +5,6 @@
 
    Each step has a body, and a function around it that the device calls.  */
 
-#include "ir/ir.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"

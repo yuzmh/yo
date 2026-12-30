@@ -51,7 +51,6 @@ from yothon.ops import (
     norm,
     prod,
     scan,
-    softmax,
     sort,
     stack,
     std,

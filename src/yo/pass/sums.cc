@@ -54,50 +54,6 @@ yo::find_shared_row (tiler_t &t)
     return is_shared && sizes[row] >= rows_at_once ? row : -1;
 }
 
-/* Return how many results along ROW to compute before the next index of
-   the other loops, so that what these read again is still in a cache.
-   Return 0 if all of it fits, or if nothing is read again.  */
-static int64_t
-get_rows_in_cache (tiler_t &t, int row)
-{
-    SmallVector<int64_t> sizes = get_loop_sizes (t.core);
-    loop_dims dims = get_dims (t.core);
-    int64_t bytes = 0, again = 1;
-
-    llvm::erase (dims.parallel, row);
-
-    for (int dim : dims.parallel)
-        again *= sizes[dim];
-
-    for (OpOperand *x : t.core.getDpsInputOperands ())
-    {
-        AffineMap map = t.core.getMatchingIndexingMap (x);
-
-        if (!has_dim (map, row))
-            continue;
-
-        if (llvm::any_of (dims.parallel,
-                          [&] (int dim) { return has_dim (map, dim); }))
-            return 0;
-
-        bytes += sizes[dims.reduced[0]] * get_bit_width (x->get ()) / 8;
-    }
-
-    int64_t room = t.target.l1 / 2;
-
-    if (!bytes || again < 8 || t.spread == row || sizes[row] * bytes <= room)
-        return 0;
-
-    /* Long rows only fit into the second cache.  */
-    if (room / bytes < 2 * rows_at_once)
-        room = t.target.l2 / 2;
-
-    int64_t block
-        = std::max<int64_t> (room / bytes / rows_at_once, 1) * rows_at_once;
-
-    return block < sizes[row] ? block : 0;
-}
-
 /* Let each vector of the loop ALONG have sums of its own, which are added
    at the end.  */
 static LogicalResult
@@ -134,17 +90,13 @@ yo::run_sums (tiler_t &t, int row)
 {
     int64_t width = 2 * get_lanes (t.target, t.core);
     unsigned along = get_dims (t.core).reduced[0];
-    cuts_t cuts = cut_singles (t.core, row), outer;
+    cuts_t cuts = cut_singles (t.core, row);
 
     cuts.push_back ({ row, rows_at_once });
 
     choose_spread (t, cuts);
 
-    if (int64_t block = get_rows_in_cache (t, row))
-        outer.push_back ({ row, block });
-
-    if (failed (cut_loops (t, is_root, outer))
-        || failed (cut_loops (t, is_root, cuts))
+    if (failed (cut_loops (t, is_root, cuts))
         || failed (split_lanes (t, along, width)))
         return failure ();
 

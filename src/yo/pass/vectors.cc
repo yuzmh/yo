@@ -8,7 +8,6 @@
    registers while a loop runs.  The second one, after the tensors became
    memory, breaks these vectors into those that the processor has.  */
 
-#include "ir/ir.h"
 #include "llvm/TargetParser/Triple.h"
 #include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"

@@ -140,11 +140,17 @@ prepare (IRRewriter &b, linalg::GenericOp op, OpOperand *x, unsigned wide)
     return true;
 }
 
-/* Prepare all operands of the product OP.  */
+/* Prepare all operands of the product OP.  On a GPU, which starts each copy as
+   a step of its own, only large products are worth this.  */
 static void
-prepare_all (IRRewriter &b, linalg::GenericOp op)
+prepare_all (IRRewriter &b, linalg::GenericOp op, bool is_gpu)
 {
+    constexpr int64_t least_terms = 1 << 22;
+
     AffineMap out = get_output_map (op);
+
+    if (is_gpu && has_known_loops (op) && get_num_iterations (op) < least_terms)
+        return;
 
     if (!out.getNumResults () || !out.isProjectedPermutation ())
         return;
@@ -293,7 +299,7 @@ yo::pack_operands (func::FuncOp func, const yo_target_t &target)
     for (linalg::GenericOp op : all)
     {
         if (target.isgpu || !make_panels (b, op, target))
-            prepare_all (b, op);
+            prepare_all (b, op, target.isgpu);
     }
 
     return success ();

@@ -351,8 +351,8 @@ join_dims (nest_builder_t &n, view_t &x)
     std::reverse (groups.begin (), groups.end ());
 
     x.source = tensor::CollapseShapeOp::create (n.b, n.loc, x.source, groups);
-    x.shape = shape;
-    x.positions = positions;
+    x.shape = std::move (shape);
+    x.positions = std::move (positions);
 }
 
 /* Split the dimensions of X that several axes go through once, like
@@ -399,8 +399,8 @@ split_dims (nest_builder_t &n, view_t &x)
 
     x.source = tensor::ExpandShapeOp::create (n.b, n.loc, ty, x.source, groups,
                                               n.lengths.get (shape));
-    x.shape = shape;
-    x.positions = positions;
+    x.shape = std::move (shape);
+    x.positions = std::move (positions);
 }
 
 /* Make the element V of SOURCE, which has the lengths SHAPE, an operand,

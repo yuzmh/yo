@@ -96,12 +96,6 @@ def norm(x, *axes, axis=None, keepdims=False):
     return _core.sqrt(reduce("add", x * x, _axes(x, axes, axis), keepdims))
 
 
-def softmax(x, axis=-1):
-    """Return positive numbers that add up to 1 along an axis, in the ratios of exp(x)."""
-    y = _core.exp(x - reduce("max", x, axis, True))
-    return y / reduce("add", y, axis, True)
-
-
 @jit
 def _find(op, x, axis, keepdims):
     """Return the first position of the least or the greatest element of an axis."""

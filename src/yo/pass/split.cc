@@ -519,11 +519,13 @@ join_sums (linalg::GenericOp op, PatternRewriter &b)
 }
 
 /* If SUM reads all operands many times, and some of its loops only pair rows of
-   them, make a result for each pair first, and add these up then.  */
+   them, make a result for each pair first, and add these up then.  Processors
+   only gain from this while the results stay in the first cache.  */
 void
-separate_pairs (linalg::GenericOp sum)
+separate_pairs (linalg::GenericOp sum, const yo_target_t &target)
 {
-    constexpr int64_t least_reads = 8, least_length = 8, most_pairs = 1 << 24;
+    constexpr int64_t least_reads = 8, least_length = 8;
+    const int64_t most_pairs = target.isgpu ? 1 << 24 : target.l1 / 4;
 
     auto how = match_sum (sum);
 
@@ -598,10 +600,10 @@ separate_pairs (linalg::GenericOp sum)
 }
 
 LogicalResult
-separate_sums (func::FuncOp func, const yo_target_t &)
+separate_sums (func::FuncOp func, const yo_target_t &target)
 {
     for (auto sum : collect<linalg::GenericOp> (func))
-        separate_pairs (sum);
+        separate_pairs (sum, target);
 
     RewritePatternSet rules (func.getContext ());
 

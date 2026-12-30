@@ -330,6 +330,13 @@ def memory():
     fails(BufferError, dev.wrap, b"a" * 64)
 
 
+@yo.jit
+def softmax(x, axis):
+    """Return positive numbers that add up to 1 along an axis."""
+    e = yo.exp(x - x.max(axis, keepdims=True))
+    return e / e.sum(axis, keepdims=True)
+
+
 @test
 def rows():
     """Several steps that read the same large rows, which a GPU runs as one."""
@@ -337,7 +344,7 @@ def rows():
         a = rng.random(shape, "f4")
         x, mean = dev.array(a), a.mean(1, keepdims=True, dtype="f8")
         e = np.exp(a - a.max(1, keepdims=True), dtype="f8")
-        same(yo.softmax(x, 1), e / e.sum(1, keepdims=True), 1e-3)
+        same(softmax(x, 1), e / e.sum(1, keepdims=True), 1e-3)
         same(x.std(1), a.std(1, dtype="f8"), 1e-3)
         same(x.argmax(1), a.argmax(1))
         norm = yo.jit(lambda x: (x - x.mean(1, keepdims=True)) / x.std(1, keepdims=True))
@@ -863,9 +870,8 @@ def shortcuts():
     a = rng.random((6, 50), "f4")
     x = dev.array(a)
     e = np.exp(a)
-    for soft in (yo.softmax, yo.jit(lambda x: yo.softmax(x))):
-        same(soft(x), e / e.sum(1, keepdims=True), 1e-5)
-    same(yo.softmax(x, axis=0), e / e.sum(0), 1e-5)
+    same(softmax(x, 1), e / e.sum(1, keepdims=True), 1e-5)
+    same(softmax(x, 0), e / e.sum(0), 1e-5)
     same(yo.norm(x), np.linalg.norm(a), 1e-5)
     same(yo.norm(x, axis=1), np.linalg.norm(a, axis=1), 1e-5)
     for axis in (0, 1, -1):

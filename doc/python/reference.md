@@ -222,7 +222,6 @@ More in [Math and bits](math.md).
 | `sort(x, axis=-1, descending=False)`                    | The elements in order. NaN is the greatest.                                                         |
 | `argsort(x, axis=-1, descending=False)`                 | The positions that sort, as `i32`. Equal elements keep their order.                                 |
 | `norm(x, *axes, axis=None, keepdims=False)`             | The square root of the sum of the squares.                                                          |
-| `softmax(x, axis=-1)`                                   | `exp(x)` divided by its sum along an axis.                                                          |
 | `bincount(places, n, weights=None)`                     | How often each number below `n` occurs, or the sum of its weights.                                  |
 | `take_along_axis(x, places, axis=-1)`                   | The element at each position along an axis, such as those of `argsort`.                             |
 | `einsum(formula, *xs)`                                  | The sum of products that a formula such as `"ik,kj->ij"` describes.                                 |

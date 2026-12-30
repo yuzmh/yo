@@ -15,7 +15,6 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "pass/pass.h"
 #include "pass/shapes.h"
-#include "pass/tiling.h"
 
 using namespace mlir;
 
@@ -273,53 +272,48 @@ drop_result (linalg::GenericOp op, PatternRewriter &b)
     return success ();
 }
 
-/* A part that has all elements is only another shape.  */
-LogicalResult
-turn_to_shape (tensor::ExtractSliceOp op, PatternRewriter &b)
+/* Return the tensor of which V is only another shape, or null.  This may be a
+   part that has all elements.  */
+Value
+get_reshaped (Value v)
 {
-    RankedTensorType from = op.getSourceType (), to = op.getType ();
+    Operation *op = v.getDefiningOp ();
 
-    if (!from.hasStaticShape () || from == to
+    if (!isa_and_nonnull<tensor::ExpandShapeOp, tensor::CollapseShapeOp,
+                         tensor::ExtractSliceOp> (op))
+        return {};
+
+    auto from = cast<RankedTensorType> (op->getOperand (0).getType ());
+    auto to = cast<RankedTensorType> (v.getType ());
+
+    if (!from.hasStaticShape () || !to.hasStaticShape ()
         || from.getNumElements () != to.getNumElements ())
-        return failure ();
+        return {};
 
-    auto groups
-        = getReassociationIndicesForCollapse (from.getShape (), to.getShape ());
-
-    if (!groups)
-        return failure ();
-
-    b.replaceOpWithNewOp<tensor::CollapseShapeOp> (op, to, op.getSource (),
-                                                   *groups);
-
-    return success ();
+    return op->getOperand (0);
 }
 
-/* Return whether OP gives a tensor another shape.  */
-bool
-is_shape (Operation *op)
-{
-    return isa_and_nonnull<tensor::ExpandShapeOp, tensor::CollapseShapeOp> (op);
-}
-
-/* Change the shape once instead of several times, if one step is enough.  */
+/* Change the shape once instead of several times, if one step is enough.  A
+   part becomes a change of the shape.  */
 template <typename op_t>
 LogicalResult
 join_shapes (op_t op, PatternRewriter &b)
 {
-    Value from = op.getSrc ();
     RankedTensorType to = op.getType ();
+    Value from = op;
+    int count = 0;
 
-    if (!is_shape (from.getDefiningOp ()))
+    while (Value before = get_reshaped (from))
+    {
+        from = before;
+        count++;
+    }
+
+    if (count < (isa<tensor::ExtractSliceOp> (op) ? 1 : 2))
         return failure ();
-
-    while (is_shape (from.getDefiningOp ()))
-        from = from.getDefiningOp ()->getOperand (0);
 
     auto old = cast<RankedTensorType> (from.getType ());
-
-    if (!old.hasStaticShape () || !to.hasStaticShape ())
-        return failure ();
+    bool is_less = to.getRank () < old.getRank ();
 
     if (old == to)
     {
@@ -327,70 +321,16 @@ join_shapes (op_t op, PatternRewriter &b)
         return success ();
     }
 
-    const bool is_smaller = to.getRank () < old.getRank ();
+    auto groups = getReassociationIndicesForCollapse (
+        (is_less ? old : to).getShape (), (is_less ? to : old).getShape ());
 
-    if (to.getRank () == old.getRank ())
+    if (!groups || to.getRank () == old.getRank ())
         return failure ();
 
-    auto groups = is_smaller
-                      ? getReassociationIndicesForCollapse (old.getShape (),
-                                                            to.getShape ())
-                      : getReassociationIndicesForCollapse (to.getShape (),
-                                                            old.getShape ());
-
-    if (!groups)
-        return failure ();
-
-    if (is_smaller)
+    if (is_less)
         b.replaceOpWithNewOp<tensor::CollapseShapeOp> (op, to, from, *groups);
     else
         b.replaceOpWithNewOp<tensor::ExpandShapeOp> (op, to, from, *groups);
-
-    return success ();
-}
-
-/* Drop lengths of 1 before a part is inserted, and not after this.  Then the
-   part goes directly to where the result will be.  */
-LogicalResult
-insert_later (tensor::CollapseShapeOp op, PatternRewriter &b)
-{
-    auto insert = op.getSrc ().getDefiningOp<tensor::InsertSliceOp> ();
-
-    if (!insert || !insert->hasOneUse () || !op.getSrcType ().hasStaticShape ()
-        || insert.getSourceType ().getRank () != op.getSrcType ().getRank ())
-        return failure ();
-
-    SmallVector<OpFoldResult> offsets, sizes, strides;
-    SmallVector<ReassociationIndices> groups = op.getReassociationIndices ();
-
-    for (const ReassociationIndices &group : groups)
-    {
-        int64_t kept = group.back ();
-
-        for (int64_t dim : group)
-        {
-            if (op.getSrcType ().getDimSize (dim) != 1)
-                kept = dim;
-        }
-
-        for (int64_t dim : group)
-        {
-            if (dim != kept && op.getSrcType ().getDimSize (dim) != 1)
-                return failure ();
-        }
-
-        offsets.push_back (insert.getMixedOffsets ()[kept]);
-        sizes.push_back (insert.getMixedSizes ()[kept]);
-        strides.push_back (insert.getMixedStrides ()[kept]);
-    }
-
-    Value part = tensor::CollapseShapeOp::create (b, op.getLoc (),
-                                                  insert.getSource (), groups);
-    Value rest = tensor::CollapseShapeOp::create (b, op.getLoc (),
-                                                  insert.getDest (), groups);
-
-    b.replaceOpWithNewOp<tensor::InsertSliceOp> (op, part, rest, offsets, sizes,
-                                                 strides);
 
     return success ();
 }
@@ -428,9 +368,10 @@ fuse_loops (func::FuncOp func, const yo_target_t &target)
         return failure ();
 
     RewritePatternSet rest (c);
-    rest.add (drop_result).add (turn_to_shape).add (insert_later);
+    rest.add (drop_result);
     rest.add (join_shapes<tensor::ExpandShapeOp>);
     rest.add (join_shapes<tensor::CollapseShapeOp>);
+    rest.add (join_shapes<tensor::ExtractSliceOp>);
     tensor::populateFoldTensorEmptyPatterns (rest);
     linalg::populateEraseUnusedOperandsAndResultsPatterns (rest);
 

@@ -7,7 +7,6 @@
    are written in Python.  */
 
 #include "mod.h"
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 

@@ -70,11 +70,9 @@ Negative numbers count from the last axis, and a tuple names several.
 ```python
 x = dev.array([[3.0, 4.0], [6.0, 8.0]])
 assert yo.norm(x, axis=1).tolist() == [5.0, 10.0]
-assert abs(yo.softmax(x).sum().item() - 2) < 1e-6
 ```
 
 - `yo.norm(x, axis)` is the square root of the sum of the squares.
-- `yo.softmax(x, axis=-1)` is `exp(x)` divided by its sum. Large numbers do not overflow.
 - `yo.bincount(places, n)` tells how often each number below `n` occurs. With `weights`, it adds up
   the weight of each one:
 
